@@ -301,7 +301,7 @@ IF(WITH_CHOLMOD)
   FIND_PACKAGE(SPQR)
 ENDIF()
 
-# cuDSS: NVIDIA's GPU sparse direct solver. 
+# cuDSS: NVIDIA's GPU sparse direct solver.
 IF(WITH_CUDSS)
   FIND_PACKAGE(CUDAToolkit REQUIRED)
 
@@ -637,7 +637,7 @@ IF(MPI_FOUND)
     SET(PERMON_INCLUDE_DIR "${PERMON_DIR}/include")
     SET(PERMON_LIB_DIR     "${PERMON_DIR}/${PETSC_ARCH}/lib")
     MESSAGE(STATUS "DEBUG PERMON_DIR=${PERMON_DIR} PETSC_ARCH=${PETSC_ARCH}")
-    
+
     IF(EXISTS "${PERMON_LIB_DIR}/libpermon.so")
       SET(PERMON_LIBRARIES "${PERMON_LIB_DIR}/libpermon.so")
     ELSEIF(EXISTS "${PERMON_LIB_DIR}/libpermon.a")
