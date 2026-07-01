@@ -42,7 +42,9 @@
 
 FUNCTION PlatiseFerroModel( model, n, B ) RESULT( H )
   USE DefUtils
-  USE IEEE_ARITHMETIC, ONLY: IEEE_IS_NAN
+#ifdef __NVCOMPILER
+  USE IEEE_ARITHMETIC, ONLY : ISNAN => IEEE_IS_NAN
+#endif
   IMPLICIT NONE
   TYPE(Model_t)   :: model
   INTEGER         :: n, k
@@ -165,7 +167,7 @@ FUNCTION PlatiseFerroModel( model, n, B ) RESULT( H )
       B_ii_    = SUM( Bs*Hm_sqr*HHm_sqrt/(HHm_sqr**2) ) + u
       H        = H - B_ii / B_ii_
 
-      IF (IEEE_IS_NAN(H)) THEN
+      IF (ISNAN(H)) THEN
         CALL Fatal('PlatiseFerroModel', 'Inverse method diverged')
       END IF
       IF (ABS(B_ii) < tol_abs) THEN

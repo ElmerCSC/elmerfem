@@ -54,7 +54,9 @@
      USE Differentials
      USE MaterialModels
      USE DefUtils
-     USE IEEE_ARITHMETIC, ONLY: IEEE_IS_NAN
+#ifdef __NVCOMPILER
+     USE IEEE_ARITHMETIC, ONLY : ISNAN => IEEE_IS_NAN
+#endif
 !------------------------------------------------------------------------------
      IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -1512,7 +1514,7 @@
                      END IF
                    END IF
                    IF(AreaSolution(k) > MaxArea) AreaSolution(k) = MaxArea
-                   IF(IEEE_IS_NAN(AreaSolution(k))) AreaSolution(k) = 0.0
+                   IF(ISNAN(AreaSolution(k))) AreaSolution(k) = 0.0
                  END IF
 
                  ! Save Qc if variable exists

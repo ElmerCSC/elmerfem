@@ -64,6 +64,9 @@ MODULE DefUtils
    USE ProjectorUtils, ONLY : GenerateAddMatrix, GenerateConstraintMatrix, &
        GenerateProjectors, GenerateRobinProjectors
    USE SplitFEMUtils
+#ifdef __NVCOMPILER
+     USE IEEE_ARITHMETIC, ONLY : ISNAN => IEEE_IS_NAN
+#endif
 
    IMPLICIT NONE
 
@@ -8673,4 +8676,3 @@ END MODULE DefUtils
 
 !> \}  // end of subgroup
 !> \}  // end of group
-

@@ -3113,7 +3113,9 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE BulkAssembly()
 !------------------------------------------------------------------------------
-    USE IEEE_ARITHMETIC, ONLY: IEEE_IS_NAN
+#ifdef __NVCOMPILER
+    USE IEEE_ARITHMETIC, ONLY : ISNAN => IEEE_IS_NAN
+#endif
 
     INTEGER :: elem,t,i,j,k,p,q,n,nd,BodyId
     TYPE(GaussIntegrationPoints_t), TARGET :: IntegStuff
@@ -3729,10 +3731,10 @@ CONTAINS
          DO i = 1, 2
            BodyLorentzForcesRe(i,j) = ParallelReduction(BodyLorentzForcesRe(i,j))
            BodyLorentzForcesIm(i,j) = ParallelReduction(BodyLorentzForcesIm(i,j))
-           IF (IEEE_IS_NAN(BodyLorentzForcesRe(i, j))) THEN
+           IF (ISNAN(BodyLorentzForcesRe(i, j))) THEN
              BodyLorentzForcesRe(i, j)=0._dp
            END IF
-           IF (IEEE_IS_NAN(BodyLorentzForcesIm(i, j))) THEN
+           IF (ISNAN(BodyLorentzForcesIm(i, j))) THEN
              BodyLorentzForcesIm(i, j)=0._dp
            END IF
          END DO
@@ -4160,4 +4162,3 @@ END SUBROUTINE BSolver
 !------------------------------------------------------------------------------
 
 !> \}
-
