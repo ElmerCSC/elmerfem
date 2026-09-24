@@ -1,3 +1,5 @@
+! A contact problem where hard sphere meets elastic brick
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "cube"

@@ -1,3 +1,5 @@
+! A test for the mixed approximation of a 2-D Poisson problem with the BDM elements of degree k=1
+
 Check Keywords "Warn"
 
 Header

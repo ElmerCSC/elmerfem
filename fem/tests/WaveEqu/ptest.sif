@@ -1,3 +1,5 @@
+! Test the wave equation solver
+
 Check Keywords "Warn"
 
 $ pival = 2.0 * acos(0.0)

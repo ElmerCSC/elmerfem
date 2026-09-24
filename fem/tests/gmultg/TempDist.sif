@@ -1,3 +1,5 @@
+! Geometric multigrid solver for heat equation
+
 !echo on
 
 Header

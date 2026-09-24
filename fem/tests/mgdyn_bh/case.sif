@@ -1,3 +1,5 @@
+! Magneto statics example with nonlinear B-H curve
+
 $fileprefix  = "tet"
 
 Header

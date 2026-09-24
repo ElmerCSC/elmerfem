@@ -1,3 +1,6 @@
+! initially infinitely elastic bodies activated during the simulation
+! with stresses computed relative to the activation shape
+
 !echo on
 Check Keywords Warn
 

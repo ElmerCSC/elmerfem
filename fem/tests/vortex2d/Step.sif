@@ -1,3 +1,5 @@
+! 2D vorticity solver test
+
 Header
   Mesh DB "." "Step"
   Include Path ""

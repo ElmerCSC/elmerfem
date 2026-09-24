@@ -1,3 +1,5 @@
+! Elastic displacement limited from bottom
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "beam"

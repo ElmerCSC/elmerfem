@@ -1,3 +1,5 @@
+! Test for repeated reading of existing solution data
+
 header
   Mesh DB "." "Step"
   Include Path ""

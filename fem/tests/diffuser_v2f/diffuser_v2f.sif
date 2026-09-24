@@ -1,3 +1,6 @@
+! Asymmetric diffuser
+! V2-F model test
+
 Header
   Mesh DB "." "diffuser"
 End

@@ -1,3 +1,5 @@
+! Natural convection by 'thermal' compressibility model
+
 Header
   Mesh DB "." "ThermalCompress"
 End

@@ -1,3 +1,5 @@
+! A poisson equation solver and several 1d test cases
+
 Check Keywords "Warn"
 Header
   Mesh DB "." "1d"

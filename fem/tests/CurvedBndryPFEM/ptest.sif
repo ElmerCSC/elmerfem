@@ -1,3 +1,5 @@
+! A poisson equation solver using p elements, curved boundary
+
 Check Keywords "Warn"
 
 Header
