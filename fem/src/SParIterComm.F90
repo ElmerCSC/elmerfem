@@ -194,7 +194,16 @@ CONTAINS
     INTEGER :: ierr
     INTEGER :: req, prov
 
+    INTERFACE
+      ! Disables hwloc's "gl" component before MPI init: it connects to X
+      ! displays, which can block forever (see HwlocComponents.c).
+      SUBROUTINE ElmerNeutralizeHwlocGL() BIND(C, name="elmer_neutralize_hwloc_gl")
+      END SUBROUTINE ElmerNeutralizeHwlocGL
+    END INTERFACE
+
     !******************************************************************
+
+    CALL ElmerNeutralizeHwlocGL()
 
     ParallelEnv => ParEnv
 
