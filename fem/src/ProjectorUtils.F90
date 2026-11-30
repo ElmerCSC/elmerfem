@@ -303,6 +303,7 @@ CONTAINS
      TYPE(MortarBC_t), POINTER :: MortarBC
      ! Axisymmetric correction, e.g, for the flux integral constraint
      LOGICAL :: AxiCorrection
+     REAL(KIND=dp) :: AxiDiag
      CHARACTER(*), PARAMETER :: Caller="RobinProjector"
 
      IF(IsBodyForce) THEN
@@ -358,12 +359,18 @@ CONTAINS
        MortarBC % Diag = 1.0_dp
      END IF
 
+     ! The multiplier acts as an offset w*lambda with w=1/r. The diagonal entry should hence
+     ! be w^T B w while the assembly gives Diag * w^T B 1. Set the ratio on every call
+     ! since the matrix may change.
+     IF( AxiCorrection ) MortarBC % Diag = AxiDiag
+
    CONTAINS
 
      SUBROUTINE CreateRobinProjector()
 
        INTEGER :: i,j,k,l,n,t,dofs,idof,t1,t2
-       REAL(KIND=dp) :: dval, rad, corr
+       REAL(KIND=dp) :: dval, rad, corr, colrad, wBw, wB1
+       INTEGER, ALLOCATABLE :: InvPerm(:)
        TYPE(Matrix_t), POINTER :: A
        TYPE(Variable_t), POINTER :: Var
        TYPE(Element_t), POINTER :: Element
@@ -407,6 +414,17 @@ CONTAINS
          END DO
        END DO
 
+       ! For the axisymmetric correction we need the radius also at the column node.
+       IF( AxiCorrection ) THEN
+         ALLOCATE( InvPerm( n / dofs ) )
+         InvPerm = 0
+         DO l=1,Mesh % NumberOfNodes
+           IF( Var % Perm(l) > 0 ) InvPerm( Var % Perm(l) ) = l
+         END DO
+       END IF
+       wBw = 0.0_dp
+       wB1 = 0.0_dp
+
        corr = 1.0_dp
        DO l=1,Mesh % NumberOfNodes
          i = Var % Perm(l) 
@@ -430,9 +448,30 @@ CONTAINS
              dval = A % Values(k) - A % BulkValues(k)
              ! We use the negative sign so that we get desired sign for the lagrange multiplier!
              CALL AddToMatrixElement(Proj, idof, A % Cols(k), -corr * dval )
+
+             ! Accumulate w^T B w and w^T B 1 from the 1st component (real part for complex
+             ! fields). Their ratio is real if the boundary layer parameters are uniform.
+             IF( AxiCorrection .AND. idof == 1 ) THEN
+               IF( MODULO( A % Cols(k)-1, dofs ) == 0 ) THEN
+                 colrad = Mesh % Nodes % x( InvPerm( (A % Cols(k)-1)/dofs + 1 ) )
+                 IF( colrad > EPSILON( colrad ) ) wBw = wBw + corr * dval / colrad
+                 wB1 = wB1 + corr * dval
+               END IF
+             END IF
            END DO
          END DO
        END DO
+
+       AxiDiag = 1.0_dp
+       IF( AxiCorrection ) THEN
+         IF( ABS( wB1 ) < TINY( wB1 ) ) THEN
+           CALL Fatal(Caller,'Zero row sum in axisymmetric flux constraint!')
+         END IF
+         AxiDiag = wBw / wB1
+         WRITE(Message,'(A,ES12.4)') 'Axisymmetric flux constraint diagonal factor: ',AxiDiag
+         CALL Info(Caller,Message,Level=6)
+         DEALLOCATE( InvPerm )
+       END IF
 
      END SUBROUTINE CreateRobinProjector
      
