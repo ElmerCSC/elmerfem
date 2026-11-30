@@ -186,7 +186,7 @@ END SUBROUTINE setup_icon_variables
 SUBROUTINE setup_ebfm_variables(Model, Solver, Mesh, UnFoundFatal)
   USE Types, ONLY: Model_t, Solver_t, Mesh_t, Variable_t, dp
   USE DefUtils, ONLY: DefaultVariableAdd, GetNOFActive, VariableGet, variable_on_elements
-  USE elmer_ebfm_coupling, ONLY: surface_height_field
+  USE elmer_ebfm_coupling, ONLY: surface_height_field, ice_thickness_field
 
   IMPLICIT NONE
 
@@ -196,7 +196,7 @@ SUBROUTINE setup_ebfm_variables(Model, Solver, Mesh, UnFoundFatal)
   LOGICAL, INTENT(IN) :: UnFoundFatal
 
   INTEGER, POINTER :: t_icePerm(:), smbPerm(:), runoffPerm(:)
-  TYPE(Variable_t), POINTER :: ZsSol
+  TYPE(Variable_t), POINTER :: ZsSol, ice_thickness_var
   INTEGER :: i, t
 
   ! setting up Elmer-side variables for receiving YAC variables
@@ -223,10 +223,12 @@ SUBROUTINE setup_ebfm_variables(Model, Solver, Mesh, UnFoundFatal)
   CALL DefaultVariableAdd('smb', dofs=1, VariableType = Variable_on_elements, Perm = smbPerm)
   CALL DefaultVariableAdd('runoff', dofs=1, VariableType = Variable_on_elements, Perm = runoffPerm)
 
-  ! get surface elevation from Elmer for the first time step
+  ! get surface elevation and ice thickness from Elmer for the first time step
   ZsSol => VariableGet( Model % Mesh % Variables, "Zs" ,UnFoundFatal=UnFoundFatal)
+  ice_thickness_var => VariableGet( Model % Mesh % Variables, "H" ,UnFoundFatal=UnFoundFatal)
   DO i=1, Mesh % NumberOfNodes
     surface_height_field(i,1) = ZsSol % Values(ZsSol % Perm(i))
+    ice_thickness_field(i,1) = ice_thickness_var % Values(ice_thickness_var % Perm(i))
   END DO
 
 END SUBROUTINE setup_ebfm_variables
@@ -316,7 +318,8 @@ SUBROUTINE update_and_exchange_ebfm_variables(Model, Solver, Mesh, is_root_rank,
   USE DefUtils, ONLY: GetNOFActive, VariableGet
   USE Messages, ONLY: INFO, FATAL
   USE elmer_ebfm_coupling, ONLY: elmer_ebfm_interface, t_ice_field, smb_field, &
-                                 runoff_field, surface_height_field
+                                 runoff_field, surface_height_field, &
+                                 ice_thickness_field
 
   IMPLICIT NONE
 
@@ -327,7 +330,7 @@ SUBROUTINE update_and_exchange_ebfm_variables(Model, Solver, Mesh, is_root_rank,
   LOGICAL, INTENT(IN) :: UnFoundFatal
 
   CHARACTER(LEN=1024), PARAMETER :: SolverName='update_and_exchange_ebfm_variables'
-  TYPE(Variable_t), POINTER :: t_iceVar, smbVar, runoffVar, ZsSol
+  TYPE(Variable_t), POINTER :: t_iceVar, smbVar, runoffVar, ZsSol, ice_thickness_var
   INTEGER :: i, t
 
   CALL INFO(SolverName, 'Starting coupling Elmer -> EBFM', Level=3)
@@ -339,6 +342,7 @@ SUBROUTINE update_and_exchange_ebfm_variables(Model, Solver, Mesh, is_root_rank,
   smbVar => VariableGet( Mesh % Variables, 'smb' )
   runoffVar => VariableGet( Mesh % Variables, 'runoff' )
   ZsSol => VariableGet( Model % Mesh % Variables, "Zs" ,UnFoundFatal=UnFoundFatal)
+  ice_thickness_var => VariableGet( Model % Mesh % Variables, "H" ,UnFoundFatal=UnFoundFatal)
   IF ((.NOT.ASSOCIATED(t_iceVar)) .OR. (.NOT.ASSOCIATED(smbVar)) .OR. (.NOT.ASSOCIATED(runoffVar))) THEN
     CALL FATAL(SolverName,'Elmer variables not associated')
   END IF
@@ -367,6 +371,7 @@ SUBROUTINE update_and_exchange_ebfm_variables(Model, Solver, Mesh, is_root_rank,
   DO i=1, Mesh % NumberOfNodes
     t_iceVar % Values(t_iceVar % Perm(i)) = t_ice_field(i,1)
     surface_height_field(i,1) = ZsSol % Values(ZsSol % Perm(i))
+    ice_thickness_field(i,1) = ice_thickness_var % Values(ice_thickness_var % Perm(i))
   END DO
   CALL INFO(SolverName, 'Writing cell variables....', Level=30)
   ! write over values for elements
