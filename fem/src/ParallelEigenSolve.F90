@@ -466,12 +466,12 @@ CONTAINS
 !
 !     %-------------------------------------------%
 !     | No fatal errors occurred.                 |
-!     | Post-Process using DSEUPD.                |
+!     | Post-Process using pDSEUPD or pDNEUPD.    |
 !     |                                           |
 !     | Computed eigenvalues may be extracted.    |
 !     |                                           |
-!     | Eigenvectors may also be computed now if  |
-!     | desired.  (indicated by rvec = .true.)    |
+!     | Eigenvectors are computed as well, since  |
+!     | rvec (the first argument) is .TRUE.       |
 !     %-------------------------------------------%
 !
       D = 0.0d0
@@ -491,10 +491,7 @@ CONTAINS
 !     | of the two dimensional array D and the       |
 !     | corresponding eigenvectors are returned in   |
 !     | the First NEV columns of the two dimensional |
-!     | array V if requested.  Otherwise, an         |
-!     | orthogonal basis for the invariant subspace  |
-!     | corresponding to the eigenvalues in D is     |
-!     | returned in V.                               |
+!     | array V.                                     |
 !     %----------------------------------------------%
 
       IF (IERR /= 0) THEN
@@ -1037,8 +1034,8 @@ CONTAINS
 !     |                                           |
 !     | Computed eigenvalues may be extracted.    |
 !     |                                           |
-!     | Eigenvectors may also be computed now if  |
-!     | desired.  (indicated by rvec = .true.)    |
+!     | Eigenvectors are computed as well, since  |
+!     | rvec (the first argument) is .TRUE.       |
 !     %-------------------------------------------%
 !
       CALL PZNEUPD( Matrix % Comm, .TRUE., 'A', Choose, D, V, pn, Sigma, WORKEV, BMAT, pn, &
@@ -1049,10 +1046,7 @@ CONTAINS
 !     | dimensional array D and the                  |
 !     | corresponding eigenvectors are returned in   |
 !     | the first NEV columns of the two dimensional |
-!     | array V if requested.  Otherwise, an         |
-!     | orthogonal basis for the invariant subspace  |
-!     | corresponding to the eigenvalues in D is     |
-!     | returned in V.                               |
+!     | array V.                                     |
 !     %----------------------------------------------%
 
       IF (IERR /= 0) THEN

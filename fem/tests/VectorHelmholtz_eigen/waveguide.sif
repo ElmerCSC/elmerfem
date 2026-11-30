@@ -55,22 +55,30 @@ Solver 1
   Eigen System Shift = 1000.0
   Eigen System Compute Residuals = True
 
-  Linear System Solver = "Direct"
-  Linear System Direct Method = Umfpack
-
-! Outer iteration
-!  Linear System Solver = iterative 
-  Linear System Iterative Method = GCR 
-  Linear System Max Iterations = 200
-  Linear System GCR Restart = 50
+  ! A direct solver would be the fastest choice in serial, but an iterative
+  ! solver is used so that the same setup also runs in parallel without
+  ! installing additional packages:
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStabl
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 2000
   Linear System Convergence Tolerance = 1.0e-7
-  Linear System Residual Output = 1
-  Linear System Scaling = True
-  Linear System Preconditioning = multigrid
+  Linear System Residual Output = 50
 
+! An alternative for future trials: Multigrid-preconditioned GCR
+!  Linear System Iterative Method = GCR
+!  Linear System GCR Restart = 50
+!  Linear System Scaling = True
+!  Linear System Preconditioning = multigrid
+
+! Needed by the p-multigrid to form a hierarchy of the edge dofs. By default
+! it would also make ILUn replace the FE block by the identity (meant
+! for the singular gauge-free curl-curl systems), which is overridden here
+! to avoid the "none" preconditioner:
+  Edge Basis = True
+  Linear System ILU without Edge DOFs = False
 
 ! MG parameters only active when preconditioning set to "multigrid"
-  Edge Basis = True
   MG Method = p
   MG Levels = 2
   MG Max Iterations = 1
