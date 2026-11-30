@@ -3232,6 +3232,8 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     TYPE(Solver_t), POINTER :: Solver
     TYPE(element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:), RowFound(:)
+    REAL(KIND=dp), ALLOCATABLE :: EdgeW(:)
+    REAL(KIND=dp) :: w
 
     TYPE(Matrix_t), POINTER :: im
 
@@ -3280,6 +3282,17 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
         CALL Fatal('CRS_FCTLowOrder','FCT in parallel requires halo elements, '//&
             'partition the mesh with ElmerGrid option -halo!')
       END IF
+    END IF
+
+    ! In parallel the local matrix entries are contributions that are summed over
+    ! the partitions. The artificial diffusion d_ij is computed from the full a_ij
+    ! in every partition sharing the edge (i,j). Hence each partition may only add
+    ! its share of it to the matrix, otherwise interface edges get it many times.
+    ! The share is the fraction of elements of the edge that this partition owns.
+    ! FCT_D still holds the full d_ij as that is needed for the antidiffusive fluxes.
+    IF( ParEnv % PEs > 1 ) THEN
+      ALLOCATE( EdgeW(SIZE(A % Values)) )
+      CALL CRS_FCTEdgeWeights( A, Solver, EdgeW )
     END IF
 
     pcount = 0
@@ -3342,6 +3355,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
           A % FCT_D(k2) = A % FCT_D(k2) + Dij
           A % FCT_D(Diag(i)) = A % FCT_D(Diag(i)) - Dij
           A % FCT_D(Diag(j)) = A % FCT_D(Diag(j)) - Dij
+
+          ! Add the share of this partition to the matrix
+          w = 1.0_dp
+          IF( ParEnv % PEs > 1 ) w = EdgeW(k)
+          A % Values(k)  = A % Values(k)  + w * Dij
+          A % Values(k2) = A % Values(k2) + w * Dij
+          A % Values(Diag(i)) = A % Values(Diag(i)) - w * Dij
+          A % Values(Diag(j)) = A % Values(Diag(j)) - w * Dij
         END IF
       END DO
     END DO
@@ -3349,7 +3370,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     WRITE( Message,'(A,I0,A,I0,A)') 'Positive diagonals ',pcount,' (out of ',n,')'
     CALL Info('CRS_FCTLowOrder',Message,Level=8)
 
-    A % Values = A % Values + A % FCT_D
+    IF( ParEnv % PEs > 1 ) DEALLOCATE( EdgeW )
 
     ! Just some optional stuff for debugging purposes
     IF (.FALSE.) THEN
@@ -3375,6 +3396,66 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 !------------------------------------------------------------------------------
   END SUBROUTINE CRS_FCTLowOrder
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Weights for the edges (i,j) of the FCT stencil in parallel. In parallel the local
+!> matrix entries are contributions summed over the partitions while the FCT
+!> quantities (d_ij, f_ij) are computed for the full edge in every partition that
+!> has it. The weight of an edge is the fraction of its elements owned by this
+!> partition, so that the weights sum to one over the partitions. The elements
+!> include the halo elements. In serial all the weights are one.
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_FCTEdgeWeights( A, Solver, EdgeW )
+    USE SparIterGlobals
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t) :: A
+    TYPE(Solver_t) :: Solver
+    REAL(KIND=dp) :: EdgeW(:)
+!------------------------------------------------------------------------------
+    REAL(KIND=dp), ALLOCATABLE :: EdgeAll(:)
+    TYPE(Element_t), POINTER :: Element
+    INTEGER, POINTER :: Perm(:)
+    INTEGER :: e,ia,ib,nd,i,j,k
+
+    IF( ParEnv % PEs <= 1 ) THEN
+      EdgeW = 1.0_dp
+      RETURN
+    END IF
+
+    ALLOCATE( EdgeAll(SIZE(A % Values)) )
+    EdgeW = 0.0_dp; EdgeAll = 0.0_dp
+    Perm => Solver % Variable % Perm
+
+    DO e=1,Solver % NumberOfActiveElements
+      Element => Solver % Mesh % Elements(Solver % ActiveElements(e))
+      nd = Element % TYPE % NumberOfNodes
+      DO ia=1,nd
+        i = Perm(Element % NodeIndexes(ia))
+        IF( i <= 0 ) CYCLE
+        DO ib=1,nd
+          IF( ia == ib ) CYCLE
+          j = Perm(Element % NodeIndexes(ib))
+          IF( j <= 0 ) CYCLE
+          k = CRS_Search( A % Rows(i+1)-A % Rows(i), A % Cols(A % Rows(i):A % Rows(i+1)-1), j )
+          IF( k == 0 ) CYCLE
+          k = k + A % Rows(i) - 1
+          EdgeAll(k) = EdgeAll(k) + 1.0_dp
+          IF( Element % PartIndex == ParEnv % MyPE ) EdgeW(k) = EdgeW(k) + 1.0_dp
+        END DO
+      END DO
+    END DO
+
+    WHERE( EdgeAll > 0.0_dp )
+      EdgeW = EdgeW / EdgeAll
+    ELSEWHERE
+      EdgeW = 0.0_dp
+    END WHERE
+
+    DEALLOCATE( EdgeAll )
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_FCTEdgeWeights
 !------------------------------------------------------------------------------
 
 

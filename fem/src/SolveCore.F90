@@ -7666,6 +7666,8 @@ CONTAINS
     CHARACTER(:), ALLOCATABLE :: VarName, TmpVarName
 
     REAL(KIND=dp), POINTER :: mmc(:), mmc_h(:), fct_d(:)
+    REAL(KIND=dp), ALLOCATABLE :: EdgeW(:)
+    REAL(KIND=dp) :: w_ij
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:)
 
@@ -7910,6 +7912,11 @@ CONTAINS
         IF ( Element % PartIndex /= ParEnv % MyPE ) CYCLE
         Activenodes(Solver % Variable % Perm(Element % NodeIndexes)) = .TRUE.
       END DO
+
+      ! Share of each edge for this partition. The sums over the edges are computed
+      ! with the shares and then summed over the partitions.
+      ALLOCATE( EdgeW(SIZE(A % Values)) )
+      CALL CRS_FCTEdgeWeights( A, Solver, EdgeW )
     ELSE
       fct_d => A % FCT_D
       mmc => A % MassValues
@@ -7922,8 +7929,11 @@ CONTAINS
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
 
+        w_ij = 1.0_dp
         IF (ParEnv % PEs>1) THEN
           IF ( .NOT.ActiveNodes(j) ) CYCLE
+          w_ij = EdgeW(k)
+          IF( w_ij <= 0.0_dp ) CYCLE
         END IF
 
         ! Compute the raw antidiffusive fluxes
@@ -7946,8 +7956,8 @@ CONTAINS
           f_ij = 0._dp
         ELSE
           ! Positive/negative edge contributions
-          pp(i) = pp(i) + MAX(0._dp,f_ij)
-          pm(i) = pm(i) + MIN(0._dp,f_ij)
+          pp(i) = pp(i) + w_ij * MAX(0._dp,f_ij)
+          pm(i) = pm(i) + w_ij * MIN(0._dp,f_ij)
         END IF
 
         ! Maximum/minimum solution increments
@@ -7974,12 +7984,14 @@ CONTAINS
     ! Correction of the right-hand side
 
 
-    !   IF (ParEnv % PEs>1) THEN
-    !     CALL ParallelSumVector(A,pm)
-    !     CALL ParallelSumVector(A,pp)
-    !     CALL ParallelSumVector(A,qm)
-    !     CALL ParallelSumVector(A,qp)
-    !   END IF
+    ! In parallel the edge sums are partial, sum them over the partitions.
+    ! The extreme increments are taken over all partitions sharing the node.
+    IF (ParEnv % PEs>1) THEN
+      CALL ParallelSumVector(A,pm)
+      CALL ParallelSumVector(A,pp)
+      CALL ParallelSumVector(A,qm,OPER_MIN)
+      CALL ParallelSumVector(A,qp,OPER_MAX)
+    END IF
 
     CorrCoeff = ListGetCReal( Params,'FCT Correction Coefficient',Found )
     IF( .NOT. Found ) CorrCoeff = 1._dp
@@ -8011,8 +8023,11 @@ CONTAINS
 
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
+        w_ij = 1.0_dp
         IF(ParEnv % PEs>1) THEN
           IF(.NOT.ActiveNodes(j)) CYCLE
+          w_ij = EdgeW(k)
+          IF( w_ij <= 0.0_dp ) CYCLE
         END IF
 
         f_ij = mmc(k)*(udot(i)-udot(j))  + fct_d(k)*(u(i)-u(j))
@@ -8037,13 +8052,16 @@ CONTAINS
           END IF
           c_ij = MIN(rmi,rpj)
         END IF
-        corr(i) = corr(i) + c_ij * f_ij
+        corr(i) = corr(i) + w_ij * c_ij * f_ij
       END DO
       corr(i) = CorrCoeff * dt * corr(i) / M_L(i)
     END DO
 
     IF (ParEnv % PEs>1) THEN
-!     CALL ParallelSumVector(A,corr)
+      ! The correction of shared nodes is the sum of the partial corrections.
+      ! The scaling with M_L above is linear and M_L is already summed.
+      CALL ParallelSumVector(A,corr)
+      DEALLOCATE( EdgeW )
       DEALLOCATE(A % HaloValues, A % HaloMassValues)
       A % HaloValues => Null(); A % HaloMassValues => Null()
     END IF

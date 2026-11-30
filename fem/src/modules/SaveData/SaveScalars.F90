@@ -2306,6 +2306,11 @@ CONTAINS
 
       IF ( Element % TYPE % ElementCode == 101 ) CYCLE
 
+      ! Skip halo elements, they are owned and integrated by another partition.
+      IF( ParEnv % PEs > 1 ) THEN
+        IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
+      END IF
+
       IF( ElementalVar ) THEN
         PermIndexes => Element % DgIndexes
       ELSE
