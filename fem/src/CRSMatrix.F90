@@ -3265,6 +3265,23 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     END IF
     A % BulkValues = A % Values
 
+    ! Save also the r.h.s. before time integration and BCs. It is needed to
+    ! compute the time derivative for the antidiffusive fluxes.
+    IF( ASSOCIATED( A % RHS ) ) THEN
+      IF(.NOT. ASSOCIATED(A % BulkRHS) ) THEN
+        ALLOCATE( A % BulkRHS(SIZE( A % RHS) ) )
+      END IF
+      A % BulkRHS = A % RHS
+    END IF
+
+    ! In parallel the entries of halo elements are needed for the low order matrix.
+    IF( ParEnv % PEs > 1 ) THEN
+      IF(.NOT. ASSOCIATED( A % HaloValues ) ) THEN
+        CALL Fatal('CRS_FCTLowOrder','FCT in parallel requires halo elements, '//&
+            'partition the mesh with ElmerGrid option -halo!')
+      END IF
+    END IF
+
     pcount = 0
     Positive = .TRUE.
 

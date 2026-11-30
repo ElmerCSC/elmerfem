@@ -1,0 +1,102 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT) with a known solution and a source term.
+!
+! u_t + a.grad(u) = D*div(grad(u)) + f with a=(1,0.5) and f = x + 2 + t has the
+! exact solution u = x + 2y + t*x. The source varies in space so the time
+! derivative used for the antidiffusive fluxes must include it.
+!
+! The checked norm is max|u - u_exact| over the nodes, expected to be ~1e-3.
+!
+! P.R. / 30.11.2026
+!------------------------------------------------------------------------------
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "tri"
+  Include Path ""
+  Results Directory ""
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Newmark Beta = 0.5
+  Timestep Sizes = 0.0025
+  Timestep Intervals = 80
+  Output Intervals = 80
+  Steady State Max Iterations = 1
+!  Post File = case.vtu
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = ModelPDE
+  Variable = Field
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Nonlinear System Max Iterations = 1
+
+! Flux corrected transport: low order solution + limited antidiffusive correction
+  Linear System FCT = Logical True
+  Nonlinear System Consistent Norm = Logical True
+
+  Exported Variable 1 = Error
+  Update Exported Variables = Logical True
+End
+
+Solver 2
+  Equation = "max error"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Error
+  Operator 1 = max abs
+  Show Norm Index = 1
+End
+
+Material 1
+  Time Derivative Coefficient = 1.0
+  Diffusion Coefficient = 0.01
+  Convection Coefficient = 1.0
+  Convection Velocity 1 = 1.0
+  Convection Velocity 2 = 0.5
+End
+
+Body Force 1
+  Field Source = Variable Coordinate 1, Time
+    Real MATC "tx(0)+2+tx(1)"
+  Error = Variable Field, Coordinate 1, Coordinate 2, Time
+    Real MATC "tx(0)-(tx(1)+2*tx(2)+tx(3)*tx(1))"
+End
+
+Initial Condition 1
+  Field = Variable Coordinate 1, Coordinate 2
+    Real MATC "tx(0)+2*tx(1)"
+End
+
+Boundary Condition 1
+  Target Boundaries(4) = 1 2 3 4
+  Field = Variable Coordinate 1, Coordinate 2, Time
+    Real MATC "tx(0)+2*tx(1)+tx(2)*tx(0)"
+End
+
+Solver 1 :: Reference Norm = 1.80222019E+00
+! The exact solution is known: the maximum nodal error must be small.
+Solver 2 :: Reference Norm = 0.0
+Solver 2 :: Reference Norm Absolute = Logical True
+Solver 2 :: Reference Norm Tolerance = 2.0e-3

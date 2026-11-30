@@ -772,8 +772,8 @@ CONTAINS
           Force(i) = PrevResidual(i) + (1.0/dt) * MassL(i) * ui
         END DO
         !$omp end parallel do
-        Stiff = 0
-        Stiff(Matrix % Diag) = Stiff(Matrix % Diag) + (1.0d0/dt) * MassL(i)
+        Stiff = 0.0_dp
+        Stiff(Matrix % Diag) = (1.0d0/dt) * MassL
       ELSE
         !$omp parallel do private(j,uj,mu)
         DO i=1,n
@@ -802,8 +802,8 @@ CONTAINS
           Force(i) = Force(i) - su + (1.0/dt)*mu
         END DO
         !$omp end parallel do
-        Stiff = 0
-        Stiff(Matrix % Diag) = Stiff(Matrix % Diag) + (1.0/dt) * MassL
+        Stiff = 0.0_dp
+        Stiff(Matrix % Diag) = (1.0/dt) * MassL
       ELSE
         !$omp parallel do private(j,uj,su,mu)
         DO i=1,n
@@ -867,7 +867,7 @@ CONTAINS
         END DO
         !$omp end parallel do
         Stiff = Beta * Stiff
-        Stiff(Matrix % Diag) = Stiff(Matrix % Diag) + (1.0d0/dt) * MassL(i)
+        Stiff(Matrix % Diag) = Stiff(Matrix % Diag) + (1.0d0/dt) * MassL
       ELSE
         !$omp parallel do private(j,uj,mu)
         DO i=1,n
@@ -945,7 +945,7 @@ CONTAINS
     Cols   => Matrix % Cols
     Stiff => Matrix % Values
     Mass => Matrix % MassValues
-    IF( Matrix % Lumped ) THEN
+    IF( ASSOCIATED( Matrix % MassValuesLumped ) ) THEN
       MassL => Matrix % MassValuesLumped
     END IF
 
@@ -982,7 +982,7 @@ CONTAINS
 
     a = a / dt
 
-    IF( Matrix % Lumped ) THEN
+    IF( ASSOCIATED( Matrix % MassValuesLumped ) ) THEN
       !$omp parallel do private(j,k,ui,mu)
       DO i=1,n
         DO k=1,Order
@@ -1034,7 +1034,7 @@ CONTAINS
      Cols   => Matrix % Cols
      Stiff => Matrix % Values
      Mass => Matrix % MassValues
-     IF( Matrix % Lumped ) THEN
+     IF( ASSOCIATED( Matrix % MassValuesLumped ) ) THEN
        MassL => Matrix % MassValuesLumped
      END IF
 
@@ -1061,7 +1061,7 @@ CONTAINS
        CALL Warn('VBDF_CRS','Variable timestep BDF implemented only to order 3')
      END IF
 
-     IF( Matrix % Lumped ) THEN
+     IF( ASSOCIATED( Matrix % MassValuesLumped ) ) THEN
       !$omp parallel do private(j,k,ui,mu)
        DO i=1,n
          DO k=1,MIN(Order,3)

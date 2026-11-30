@@ -1,3 +1,9 @@
+! This is an original FCT test prio to 2014.
+! It has been later fixed to a new norm.
+!
+! P.R. 30.11.2026
+
+
 Check Keywords Warn
 
 Header
@@ -72,6 +78,7 @@ Solver 1
 
 ! Parameters for the flux corrected transport
   Linear System FCT = Logical True
+  Nonlinear System Consistent Norm = Logical True
 
 ! The following are optional 
 !  FCT Correction Symmetric = Logical True
@@ -96,6 +103,7 @@ Solver 3
   Exec Solver = Never
   Equation = "saverange"
   Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
   Filename = $FilePrefix$.dat
  
   Variable 1 = Cons 
@@ -138,8 +146,7 @@ Boundary Condition 1
   Cons = Real 0.0
 End
 
-Solver 1 :: Reference Norm = Real 0.258982
-RUN
+Solver 1 :: Reference Norm = Real 0.255302226
 
 !End Of File
 

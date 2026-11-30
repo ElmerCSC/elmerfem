@@ -7808,41 +7808,23 @@ CONTAINS
     ! M_C*udot=K*ulow  (M_C is the consistent mass matrix)
     !----------------------------------------------------------------------
     CALL Info('FCT_Correction','Compute nodal time derivatives',Level=10)
-    ! Compute: ku = K*ulow
-#if 0
-    DO i=1,n
-      rsum = 0.0_dp
-      DO k=Rows(i),Rows(i+1)-1
-        j = Cols(k)
-        K_ij = BulkValues(k)
-        rsum = rsum + K_ij * u(j)
-      END DO
-      ku(i) = rsum
-    END DO
-    ! Solve the linear system for udot
-    ! The stiffness matrix is momentarily replaced by the consistent mass matrix M_C
-    ! Also the namespace is replaced to 'fct:' so that different strategies may
-    ! be applied to the mass matrix solution.
-    CALL ListPushNameSpace('fct:')
-    CALL ListAddLogical( Params,'fct: Skip Compute Nonlinear Change',.TRUE.)
-    CALL ListAddLogical( Params,'fct: Skip Advance Nonlinear iter',.TRUE.)
-    SaveValues => A % Values
-    A % Values => M_C
-    CALL SolveLinearSystem( A, ku, udot, Norm, 1, Solver )
-    A % Values => SaveValues
-    CALL ListPopNamespace()
-#else
+    ! Compute: ku = K*ulow-b, with Dirichlet rows replaced.
 
   BLOCK
     REAL(KIND=dp), ALLOCATABLE :: TmpRhsVec(:), TmpXVec(:)
+    REAL(KIND=dp), ALLOCATABLE, TARGET :: McMod(:)
+    REAL(KIND=dp), POINTER :: uprev(:)
+    LOGICAL :: HasCons
 
     SaveValues => A % Values
-
+    HasCons = .FALSE.
+    IF( ALLOCATED( A % ConstrainedDOF ) ) HasCons = ANY( A % ConstrainedDOF(1:n) )
+    A % Values => BulkValues
+    
     IF (Parenv % PEs>1) THEN
       ALLOCATE(TmpRHSVec(n), TmpXVec(n))
       TmpxVec = 0._dp; tmpRHSVec = 0._dp
 
-      A % Values => BulkValues
       CALL ParallelInitSolve(A,TmpXVec,TmpRhsVec,u)
       CALL ParallelVector(A,TmpRhsvec,u)
 
@@ -7851,29 +7833,62 @@ CONTAINS
       CALL PartitionVector(A,Ku,TmpXVec)
       DEALLOCATE(TmpRhsVec, TmpXVec)
     ELSE
+      CALL MatrixVectorMultiply(A,u,ku)
+    END IF
+           
+    ! Include the source term, i.e. M_C*udot = A*u - b. Here udot = -du/dt.
+    IF( ASSOCIATED( A % BulkRHS ) ) ku(1:n) = ku(1:n) - A % BulkRHS(1:n)
+    
+    ! At Dirichlet dofs A*u-b does not give the time derivative since the boundary
+    ! flux is missing. Use the known time derivative there instead, and eliminate it
+    ! from the other rows. Otherwise the error would spread to the whole domain.
+    IF( HasCons ) THEN
+      uprev => Solver % Variable % PrevValues(:,1)
+      ALLOCATE( McMod(SIZE(M_C)) )
+      McMod = M_C
+
+      ! We will misuse "udot" here for a while.
+      udot = 0.0_dp
+      WHERE( A % ConstrainedDOF(1:n) ) udot = -( u(1:n) - uprev(1:n) ) / dt
+
       DO i=1,n
-        rsum = 0._dp
-        DO k=Rows(i),Rows(i+1)-1
-          j = Cols(k)
-          K_ij = BulkValues(k)
-          rsum = rsum + K_ij * u(j)
-        END DO
-        ku(i) = rsum
+        IF( A % ConstrainedDOF(i) ) THEN
+          McMod(Rows(i):Rows(i+1)-1) = 0.0_dp
+          McMod(A % Diag(i)) = 1.0_dp
+          ku(i) = udot(i)
+        ELSE
+          DO k=Rows(i),Rows(i+1)-1
+            j = Cols(k)
+            IF( A % ConstrainedDOF(j) ) THEN
+              ku(i) = ku(i) - M_C(k) * udot(j)
+              McMod(k) = 0.0_dp
+            END IF
+          END DO
+        END IF
       END DO
+      A % Values => McMod
+    ELSE
+      A % Values => M_C      
     END IF
 
+    ! The consistent mass matrix is temporarily the system matrix. Detach it from
+    ! MassValues as otherwise e.g. the matrix scaling would be applied twice to it.
+    A % MassValues => NULL()
+    
     CALL ListPushNameSpace('fct:')
     CALL ListAddLogical( Params,'fct: Skip Compute Nonlinear Change',.TRUE.)
     CALL ListAddLogical( Params,'fct: Skip Advance Nonlinear iter',.TRUE.)
 
-    A % Values => M_C
+    ! Initialize udot since it may have crap.
     udot = 0._dp
     CALL SolveLinearSystem(A,Ku,Udot,Norm,1,Solver)
     CALL ListPopNamespace()
 
     A % Values => SaveValues
+    A % MassValues => M_C
+    IF( HasCons ) DEALLOCATE( McMod )
   END BLOCK
-#endif
+
 
     ! Computation of correction factors (Zalesak's limiter)
     ! Code derived initially from Kuzmin's subroutine
@@ -7953,6 +7968,7 @@ CONTAINS
 
     ! Correct the low-order solution
     ! (M_L*ufct)_i=(M_L*ulow)_i+dt*sum(alpha_ij*f_ij)
+    ! Zalesak: R+_i = min(1,M_L*Q+_i/(dt*P+_i)), R-_i = min(1,M_L*Q-_i/(dt*P-_i))
     !-------------------------------------------------
     ! Symmetric flux limiting
     ! Correction of the right-hand side
@@ -7976,14 +7992,19 @@ CONTAINS
         IF( .NOT. ActiveNodes(i)) CYCLE
       END IF
 
+      ! Dirichlet dofs keep their value, they get no correction.
+      IF( ALLOCATED( A % ConstrainedDOF ) ) THEN
+        IF( A % ConstrainedDOF(i) ) CYCLE
+      END IF
+
       IF( pp(i) > Ceps ) THEN
-        rpi = MIN( 1._dp, M_L(i)*qp(i)/pp(i) )
+        rpi = MIN( 1._dp, M_L(i)*qp(i)/(dt*pp(i)) )
       ELSE
         rpi = 0._dp
       END IF
 
       IF( pm(i) < -Ceps ) THEN
-        rmi = MIN( 1._dp, M_L(i)*qm(i)/pm(i) )
+        rmi = MIN( 1._dp, M_L(i)*qm(i)/(dt*pm(i)) )
       ELSE
         rmi = 0._dp
       END IF
@@ -7998,16 +8019,19 @@ CONTAINS
         IF (ParEnv % PEs>1) f_ij = f_ij + mmc_h(k)*(udot(i)-udot(j))
         f_ij = -f_ij
 
+        ! Fluxes that were prelimited above are not applied either
+        IF( f_ij * (u(j)-u(i)) >= TINY(du) ) CYCLE
+
         IF (f_ij > 0) THEN
           IF( pm(j) < -Ceps ) THEN
-            rmj = MIN( 1.0_dp, M_L(j)*qm(j)/pm(j) )
+            rmj = MIN( 1.0_dp, M_L(j)*qm(j)/(dt*pm(j)) )
           ELSE
             rmj = 0._dp
           END IF
           c_ij = MIN(rpi,rmj)
         ELSE
           IF( pp(j) > Ceps ) THEN
-            rpj = MIN( 1._dp, M_L(j)*qp(j)/pp(j) )
+            rpj = MIN( 1._dp, M_L(j)*qp(j)/(dt*pp(j)) )
           ELSE
             rpj = 0._dp
           END IF
@@ -8015,7 +8039,7 @@ CONTAINS
         END IF
         corr(i) = corr(i) + c_ij * f_ij
       END DO
-      corr(i) = CorrCoeff * corr(i) / M_L(i)
+      corr(i) = CorrCoeff * dt * corr(i) / M_L(i)
     END DO
 
     IF (ParEnv % PEs>1) THEN
