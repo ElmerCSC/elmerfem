@@ -1729,6 +1729,9 @@ END FUNCTION PointFaceDistance
     SplitCase = 10 * n_split + n_cut
     LocalInds = 0
 
+    ! mmax is saved between calls. Reset it to prevent inheritence
+    IF( m == 1 ) mmax = 1
+
     SELECT CASE( ElemType )
 
     CASE( 303 )
@@ -1764,7 +1767,7 @@ END FUNCTION PointFaceDistance
       CALL Warn('SplitSingleElement','Do not know how to split element of type: '//I2S(ElemType))
     END SELECT
 
-    IsMore = (m < mmax )
+    IsMore = IsCut .AND. (m < mmax )
 
     !IF(m==1) PRINT *,'SplitCase'//I2S(100+SplitCase)
 
@@ -2006,6 +2009,7 @@ END FUNCTION PointFaceDistance
 
       CASE( 11 )
         ! Quadrilateral being cut on one edge and one node.
+        mmax = 2
 
         ! Find the only edge that is cut
         DO j=1,4
