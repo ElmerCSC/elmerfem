@@ -2097,7 +2097,7 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
      FactEPS = GetConstReal( Params, 'Viewfactor Factor Tolerance ', GotIt )
      IF ( .NOT. GotIt ) FactEPS = 1.0d-2
 
-     RayEPS = GetConstReal( Params, 'Viewfactor Raytrace Tolerace',  GotIt )
+     RayEPS = GetConstReal( Params, 'Viewfactor Raytrace Tolerance',  GotIt )
      IF ( .NOT. GotIt ) RayEPS = 1.0d-5
 
      Nrays = GetInteger( Params, 'Viewfactor Number of Rays ',  GotIt )
