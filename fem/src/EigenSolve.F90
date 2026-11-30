@@ -1442,7 +1442,7 @@ END SUBROUTINE CheckResiduals
 !     | M A I N   L O O P (Reverse communication) |
 !     %-------------------------------------------%
 !
-      iter = 1
+      iter = 0
       NewSystem = .TRUE.
 
       Iterative = ListGetString( Params, &
@@ -1468,12 +1468,12 @@ END SUBROUTINE CheckResiduals
            RESID, NCV, v, n, IPARAM, IPNTR, WORKD, WORKL, lWORKL, RWORK, kinfo )
 
          IF (ido == -1 .OR. ido == 1) THEN
+            Iter = Iter + 1
             IF(InfoActive(20)) THEN
-              CALL Info(Caller,'Arpack reverse communication calls: '//I2S(iter))
+              CALL Info(Caller,'Arpack reverse communication call: '//I2S(iter))
             ELSE
               CALL Info(Caller, '.', .TRUE.)
             END IF
-            Iter = Iter + 1
 !---------------------------------------------------------------------
 !           Perform  y = OP*x, with
 !                    OP*x = inv(A-sigma*M)*M*x for mode 3 and ido =-1

@@ -357,7 +357,7 @@ CONTAINS
                ! ido==-1: need M*x first; lumped always needs M*x regardless of ido
                x => WORKD(IPNTR(1):IPNTR(1)+PN-1)
                b => WORKD(IPNTR(2):IPNTR(2)+PN-1)
-               CALL MGmv( A, x, b, .FALSE., .TRUE. )
+               CALL ParallelMatrixVector( A, x, b, .FALSE., .TRUE. )
                DO i=1,PN
                  x(i) = b(i)
                END DO
@@ -415,7 +415,7 @@ CONTAINS
             ELSE
                x => WORKD(IPNTR(1):IPNTR(1)+PN-1)
                b => WORKD(IPNTR(2):IPNTR(2)+PN-1)
-               CALL MGmv( A, x, b, .FALSE., .TRUE. )
+               CALL ParallelMatrixVector( A, x, b, .FALSE., .TRUE. )
             END IF
          END IF
 
@@ -773,7 +773,7 @@ CONTAINS
 !     | iteration.                                       |
 !     %--------------------------------------------------%
 !
-      lWORKL = 3*NCV**2 + 6*NCV
+      lWORKL = 3*NCV**2 + 5*NCV
 
       TOL = ListGetConstReal( Params, 'Eigen System Convergence Tolerance', stat )
       IF ( .NOT. stat ) THEN
@@ -788,14 +788,7 @@ CONTAINS
          CALL Fatal( Caller, 'Memory allocation error.' )
       END IF
 
-      WORKL = 0
-      D = 0
       WORKEV = 0
-      V = 0.0d0
-      CHOOSE=.FALSE.
-      WORKD=0
-      RESID = 0
-      xx = 0
 
 !
 !     %---------------------------------------------------%
@@ -908,7 +901,7 @@ CONTAINS
          IF (ido == -1 .OR. ido == 1) THEN
             iter = iter + 1
             IF(InfoActive(20)) THEN
-              CALL Info(Caller,'Arpack reverse communication calls: '//I2S(iter))
+              CALL Info(Caller,'Arpack reverse communication call: '//I2S(iter))
             ELSE
               CALL Info(Caller, '.', .TRUE., Level=5)
             END IF
@@ -1048,7 +1041,6 @@ CONTAINS
 !     | desired.  (indicated by rvec = .true.)    |
 !     %-------------------------------------------%
 !
-      D = 0.0_dp
       CALL PZNEUPD( Matrix % Comm, .TRUE., 'A', Choose, D, V, pn, Sigma, WORKEV, BMAT, pn, &
          Which, NEIG, TOL, RESID, NCV, V, PN, IPARAM, IPNTR, WORKD, WORKL, lWORKL, RWORK, IERR )
 
@@ -1151,25 +1143,6 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-    SUBROUTINE MGmv( A, x, b, Update, UseMass )
-!------------------------------------------------------------------------------
-       REAL(KIND=dp) CONTIG :: x(:), b(:)
-       LOGICAL, OPTIONAL :: Update, UseMass
-       TYPE(Matrix_t), POINTER :: A
-!------------------------------------------------------------------------------
-       LOGICAL :: mass, updt
-!------------------------------------------------------------------------------
-       mass = .FALSE.
-       IF (PRESENT(UseMass)) Mass = UseMass
-       updt = .FALSE.
-       IF (PRESENT(Update)) updt = Update
-
-       CALL ParallelMatrixVector( A,x,b,updt,mass )
-!------------------------------------------------------------------------------
-    END SUBROUTINE MGmv
-!------------------------------------------------------------------------------
-
-!------------------------------------------------------------------------------
     SUBROUTINE CMGmv( A, x, b, Update, UseMass )
 !------------------------------------------------------------------------------
        COMPLEX(KIND=dp) CONTIG :: x(:), b(:)
@@ -1177,25 +1150,35 @@ CONTAINS
        TYPE(Matrix_t), POINTER :: A
 !------------------------------------------------------------------------------
        LOGICAL :: mass, updt
-       INTEGER :: i
-       REAL(KIND=dp), ALLOCATABLE :: xx(:), bb(:)
+       INTEGER :: i, n
+       ! Real-valued work vectors kept between calls; reallocated only when
+       ! the current size is not enough
+       REAL(KIND=dp), ALLOCATABLE, SAVE :: xr(:), br(:)
 !------------------------------------------------------------------------------
        mass = .FALSE.
        IF (PRESENT(UseMass)) Mass = UseMass
        updt = .FALSE.
        IF (PRESENT(Update)) updt = Update
 
-       ALLOCATE(xx(2*size(x)),bb(2*size(b)))
-       DO i=0,size(x)-1
-         xx(2*i+1) = REAL(x(i+1))
-         xx(2*i+2) = AIMAG(x(i+1))
+       ! The (square) matrix maps vectors of the same size
+       n = SIZE(x)
+       IF (SIZE(b) /= n) CALL Fatal('CMGmv', 'Vectors x and b must be of the same size')
+
+       IF (ALLOCATED(xr)) THEN
+         IF (SIZE(xr) < 2*n) DEALLOCATE(xr, br)
+       END IF
+       IF (.NOT. ALLOCATED(xr)) ALLOCATE(xr(2*n), br(2*n))
+
+       DO i=0,n-1
+         xr(2*i+1) = REAL(x(i+1))
+         xr(2*i+2) = AIMAG(x(i+1))
        END DO
 
-       bb = 0._dp
-       CALL ParallelMatrixVector( A,xx,bb,updt,mass )
+       br(1:2*n) = 0._dp
+       CALL ParallelMatrixVector( A,xr(1:2*n),br(1:2*n),updt,mass )
 
-       DO i=0,size(x)-1
-         b(i+1) = CMPLX(bb(2*i+1),bb(2*i+2),KIND=dp)
+       DO i=0,n-1
+         b(i+1) = CMPLX(br(2*i+1),br(2*i+2),KIND=dp)
        END DO
 !------------------------------------------------------------------------------
     END SUBROUTINE CMGmv
