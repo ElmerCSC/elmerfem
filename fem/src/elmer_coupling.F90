@@ -93,7 +93,8 @@ END MODULE elmer_coupling_utils
 
 MODULE elmer_ebfm_coupling
 
-  USE yac, ONLY: yac_fdef_field, yac_fget_role_from_field_id, &
+  USE yac, ONLY: yac_fdef_field, yac_fdef_field_metadata, &
+    yac_fget_role_from_field_id, &
     yac_fget_field_datetime, yac_fget_field_role, yac_fget_field_timestep, &
     yac_ffield_has_metadata, yac_fget_field_metadata, yac_fget_points_size, &
     yac_fget_field_source, yac_fget, yac_fput, yac_fupdate, yac_fget_action, &
@@ -146,12 +147,19 @@ MODULE elmer_ebfm_coupling
 CONTAINS
 
   SUBROUTINE construct_elmer_ebfm_coupling( &
-        comp_id, corner_point_id, iso8601_timestep, cell_point_id)
+        comp_id, corner_point_id, iso8601_timestep, cell_point_id, &
+        elmer_comp_name, elmer_grid_name)
 
     INTEGER, INTENT(IN) :: comp_id
     INTEGER, INTENT(IN) :: corner_point_id
     INTEGER, INTENT(IN) :: cell_point_id
     CHARACTER(LEN=*), INTENT(IN) :: iso8601_timestep
+    CHARACTER(LEN=*), INTENT(IN) :: elmer_comp_name
+    CHARACTER(LEN=*), INTENT(IN) :: elmer_grid_name
+    CHARACTER(LEN=*), PARAMETER :: surface_height_metadata = &
+      'Ice sheet surface elevation in m above sea level'
+    CHARACTER(LEN=*), PARAMETER :: ice_thickness_metadata = &
+      'Ice sheet thickness in m'
 
     INTEGER :: nbr_vertices, nbr_cells
 
@@ -189,6 +197,9 @@ CONTAINS
     CALL yac_fdef_field( &
       surface_height_field_name, comp_id, (/corner_point_id/), 1, surface_height_collection_size, &
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, surface_height_field_id);
+    CALL yac_fdef_field_metadata( &
+      elmer_comp_name, elmer_grid_name, surface_height_field_name, &
+      surface_height_metadata);
 
     ! allocate and initialise surface_height field buffer
     ALLOCATE(surface_height_field(nbr_vertices, surface_height_collection_size))
@@ -199,6 +210,9 @@ CONTAINS
       ice_thickness_field_name, comp_id, (/corner_point_id/), 1, &
       ice_thickness_collection_size, iso8601_timestep, &
       YAC_TIME_UNIT_ISO_FORMAT, ice_thickness_field_id)
+    CALL yac_fdef_field_metadata( &
+      elmer_comp_name, elmer_grid_name, ice_thickness_field_name, &
+      ice_thickness_metadata)
 
     ! allocate and initialise ice_thickness field buffer
     ALLOCATE(ice_thickness_field(nbr_vertices, ice_thickness_collection_size))
@@ -228,6 +242,10 @@ CONTAINS
 
     SUBROUTINE print_field_info(elmer_comp_name, elmer_grid_name, field_name)
 
+#if !YAC_VERSION_GREATER_EQUAL(3, 6, 0)
+#error "YAC >= 3.6.0 is required to call yac_fget_field_source"
+#endif
+
       CHARACTER(LEN=*), INTENT(IN) :: elmer_comp_name
       CHARACTER(LEN=*), INTENT(IN) :: elmer_grid_name
       CHARACTER(LEN=*), INTENT(IN) :: field_name
@@ -238,49 +256,53 @@ CONTAINS
       CHARACTER(LEN=:), ALLOCATABLE :: src_field_timestep
       CHARACTER(LEN=:), ALLOCATABLE :: src_field_metadata
 
-      IF (yac_fget_field_role( &
-            elmer_comp_name, elmer_grid_name, field_name) == &
-            YAC_EXCHANGE_TYPE_TARGET) THEN
+      INTEGER :: field_role
 
-#if (YAC_VERSION_MAJOR >= 3) && (YAC_VERSION_MINOR >= 6)
+      ! determine role of this field
+      field_role = yac_fget_field_role( &
+        elmer_comp_name, elmer_grid_name, field_name)
+
+      IF (field_role == YAC_EXCHANGE_TYPE_TARGET) THEN
+        ! other component owns field; need to get comp name etc.
         CALL yac_fget_field_source( &
           elmer_comp_name, elmer_grid_name, field_name, &
           src_comp_name, src_grid_name, src_field_name);
-#else
-        src_comp_name = "ebfm"
-        src_grid_name = "ebfm_grid"
+      ELSE IF (field_role == YAC_EXCHANGE_TYPE_SOURCE) THEN
+        ! elmer owns field
+        src_comp_name = elmer_comp_name
+        src_grid_name = elmer_grid_name
         src_field_name = field_name
-#endif
-
-        IF (yac_fget_field_role( &
-              src_comp_name, src_grid_name, src_field_name) == &
-              YAC_EXCHANGE_TYPE_SOURCE) THEN
-
-          src_field_timestep = &
-            yac_fget_field_timestep( &
-              src_comp_name, src_grid_name, src_field_name)
-
-          IF (yac_ffield_has_metadata( &
-                src_comp_name, src_grid_name, src_field_name)) THEN
-            src_field_metadata = &
-              yac_fget_field_metadata( &
-                src_comp_name, src_grid_name, src_field_name)
-          ELSE
-            src_field_metadata = "N/A"
-          END IF
-
-          PRINT *, "ELMER: field ", field_name, ":"
-          PRINT *, "ELMER:  - source:"
-          PRINT *, "ELMER:    - component: ", src_comp_name
-          PRINT *, "ELMER:    - grid:      ", src_grid_name
-          PRINT *, "ELMER:    - timestep:  ", src_field_timestep
-          PRINT *, "ELMER:    - metadata:  ", src_field_metadata
-
-        END IF
-
+      ELSE
+        PRINT *, "ELMER: field ", field_name, &
+          " has unexpected role (not connected to any coupling?)"
+        RETURN
       END IF
 
-      ! TODO Add something analogously for fields where Elmer is the source?
+      IF (yac_fget_field_role( &
+            src_comp_name, src_grid_name, src_field_name) == &
+            YAC_EXCHANGE_TYPE_SOURCE) THEN
+
+        src_field_timestep = &
+          yac_fget_field_timestep( &
+            src_comp_name, src_grid_name, src_field_name)
+
+        IF (yac_ffield_has_metadata( &
+              src_comp_name, src_grid_name, src_field_name)) THEN
+          src_field_metadata = &
+            yac_fget_field_metadata( &
+              src_comp_name, src_grid_name, src_field_name)
+        ELSE
+          src_field_metadata = "N/A"
+        END IF
+
+        PRINT *, "ELMER: field ", field_name, ":"
+        PRINT *, "ELMER:  - source:"
+        PRINT *, "ELMER:    - component: ", src_comp_name
+        PRINT *, "ELMER:    - grid:      ", src_grid_name
+        PRINT *, "ELMER:    - timestep:  ", src_field_timestep
+        PRINT *, "ELMER:    - metadata:  ", src_field_metadata
+
+      END IF
 
     END SUBROUTINE print_field_info
 
@@ -478,7 +500,8 @@ END MODULE elmer_ebfm_coupling
 
 MODULE elmer_icon_coupling
 
-  USE yac, ONLY: yac_fdef_field, yac_fdef_field_mask, yac_fget_role_from_field_id, &
+  USE yac, ONLY: yac_fdef_field, yac_fdef_field_metadata, yac_fdef_field_mask, &
+    yac_fget_role_from_field_id, &
     yac_fget_field_datetime, yac_fget_field_role, yac_fget_field_timestep, &
     yac_ffield_has_metadata, yac_fget_field_metadata, yac_fget_points_size, &
     yac_fget_field_source, yac_fget, yac_fput, yac_fexchange, &
@@ -1213,7 +1236,8 @@ CONTAINS
     END IF
     IF (couple_to_ebfm) THEN
         CALL construct_elmer_ebfm_coupling( &
-          comp_id, corner_point_id, iso8601_timestep, cell_point_id)
+          comp_id, corner_point_id, iso8601_timestep, cell_point_id, &
+          ELMER_COMP_NAME, ELMER_GRID_NAME)
     END IF
     ! sychronizes all definitions between all components
     ! * afterwards the exchange information can be queried
