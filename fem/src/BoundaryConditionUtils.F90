@@ -384,7 +384,7 @@ CONTAINS
       IF ( ASSOCIATED(Model % Elements,Telems) ) &
         Model % Elements => Mesh % Elements
 
-      Mesh % Elements(1:sz) = Telems
+      Mesh % Elements(1:sz) = Telems(1:sz)
 
       ! fix boundary element parent pointers to use new array ...
       ! --------------------------------------------------------
