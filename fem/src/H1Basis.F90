@@ -736,7 +736,7 @@ CONTAINS
 
     ! Variables
     REAL (KIND=dp) :: La, Lb, Lc, Lc_1, Lb_Lai, Lc_1n, a, b, Lb_La,&
-            dLa(2), dLb(2), dLc(2)
+            dLb_Lai, dLc_1n, dLa(2), dLb(2), dLc(2)
     REAL(KIND=dp), DIMENSION(VECTOR_BLOCK_LENGTH) :: Lav, Lbv, Lcv
     INTEGER :: i,j,k
     REAL(KIND=dp), PARAMETER :: c = 1D0/2D0, d = -SQRT(3D0)/6, e = SQRT(3D0)/3
@@ -751,7 +751,7 @@ CONTAINS
       END DO
       DO i = 0,pmax-3
         DO j = 1,pmax-i-2
-          ELMER_OMP_SIMD_CLAUSE((PRIVATE(Lb_Lai, Lc_1n)))
+          ELMER_OMP_SIMD_CLAUSE((PRIVATE(Lb_Lai, Lc_1n, dLb_Lai, dLc_1n)))
           DO k=1,nvec
             La = Lav(k)
             Lb = Lbv(k)
@@ -760,12 +760,19 @@ CONTAINS
             Lb_Lai = H1Basis_PowInt((Lb-La), i)
             Lc_1n = H1Basis_PowInt((2*Lc-1), j-1)
 
+            ! Derivatives of the powers, i*x**(i-1) and (j-1)*x**(j-2). Guard the
+            ! zero-exponent cases: e.g. 0*x**(-1) gives 0*Inf=NaN when x==0.
+            dLb_Lai = 0
+            IF (i > 0) dLb_Lai = i*H1Basis_PowInt((Lb-La), i-1)
+            dLc_1n = 0
+            IF (j > 1) dLc_1n = (j-1)*H1Basis_PowInt((2*Lc-1), j-2)
+
             ! Calculate value of function from general form
             grad(k,nbasis+j,1) = -c*Lb*Lc*Lb_Lai*Lc_1n + La*c*Lc*Lb_Lai*Lc_1n + &
-                    La*Lb*Lc*i*(H1Basis_PowInt((Lb-La),i-1))*Lc_1n
+                    La*Lb*Lc*dLb_Lai*Lc_1n
             grad(k,nbasis+j,2) = d*Lb*Lc*Lb_Lai*Lc_1n + La*d*Lc*Lb_Lai*Lc_1n + &
                     La*Lb*e*Lb_Lai*Lc_1n + &
-                    La*Lb*Lc*Lb_Lai*(j-1)*(H1Basis_PowInt((2*Lc-1),j-2))*2*e
+                    La*Lb*Lc*Lb_Lai*dLc_1n*2*e
           END DO
         END DO
         ! nbasis = nbasis + (pmax-i-3) + 1
