@@ -2257,7 +2257,7 @@ CONTAINS
     INTEGER :: i, j, k, t1, t2 
     INTEGER :: NodeCnt
     INTEGER :: nn, ne, nBC, nBulk, t, ntot, Sweep, InterfaceBC
-    LOGICAL :: Found, isActive, isMore, isCut, Create1D
+    LOGICAL :: Found, isActive, isMore, isCut, Create1D, KeepBC
     TYPE(Element_t), POINTER :: pElement,Element,Edge
     REAL(KIND=dp) :: r
     INTEGER, POINTER :: MeshPerm(:) => NULL()
@@ -2433,7 +2433,10 @@ CONTAINS
                 IF(Create1D) THEN
                   IF( ANY( MeshPerm( pElement % NodeIndexes) == 0 ) ) CYCLE
                 END IF
-                IF(ALL(Perm(pElement % NodeIndexes) > 0) ) THEN
+                ! prevent duplicate interface elements
+                KeepBC = .TRUE.
+                IF(CreateBulk .AND. .NOT. Create1D) KeepBC = ( BulkCnt(t) > 0 )
+                IF(KeepBC .AND. ALL(Perm(pElement % NodeIndexes) > 0) ) THEN
                   nBC = nBC + 1
                   IF(Sweep==1) THEN
                     IF(CreateBulk) THEN 
