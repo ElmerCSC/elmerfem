@@ -7666,7 +7666,7 @@ CONTAINS
     CHARACTER(:), ALLOCATABLE :: VarName, TmpVarName
 
     REAL(KIND=dp), POINTER :: mmc(:), mmc_h(:), fct_d(:)
-    REAL(KIND=dp), ALLOCATABLE :: EdgeW(:)
+    REAL(KIND=dp), POINTER :: EdgeW(:)
     REAL(KIND=dp) :: w_ij
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:)
@@ -7915,8 +7915,11 @@ CONTAINS
 
       ! Share of each edge for this partition. The sums over the edges are computed
       ! with the shares and then summed over the partitions.
-      ALLOCATE( EdgeW(SIZE(A % Values)) )
-      CALL CRS_FCTEdgeWeights( A, Solver, EdgeW )
+      ! These have been computed in CRS_FCTLowOrder
+      EdgeW => A % FCT_W
+      IF( .NOT. ASSOCIATED( EdgeW ) ) THEN
+        CALL Fatal('FCT_Correction','Parallel edge weights > FCT_W < not computed!')
+      END IF
     ELSE
       fct_d => A % FCT_D
       mmc => A % MassValues
@@ -8061,7 +8064,6 @@ CONTAINS
       ! The correction of shared nodes is the sum of the partial corrections.
       ! The scaling with M_L above is linear and M_L is already summed.
       CALL ParallelSumVector(A,corr)
-      DEALLOCATE( EdgeW )
       DEALLOCATE(A % HaloValues, A % HaloMassValues)
       A % HaloValues => Null(); A % HaloMassValues => Null()
     END IF

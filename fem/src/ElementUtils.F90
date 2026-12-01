@@ -145,6 +145,8 @@ CONTAINS
      IF ( ASSOCIATED( Matrix % PrecValues ) )  DEALLOCATE( Matrix % PrecValues )
      IF ( ASSOCIATED( Matrix % BulkValues ) )  DEALLOCATE( Matrix % BulkValues )
      IF ( ASSOCIATED( Matrix % BulkRHS   ) )   DEALLOCATE( Matrix % BulkRHS )
+     IF ( ASSOCIATED( Matrix % FCT_D ) ) DEALLOCATE( Matrix % FCT_D )
+     IF ( ASSOCIATED( Matrix % FCT_W ) ) DEALLOCATE( Matrix % FCT_W )
 
      IF ( ASSOCIATED( Matrix % ILUValues ) )   DEALLOCATE( Matrix % ILUValues )
      IF ( ASSOCIATED( Matrix % ILURows ) )     DEALLOCATE( Matrix % ILURows )

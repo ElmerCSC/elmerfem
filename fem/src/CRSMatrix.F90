@@ -3232,7 +3232,6 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     TYPE(Solver_t), POINTER :: Solver
     TYPE(element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:), RowFound(:)
-    REAL(KIND=dp), ALLOCATABLE :: EdgeW(:)
     REAL(KIND=dp) :: w
 
     TYPE(Matrix_t), POINTER :: im
@@ -3290,9 +3289,20 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     ! its share of it to the matrix, otherwise interface edges get it many times.
     ! The share is the fraction of elements of the edge that this partition owns.
     ! FCT_D still holds the full d_ij as that is needed for the antidiffusive fluxes.
+    ! The shares depend only on the matrix structure and the mesh. Hence they are
+    ! computed only once for the matrix and stored in FCT_W.
     IF( ParEnv % PEs > 1 ) THEN
-      ALLOCATE( EdgeW(SIZE(A % Values)) )
-      CALL CRS_FCTEdgeWeights( A, Solver, EdgeW )
+      IF( ASSOCIATED( A % FCT_W ) ) THEN
+        IF( SIZE( A % FCT_W ) /= SIZE( A % Values ) ) THEN
+          DEALLOCATE( A % FCT_W )
+          A % FCT_W => NULL()
+        END IF
+      END IF
+      IF( .NOT. ASSOCIATED( A % FCT_W ) ) THEN
+        CALL Info('CRS_FCTLowOrder','Computing the parallel edge weights',Level=10)
+        ALLOCATE( A % FCT_W(SIZE(A % Values)) )
+        CALL CRS_FCTEdgeWeights( A, Solver, A % FCT_W )
+      END IF
     END IF
 
     pcount = 0
@@ -3358,7 +3368,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
           ! Add the share of this partition to the matrix
           w = 1.0_dp
-          IF( ParEnv % PEs > 1 ) w = EdgeW(k)
+          IF( ParEnv % PEs > 1 ) w = A % FCT_W(k)
           A % Values(k)  = A % Values(k)  + w * Dij
           A % Values(k2) = A % Values(k2) + w * Dij
           A % Values(Diag(i)) = A % Values(Diag(i)) - w * Dij
@@ -3370,7 +3380,6 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     WRITE( Message,'(A,I0,A,I0,A)') 'Positive diagonals ',pcount,' (out of ',n,')'
     CALL Info('CRS_FCTLowOrder',Message,Level=8)
 
-    IF( ParEnv % PEs > 1 ) DEALLOCATE( EdgeW )
 
     ! Just some optional stuff for debugging purposes
     IF (.FALSE.) THEN
