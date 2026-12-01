@@ -1388,9 +1388,14 @@ END SUBROUTINE ZeroSplittedMatrix
     CALL EnsureInsideMatrixValues( SplittedMatrix )
 
     IF ( UpdateMatrix ) THEN
-      NeedMass = ASSOCIATED(SplittedMatrix % InsideMatrix % MassValues)
-      NeedDamp = ASSOCIATED(SplittedMatrix % InsideMatrix % DampValues)
-      NeedPrec = ASSOCIATED(SplittedMatrix % InsideMatrix % PrecValues)
+      ! The source matrix may have lost some of the arrays after the splitted matrix
+      ! was created, e.g. FCT detaches the mass matrix temporarily. Glue only what exists.
+      NeedMass = ASSOCIATED(SplittedMatrix % InsideMatrix % MassValues) .AND. &
+          ASSOCIATED(SourceMatrix % MassValues)
+      NeedDamp = ASSOCIATED(SplittedMatrix % InsideMatrix % DampValues) .AND. &
+          ASSOCIATED(SourceMatrix % DampValues)
+      NeedPrec = ASSOCIATED(SplittedMatrix % InsideMatrix % PrecValues) .AND. &
+          ASSOCIATED(SourceMatrix % PrecValues)
 
       NeedILU = .FALSE.
       DO i=1,ParEnv % PEs
@@ -2027,9 +2032,14 @@ RECURSIVE SUBROUTINE SParIterSolver( SourceMatrix, ParallelInfo, XVec, &
       EXIT
     END IF
   END DO
-  NeedMass = ASSOCIATED( SplittedMatrix % InsideMatrix % MassValues )
-  NeedDamp = ASSOCIATED( SplittedMatrix % InsideMatrix % DampValues )
-  NeedPrec = ASSOCIATED( SplittedMatrix % InsideMatrix % PrecValues )
+  ! The source matrix may have lost some of the arrays after the splitted matrix
+  ! was created, e.g. FCT detaches the mass matrix temporarily. Glue only what exists.
+  NeedMass = ASSOCIATED( SplittedMatrix % InsideMatrix % MassValues ) .AND. &
+      ASSOCIATED( SourceMatrix % MassValues )
+  NeedDamp = ASSOCIATED( SplittedMatrix % InsideMatrix % DampValues ) .AND. &
+      ASSOCIATED( SourceMatrix % DampValues )
+  NeedPrec = ASSOCIATED( SplittedMatrix % InsideMatrix % PrecValues ) .AND. &
+      ASSOCIATED( SourceMatrix % PrecValues )
 
   CALL ZeroSplittedMatrix( SplittedMatrix )
 

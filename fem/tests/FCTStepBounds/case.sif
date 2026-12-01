@@ -49,7 +49,7 @@ Solver 1
   Procedure = "ModelPDE" "AdvDiffSolver"
 
   Linear System Solver = Direct
-  Linear System Direct Method = Umfpack
+  Linear System Direct Method = Mumps
   Nonlinear System Max Iterations = 1
 
 ! Flux corrected transport: low order solution + limited antidiffusive correction

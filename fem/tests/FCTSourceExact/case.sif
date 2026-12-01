@@ -48,8 +48,12 @@ Solver 1
   Variable = Field
   Procedure = "ModelPDE" "AdvDiffSolver"
 
-  Linear System Solver = Direct
-  Linear System Direct Method = Umfpack
+! Iterative solver, used also for the time derivative of FCT
+  Linear System Solver = Iterative
+  Linear System Iterative Method = IDRS
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
   Nonlinear System Max Iterations = 1
 
 ! Flux corrected transport: low order solution + limited antidiffusive correction

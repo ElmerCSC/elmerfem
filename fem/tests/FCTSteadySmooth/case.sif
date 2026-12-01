@@ -44,7 +44,7 @@ Solver 1
   Procedure = "ModelPDE" "AdvDiffSolver"
 
   Linear System Solver = Direct
-  Linear System Direct Method = Umfpack
+  Linear System Direct Method = Mumps
 
 ! Nonlinear iteration for the steady state FCT (defect correction)
   Nonlinear System Max Iterations = 100
