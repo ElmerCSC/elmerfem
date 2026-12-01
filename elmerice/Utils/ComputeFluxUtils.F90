@@ -52,6 +52,7 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
       SUBROUTINE ComputeGLFlux_2D(Solver,FillValue)
+      USE SplitFEMUtils, ONLY : AddMeshOrigElement, CutInterp
       TYPE(Solver_t) :: Solver
       REAL(KIND=dp), OPTIONAL :: FillValue
 
@@ -75,6 +76,7 @@
       REAL(KIND=dp) :: Flux,area,H,tendligroundf,ParVal
       INTEGER :: EIndex
       LOGICAL :: stat
+      LOGICAL, ALLOCATABLE :: CutElem(:)
 
       IF (FirstTime) THEN
          M = CurrentModel % MaxElementNodes
@@ -112,7 +114,44 @@
       tendligroundf=0._dp
       DO tt=1,Solver % NumberOfActiveElements
         Element => GetActiveElement(tt)
- 
+        CALL ElementGLFlux(.FALSE.)
+      END DO
+
+      ! SplitFEM: cut elements are not active; visit them, counting only the part inside the ice.
+      IF (Solver % SplitFEM .AND. Solver % SplitFEMActive) THEN
+        IF (ASSOCIATED(AddMeshOrigElement)) THEN
+          ALLOCATE(CutElem(Mesh % NumberOfBulkElements))
+          CutElem = .FALSE.
+          DO tt=1,SIZE(AddMeshOrigElement)
+            kk = AddMeshOrigElement(tt)
+            IF (kk > 0 .AND. kk <= Mesh % NumberOfBulkElements) CutElem(kk) = .TRUE.
+          END DO
+          DO tt=1,Mesh % NumberOfBulkElements
+            IF (.NOT. CutElem(tt)) CYCLE
+            Element => Mesh % Elements(tt)
+            IF (ParEnv % myPe /= Element % partIndex) CYCLE
+            CALL ElementGLFlux(.TRUE.)
+          END DO
+          DEALLOCATE(CutElem)
+        END IF
+      END IF
+
+      FluxVar => VariableGet(Solver%Mesh%Variables,'tendligroundf')
+      IF (ASSOCIATED(FluxVar)) THEN
+        IF (FluxVar % TYPE /= Variable_global) &
+            CALL FATAL(Caller,"tendligroundf type should be global")
+        ParVal=ParallelReduction(tendligroundf,0)
+        FluxVar % Values = ParVal
+      END IF
+
+      CONTAINS
+
+      SUBROUTINE ElementGLFlux(InsideOnly)
+        LOGICAL :: InsideOnly
+        LOGICAL :: Inside(MAX_ELEMENT_NODES), FloatInside
+        INTEGER :: e, nn
+        REAL(KIND=dp) :: r, GMcut
+
         IF (Element % TYPE % BasisFunctionDegree>1) &
            CALL Fatal(Caller,"Can't handle but linear elements, sorry.")
 
@@ -124,8 +163,31 @@
         ! we have an edge GL if at least 2 nodes are GL
         ! and we have a least one floating node
         ngl=COUNT(NodalGM(1:n) == 0)
-        IF (ngl < 2) CYCLE
-        IF (.NOT.ANY(NodalGM(1:n).LT.0._dp)) CYCLE
+        IF (ngl < 2) RETURN
+        IF (InsideOnly) THEN
+          ! Floating ice inside: a floating node, or interpolated GM < 0 at a front cut point.
+          Inside(1:n) = ( FlowVar % Perm ( NodeIndexes(1:n) ) > 0 )
+          FloatInside = ANY( Inside(1:n) .AND. NodalGM(1:n).LT.0._dp )
+          IF (.NOT.FloatInside) THEN
+            nn = Mesh % NumberOfNodes
+            DO ii=1,Element % Type % NumberOfEdges
+              e = Element % EdgeIndexes(ii)
+              IF (nn+e > SIZE(FlowVar % Perm)) CYCLE
+              IF (FlowVar % Perm(nn+e) <= 0) CYCLE
+              Edge => Mesh % Edges(e)
+              r = CutInterp(e)
+              GMcut = r * GMask % Values(GMask % Perm(Edge % NodeIndexes(1))) + &
+                  (1-r) * GMask % Values(GMask % Perm(Edge % NodeIndexes(2)))
+              IF (GMcut < 0._dp) THEN
+                FloatInside = .TRUE.
+                EXIT
+              END IF
+            END DO
+          END IF
+          IF (.NOT.FloatInside) RETURN
+        ELSE
+          IF (.NOT.ANY(NodalGM(1:n).LT.0._dp)) RETURN
+        END IF
 
         !! compute total flux from edges
         nEdges = Element % Type % NumberOfEdges
@@ -137,6 +199,10 @@
           NodalGM(1:n) = GMask % Values ( GMask % Perm ( NodeIndexes(1:n) ) )
           ! Edge is GL if all GM=0
           IF ( ANY( abs(NodalGM(1:n)) .GT. AEPS ) ) CYCLE
+          ! SplitFEM cut element: the GL edge must lie in the ice
+          IF (InsideOnly) THEN
+            IF ( ANY( FlowVar % Perm ( NodeIndexes(1:n) ) <= 0 ) ) CYCLE
+          END IF
 
           CALL GetElementNodes(EdgeNodes, Edge)
 
@@ -177,17 +243,8 @@
         IF (ASSOCIATED(EFluxVar % Perm)) EIndex=EFluxVar % Perm (EIndex)
         IF (EIndex > 0) EFluxVar % Values ( EIndex ) = Flux / area
 
-      END DO
+      END SUBROUTINE ElementGLFlux
 
-      FluxVar => VariableGet(Solver%Mesh%Variables,'tendligroundf')
-      IF (ASSOCIATED(FluxVar)) THEN
-        IF (FluxVar % TYPE /= Variable_global) &
-            CALL FATAL(Caller,"tendligroundf type should be global")    
-        ParVal=ParallelReduction(tendligroundf,0)
-        FluxVar % Values = ParVal
-      END IF
-
-              
       END SUBROUTINE ComputeGLFlux_2D
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -200,6 +257,7 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
       SUBROUTINE ComputeCalvingFrontFlux_2D(Solver,FillValue)
+      USE SplitFEMUtils, ONLY : SplitFEMSetAddMesh, SplitFEMSetOrigMesh, AddMeshOrigElement
       TYPE(Solver_t) :: Solver
       REAL(KIND=dp), OPTIONAL :: FillValue
 
@@ -207,9 +265,11 @@
       TYPE(ValueList_t), POINTER :: BC
       TYPE(GaussIntegrationPoints_t) :: IntegStuff
       TYPE(Element_t), POINTER :: Element,Parent
+      TYPE(Mesh_t), POINTER :: OrigMesh
       TYPE(Nodes_t),SAVE :: ElementNodes,ParentNodes
 
-      REAL(KIND=dp), ALLOCATABLE,SAVE :: Basis(:)
+      REAL(KIND=dp), ALLOCATABLE,SAVE :: Basis(:), NodalH(:)
+      REAL(KIND=dp), ALLOCATABLE :: ParentFlux(:)
       REAL(KIND=dp) :: U,V,W,detJ
       REAL(KIND=dp) :: Normal(3),Flow(3)
       REAL(KIND=dp) :: CalvingFlux,H,ParVal,tendcff
@@ -219,12 +279,13 @@
       INTEGER :: t,i,j,k
       INTEGER :: n
       INTEGER :: M
-      INTEGER :: EIndex,NofActive
+      INTEGER :: EIndex,NofActive,OrigIndex
       INTEGER :: DIM
 
       LOGICAL :: CalvingFront
       LOGICAL :: Found
       LOGICAL :: stat
+      LOGICAL :: SplitMesh
       LOGICAL,SAVE :: FirstTime=.TRUE.
       LOGICAL,ALLOCATABLE :: VisitedParent(:)
 
@@ -232,7 +293,7 @@
 
       IF (FirstTime) THEN
          M = CurrentModel % MaxElementNodes
-         ALLOCATE(Basis(M))
+         ALLOCATE(Basis(M),NodalH(M))
          FirstTime=.FALSE.
       END IF
 
@@ -248,9 +309,11 @@
         CFluxVar % Values = 0._dp
       END IF
 
-      NofActive = Solver % Mesh % NumberOfBulkElements
-      ALLOCATE(VisitedParent(NofActive))
+      OrigMesh => Solver % Mesh
+      NofActive = OrigMesh % NumberOfBulkElements
+      ALLOCATE(VisitedParent(NofActive),ParentFlux(NofActive))
       VisitedParent=.FALSE.
+      ParentFlux=0._dp
 
       !! min horizontal velocity; SSA velocity in general....
       FlowVar => Solver % Variable
@@ -262,12 +325,63 @@
       HVar =>  VariableGet(Solver%Mesh%Variables,'H',UnfoundFatal=.TRUE.)
 
       tendcff=0._dp
+
+      ! Calving front boundary elements of the mesh itself
+      SplitMesh = .FALSE.
+      CALL FrontLoop()
+
+      ! SplitFEM: the front exists only in the AddMesh; flux goes to the original element.
+      IF (Solver % SplitFEM .AND. Solver % SplitFEMActive) THEN
+        IF (ASSOCIATED(AddMeshOrigElement)) THEN
+          CALL SplitFEMSetAddMesh(Solver)
+          SplitMesh = .TRUE.
+          CALL FrontLoop()
+          CALL SplitFEMSetOrigMesh(Solver)
+        END IF
+      END IF
+
+      ! mean flux over the (original) parent element
+      DO t=1,NofActive
+        IF (.NOT.VisitedParent(t)) CYCLE
+        Parent => OrigMesh % Elements(t)
+
+        CALL GetElementNodes(ParentNodes,Parent)
+        ! compute element area
+        IntegStuff = GaussPoints( Parent )
+        area=0._dp
+        DO k=1,IntegStuff % n
+          U = IntegStuff % u(k)
+          V = IntegStuff % v(k)
+          W = IntegStuff % w(k)
+          stat = ElementInfo(Parent,ParentNodes,U,V,W,detJ,Basis)
+          area=area+IntegStuff % s(k)*detJ
+        END DO
+
+        EIndex=Parent % ElementIndex
+        IF (ASSOCIATED(CFluxVar % Perm)) EIndex=CFluxVar % Perm (EIndex)
+        IF (EIndex > 0) CFluxVar % Values ( EIndex ) = ParentFlux(t) / area
+      END DO
+
+      DEALLOCATE(VisitedParent,ParentFlux)
+
+      FluxVar => VariableGet(Solver%Mesh%Variables,'tendcff')
+      IF (ASSOCIATED(FluxVar)) THEN
+        IF (FluxVar % TYPE /= Variable_global) &
+            CALL FATAL(Caller,"tendcff type should be global")
+        ParVal=ParallelReduction(tendcff,0)
+        FluxVar % Values = ParVal
+      END IF
+
+      CONTAINS
+
+      SUBROUTINE FrontLoop()
+
       DO t = 1,GetNOFBoundaryElements()
          Element => GetBoundaryElement(t)
          IF ( .NOT. ActiveBoundaryElement(Element,Solver) ) CYCLE
          IF ( GetElementFamily(Element) == 1 ) CYCLE
 
-         BC => GetBC()
+         BC => GetBC(Element)
          IF ( .NOT. ASSOCIATED(BC) ) CYCLE
          CalvingFront=.FALSE.
          CalvingFront=ListGetLogical(BC,'Calving Front', Found)
@@ -275,7 +389,10 @@
 
          n = GetElementNOFNodes(Element)
          NodeIndexes => Element % NodeIndexes
-         CALL GetElementNodes( ElementNodes )
+         CALL GetElementNodes( ElementNodes, Element )
+
+         ! thickness; also at the additional SplitFEM nodes on cut edges
+         CALL GetLocalSolution( NodalH, UElement=Element, UVariable=HVar )
 
          IntegStuff = GaussPoints( Element )
          CalvingFlux = 0._dp
@@ -293,7 +410,7 @@
               Flow(j) = SUM( FlowVar % Values(DIM*(FlowVar % Perm(NodeIndexes(1:n))-1)+j) * Basis(1:n) )
            END DO
 
-           H = SUM (HVar % Values ( HVar % Perm ( NodeIndexes(1:n) ) ) * Basis(1:n))
+           H = SUM ( NodalH(1:n) * Basis(1:n) )
 
            CalvingFlux=CalvingFlux+&
                        H*SUM(Normal * Flow)*detJ*IntegStuff % s(i)
@@ -301,56 +418,33 @@
          tendcff=tendcff+CalvingFlux
 
          ! attribute the flux to the active parent
-         Parent => Element % BoundaryInfo % Right
-         IF (ASSOCIATED(Parent)) THEN
-           ! we can have a passive/active BC=> we attribute the flux to
-           ! the active parent
-           IF (CheckPassiveElement( Parent )) &
-             Parent => Element % BoundaryInfo % Left
+         IF (SplitMesh) THEN
+           OrigIndex = AddMeshOrigElement(Element % ElementIndex)
+           IF (OrigIndex < 1 .OR. OrigIndex > NofActive) CYCLE
+           Parent => OrigMesh % Elements(OrigIndex)
          ELSE
-           Parent => Element % BoundaryInfo % Left
+           Parent => Element % BoundaryInfo % Right
+           IF (ASSOCIATED(Parent)) THEN
+             ! we can have a passive/active BC=> we attribute the flux to
+             ! the active parent
+             IF (CheckPassiveElement( Parent )) &
+               Parent => Element % BoundaryInfo % Left
+           ELSE
+             Parent => Element % BoundaryInfo % Left
+           END IF
+           IF (.NOT.ASSOCIATED(Parent)) CYCLE
          END IF
-         IF (.NOT.ASSOCIATED(Parent)) CYCLE
          IF (ParEnv % myPe .NE. Parent % partIndex) CYCLE
 
-         CALL GetElementNodes(ParentNodes,Parent)
-         ! compute element area
-         IntegStuff = GaussPoints( Parent )
-         area=0._dp
-         DO k=1,IntegStuff % n
-            U = IntegStuff % u(k)
-            V = IntegStuff % v(k)
-            W = IntegStuff % w(k)
-            stat = ElementInfo(Parent,ParentNodes,U,V,W,detJ,Basis)
-            area=area+IntegStuff % s(k)*detJ
-          END DO
-
-        ! mean flux
-        EIndex=Parent % ElementIndex
-        IF (ASSOCIATED(CFluxVar % Perm)) EIndex=CFluxVar % Perm (EIndex)
-        IF (EIndex > 0) THEN
-           IF (VisitedParent(Parent % ElementIndex)) THEN
-             CFluxVar % Values ( EIndex ) = CFluxVar % Values ( EIndex ) + CalvingFlux / area
-           ELSE 
-             CFluxVar % Values ( EIndex ) = CalvingFlux / area
-             IF (Parent % ElementIndex.GT.NofActive) &
-                CALL FATAL(Caller,"Pb with VisitedParent allocated size")
-             VisitedParent(Parent % ElementIndex)=.TRUE.
-           END IF
-        END IF
-
+         OrigIndex = Parent % ElementIndex
+         IF (OrigIndex > NofActive) &
+            CALL FATAL(Caller,"Pb with VisitedParent allocated size")
+         ParentFlux(OrigIndex) = ParentFlux(OrigIndex) + CalvingFlux
+         VisitedParent(OrigIndex) = .TRUE.
       END DO
 
-      DEALLOCATE(VisitedParent)
+      END SUBROUTINE FrontLoop
 
-      FluxVar => VariableGet(Solver%Mesh%Variables,'tendcff')
-      IF (ASSOCIATED(FluxVar)) THEN
-        IF (FluxVar % TYPE /= Variable_global) &
-            CALL FATAL(Caller,"tendcff type should be global")    
-        ParVal=ParallelReduction(tendcff,0)
-        FluxVar % Values = ParVal
-      END IF
-
-      End
+      END SUBROUTINE ComputeCalvingFrontFlux_2D
 
       END MODULE

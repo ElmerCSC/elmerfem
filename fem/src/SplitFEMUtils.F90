@@ -65,6 +65,8 @@ MODULE SplitFemUtils
   INTEGER, POINTER :: ExtendPerm(:) => NULL(), CutPerm(:) => NULL(), PhiPerm(:) => NULL(), XiPerm(:) => NULL()
   REAL(KIND=dp), POINTER :: ExtendValues(:) => NULL(), PhiValues(:) => NULL()
   INTEGER, POINTER :: AddActiveElements(:) => NULL(), UnsplitActiveElements(:) => NULL()
+  ! For each element of the AddMesh the index of the original bulk element it was created from.
+  INTEGER, POINTER :: AddMeshOrigElement(:) => NULL()
   REAL(KIND=dp), ALLOCATABLE, TARGET :: CutInterp(:)
   INTEGER, POINTER :: TopPointer(:) => NULL(), BotPointer(:) => NULL()
   TYPE(Matrix_t), POINTER :: NodeMatrix => NULL()
@@ -90,7 +92,7 @@ MODULE SplitFemUtils
       SplitFEMRevert, SetSplitFEMBodies, SplitFEMOutput, SplitFEMEnrichVariable, &
       SplitFEMSetBodies, SplitFEMRevertBodies, SplitFEMSwapVariables
 
-  PUBLIC :: CutInterp
+  PUBLIC :: CutInterp, AddMeshOrigElement
   
   TYPE(Mesh_t), POINTER :: SplitFEMOrigMesh => NULL(), SplitFEMAddMesh => NULL()
   
@@ -2401,7 +2403,10 @@ CONTAINS
             IF(ALL(Perm(pElement % NodeIndexes) > 0) ) THEN
               nBulk = nBulk + 1
               IF(CreateBC .AND. Sweep == 0) BulkCnt(t) = BulkCnt(t)+1
-              IF(Sweep==1) CALL AddElementData(pElement,nBulk)
+              IF(Sweep==1) THEN
+                CALL AddElementData(pElement,nBulk)
+                IF(AddMeshMode) AddMeshOrigElement(nBulk) = t
+              END IF
             END IF
             IF(IsMore) GOTO 10
           ELSE IF(.NOT. AddMeshMode ) THEN       
@@ -2444,6 +2449,7 @@ CONTAINS
                     ELSE
                       CALL AddElementData(pElement,nBulk+nBC,InterfaceBC)
                     END IF
+                    IF(AddMeshMode) AddMeshOrigElement(nBulk+nBC) = t
                   END IF
                 END IF
               END IF
@@ -2471,6 +2477,12 @@ CONTAINS
         CALL Info(Caller,'Number of boundary elements SplitFEM mesh: '//I2S(nBC),Level=10)
         
         CALL AllocateVector( NewMesh % Elements, nBulk+nBC )
+
+        IF( AddMeshMode ) THEN
+          IF(ASSOCIATED(AddMeshOrigElement)) DEALLOCATE(AddMeshOrigElement)
+          ALLOCATE(AddMeshOrigElement(nBulk+nBC))
+          AddMeshOrigElement = 0
+        END IF
       END IF
     END DO
 

@@ -95,6 +95,12 @@
        NodalZs(:), NodalZb(:), NodalU(:), NodalV(:),Basis(:), NodalGM(:)
 
   REAL(KIND=dp) :: DetJ,UnLimit,un,un_max,FillValue
+
+  INTEGER :: pass, OrigIndex
+  REAL(KIND=dp) :: PieceArea, PieceVal
+  REAL(KIND=dp), ALLOCATABLE :: SplitSum(:), SplitArea(:)
+  TYPE(Mesh_t), POINTER :: PostOrigMesh
+  TYPE(GaussIntegrationPoints_t) :: PieceIP
   CHARACTER(LEN=MAX_NAME_LEN) :: ZsName, ZbName, MaskName
   REAL(KIND=dp) :: at, at0
   LOGICAL :: PartlyGroundedElement
@@ -498,6 +504,18 @@
 
   IF (ASSOCIATED(strbasemag).OR.ASSOCIATED(Ceff)) THEN
 
+  ! 1 the original background mesh; 2: SplitFEM add mesh values and areas
+  PostOrigMesh => Solver % Mesh
+  DO pass=1,2
+   IF (pass == 2) THEN
+     IF (.NOT. (Solver % SplitFEM .AND. Solver % SplitFEMActive)) EXIT
+     IF (.NOT. ASSOCIATED(AddMeshOrigElement)) EXIT
+     ALLOCATE(SplitSum(PostOrigMesh % NumberOfBulkElements), SplitArea(PostOrigMesh % NumberOfBulkElements))
+     SplitSum = 0._dp
+     SplitArea = 0._dp
+     CALL SplitFEMSetAddMesh(Solver)
+   END IF
+
    DO t=1,Solver % NumberOfActiveElements
       Element => GetActiveElement(t)
       n = GetElementNOFNodes()
@@ -535,14 +553,34 @@
       IF (STDOFs == 2) NodalV(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+2)
 
       IF (ASSOCIATED(strbasemag)) THEN
-        IF (strbasemag % Perm(Element % ElementIndex) > 0) &
-            strbasemag% Values(strbasemag % Perm(Element % ElementIndex))= &
-            ComputeMeanFriction(Element,n,ElementNodes,STDOFs,NodalU,NodalV,&
-            NodalZs,NodalZb,MinH,NodalDensity,SEP,GLnIP,sealevel,rhow)
+        IF (pass == 1) THEN
+          IF (strbasemag % Perm(Element % ElementIndex) > 0) &
+              strbasemag% Values(strbasemag % Perm(Element % ElementIndex))= &
+              ComputeMeanFriction(Element,n,ElementNodes,STDOFs,NodalU,NodalV,&
+              NodalZs,NodalZb,MinH,NodalDensity,SEP,GLnIP,sealevel,rhow)
+        ELSE
+          OrigIndex = AddMeshOrigElement(Element % ElementIndex)
+          IF (OrigIndex > 0 .AND. OrigIndex <= SIZE(SplitSum)) THEN
+            PieceVal = ComputeMeanFriction(Element,n,ElementNodes,STDOFs,NodalU,NodalV,&
+                NodalZs,NodalZb,MinH,NodalDensity,SEP,GLnIP,sealevel,rhow)
+            PieceIP = GaussPoints( Element )
+            PieceArea = 0._dp
+            DO i=1,PieceIP % n
+              stat = ElementInfo( Element, ElementNodes, PieceIP % U(i), PieceIP % V(i), &
+                  PieceIP % W(i), detJ, Basis )
+              PieceArea = PieceArea + detJ * PieceIP % s(i)
+            END DO
+            SplitSum(OrigIndex) = SplitSum(OrigIndex) + PieceVal * PieceArea
+            SplitArea(OrigIndex) = SplitArea(OrigIndex) + PieceArea
+          END IF
+        END IF
       END IF
  
       IF (ASSOCIATED(Ceff)) THEN
         Do i=1,n
+          ! Additional SplitFEM nodes on cut edges have no entry in the original nodal field
+          IF (NodeIndexes(i) > SIZE(Ceff % Perm)) CYCLE
+          IF (Ceff % Perm(NodeIndexes(i)) <= 0) CYCLE
           stat = ElementInfo( Element, ElementNodes, Element % Type % NodeU(i) , Element % Type % NodeV(i),&
               Element % Type % NodeW(i),  detJ, Basis )
           un = 0._dp
@@ -568,6 +606,20 @@
       End IF
 
     END DO
+
+    IF (pass == 2) THEN
+      CALL SplitFEMSetOrigMesh(Solver)
+      IF (ASSOCIATED(strbasemag)) THEN
+        ! area weighted mean over the ice covered part of the cut element
+        DO t=1,SIZE(SplitSum)
+          IF (SplitArea(t) <= 0._dp) CYCLE
+          i = strbasemag % Perm(PostOrigMesh % Elements(t) % ElementIndex)
+          IF (i > 0) strbasemag % Values(i) = SplitSum(t) / SplitArea(t)
+        END DO
+      END IF
+      DEALLOCATE(SplitSum, SplitArea)
+    END IF
+  END DO
   END IF
 
 
