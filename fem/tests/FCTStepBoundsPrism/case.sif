@@ -1,0 +1,113 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT): discrete maximum principle, 3D version of
+! FCTStepBounds.
+!
+! A sharp ball u0 in {0,1} is advected (almost no diffusion) with Crank-Nicolson.
+! The FCT solution must stay within the initial bounds [0,1], i.e. the overshoot
+! measure must vanish. The second check is the maximum of the solution (regression).
+!
+! In parallel the mesh is partitioned with -haloedge. The face based halo of
+! -halo misses elements attached by an edge only in 3D.
+!
+! P.R. / 01.12.2026
+!------------------------------------------------------------------------------
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "prism"
+  Include Path ""
+  Results Directory ""
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Timestepping Method = Newmark
+  BDF Order = 1
+  Newmark Beta = 0.5
+  Timestep Sizes = 0.01
+  Timestep Intervals = 20
+  Output Intervals = 20
+  Steady State Max Iterations = 1
+!  Post File = case.vtu
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = ModelPDE
+  Variable = Field
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Nonlinear System Max Iterations = 1
+
+! Flux corrected transport: low order solution + limited antidiffusive correction
+  Linear System FCT = Logical True
+  Nonlinear System Consistent Norm = Logical True
+
+  Exported Variable 1 = Overshoot
+  Update Exported Variables = Logical True
+End
+
+Solver 2
+  Equation = "overshoot"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Overshoot
+  Operator 1 = max abs
+  Show Norm Index = 1
+End
+
+Solver 3
+  Equation = "peak"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Field
+  Operator 1 = max
+  Show Norm Index = 1
+End
+
+Material 1
+  Time Derivative Coefficient = 1.0
+  Diffusion Coefficient = 1.0e-6
+  Convection Coefficient = 1.0
+  Convection Velocity 1 = 1.0
+  Convection Velocity 2 = 0.5
+  Convection Velocity 3 = 0.0
+End
+
+Body Force 1
+  Overshoot = Variable Field
+    Real MATC "if(tx>1) {tx-1} else {if(tx<0) {-tx} else {0}}"
+End
+
+Initial Condition 1
+  Field = Variable Coordinate 1, Coordinate 2, Coordinate 3
+    Real MATC "if((tx(0)-0.3)^2+(tx(1)-0.4)^2+(tx(2)-0.5)^2<0.0625) {1} else {0}"
+End
+
+Boundary Condition 1
+  Target Boundaries(6) = 1 2 3 4 5 6
+  Field = Real 0.0
+End
+
+Solver 1 :: Reference Norm = 8.98528433E-02
+! No new extrema are allowed
+Solver 2 :: Reference Norm = 0.0
+Solver 2 :: Reference Norm Absolute = Logical True
+Solver 2 :: Reference Norm Tolerance = 1.0e-10
+! Peak value, a regression check
+Solver 3 :: Reference Norm = 4.60417618E-01

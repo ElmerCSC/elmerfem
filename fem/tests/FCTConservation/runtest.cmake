@@ -1,3 +1,3 @@
 include(test_macros)
-execute_process(COMMAND ${ELMERGRID_BIN} 1 2 tri -partdual -metiskway ${MPIEXEC_NTASKS} -halo -nooverwrite)
+execute_process(COMMAND ${ELMERGRID_BIN} 1 2 tri -partdual -metiskway ${MPIEXEC_NTASKS} -haloedge -nooverwrite)
 RUN_ELMER_TEST()

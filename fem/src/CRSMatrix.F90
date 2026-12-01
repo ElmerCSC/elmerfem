@@ -3279,7 +3279,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     IF( ParEnv % PEs > 1 ) THEN
       IF(.NOT. ASSOCIATED( A % HaloValues ) ) THEN
         CALL Fatal('CRS_FCTLowOrder','FCT in parallel requires halo elements, '//&
-            'partition the mesh with ElmerGrid option -halo!')
+            'partition the mesh with ElmerGrid option -haloedge!')
       END IF
     END IF
 
