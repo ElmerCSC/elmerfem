@@ -212,6 +212,24 @@ jobs:
           cd ${GITHUB_WORKSPACE}/build
           cmake --build . -j$(nproc)
 
+      # TEMPORARY diagnostic for the H1BasisEvaluation LINEAR(REF) CI-only failure
+      - name: dump compiler version and H1Basis object
+        run: |
+          mkdir -p ${GITHUB_WORKSPACE}/h1diag
+          cd ${GITHUB_WORKSPACE}/h1diag
+          { dpkg -l | grep -E 'gfortran|gcc-15|libgfortran|libgomp'; gfortran -v 2>&1; } > compiler.txt
+          cat compiler.txt
+          O=${GITHUB_WORKSPACE}/build/fem/src/CMakeFiles/elmersolver.dir/H1Basis.F90.o
+          cp $O .
+          objdump -dr --no-show-raw-insn $O > H1Basis.dis
+          cp ${GITHUB_WORKSPACE}/build/fem/config.h .
+
+      - name: upload H1Basis diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: h1diag-${{ matrix.os }}-${{ matrix.compiler }}-${{ matrix.mpi }}-mpi-${{ matrix.openmp }}-omp
+          path: h1diag/
+
       - name: install
         run: |
           cd ${GITHUB_WORKSPACE}/build
