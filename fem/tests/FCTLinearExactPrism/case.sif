@@ -101,7 +101,7 @@ Boundary Condition 1
 End
 
 ! The exact solution is known: the maximum nodal error must be small.
-Solver 1 :: Reference Norm = 1.98456902E+00
+Solver 1 :: Reference Norm = 1.98481621E+00
 Solver 2 :: Reference Norm = 0.0
 Solver 2 :: Reference Norm Absolute = Logical True
 Solver 2 :: Reference Norm Tolerance = 2.0e-3

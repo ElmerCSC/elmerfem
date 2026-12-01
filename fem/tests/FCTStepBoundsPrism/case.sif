@@ -104,7 +104,7 @@ Boundary Condition 1
   Field = Real 0.0
 End
 
-Solver 1 :: Reference Norm = 8.98528433E-02
+Solver 1 :: Reference Norm = 9.21413474E-02
 ! No new extrema are allowed
 Solver 2 :: Reference Norm = 0.0
 Solver 2 :: Reference Norm Absolute = Logical True

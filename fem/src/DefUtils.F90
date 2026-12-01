@@ -4639,13 +4639,6 @@ CONTAINS
       END IF
     END IF
 
-
-
-    ! If flux corrected transport is used then apply the corrector to the system
-    IF( GetLogical( Params,'Linear System FCT',Found ) ) THEN
-      CALL FCT_Correction( Solver )
-    END IF
-
     IF( MonolithicSlave ) THEN
       CALL MergeSlaveSolvers( Solver, PreSolve = .FALSE.)
     END IF

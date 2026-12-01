@@ -1554,6 +1554,15 @@ CONTAINS
         'Nonlinear System Compute Change in Scaled System',GotIt)
     IF(.NOT.GotIt) ComputeChangeScaled = .FALSE.
 
+    ! FCT correction is applied before the nonlinear change is computed in the
+    ! original scaling. Hence the change can not be computed in the scaled system.
+    IF( ComputeChangeScaled ) THEN
+      IF( ListGetLogical( Params,'Linear System FCT',GotIt ) ) THEN
+        CALL Warn(Caller,'Nonlinear change cannot be computed in scaled system with FCT!')
+        ComputeChangeScaled = .FALSE.
+      END IF
+    END IF
+
     IF(ComputeChangeScaled) THEN
       ALLOCATE(NonlinVals(SIZE(x)))
       NonlinVals = x
@@ -1770,6 +1779,16 @@ CONTAINS
 !------------------------------------------------------------------------------
 ! Compute the change of the solution with different methods
 !------------------------------------------------------------------------------
+    ! If flux corrected transport is used then apply the corrector to the low order
+    ! solution before computing the change. Then the nonlinear change and relaxation
+    ! concern the corrected solution and the fixed point is the true FCT solution.
+    ! The recursive call within FCT_Correction has 'fct: Linear System FCT' set False.
+    IF( ListGetLogical( Params,'Linear System FCT',GotIt ) ) THEN
+      IF( ASSOCIATED( A, Solver % Matrix ) ) THEN
+        CALL FCT_Correction( Solver )
+      END IF
+    END IF
+
     IF(.NOT.ComputeChangeScaled) THEN
       CALL ComputeChange(Solver,.FALSE.,n, x, Matrix=A, RHS=b )
     END IF
@@ -7668,6 +7687,9 @@ CONTAINS
     REAL(KIND=dp), POINTER :: mmc(:), mmc_h(:), fct_d(:)
     REAL(KIND=dp), POINTER :: EdgeW(:)
     REAL(KIND=dp) :: w_ij
+    LOGICAL :: SmoothLimiter
+    CHARACTER(:), ALLOCATABLE :: LimiterType
+    REAL(KIND=dp) :: du_eps, umin, umax, PreWidth
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:)
 
@@ -7880,6 +7902,7 @@ CONTAINS
     CALL ListPushNameSpace('fct:')
     CALL ListAddLogical( Params,'fct: Skip Compute Nonlinear Change',.TRUE.)
     CALL ListAddLogical( Params,'fct: Skip Advance Nonlinear iter',.TRUE.)
+    CALL ListAddLogical( Params,'fct: Linear System FCT',.FALSE.)
 
     ! Initialize udot since it may have crap.
     udot = 0._dp
@@ -7896,6 +7919,38 @@ CONTAINS
     ! Code derived initially from Kuzmin's subroutine
     !---------------------------------------------------------
     CALL Info('FCT_Correction','Compute correction factors',Level=10)
+
+    ! Choose the limiter. The default is the classical Zalesak limiter.
+    ! The smooth limiter replaces the non-smooth parts of the Zalesak limiter by
+    ! smooth functions that never exceed the original ones. This improves the
+    ! convergence of nonlinear iterations as the limiter does not switch on and off.
+    LimiterType = ListGetString( Params,'FCT Limiter',Found )
+    IF( .NOT. Found ) LimiterType = 'zalesak'
+    SELECT CASE( LimiterType )
+    CASE('zalesak')
+      SmoothLimiter = .FALSE.
+    CASE('smooth')
+      SmoothLimiter = .TRUE.
+    CASE DEFAULT
+      CALL Fatal('FCT_Correction','Unknown "FCT Limiter": '//TRIM(LimiterType))
+    END SELECT
+
+    IF( SmoothLimiter ) THEN
+      ! Width of the smooth prelimiting ramp relative to the range of the solution
+      PreWidth = ListGetCReal( Params,'FCT Prelimiting Width',Found )
+      IF( .NOT. Found ) PreWidth = 1.0e-2_dp
+      umax = MAXVAL( u(1:n) )
+      umin = MINVAL( u(1:n) )
+      IF( ParEnv % PEs > 1 ) THEN
+        umax = ParallelReduction( umax, 2 )
+        umin = ParallelReduction( umin, 1 )
+      END IF
+      du_eps = PreWidth * ( umax - umin )
+      IF( du_eps <= TINY( du_eps ) ) du_eps = TINY( du_eps )
+      WRITE( Message,'(A,ES12.3)') 'Using smooth limiter with prelimiting width: ',du_eps
+      CALL Info('FCT_Correction',Message,Level=10)
+    END IF
+
     pp = 0
     pm = 0
     qp = 0
@@ -7955,7 +8010,11 @@ CONTAINS
         du = u(j)-u(i)
 
         ! Prelimiting of antidiffusive fluxes i.e. du and the flux have different signs
-        IF (f_ij*du >= TINY(du)) THEN
+        IF( SmoothLimiter ) THEN
+          f_ij = PrelimitFactor( f_ij, du ) * f_ij
+          pp(i) = pp(i) + w_ij * MAX(0._dp,f_ij)
+          pm(i) = pm(i) + w_ij * MIN(0._dp,f_ij)
+        ELSE IF (f_ij*du >= TINY(du)) THEN
           f_ij = 0._dp
         ELSE
           ! Positive/negative edge contributions
@@ -8012,17 +8071,8 @@ CONTAINS
         IF( A % ConstrainedDOF(i) ) CYCLE
       END IF
 
-      IF( pp(i) > Ceps ) THEN
-        rpi = MIN( 1._dp, M_L(i)*qp(i)/(dt*pp(i)) )
-      ELSE
-        rpi = 0._dp
-      END IF
-
-      IF( pm(i) < -Ceps ) THEN
-        rmi = MIN( 1._dp, M_L(i)*qm(i)/(dt*pm(i)) )
-      ELSE
-        rmi = 0._dp
-      END IF
+      rpi = NodalFactor( pp(i), M_L(i)*qp(i)/dt )
+      rmi = NodalFactor( -pm(i), -M_L(i)*qm(i)/dt )
 
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
@@ -8038,22 +8088,18 @@ CONTAINS
         f_ij = -f_ij
 
         ! Fluxes that were prelimited above are not applied either
-        IF( f_ij * (u(j)-u(i)) >= TINY(du) ) CYCLE
+        IF( SmoothLimiter ) THEN
+          f_ij = PrelimitFactor( f_ij, u(j)-u(i) ) * f_ij
+        ELSE
+          IF( f_ij * (u(j)-u(i)) >= TINY(du) ) CYCLE
+        END IF
 
         IF (f_ij > 0) THEN
-          IF( pm(j) < -Ceps ) THEN
-            rmj = MIN( 1.0_dp, M_L(j)*qm(j)/(dt*pm(j)) )
-          ELSE
-            rmj = 0._dp
-          END IF
-          c_ij = MIN(rpi,rmj)
+          rmj = NodalFactor( -pm(j), -M_L(j)*qm(j)/dt )
+          c_ij = EdgeFactor(rpi,rmj)
         ELSE
-          IF( pp(j) > Ceps ) THEN
-            rpj = MIN( 1._dp, M_L(j)*qp(j)/(dt*pp(j)) )
-          ELSE
-            rpj = 0._dp
-          END IF
-          c_ij = MIN(rmi,rpj)
+          rpj = NodalFactor( pp(j), M_L(j)*qp(j)/dt )
+          c_ij = EdgeFactor(rmi,rpj)
         END IF
         corr(i) = corr(i) + w_ij * c_ij * f_ij
       END DO
@@ -8078,6 +8124,73 @@ CONTAINS
 
       ! PRINT *,'FCT Norm After Correction:',SQRT( SUM( Solver % Variable % Values**2) )
     END IF
+
+  CONTAINS
+
+    ! Nodal correction factor R = min(1,Q/P) for P,Q >= 0.
+    ! Smooth version: R = s(Q/P) with s(r) = r - r^2/4 for r < 2, and s(r) = 1 otherwise.
+    ! s is C1 continuous and s(r) <= min(1,r). Hence the bounds are preserved as with the
+    ! Zalesak limiter and the full correction is applied when Q/P >= 2.
+    !------------------------------------------------------------------------------
+    FUNCTION NodalFactor( P, Q ) RESULT ( R )
+      REAL(KIND=dp) :: P, Q, R
+      REAL(KIND=dp) :: rat
+
+      IF( P > Ceps ) THEN
+        rat = MAX( 0.0_dp, Q / P )
+        IF( SmoothLimiter ) THEN
+          IF( rat < 2.0_dp ) THEN
+            R = rat - 0.25_dp * rat**2
+          ELSE
+            R = 1.0_dp
+          END IF
+        ELSE
+          R = MIN( 1.0_dp, rat )
+        END IF
+      ELSE
+        ! No fluxes to limit. The Zalesak limiter traditionally sets zero here.
+        ! For the smooth limiter set one to have continuity as P -> 0.
+        IF( SmoothLimiter ) THEN
+          R = 1.0_dp
+        ELSE
+          R = 0.0_dp
+        END IF
+      END IF
+    END FUNCTION NodalFactor
+
+
+    ! Edge correction factor from the two nodal factors.
+    ! Zalesak: min(Ri,Rj). Smooth: Ri*Rj which is smooth and Ri*Rj <= min(Ri,Rj)
+    ! as Ri,Rj are in [0,1].
+    !------------------------------------------------------------------------------
+    FUNCTION EdgeFactor( Ri, Rj ) RESULT ( c )
+      REAL(KIND=dp) :: Ri, Rj, c
+
+      IF( SmoothLimiter ) THEN
+        c = Ri * Rj
+      ELSE
+        c = MIN( Ri, Rj )
+      END IF
+    END FUNCTION EdgeFactor
+
+
+    ! Smooth prelimiting factor. The flux is fully kept when it is diffusive with respect
+    ! to the solution i.e. f*(u_j-u_i) <= 0 and fully removed when f*(u_j-u_i) >= |f|*du_eps.
+    ! In between a C1 continuous cubic ramp is used. The Zalesak limiter uses a jump instead.
+    !------------------------------------------------------------------------------
+    FUNCTION PrelimitFactor( f, du ) RESULT ( phi )
+      REAL(KIND=dp) :: f, du, phi
+      REAL(KIND=dp) :: t
+
+      t = SIGN( 1.0_dp, f ) * du / du_eps
+      IF( t <= 0.0_dp ) THEN
+        phi = 1.0_dp
+      ELSE IF( t >= 1.0_dp ) THEN
+        phi = 0.0_dp
+      ELSE
+        phi = (1.0_dp - t)**2 * (1.0_dp + 2.0_dp * t)
+      END IF
+    END FUNCTION PrelimitFactor
 
   END SUBROUTINE FCT_Correction
 

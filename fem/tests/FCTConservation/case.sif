@@ -92,7 +92,7 @@ Initial Condition 1
     Real MATC "tx(0)+2*tx(1)"
 End
 
-Solver 1 :: Reference Norm = 1.68174366E+00
+Solver 1 :: Reference Norm = 1.68174379E+00
 ! The integral is conserved exactly
 Solver 2 :: Reference Norm = 1.5
 Solver 2 :: Reference Norm Tolerance = 1.0e-8

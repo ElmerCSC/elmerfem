@@ -95,7 +95,7 @@ Boundary Condition 1
     Real MATC "tx(0)+2*tx(1)+tx(2)*tx(0)"
 End
 
-Solver 1 :: Reference Norm = 1.80222019E+00
+Solver 1 :: Reference Norm = 1.80229574E+00
 ! The exact solution is known: the maximum nodal error must be small.
 Solver 2 :: Reference Norm = 0.0
 Solver 2 :: Reference Norm Absolute = Logical True
