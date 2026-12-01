@@ -40,6 +40,9 @@ Solver 1
   Linear System Componentwise Backward Error = True
 
   Edge Basis = Logical True
+  ! Without this, "Edge Basis" makes ILUn replace the FE block preconditioner by
+  ! the identity (there are no extra DOFs here), which would need more iterations here
+  Linear System ILU without Edge DOFs = Logical False
   Apply Mortar BCs = Logical False
   !Optimize Bandwidth = False
 End 
