@@ -52,6 +52,15 @@ Solver 1
   Linear System Direct Method = Mumps
   Nonlinear System Max Iterations = 1
 
+! The time derivative of FCT, i.e. the consistent mass matrix system, is solved
+! with Richardson iteration preconditioned by the lumped mass.
+  fct: Linear System Solver = Iterative
+  fct: Linear System Iterative Method = Richardson
+  fct: Linear System Preconditioning = None
+  fct: Linear System Max Iterations = 1000
+  fct: Linear System Convergence Tolerance = 1.0e-10
+  fct: Linear System Residual Output = 0
+
 ! Flux corrected transport: low order solution + limited antidiffusive correction
   Linear System FCT = Logical True
   Nonlinear System Consistent Norm = Logical True
