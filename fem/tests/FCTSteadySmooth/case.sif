@@ -1,0 +1,115 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT) in steady state with the smooth limiter.
+!
+! Skew advection of a discontinuous inflow profile, velocity (1,0.5) and
+! diffusion 1e-6. The exact solution of pure advection is u=1 for y-0.5x>0.2,
+! otherwise u=0. The Galerkin solution over- and undershoots by ~0.26.
+! In steady state the limited antidiffusive fluxes of the previous iterate are
+! added to the r.h.s. of the low order system (defect correction). The converged
+! FCT solution must stay within the bounds [0,1]. The second check is the
+! L1 error w.r.t. the exact solution (low order ~0.171, FCT ~0.071).
+!
+! P.R. / 01.12.2026
+!------------------------------------------------------------------------------
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "tri"
+  Include Path ""
+  Results Directory ""
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+!  Post File = case.vtu
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = ModelPDE
+  Variable = Field
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+
+! Nonlinear iteration for the steady state FCT (defect correction)
+  Nonlinear System Max Iterations = 100
+  Nonlinear System Convergence Tolerance = 1.0e-6
+  Nonlinear System Convergence Measure = solution
+  Nonlinear System Relaxation Factor = 0.7
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System FCT = Logical True
+  FCT Limiter = String "smooth"
+
+  Exported Variable 1 = Overshoot
+  Exported Variable 2 = Error
+  Update Exported Variables = Logical True
+End
+
+Solver 2
+  Equation = "overshoot"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Overshoot
+  Operator 1 = max abs
+  Show Norm Index = 1
+End
+
+Solver 3
+  Equation = "error"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Error
+  Operator 1 = int
+  Show Norm Index = 1
+End
+
+Material 1
+  Diffusion Coefficient = 1.0e-6
+  Convection Coefficient = 1.0
+  Convection Velocity 1 = 1.0
+  Convection Velocity 2 = 0.5
+End
+
+Body Force 1
+  Overshoot = Variable Field
+    Real MATC "if(tx>1) {tx-1} else {if(tx<0) {-tx} else {0}}"
+! Pointwise error w.r.t. the exact solution of the pure advection problem
+  Error = Variable Field, Coordinate 1, Coordinate 2
+    Real MATC "if(tx(2)-0.5*tx(1)>0.2) {abs(tx(0)-1)} else {abs(tx(0))}"
+End
+
+! Inflow boundaries: bottom (y=0) and left (x=0)
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Field = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 4
+  Field = Variable Coordinate 2
+    Real MATC "if(tx>0.2) {1} else {0}"
+End
+
+Solver 1 :: Reference Norm = 0.82459640
+! No new extrema are allowed
+Solver 2 :: Reference Norm = 0.0
+Solver 2 :: Reference Norm Absolute = Logical True
+Solver 2 :: Reference Norm Tolerance = 1.0e-6
+! L1 error, a regression check
+Solver 3 :: Reference Norm = 7.08019273E-02

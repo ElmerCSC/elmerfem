@@ -1200,7 +1200,7 @@ CONTAINS
     LOGICAL :: Relax,GotIt,Stat,ScaleSystem, EigenAnalysis, HarmonicAnalysis,&
                BackRotation, ApplyRowEquilibration, ApplyLimiter, Parallel, &
                SkipZeroRhs, SkipLoads, ComplexSystem, ComputeChangeScaled, &
-               RecursiveAnalysis, CalcLoads, NotParallel
+               RecursiveAnalysis, CalcLoads, NotParallel, DoFCT, FCTSteady
     INTEGER :: n,i,j,k,l,ii,m,DOF,istat,this,mn, AllocStat
     CHARACTER(:), ALLOCATABLE :: Method, Prec, SaveSlot
     TYPE(C_FUNPTR) :: Proc
@@ -1509,6 +1509,22 @@ CONTAINS
     END IF
 
 
+! Flux corrected transport (FCT): In steady state (TimeOrder=0) the limited
+! antidiffusive fluxes of the previous iterate are added to the r.h.s. of the low
+! order system before the solution (defect correction). In transient cases the
+! correction is applied after the solution, see below.
+! The recursive call within FCT_Correction has 'fct: Linear System FCT' set False.
+!-----------------------------------------------------------------------------
+    DoFCT = .FALSE.
+    FCTSteady = .FALSE.
+    IF( ListGetLogical( Params,'Linear System FCT',GotIt ) ) THEN
+      IF( ASSOCIATED( A, Solver % Matrix ) ) THEN
+        DoFCT = .TRUE.
+        FCTSteady = ( Solver % TimeOrder == 0 )
+      END IF
+    END IF
+    IF( DoFCT .AND. FCTSteady ) CALL FCT_Correction( Solver, b )
+
 ! Check whether b=0 since then equation Ax=b has only the trivial solution, x=0.
 ! In case of a limiter one still may need to check the limiter for contact.
 !-----------------------------------------------------------------------------
@@ -1782,12 +1798,7 @@ CONTAINS
     ! If flux corrected transport is used then apply the corrector to the low order
     ! solution before computing the change. Then the nonlinear change and relaxation
     ! concern the corrected solution and the fixed point is the true FCT solution.
-    ! The recursive call within FCT_Correction has 'fct: Linear System FCT' set False.
-    IF( ListGetLogical( Params,'Linear System FCT',GotIt ) ) THEN
-      IF( ASSOCIATED( A, Solver % Matrix ) ) THEN
-        CALL FCT_Correction( Solver )
-      END IF
-    END IF
+    IF( DoFCT .AND. .NOT. FCTSteady ) CALL FCT_Correction( Solver )
 
     IF(.NOT.ComputeChangeScaled) THEN
       CALL ComputeChange(Solver,.FALSE.,n, x, Matrix=A, RHS=b )
@@ -7665,9 +7676,12 @@ CONTAINS
   !> For more information see, for example,
   !> Dmitri Kuzmin (2008): "Explicit and implicit FEM-FCT algorithms with flux linearization"
   !----------------------------------------------------------------------
-  SUBROUTINE FCT_Correction( Solver )
+  SUBROUTINE FCT_Correction( Solver, b )
 
     TYPE(Solver_t) :: Solver
+    !> Steady state: r.h.s. vector to which the limited antidiffusive fluxes are added.
+    !> Transient: not present, the correction is applied to the low order solution.
+    REAL(KIND=dp), OPTIONAL :: b(:)
 
     TYPE(Valuelist_t), POINTER :: Params
     TYPE(Mesh_t), POINTER :: Mesh
@@ -7681,7 +7695,7 @@ CONTAINS
     REAL(KIND=dp) :: rsum, Norm,m_ij,k_ij,du,d_ij,f_ij,c_ij,Ceps,CorrCoeff,&
         rmi,rmj,rpi,rpj,dt
     TYPE(Variable_t), POINTER :: Var, Variables
-    LOGICAL :: Found, Symmetric, SaveFields, SkipCorrection
+    LOGICAL :: Found, SaveFields, SkipCorrection
     CHARACTER(:), ALLOCATABLE :: VarName, TmpVarName
 
     REAL(KIND=dp), POINTER :: mmc(:), mmc_h(:), fct_d(:)
@@ -7692,11 +7706,14 @@ CONTAINS
     REAL(KIND=dp) :: du_eps, umin, umax, PreWidth
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:)
+    LOGICAL :: Steady
+    ! Nodal coefficient of the limiter: M_L/dt (transient) or sum of l_ij (steady)
+    REAL(KIND=dp), ALLOCATABLE :: Mdt(:)
 
     Params => Solver % Values
+    Steady = PRESENT( b )
 
     SkipCorrection = ListGetLogical( Params,'FCT Correction Skip',Found )
-    Symmetric = ListGetLogical( Params,'FCT Correction Symmetric',Found )
     SaveFields = ListGetLogical( Params,'FCT Correction Save',Found )
 
     IF( SkipCorrection .AND. .NOT. SaveFields ) THEN
@@ -7720,11 +7737,19 @@ CONTAINS
     M_C => A % MassValues
     Perm => Solver % Variable % Perm
 
-    M_L => A % MassValuesLumped
-    IF (ParEnv % PEs>1) CALL ParallelSumVector(A,M_L)
+    ALLOCATE( Mdt(n) )
+    IF( Steady ) THEN
+      CALL Info('FCT_Correction','Steady state: adding limited fluxes to r.h.s.',Level=8)
+      M_L => NULL()
+      dt = 1.0_dp
+    ELSE
+      M_L => A % MassValuesLumped
+      IF (ParEnv % PEs>1) CALL ParallelSumVector(A,M_L)
 
-    Var => VariableGet( Variables,'timestep size')
-    dt = Var % Values(1)
+      Var => VariableGet( Variables,'timestep size')
+      dt = Var % Values(1)
+      Mdt = M_L / dt
+    END IF
 
     ! low order solution at the start, high order in the end
     u => Solver % Variable % Values
@@ -7815,7 +7840,7 @@ CONTAINS
           TmpVarName, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
-    Var % Values = M_L
+    IF( .NOT. Steady ) Var % Values = M_L
 
     ! higher order correction
     TmpVarName = TRIM( VarName )//' fctcorr'
@@ -7831,8 +7856,11 @@ CONTAINS
     ! 1) Compute the nodal time derivatives
     ! M_C*udot=K*ulow  (M_C is the consistent mass matrix)
     !----------------------------------------------------------------------
-    CALL Info('FCT_Correction','Compute nodal time derivatives',Level=10)
     ! Compute: ku = K*ulow-b, with Dirichlet rows replaced.
+    ! In steady state there is no time derivative.
+    udot = 0.0_dp
+    IF( .NOT. Steady ) THEN
+    CALL Info('FCT_Correction','Compute nodal time derivatives',Level=10)
 
   BLOCK
     REAL(KIND=dp), ALLOCATABLE :: TmpRhsVec(:), TmpXVec(:)
@@ -7913,6 +7941,7 @@ CONTAINS
     A % MassValues => M_C
     IF( HasCons ) DEALLOCATE( McMod )
   END BLOCK
+    END IF
 
 
     ! Computation of correction factors (Zalesak's limiter)
@@ -8000,8 +8029,7 @@ CONTAINS
         ! d_ij and m_ij are both symmetric
         ! Hence F_ji = -F_ij
 
-        f_ij = mmc(k)*(udot(i)-udot(j)) + fct_d(k)*(u(i)-u(j))
-        IF ( ParEnv % PEs>1 ) f_ij=f_ij+mmc_h(k)*(udot(i)-udot(j))
+        f_ij = AntidiffusiveFlux( i, j, k )
         ! Compared to Kuzmin's paper F_ij=-F_ij since d_ij and
         ! udot have different signs.
         f_ij = -f_ij
@@ -8055,6 +8083,37 @@ CONTAINS
       CALL ParallelSumVector(A,qp,OPER_MAX)
     END IF
 
+    ! In steady state the role of M_L/dt in the limiter is taken by the sum of the
+    ! off-diagonal entries l_ij = -(a_ij+d_ij) >= 0 of the full low order matrix, i.e.
+    ! Q+_i = q_i*(u_i^max-u_i), q_i = sum_j l_ij. This guarantees the local discrete
+    ! maximum principle for the converged solution (Kuzmin).
+    IF( Steady ) THEN
+      Mdt = 0.0_dp
+      DO i=1,n
+        IF( ParEnv % PEs > 1 ) THEN
+          IF( .NOT. ActiveNodes(i) ) CYCLE
+        END IF
+        DO k=Rows(i),Rows(i+1)-1
+          j = Cols(k)
+          IF( j == i ) CYCLE
+          w_ij = 1.0_dp
+          k_ij = BulkValues(k)
+          IF( ParEnv % PEs > 1 ) THEN
+            IF( .NOT. ActiveNodes(j) ) CYCLE
+            w_ij = EdgeW(k)
+            IF( w_ij <= 0.0_dp ) CYCLE
+            k_ij = k_ij + A % HaloValues(k)
+          END IF
+          Mdt(i) = Mdt(i) + w_ij * MAX( 0.0_dp, -( k_ij + fct_d(k) ) )
+        END DO
+      END DO
+      IF( ParEnv % PEs > 1 ) CALL ParallelSumVector(A,Mdt)
+      IF( SaveFields ) THEN
+        Var => VariableGet( Variables, TRIM( VarName )//' fctmm' )
+        IF( ASSOCIATED( Var ) ) Var % Values = Mdt
+      END IF
+    END IF
+
     CorrCoeff = ListGetCReal( Params,'FCT Correction Coefficient',Found )
     IF( .NOT. Found ) CorrCoeff = 1._dp
 
@@ -8071,8 +8130,8 @@ CONTAINS
         IF( A % ConstrainedDOF(i) ) CYCLE
       END IF
 
-      rpi = NodalFactor( pp(i), M_L(i)*qp(i)/dt )
-      rmi = NodalFactor( -pm(i), -M_L(i)*qm(i)/dt )
+      rpi = NodalFactor( pp(i), Mdt(i)*qp(i) )
+      rmi = NodalFactor( -pm(i), -Mdt(i)*qm(i) )
 
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
@@ -8083,8 +8142,7 @@ CONTAINS
           IF( w_ij <= 0.0_dp ) CYCLE
         END IF
 
-        f_ij = mmc(k)*(udot(i)-udot(j))  + fct_d(k)*(u(i)-u(j))
-        IF (ParEnv % PEs>1) f_ij = f_ij + mmc_h(k)*(udot(i)-udot(j))
+        f_ij = AntidiffusiveFlux( i, j, k )
         f_ij = -f_ij
 
         ! Fluxes that were prelimited above are not applied either
@@ -8095,28 +8153,38 @@ CONTAINS
         END IF
 
         IF (f_ij > 0) THEN
-          rmj = NodalFactor( -pm(j), -M_L(j)*qm(j)/dt )
+          rmj = NodalFactor( -pm(j), -Mdt(j)*qm(j) )
           c_ij = EdgeFactor(rpi,rmj)
         ELSE
-          rpj = NodalFactor( pp(j), M_L(j)*qp(j)/dt )
+          rpj = NodalFactor( pp(j), Mdt(j)*qp(j) )
           c_ij = EdgeFactor(rmi,rpj)
         END IF
         corr(i) = corr(i) + w_ij * c_ij * f_ij
       END DO
-      corr(i) = CorrCoeff * dt * corr(i) / M_L(i)
+      IF( Steady ) THEN
+        ! Limited antidiffusive flux to the r.h.s. In parallel this is the share of this
+        ! partition, the r.h.s. contributions are summed by the parallel solver.
+        corr(i) = CorrCoeff * corr(i)
+      ELSE
+        corr(i) = CorrCoeff * corr(i) / Mdt(i)
+      END IF
     END DO
 
     IF (ParEnv % PEs>1) THEN
       ! The correction of shared nodes is the sum of the partial corrections.
       ! The scaling with M_L above is linear and M_L is already summed.
-      CALL ParallelSumVector(A,corr)
-      DEALLOCATE(A % HaloValues, A % HaloMassValues)
+      IF( .NOT. Steady ) CALL ParallelSumVector(A,corr)
+      IF( ASSOCIATED( A % HaloValues ) ) DEALLOCATE( A % HaloValues )
+      IF( ASSOCIATED( A % HaloMassValues ) ) DEALLOCATE( A % HaloMassValues )
       A % HaloValues => Null(); A % HaloMassValues => Null()
     END IF
 
     ! Optionally skip applying the correction, just for debugging purposes
     IF( SkipCorrection ) THEN
       CALL Info('FCT_Correction','Skipping Applying corrector',Level=6)
+    ELSE IF( Steady ) THEN
+      CALL Info('FCT_Correction','Adding limited antidiffusive fluxes to r.h.s.',Level=10)
+      b(1:n) = b(1:n) + corr(1:n)
     ELSE
       CALL Info('FCT_Correction','Applying corrector for the low order solution',Level=10)
 
@@ -8126,6 +8194,21 @@ CONTAINS
     END IF
 
   CONTAINS
+
+    ! Raw antidiffusive flux f_ij = m_ij*[udot(i)-udot(j)]+d_ij*[u(i)-u(j)].
+    ! There is no mass term in steady state.
+    !------------------------------------------------------------------------------
+    FUNCTION AntidiffusiveFlux( i, j, k ) RESULT ( f )
+      INTEGER :: i, j, k
+      REAL(KIND=dp) :: f
+
+      f = fct_d(k)*(u(i)-u(j))
+      IF( .NOT. Steady ) THEN
+        f = f + mmc(k)*(udot(i)-udot(j))
+        IF( ParEnv % PEs > 1 ) f = f + mmc_h(k)*(udot(i)-udot(j))
+      END IF
+    END FUNCTION AntidiffusiveFlux
+
 
     ! Nodal correction factor R = min(1,Q/P) for P,Q >= 0.
     ! Smooth version: R = s(Q/P) with s(r) = r - r^2/4 for r < 2, and s(r) = 1 otherwise.

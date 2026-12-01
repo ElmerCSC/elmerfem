@@ -1,0 +1,229 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT) in steady state for the Spalart-Allmaras model.
+!
+! Steady state twin of Step_sa_vec_transient with "Linear System FCT" on the
+! Spalart-Allmaras solver (p:1 element without stabilization). In steady state
+! the limited antidiffusive fluxes are added to the r.h.s. of the low order
+! system within the nonlinear iteration (defect correction).
+!
+! Compared to the transient run the steady FCT reaches the steady state in
+! ~14 coupled iterations (~63 SA solves), whereas 5 timesteps of the transient
+! twin need ~200 SA solves. Unlike the bubble (min -5.6e-3) and Galerkin p:1
+! (min -2.3e-5) solutions, the FCT solution has no negative turbulent viscosity
+! before the 1e-12 clipping of the solver.
+!
+! Restarts from the warm-up flow field Step/warmup.dat as Step_sa_vec does.
+! Checks: norms of the SA and NS solutions, and the maximum of the turbulent
+! viscosity (Solver 4).
+!
+! P.R. / 01.12.2026
+!------------------------------------------------------------------------------
+
+Header
+  Mesh DB "." "Step"
+End
+
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+
+  Simulation Type = Steady State
+  Output Intervals = 1
+
+  Steady State Max Iterations  = 40
+
+  Set Dirichlet BCs by BC Numbering = True
+
+  Restart File = "warmup.dat"
+  Restart Position = 0
+End
+
+
+Body 1
+  Name  = "Flow"
+  Equation  = 1
+  Material  = 1
+  Initial Condition = 1
+End
+
+
+Body 2
+  Name  = "Flow1"
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+
+Initial Condition 1
+  Velocity 1 = 1
+  Velocity 2 = 0
+  Turbulent Viscosity = Real 0.1
+End
+
+
+Solver 1
+  Equation = sp
+
+  Procedure = "Spalart-Allmaras" "SpalartAllmaras"
+  Variable = Turbulent Viscosity
+
+  Element = "p:1"
+  Stabilize = False
+! Flux corrected transport, in steady state applied by defect correction
+  Linear System FCT = Logical True
+
+  Nonlinear System Max Iterations = 5
+  Nonlinear System Convergence Tolerance = 1.0e-5
+  Nonlinear System Newton After Iterations = 20
+  Nonlinear System Relaxation Factor = Real 0.35
+  Nonlinear System Newton After Tolerance = 1.0e-3
+
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Steady State Convergence Tolerance = 1.0e-4
+End
+
+
+Solver 2
+  Equation = "NS-Vec"
+  Procedure = "IncompressibleNS" "IncompressibleNSSolver"
+
+  Element = "p:1"
+  Pressure Stabilization = Logical True
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Convergence Tolerance = 1.0e-5
+  Nonlinear System Newton After Iterations = 10
+  Nonlinear System Newton After Tolerance  = 1.0e-2
+  Nonlinear System Relaxation Factor = 0.55
+
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Steady State Convergence Tolerance = 1.0e-4
+End
+
+
+Solver 3
+  Exec Solver = Before Simulation
+  Equation = Distance
+
+  Procedure = "DistanceSolve" "DistanceSolver1"
+  Variable = "Wall Distance"
+
+  Nonlinear System Max Iterations = 2000
+  Nonlinear System Convergence Tolerance = 1.0e-5
+
+  Nonlinear System Relaxation Factor = 1
+  Distance Pseudo DT = Real 0.00025
+
+  Linear System Solver = Iterative
+  Linear System Preconditioning  = ILU0
+  Linear System Max Iterations   = 500
+  Linear System Convergence Tolerance = 1e-8
+  Linear System Iterative Method = BiCGStabL
+
+  Steady State Convergence Tolerance = 1.0e-4
+End
+
+Solver 4
+  Equation = "nu stats"
+  Procedure = "SaveData" "SaveScalars"
+  Exec Solver = After Timestep
+  Variable 1 = Turbulent Viscosity
+  Operator 1 = max
+  Show Norm Index = 1
+End
+
+
+Equation 1 :: Active Solvers(3) = 1 2 3
+
+
+Material 1
+  Viscosity = 1.49691e-5
+  Density = 1
+  Viscosity Model = Spalart-Allmaras
+End
+
+
+Boundary Condition 1
+  Name
+    String "Inflow"
+
+   Target Boundaries = 1
+
+! y coordinate of the inlet
+$ y = 0.127000000000E-001 \
+ 0.142452305368E-001 \
+ 0.163058285753E-001 \
+ 0.190536802227E-001 \
+ 0.227179992870E-001 \
+ 0.276044472934E-001 \
+ 0.341206304371E-001 \
+ 0.428101003152E-001 \
+ 0.543976946317E-001 \
+ 0.698500000000E-001 \
+ 0.853023053683E-001 \
+ 0.968898996848E-001 \
+ 0.105579369563E+000 \
+ 0.112095552707E+000 \
+ 0.116982000713E+000 \
+ 0.120646319777E+000 \
+ 0.123394171425E+000 \
+ 0.125454769463E+000 \
+ 0.127000000000E+000
+
+
+! (V2 F K Epsilon U) at inlet as computed from channel flow
+$ v = 0 \
+ 0.994830E1 \
+ 0.124224E2 \
+ 0.144692E2 \
+ 0.166111E2 \
+ 0.186800E2 \
+ 0.207083E2 \
+ 0.226506E2 \
+ 0.241885E2 \
+ 0.247760E2 \
+ 0.241885E2 \
+ 0.226506E2 \
+ 0.207083E2 \
+ 0.186800E2 \
+ 0.166111E2 \
+ 0.144692E2 \
+ 0.124224E2 \
+ 0.994830E1 \
+ 0
+
+
+ Velocity 1 = Variable Coordinate 2
+ Real
+   $ for(i=0:18) { y(i) (44.2*v(i)/24.77) }
+ End
+
+ Velocity 2 = 0
+End
+
+
+Boundary Condition 2
+  Target Boundaries(2) = 2 3
+  Pressure   = 0
+  Velocity 2 = 0
+End
+
+
+Boundary Condition 3
+  Target Boundaries(4) = 4 5 6 7
+  Noslip Wall BC = Logical True
+End
+
+
+! The steady state is converged to 1e-4 only, hence the looser tolerances.
+Solver 1 :: Reference Norm = Real 9.8639829E-03
+Solver 1 :: Reference Norm Tolerance = Real 1e-3
+Solver 2 :: Reference Norm = Real 21.179191
+Solver 2 :: Reference Norm Tolerance = Real 1e-3
+! Maximum of the turbulent viscosity
+Solver 4 :: Reference Norm = Real 1.64442036E-02
+Solver 4 :: Reference Norm Tolerance = Real 1e-3

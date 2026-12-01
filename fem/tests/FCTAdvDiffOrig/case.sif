@@ -81,7 +81,6 @@ Solver 1
   Nonlinear System Consistent Norm = Logical True
 
 ! The following are optional 
-!  FCT Correction Symmetric = Logical True
 !  FCT Correction Skip = Logical False
 !  FCT Correction Save = Logical True
 

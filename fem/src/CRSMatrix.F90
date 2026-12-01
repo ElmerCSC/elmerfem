@@ -3389,19 +3389,21 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     END IF
 
     ! Create a lumped mass matrix by computing the rowsums of the
-    ! initial mass matrix.
-    CALL Info('CRS_FCTLowOrder','Creating lumped mass matrix',Level=10)
-    IF(.NOT. ASSOCIATED(A % MassValuesLumped)) THEN
-      ALLOCATE(A % MassValuesLumped(n))
-    END IF
-    ML => A % MassValuesLumped
-    DO i=1,n
-      msum = 0.0_dp
-      DO j=Rows(i),Rows(i+1)-1
-        msum = msum + A % MassValues(j)
+    ! initial mass matrix. In steady state there is no mass matrix.
+    IF( ASSOCIATED( A % MassValues ) ) THEN
+      CALL Info('CRS_FCTLowOrder','Creating lumped mass matrix',Level=10)
+      IF(.NOT. ASSOCIATED(A % MassValuesLumped)) THEN
+        ALLOCATE(A % MassValuesLumped(n))
+      END IF
+      ML => A % MassValuesLumped
+      DO i=1,n
+        msum = 0.0_dp
+        DO j=Rows(i),Rows(i+1)-1
+          msum = msum + A % MassValues(j)
+        END DO
+        ML(i) = msum
       END DO
-      ML(i) = msum
-    END DO
+    END IF
 
 !------------------------------------------------------------------------------
   END SUBROUTINE CRS_FCTLowOrder
