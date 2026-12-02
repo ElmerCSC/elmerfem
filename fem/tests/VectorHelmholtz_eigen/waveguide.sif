@@ -71,12 +71,8 @@ Solver 1
 !  Linear System Scaling = True
 !  Linear System Preconditioning = multigrid
 
-! Needed by the p-multigrid to form a hierarchy of the edge dofs. By default
-! it would also make ILUn replace the FE block by the identity (meant
-! for the singular gauge-free curl-curl systems), which is overridden here
-! to avoid the "none" preconditioner:
+! Needed by the p-multigrid to form a hierarchy of the edge dofs:
   Edge Basis = True
-  Linear System ILU without Edge DOFs = False
 
 ! MG parameters only active when preconditioning set to "multigrid"
   MG Method = p

@@ -81,6 +81,13 @@ SUBROUTINE WhitneyAVHarmonicSolver_Init0(Model,Solver,dt,Transient)
 
   CALL ListAddNewString( SolverParams,'Variable','AV[AV re:1 AV im:1]')
 
+  ! The singular gauge-free curl-curl systems (and saddle point systems from mortars
+  ! and circuits) may benefit from using a partial factorization where the identity is
+  ! used for preconditioning the FE block. This is tied to "Edge Basis" here to retain
+  ! the earlier behaviour:
+  CALL ListAddNewLogical( SolverParams,'Linear System ILU without Edge DOFs', &
+      ListGetLogical( SolverParams,'Edge Basis', Found ) )
+
   IF(ListGetLogical(SolverParams, 'Helmholtz Projection', Found)) THEN
     Solvers => Model % Solvers
     n = Model % NumberOfSolvers

@@ -1137,7 +1137,10 @@ END FUNCTION MaskedNorm
             IF ( ComplexSystem ) THEN
               IF ( PCondType == PRECOND_ILUn .OR. (PCondType==PRECOND_Circuit.AND.ILUn>=0) ) THEN
                 CM => A % ConstraintMatrix
-                NullEdges = ILUOmitsFEBlock()
+                ! Optionally use the identity for preconditioning the whole FE block, so that only
+                ! the part corresponding to trailing extra DOFs (constraints, circuits) is
+                ! factorized (needed e.g. by the singular gauge-free curl-curl systems):
+                NullEdges = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', GotIt)
                 IF(NullEdges.OR.ASSOCIATED(CM)) THEN
                   IF(NullEdges) CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
 
@@ -1218,7 +1221,10 @@ END FUNCTION MaskedNorm
               SELECT CASE(PCondType)
               CASE(PRECOND_ILUn, PRECOND_Circuit)
                 CM => A % ConstraintMatrix
-                NullEdges = ILUOmitsFEBlock()
+                ! Optionally use the identity for preconditioning the whole FE block, so that only
+                ! the part corresponding to trailing extra DOFs (constraints, circuits) is
+                ! factorized (needed e.g. by the singular gauge-free curl-curl systems):
+                NullEdges = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', GotIt)
                 IF(NullEdges.OR.ASSOCIATED(CM)) THEN
                   IF(NullEdges) CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
 
@@ -1685,27 +1691,6 @@ END FUNCTION MaskedNorm
     ELSE
       DEALLOCATE( work )
     END IF
-
-  CONTAINS
-
-!------------------------------------------------------------------------------
-!> Decide whether the ILUn preconditioner uses the identity for the whole FE
-!> block, so that only the part corresponding to trailing extra dofs (constraints,
-!> circuits) is factorized based on their couplings and the constraint matrix CM.
-!> This is the default with "Edge Basis = True", since the gauge-free curl-curl
-!> block is singular and its ILU spoils the Krylov iteration. For non-singular
-!> edge element systems (e.g. those with a gauge condition or a shift) the
-!> ordinary ILUn can be retained by "Linear System ILU without Edge DOFs = False".
-!> Note that without extra dofs the preconditioner then reduces to the identity.
-!------------------------------------------------------------------------------
-    FUNCTION ILUOmitsFEBlock() RESULT(Omit)
-      LOGICAL :: Omit
-      LOGICAL :: Found
-
-      Omit = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', Found)
-      IF (.NOT. Found) Omit = ListGetLogical(Params, 'Edge Basis', Found)
-    END FUNCTION ILUOmitsFEBlock
-!------------------------------------------------------------------------------
 
   END SUBROUTINE IterSolver
 !------------------------------------------------------------------------------
