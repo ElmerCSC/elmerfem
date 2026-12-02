@@ -5276,6 +5276,12 @@ CONTAINS
     ! taken, which makes sense as a preconditioner (see DirectPrecCreate), not as a solver.
     IF( A % RealComplex .AND. .NOT. A % Complex ) THEN
       IF( Method == 'cmumps' .OR. Method == 'zmumps' .OR. Method == 'zmumpslocal' ) THEN
+        ! Only the "direct" preconditioner may do this. As a solver the conjugate part would be
+        ! dropped silently and the nonlinear iteration would converge to a wrong solution.
+        IF( .NOT. ListCheckPresent( Solver % Values,'Direct Prec Alias' ) ) THEN
+          CALL Fatal('DirectSolver','Method "'//TRIM(Method)//'" cannot solve a real system with '//&
+              '(re,im) pairs ("Linear System Real Complex"), use e.g. "mumps" instead!')
+        END IF
         CALL CheckPairPattern( A, 'DirectSolver' )
         CALL Info('DirectSolver','Factorizing the complex-linear part of a real system',Level=10)
       END IF

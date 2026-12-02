@@ -120,6 +120,7 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
       CALL ListAddNewString(SolverParams,'Jfix: Nonlinear System Convergence Measure','Norm')
       CALL ListAddNewInteger(SolverParams,'Jfix: Norm Permutation',1)
       CALL ListAddNewLogical(SolverParams,'Jfix: Linear System Complex',.FALSE.)
+      CALL ListAddNewLogical(SolverParams,'Jfix: Linear System Real Complex',.FALSE.)
       CALL ListAddNewLogical(SolverParams,'Jfix: Apply Conforming BCs',.FALSE.)
 
       n=SIZE(Solver % Def_Dofs,1)
