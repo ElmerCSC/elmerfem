@@ -134,7 +134,10 @@ CONTAINS
     IF( ListGetLogical( Solver % Values,'Linear System Pseudo Complex',Found ) ) THEN
       ComplexMatrix = .TRUE.
     ELSE
-      ComplexMatrix = A % COMPLEX
+      ! A real system with (re,im) pairs is scaled pairwise too: both rows of a pair must get
+      ! the same scaling, otherwise the scaled matrix no longer splits into a complex-linear
+      ! and a conjugate part (see the "direct" preconditioner).
+      ComplexMatrix = A % COMPLEX .OR. A % RealComplex
     END IF
 
     IF( PRESENT( ScalingStr ) ) THEN

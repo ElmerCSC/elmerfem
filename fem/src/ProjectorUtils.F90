@@ -678,7 +678,7 @@ CONTAINS
      END IF
 
 
-     ComplexMatrix = Solver % Matrix % Complex
+     ComplexMatrix = Solver % Matrix % Complex .OR. Solver % Matrix % RealComplex
      ComplexSumRow = .FALSE.
 
      IF( ComplexMatrix ) THEN
@@ -1949,7 +1949,7 @@ CONTAINS
        END DO
      END IF
 
-     ComplexMatrix = Solver % Matrix % Complex
+     ComplexMatrix = Solver % Matrix % Complex .OR. Solver % Matrix % RealComplex
      IF( ComplexMatrix ) THEN
        IF( MODULO( Dofs,2 ) /= 0 ) CALL Fatal(Caller,&
            'Complex matrix should have even number of components!')
