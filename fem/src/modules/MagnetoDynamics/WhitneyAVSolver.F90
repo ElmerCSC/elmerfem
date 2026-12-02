@@ -381,7 +381,7 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
   LOGICAL, ALLOCATABLE, SAVE :: TreeEdges(:)
   LOGICAL :: Stat, TG, DoneAssembly=.FALSE., &
          SkipAssembly, ConstantSystem, ConstantBulk, JFix, JFixSolve, FoundRelax, &
-         PiolaVersion, SecondOrder, LFact, LFactFound, EdgeBasis, &
+         PiolaVersion, SecondOrder, LFact, LFactFound, &
          HasTensorReluctivity
   LOGICAL :: SteadyGauge, TransientGauge, TransientGaugeCollected=.FALSE., &
        HasStabC, RegularizeWithMass
@@ -687,7 +687,6 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
   IF ( dt /= PrevDT .AND. LFactFound .AND. .NOT. LFact ) THEN
     CALL ListAddLogical( SolverParams, 'Linear System Refactorize', .TRUE. )
   END IF
-  EdgeBasis = .NOT.LFactFound .AND. GetLogical( SolverParams, 'Edge Basis', Found )
 
   CALL DefaultStart()
 
@@ -705,12 +704,10 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
     IF( DoSolve(i) ) THEN
       IF(i>=NoIterationsMin) EXIT
     END IF
-    IF( EdgeBasis ) CALL ListAddLogical(SolverParams,'Linear System Refactorize',.FALSE.)
 
     ! Currently assume that the source terms are constant over the nonlinear iteration
     JFixSolve = .FALSE.
   END DO
-  IF ( EdgeBasis ) CALL ListRemove( SolverParams, 'Linear System Refactorize' )
 
   IF ( dt /= PrevDT .AND. LFactFound .AND. .NOT. LFact ) THEN
     CALL ListAddLogical( SolverParams, 'Linear System Refactorize', .FALSE. )

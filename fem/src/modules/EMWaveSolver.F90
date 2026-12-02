@@ -147,7 +147,7 @@ SUBROUTINE EMWaveSolver( Model,Solver,dt,Transient )
   TYPE(Mesh_t), POINTER :: Mesh
   REAL(KIND=dp) :: Norm
   REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), MASS(:,:), DAMP(:,:), FORCE(:)
-  LOGICAL :: PiolaVersion, SecondOrder, EdgeBasis
+  LOGICAL :: PiolaVersion, SecondOrder
   INTEGER, POINTER :: Perm(:)
   TYPE(ValueList_t), POINTER :: SolverParams
   REAL(KIND=dp) :: mu0, eps0
@@ -194,9 +194,6 @@ SUBROUTINE EMWaveSolver( Model,Solver,dt,Transient )
       'Nonlinear System Max Iterations',Found)
   IF(.NOT. Found) NoIterationsMax = 1
 
-  EdgeBasis = .NOT. ListCheckPresent( SolverParams,'Linear System Refactorize' ) .AND. &
-      GetLogical( SolverParams, 'Edge Basis', Found )
-
   CALL DefaultStart()
 
   DO i=1,NoIterationsMax
@@ -208,9 +205,7 @@ SUBROUTINE EMWaveSolver( Model,Solver,dt,Transient )
     Norm = DefaultSolve()
     IF( DefaultConverged() ) EXIT
 
-    IF( EdgeBasis ) CALL ListAddLogical( SolverParams,'Linear System Refactorize',.FALSE.)
   END DO
-  IF ( EdgeBasis ) CALL ListRemove( SolverParams, 'Linear System Refactorize' )
 
   CALL DefaultFinish()
 
