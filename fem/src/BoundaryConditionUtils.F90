@@ -3938,8 +3938,11 @@ CONTAINS
     ! Also, if we want to do swap the Dirichlet conditions without
     ! rebuilding the matrix (as in capacitance matrix computation) this
     ! cannot be done.
-    IF ( A % Symmetric .AND. .NOT. NoDiag ) CALL CRS_ElimSymmDirichlet(A,b)
-
+    IF ( A % Symmetric .AND. .NOT. NoDiag ) THEN
+      CALL Info('EnforceDirichletConditions','Eliminating symmetric Dirichlet conditions!',Level=7)
+      CALL CRS_ElimSymmDirichlet(A,b)
+    END IF
+      
     DO k=1,A % NumberOfRows
 
       IF ( A % ConstrainedDOF(k) ) THEN

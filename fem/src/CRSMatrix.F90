@@ -4084,6 +4084,9 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 !------------------------------------------------------------------------------
     LOGICAL :: Warned, Retry, Found
     INTEGER :: i,j,k,l,m,n,p,istat,nRetry,MaxRetry,nBad
+    INTEGER, ALLOCATABLE :: UPos(:)
+    INTEGER, POINTER :: URows(:), UCols(:), UDiag(:)
+    REAL(KIND=dp), POINTER :: UValues(:)
     INTEGER, POINTER :: Cols(:),Rows(:),Diag(:)
     REAL(KIND=dp), POINTER :: ILUValues(:), Values(:)
     REAL(KIND=dp) :: st, tx, scl, piv, cFactor, r1, r2, r3, r4
@@ -4091,10 +4094,17 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     REAL(KIND=dp), ALLOCATABLE ::  S(:), T(:)
     INTEGER, POINTER :: ILUCols(:),ILURows(:),ILUDiag(:)
     TYPE(Matrix_t), POINTER :: A1
+    CHARACTER(LEN=20) :: str
+
 !------------------------------------------------------------------------------
-    WRITE(Message,'(a,i1,a)')  &
-         'ILU(',ILUn,') (Real), Performing Factorization:'
-    CALL Info( 'CRS_IncompleteLU', Message, Level = 6 )
+
+    IF( A % Cholesky ) THEN
+      str = 'IC('//I2S(ILUn)//') (Real)'
+    ELSE
+      str = 'ILU('//I2S(ILUn)//') (Real)'
+    END IF
+        
+    CALL Info( 'CRS_IncompleteLU', TRIM(str)//'  Performing Factorization:',Level=6)
     st = CPUTime()
 
     N = A % NumberOfRows
@@ -4115,6 +4125,27 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       Values => A % PrecValues
     ELSE
       Values => A % Values
+    END IF
+
+    ! An earlier incomplete Cholesky keeps only the upper triangle of the factor
+    ! (no row has entries left of the diagonal). The factorization needs the full
+    ! pattern, so release the compact one and create the pattern again.
+    ! --------------------------------------------------------------------------
+    IF ( ASSOCIATED(A % ILUValues) .AND. ASSOCIATED(A % ILURows) .AND. &
+        ASSOCIATED(A % ILUDiag) ) THEN
+      IF ( .NOT. ASSOCIATED(A % ILURows, A % Rows) .AND. &
+          .NOT. ASSOCIATED(A % ILUDiag, A % Diag) .AND. &
+          SIZE(A % ILURows) == N+1 .AND. SIZE(A % ILUDiag) == N ) THEN
+        IF ( ALL( A % ILUDiag(1:N) == A % ILURows(1:N) ) ) THEN
+          CALL Info('CRS_IncompleteLU','Releasing upper triangular factor of earlier '//&
+              'incomplete Cholesky',Level=12)
+          DEALLOCATE( A % ILUValues )
+          DEALLOCATE( A % ILURows )
+          IF ( .NOT. ASSOCIATED(A % ILUCols, A % Cols) ) DEALLOCATE( A % ILUCols )
+          DEALLOCATE( A % ILUDiag )
+          NULLIFY( A % ILUValues, A % ILURows, A % ILUCols, A % ILUDiag )
+        END IF
+      END IF
     END IF
 
     IF ( .NOT. ASSOCIATED(A % ILUValues) ) THEN
@@ -4290,6 +4321,71 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        CALL Warn( 'CRS_IncompleteLU', 'Number of replaced Cholesky pivots: '//I2S(nBad) )
      END IF
 
+     ! The rows of L are needed while factorizing, but the solve (CRS_LUSolve)
+     ! uses only the upper triangle R = L^T, so that A ~ R^T R. Build R in new
+     ! compact arrays straight from L and release the full ones. Row j of R
+     ! holds the diagonal followed by column j of L below the diagonal. As the
+     ! rows i of L are visited in increasing order, the entries L(i,j) are
+     ! appended to row j of R with increasing column index i. The sizes of the
+     ! rows of R come from the column counts of L, so no entry is lost even if
+     ! the pattern were not symmetric. A later refactorization recognizes this
+     ! compact form and creates the full pattern again (see the start of this
+     ! routine).
+     ! -----------------------------------------------------------------------
+     ALLOCATE( UPos(n) )
+     UPos = 0
+     DO i=1,n
+       DO k=ILURows(i), ILUDiag(i)-1
+         j = ILUCols(k)
+         UPos(j) = UPos(j) + 1
+       END DO
+     END DO
+     m = n + SUM( UPos )
+
+     ALLOCATE( URows(n+1), UCols(m), UDiag(n), UValues(m), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal( 'CRS_IncompleteLU', &
+         'Memory allocation error for the upper triangular factor.' )
+     k = 1
+     DO i=1,n
+       URows(i) = k
+       UDiag(i) = k
+       k = k + 1 + UPos(i)
+     END DO
+     URows(n+1) = k
+
+     DO i=1,n
+       p = UDiag(i)
+       UCols(p) = i
+       UValues(p) = ILUValues(ILUDiag(i))
+       UPos(i) = p + 1
+       DO k=ILURows(i), ILUDiag(i)-1
+         j = ILUCols(k)
+         p = UPos(j)
+         UCols(p) = i
+         UValues(p) = ILUValues(k)
+         UPos(j) = p + 1
+       END DO
+     END DO
+     DEALLOCATE( UPos )
+
+     CALL Info('CRS_IncompleteLU','Kept upper triangular factor of size '//I2S(m)//&
+         ' out of '//I2S(ILURows(n+1)-1),Level=10)
+
+     DEALLOCATE( A % ILUValues )
+     IF( .NOT. ASSOCIATED( A % ILURows, A % Rows ) ) DEALLOCATE( A % ILURows )
+     IF( .NOT. ASSOCIATED( A % ILUCols, A % Cols ) ) DEALLOCATE( A % ILUCols )
+     IF( .NOT. ASSOCIATED( A % ILUDiag, A % Diag ) ) DEALLOCATE( A % ILUDiag )
+
+     A % ILURows => URows
+     A % ILUCols => UCols
+     A % ILUDiag => UDiag
+     A % ILUValues => UValues
+
+     ILURows   => A % ILURows
+     ILUCols   => A % ILUCols
+     ILUDiag   => A % ILUDiag
+     ILUValues => A % ILUValues
+
     ELSE
       CALL Info('CRS_IncompleteLU','Performing incomplete LU',Level=12)
 
@@ -4356,19 +4452,18 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       PRINT *,'ILU range:',MINVAL(ILUValues),MAXVAL(ILUValues),&
           SUM(ILUValues)/SIZE(ILUValues),SUM(ABS(ILUValues))/SIZE(ILUValues)
     END IF
+    IF( InfoActive(6) ) THEN
+      WRITE(Message,'(a,i9)') TRIM(str)//' NOF nonzeros: ',ILURows(n+1)
+      CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Real), NOF nonzeros: ',ILURows(n+1)
-    CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
+      WRITE(Message,'(a,i9)') TRIM(str)//' filling (%) : ',   &
+          FLOOR(ILURows(n+1)*(100.0d0/Rows(n+1)))
+      CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Real), filling (%) : ',   &
-         FLOOR(ILURows(n+1)*(100.0d0/Rows(n+1)))
-    CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
-
-    WRITE(Message,'(A,I1,A,F8.2)') 'ILU(',ILUn, &
-        ') (Real), Factorization time (s): ', CPUTime()-st
-    CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
+      WRITE(Message,'(a,F8.2)') TRIM(str)//' Factorization time (s): ', &
+          CPUTime()-st
+      CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
+    END IF
 
     Status = .TRUE.
 !------------------------------------------------------------------------------
@@ -4517,14 +4612,24 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     ! Max. allowed |Im|/Re of a Cholesky pivot before it is considered a breakdown:
     REAL(KIND=dp), PARAMETER :: CholImTol = 1.0e-6_dp
     INTEGER :: nBad
+    INTEGER, ALLOCATABLE :: UPos(:)
+    INTEGER, POINTER :: URows(:), UCols(:), UDiag(:)
+    COMPLEX(KIND=dp), POINTER :: UValues(:)
     LOGICAL :: Warned
     COMPLEX(KIND=dp) :: r1, r2, r3, r4
     LOGICAL, ALLOCATABLE :: C(:)
     COMPLEX(KIND=dp), ALLOCATABLE :: S(:), T(:)
+    CHARACTER(LEN=20) :: str
+
 !------------------------------------------------------------------------------
 
-    WRITE(Message,'(a,i1,a)') 'ILU(',ILUn,') (Complex), Performing Factorization:'
-    CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+    IF( A % Cholesky ) THEN
+      str = 'IC('//I2S(ILUn)//') (Complex)'
+    ELSE
+      str = 'ILU('//I2S(ILUn)//') (Complex)'
+    END IF
+
+    CALL Info( 'CRS_ComplexIncompleteLU', TRIM(str)//'  Performing Factorization:',Level=6)
     st = CPUTime()
 
     N = A % NumberOfRows
@@ -4555,6 +4660,27 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       BRows   => A % BRows
       BCols   => A % BCols
       CALL Info( 'CRS_ComplexIncompleteLU', 'Reading rows from the block view', Level=20 )
+    END IF
+
+    ! An earlier incomplete Cholesky keeps only the upper triangle of the factor
+    ! (no row has entries left of the diagonal). The factorization needs the full
+    ! pattern, so release the compact one and create the pattern again.
+    ! --------------------------------------------------------------------------
+    IF ( ASSOCIATED(A % CILUValues) .AND. ASSOCIATED(A % ILURows) .AND. &
+        ASSOCIATED(A % ILUDiag) ) THEN
+      IF ( .NOT. ASSOCIATED(A % ILURows, A % Rows) .AND. &
+          .NOT. ASSOCIATED(A % ILUDiag, A % Diag) .AND. &
+          SIZE(A % ILURows) == N/2+1 .AND. SIZE(A % ILUDiag) == N/2 ) THEN
+        IF ( ALL( A % ILUDiag(1:N/2) == A % ILURows(1:N/2) ) ) THEN
+          CALL Info('CRS_ComplexIncompleteLU','Releasing upper triangular factor of '//&
+              'earlier incomplete Cholesky',Level=12)
+          DEALLOCATE( A % CILUValues )
+          DEALLOCATE( A % ILURows )
+          IF ( .NOT. ASSOCIATED(A % ILUCols, A % Cols) ) DEALLOCATE( A % ILUCols )
+          DEALLOCATE( A % ILUDiag )
+          NULLIFY( A % CILUValues, A % ILURows, A % ILUCols, A % ILUDiag )
+        END IF
+      END IF
     END IF
 
     IF ( .NOT.ASSOCIATED(A % CILUValues) ) THEN
@@ -4731,6 +4857,71 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
            'Number of replaced Cholesky pivots: '//I2S(nBad) )
      END IF
 
+     ! The rows of L are needed while factorizing, but the solve
+     ! (CRS_ComplexLUSolve) uses only the upper triangle R = L^H, so that
+     ! A ~ R^H R. Build R in new compact arrays straight from L and release the
+     ! full ones. Row j of R holds the diagonal (real) followed by the conjugates
+     ! of column j of L below the diagonal. As the rows i of L are visited in
+     ! increasing order, the entries are appended to row j of R with increasing
+     ! column index i. The sizes of the rows of R come from the column counts of
+     ! L, so no entry is lost even if the pattern were not symmetric. A later
+     ! refactorization recognizes this compact form and creates the full pattern
+     ! again (see the start of this routine).
+     ! -----------------------------------------------------------------------
+     ALLOCATE( UPos(N/2) )
+     UPos = 0
+     DO i=1,N/2
+       DO k=ILURows(i), ILUDiag(i)-1
+         j = ILUCols(k)
+         UPos(j) = UPos(j) + 1
+       END DO
+     END DO
+     m = N/2 + SUM( UPos )
+
+     ALLOCATE( URows(N/2+1), UCols(m), UDiag(N/2), UValues(m), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal( 'CRS_ComplexIncompleteLU', &
+         'Memory allocation error for the upper triangular factor.' )
+     k = 1
+     DO i=1,N/2
+       URows(i) = k
+       UDiag(i) = k
+       k = k + 1 + UPos(i)
+     END DO
+     URows(N/2+1) = k
+
+     DO i=1,N/2
+       p = UDiag(i)
+       UCols(p) = i
+       UValues(p) = ILUValues(ILUDiag(i))
+       UPos(i) = p + 1
+       DO k=ILURows(i), ILUDiag(i)-1
+         j = ILUCols(k)
+         p = UPos(j)
+         UCols(p) = i
+         UValues(p) = CONJG( ILUValues(k) )
+         UPos(j) = p + 1
+       END DO
+     END DO
+     DEALLOCATE( UPos )
+
+     CALL Info('CRS_ComplexIncompleteLU','Kept upper triangular factor of size '//I2S(m)//&
+         ' out of '//I2S(ILURows(N/2+1)-1),Level=10)
+
+     DEALLOCATE( A % CILUValues )
+     IF( .NOT. ASSOCIATED( A % ILURows, A % Rows ) ) DEALLOCATE( A % ILURows )
+     IF( .NOT. ASSOCIATED( A % ILUCols, A % Cols ) ) DEALLOCATE( A % ILUCols )
+     IF( .NOT. ASSOCIATED( A % ILUDiag, A % Diag ) ) DEALLOCATE( A % ILUDiag )
+
+     A % ILURows => URows
+     A % ILUCols => UCols
+     A % ILUDiag => UDiag
+     A % CILUValues => UValues
+
+     ILURows   => A % ILURows
+     ILUCols   => A % ILUCols
+     ILUDiag   => A % ILUDiag
+     ILUValues => A % CILUValues
+
     ELSE
 
      ! The factorization row by row:
@@ -4794,18 +4985,18 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 !------------------------------------------------------------------------------
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Complex), NOF nonzeros: ',ILURows(n/2+1)
-    CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+    IF( InfoActive(6) ) THEN
+      WRITE(Message,'(a,i9)') TRIM(str)//' NOF nonzeros: ',ILURows(n/2+1)
+      CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Complex), filling (%) : ',   &
-         FLOOR(ILURows(n/2+1)*(400.0d0/Rows(n+1)))
-    CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+      WRITE(Message,'(a,i9)') TRIM(str)//' filling (%) : ',   &
+          FLOOR(ILURows(n/2+1)*(400.0d0/Rows(n+1)))
+      CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(A,I1,A,F8.2)') 'ILU(',ILUn, &
-        ') (Complex), Factorization ready at (s): ', CPUTime()-st
-    CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+      WRITE(Message,'(a,F8.2)') TRIM(str)//' Factorization time (s): ', &
+          CPUTime()-st
+      CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+    END IF
 
     Status = .TRUE.
 !------------------------------------------------------------------------------
@@ -5478,32 +5669,34 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 #endif
 
     IF ( A % Cholesky ) THEN
+      ! The factor is stored in the upper triangle as R = L^T (A ~ R^T R), with
+      ! the inverted diagonal; the lower triangle is not used here.
       !
-      ! Forward substitute (solve z from Lz = b)
+      ! Forward substitute (solve z from R^T z = b) — scatter, no unrolling
       DO i=1,n
-        s1 = b(i); s2 = 0.0d0; s3 = 0.0d0; s4 = 0.0d0
-        k = Diag(i) - Rows(i)
+        b(i) = b(i) * Values(Diag(i))
 !DIR$ IVDEP
-        DO j=Rows(i),Rows(i)+4*(k/4)-1,4
+        DO j=Diag(i)+1,Rows(i+1)-1
+           b(Cols(j)) = b(Cols(j)) - Values(j) * b(i)
+        END DO
+      END DO
+
+      !
+      ! Backward substitute (solve x from R x = z)
+      DO i=n,1,-1
+        s1 = b(i); s2 = 0.0d0; s3 = 0.0d0; s4 = 0.0d0
+        k = Rows(i+1) - Diag(i) - 1
+!DIR$ IVDEP
+        DO j=Diag(i)+1,Diag(i)+4*(k/4),4
           s1 = s1 - Values(j)   * b(Cols(j))
           s2 = s2 - Values(j+1) * b(Cols(j+1))
           s3 = s3 - Values(j+2) * b(Cols(j+2))
           s4 = s4 - Values(j+3) * b(Cols(j+3))
         END DO
-        DO j=Rows(i)+4*(k/4),Diag(i)-1
+        DO j=Diag(i)+4*(k/4)+1,Rows(i+1)-1
           s1 = s1 - Values(j) * b(Cols(j))
         END DO
         b(i) = (s1 + s2 + s3 + s4) * Values(Diag(i))
-      END DO
-
-      !
-      ! Backward substitute (solve x from L^Tx = z) — scatter, no unrolling
-      DO i=n,1,-1
-        b(i) = b(i) * Values(Diag(i))
-!DIR$ IVDEP
-        DO j=Rows(i),Diag(i)-1
-           b(Cols(j)) = b(Cols(j)) - Values(j) * b(i)
-        END DO
       END DO
     ELSE
       !
@@ -5576,31 +5769,33 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     IF ( .NOT. ASSOCIATED( Values ) ) RETURN
 
     IF ( A % Cholesky ) THEN
+      ! The factor is stored in the upper triangle as R = L^H (A ~ R^H R), with
+      ! the inverted real diagonal; the lower triangle is not used here.
       !
-      ! Forward substitute
+      ! Forward substitute (solve z from R^H z = b) — scatter, no unrolling.
+      ! Column i of R^H is the conjugate of row i of R.
       DO i=1,n
+        b(i) = b(i) * Values(Diag(i))
+        DO j=Diag(i)+1,Rows(i+1)-1
+          b(Cols(j)) = b(Cols(j)) - CONJG(Values(j)) * b(i)
+        END DO
+      END DO
+
+      !
+      ! Backward substitute (solve x from R x = z)
+      DO i=n,1,-1
         s1 = b(i); s2 = (0.0_dp,0.0_dp); s3 = (0.0_dp,0.0_dp); s4 = (0.0_dp,0.0_dp)
-        k = Diag(i) - Rows(i)
-        DO j=Rows(i),Rows(i)+4*(k/4)-1,4
+        k = Rows(i+1) - Diag(i) - 1
+        DO j=Diag(i)+1,Diag(i)+4*(k/4),4
           s1 = s1 - Values(j)   * b(Cols(j))
           s2 = s2 - Values(j+1) * b(Cols(j+1))
           s3 = s3 - Values(j+2) * b(Cols(j+2))
           s4 = s4 - Values(j+3) * b(Cols(j+3))
         END DO
-        DO j=Rows(i)+4*(k/4),Diag(i)-1
+        DO j=Diag(i)+4*(k/4)+1,Rows(i+1)-1
           s1 = s1 - Values(j) * b(Cols(j))
         END DO
         b(i) = (s1 + s2 + s3 + s4) * Values(Diag(i))
-      END DO
-
-      !
-      ! Backward substitute with L^H — scatter, no unrolling. The diagonal
-      ! of L is real, the off-diagonal entries must be conjugated.
-      DO i=n,1,-1
-         b(i) = b(i) * Values(Diag(i))
-         DO j=Rows(i),Diag(i)-1
-           b(Cols(j)) = b(Cols(j)) - CONJG(Values(j)) * b(i)
-         END DO
       END DO
     ELSE
       !
