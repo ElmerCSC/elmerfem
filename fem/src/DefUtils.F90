@@ -708,7 +708,6 @@ CONTAINS
          DO i=1,n
            j = Indexes(i)
 
-           Found0 = .FALSE.
            IF ( j<=nn ) THEN
              ! This is an original node.
              j = Variable % Perm(j)
@@ -731,6 +730,7 @@ CONTAINS
            END IF
          END DO
        END BLOCK
+       IF(PRESENT(Found)) Found = Found0
        RETURN
      END IF
 
@@ -922,7 +922,6 @@ CONTAINS
          
          DO i=1,n
            j = Indexes(i)
-           Found0 = .FALSE.
 
            IF ( j<=nn ) THEN
              ! This is an original node,
@@ -951,6 +950,7 @@ CONTAINS
            END IF
          END DO
        END BLOCK
+       IF(PRESENT(Found)) Found = Found0
        RETURN
      END IF
 
