@@ -1313,6 +1313,10 @@ END BLOCK
       IF(.NOT. Found ) Newton = ExtNewton
 
       IF( GotHbCurveVar ) THEN
+        ! The reluctivity is frozen by an external field: the problem is linear in A,
+        ! and Aloc is not the current iterate, so a Newton term J*(A-Aloc) would
+        ! only shift the converged solution.
+        Newton = .FALSE.
         CALL GetLocalSolution(AlocR(1,:), UVariable = HbCurveVar )
         Aloc = CMPLX( AlocR(1,1:nd), 0.0_dp, KIND=dp)
       ELSE

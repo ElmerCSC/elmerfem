@@ -2089,7 +2089,7 @@ END SUBROUTINE LocalConstraintMatrix
     REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3), C(3,3), &
                      RotMLoc(3,3), velo(3), omega(3), omega_velo(3,n), &
                      lorentz_velo(3,n), VeloCrossW(3), RotWJ(3), CVelo(3), &
-                     A_t(3,3), A_t_der(3,3), eps=1.0d-3, Permittivity(n), P_ip
+                     A_t(3,3), A_t_der(3,3), Ht_der(3), eps=1.0d-3, Permittivity(n), P_ip
     REAL(KIND=dp) :: Basis(n),dBasisdx(n,3),DetJ, L(3), G(3), M(3), JFixPot(n), weight
     REAL(KIND=dp) :: LocalLamThick, LocalLamCond, CVeloSum
     REAL(KIND=dp), POINTER :: MuTensor(:,:)
@@ -2192,21 +2192,23 @@ END SUBROUTINE LocalConstraintMatrix
        ELSE IF( HasReluctivityFunction ) THEN
          B_ip = MATMUL( Aloc(np+1:nd), RotWBasis(1:nd-np,:) )
          babs = MAX( SQRT(SUM(B_ip**2)), 1.d-8 )
-         mu = ListGetElementReal( mu_h, Basis, Element, &
-             GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = B_ip )
-         IF (mudim < 2) CALL Fatal(Caller, &
-             'Specify Reluctivity Function as a full (3x3)-tensor')
-         A_t(1:3,1:3) = muTensor(1:3,1:3)
-
          IF( Newton ) THEN
-           ! Use central differencing
+           ! Central differencing along B: A_t_der = d(nu)/d|B|. Done before the
+           ! evaluation at B so that any side effect of a user function finally
+           ! corresponds to the unperturbed B.
            mu = ListGetElementReal( mu_h, Basis, Element, &
                GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = (1+newton_eps)*B_ip )
            A_t_der(1:3,1:3) = muTensor(1:3,1:3)
            mu = ListGetElementReal( mu_h, Basis, Element, &
                GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = (1-newton_eps)*B_ip )
            A_t_der(1:3,1:3) = ( A_t_der(1:3,1:3) - muTensor(1:3,1:3) ) / ( 2*newton_eps*babs)
+           Ht_der = MATMUL(A_t_der, B_ip) / babs
          END IF
+         mu = ListGetElementReal( mu_h, Basis, Element, &
+             GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = B_ip )
+         IF (mudim < 2) CALL Fatal(Caller, &
+             'Specify Reluctivity Function as a full (3x3)-tensor')
+         A_t(1:3,1:3) = muTensor(1:3,1:3)
 
        ELSE IF( HasTensorReluctivity ) THEN
          IF (SIZE(Acoef_t,2) == 1) THEN
@@ -2464,11 +2466,9 @@ END SUBROUTINE LocalConstraintMatrix
                JAC(p,q) = JAC(p,q) + muder * SUM(B_ip(:)*RotWBasis(j,:)) * &
                    SUM(B_ip(:)*RotWBasis(i,:))*detJ*IP % s(t)/Babs
              ELSE IF( HasReluctivityFunction ) THEN
-               ! Note: check this though for anisotropic cases!!!
-               DO k=1,3
-                 JAC(p,q) = JAC(p,q) + SUM(A_t_der(k,:) *  B_ip(k) * RotWBasis(j,:)) * &
-                     SUM(B_ip(:)*RotWBasis(i,:))*detJ*IP % s(t)/Babs
-               END DO
+               ! d(nu(|B|)B)/dB = nu + (d nu/d|B|) B B^T/|B|; row i is the test function
+               JAC(p,q) = JAC(p,q) + SUM(RotWBasis(i,:) * Ht_der(:)) * &
+                   SUM(B_ip(:)*RotWBasis(j,:))*detJ*IP % s(t)
              END IF
            END IF
          END DO
