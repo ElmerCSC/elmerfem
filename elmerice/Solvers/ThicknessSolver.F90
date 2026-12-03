@@ -92,6 +92,7 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
   INTEGER :: GLnIP ! number of Integ. Points for GL Sub-element melting
   LOGICAL :: ComputeResidual
   LOGICAL :: SplitFEMOn
+  INTEGER :: NLimit
   CHARACTER(LEN=MAX_NAME_LEN) :: MeltParam
 
   !-----------------------------------------------------------------------------
@@ -213,9 +214,13 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
   !    Allocate some permanent storage, this is done first time only
   !------------------------------------------------------------------------------
 
+  ! Nodes that the limits are applied to. With SplitFEM this includes the front nodes on the cut edges.
+  NLimit = Model % Mesh % NumberOfNodes
+  IF( Solver % SplitFEM ) NLimit = NLimit + Model % Mesh % NumberOfEdges
+
   IF ( .NOT. AllocationsDone .OR. Solver % Mesh % Changed) THEN
      NMAX = Model % MaxElementNodes
-     MMAX = Model % Mesh % NumberOfNodes 
+     MMAX = NLimit
      K = SIZE( SystemMatrix % Values )
      L = SIZE( SystemMatrix % RHS )
 
@@ -319,6 +324,11 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
   SystemMatrix => Solver % Matrix
   ForceVector => Solver % Matrix % RHS
 
+  ! Forget the constraints on edges that the front does not cut any more.
+  DO i=Model % Mesh % NumberOfNodes+1,NLimit
+    IF( ThickPerm(i) == 0 ) ActiveNode(i,:) = .FALSE.
+  END DO
+
   ! We allocate these every time since they are not needed outside and their size may change
   ! because of changing mesh!
   IF( ComputeResidual ) THEN
@@ -393,16 +403,14 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
 
       ! get lower limit for solution 
       !-----------------------------
-      IF(.NOT. SplitFEMon) THEN
-        LowerLimit(Nodeindexes(1:N)) = &
-            ListGetReal(Material,'Min ' // TRIM(VariableName),n,NodeIndexes, Found) 
-        IF (.NOT.Passive) LimitedSolution(Nodeindexes(1:N), 1) = Found
-        ! get upper limit for solution 
-        !-----------------------------
-        UpperLimit(Nodeindexes(1:N)) = &
-            ListGetReal(Material,'Max ' // TRIM(VariableName),n,Element % NodeIndexes, Found)              
-        IF (.NOT.Passive) LimitedSolution(Nodeindexes(1:N), 2) = Found
-      END IF
+      LowerLimit(Nodeindexes(1:N)) = &
+          ListGetReal(Material,'Min ' // TRIM(VariableName),n,NodeIndexes, Found) 
+      IF (.NOT.Passive) LimitedSolution(Nodeindexes(1:N), 1) = Found
+      ! get upper limit for solution 
+      !-----------------------------
+      UpperLimit(Nodeindexes(1:N)) = &
+          ListGetReal(Material,'Max ' // TRIM(VariableName),n,Element % NodeIndexes, Found)              
+      IF (.NOT.Passive) LimitedSolution(Nodeindexes(1:N), 2) = Found
 
         ! get flow soulution and velocity field from it
         !----------------------------------------------
@@ -539,7 +547,7 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
      IF (ApplyDirichlet) THEN
         ! manipulation of the matrix
         !---------------------------
-        DO i=1,Model % Mesh % NumberOfNodes
+        DO i=1,NLimit
            k = ThickPerm(i)           
            IF ((ActiveNode(i,1) .OR. ActiveNode(i,2)) .AND. (k > 0)) THEN
               CALL ZeroRow( SystemMatrix, k ) 
@@ -608,7 +616,7 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
         !-----------------------------
         IF (ApplyDirichlet) THEN
            numberofsurfacenodes = 0
-           DO i=1,Model % NumberOfNodes
+           DO i=1,NLimit
               l= ThickPerm(i)  
               IF (l<1) CYCLE
               numberofsurfacenodes = numberofsurfacenodes + 1
@@ -627,6 +635,8 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
               IF ( LimitedSolution(i,2) .AND. ResidualVector(l) >  LinearTol & 
                        .AND. iter>1 ) ActiveNode(i,2) = .FALSE.
 
+              ! The residual is only saved at the mesh nodes
+              IF( i > Model % Mesh % NumberOfNodes ) CYCLE
               IF( .NOT.ActiveNode(i,1) .AND. .NOT.ActiveNode(i,2) ) THEN
                  PointerToResidualVector(VarThickResidual % Perm(i)) = 0.0_dp
               ELSE
