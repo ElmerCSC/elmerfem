@@ -1,3 +1,5 @@
+! magnetohydrodynamics test
+
 Header
   Mesh DB "." "mesh"
   Include Path ""

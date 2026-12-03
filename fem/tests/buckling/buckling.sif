@@ -1,3 +1,5 @@
+! Linear elasticity solver test in 2D (buckling)
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "buckling"

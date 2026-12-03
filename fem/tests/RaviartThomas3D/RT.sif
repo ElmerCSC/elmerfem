@@ -1,3 +1,5 @@
+! A test for the mixed approximation of a 3-D Poisson problem with the lowest-order Raviart-Thomas elements
+
 Check Keywords "Warn"
 
 Header

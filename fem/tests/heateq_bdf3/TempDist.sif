@@ -1,3 +1,5 @@
+! A simple heat equation test with variable timestep bdf3
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "angle"

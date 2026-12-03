@@ -1,3 +1,5 @@
+! Rigid Body Reduction test
+
 Header
   Mesh DB "." "anturi"
 End

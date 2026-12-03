@@ -1,3 +1,6 @@
+! Extruded mesh test
+! triangles -> wedges
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "circle"

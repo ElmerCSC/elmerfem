@@ -1,3 +1,5 @@
+! magnetohydrodynamics with two bodies
+
 Header
   Mesh DB "." "mesh"
   Include Path ""

@@ -1,3 +1,5 @@
+! A model PDE solver for the convection-diffusion equation
+
 Check Keywords "Warn"
 
 Header :: Mesh DB "." "square"

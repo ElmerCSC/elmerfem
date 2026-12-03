@@ -1,3 +1,6 @@
+! Asymmetric diffuser
+! SST k-omega model test
+
 Header
   Mesh DB "." "diffuser"
 echo on

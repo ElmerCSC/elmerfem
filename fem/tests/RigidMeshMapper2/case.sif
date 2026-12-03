@@ -1,3 +1,5 @@
+! Test rigid mesh mapper with a rotating rectangle
+
 Check Keywords "Warn"
 Header
   Mesh DB "." "rectangles"
