@@ -4089,7 +4089,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     REAL(KIND=dp), POINTER :: UValues(:)
     INTEGER, POINTER :: Cols(:),Rows(:),Diag(:)
     REAL(KIND=dp), POINTER :: ILUValues(:), Values(:)
-    REAL(KIND=dp) :: st, tx, scl, piv, cFactor, r1, r2, r3, r4
+    REAL(KIND=dp) :: st, tx, aref, scl, piv, cFactor, r1, r2, r3, r4
     LOGICAL, ALLOCATABLE :: C(:), D(:)
     REAL(KIND=dp), ALLOCATABLE ::  S(:), T(:)
     INTEGER, POINTER :: ILUCols(:),ILURows(:),ILUDiag(:)
@@ -4201,27 +4201,35 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     C = .FALSE.
     S =  0.0d0
 
+    ! Guardrails common to the incomplete LU and Cholesky factorizations.
+    ! A pivot that is too small compared to the diagonal of the matrix (or is
+    ! not finite, or for Cholesky not positive) is a breakdown. Optionally the
+    ! factorization is then repeated using a growing diagonal shift
+    ! A + (Scl-1)*diag(A) (Manteuffel). Without an explicit factor a small
+    ! default is used, and the number of retries is bounded so that the loop
+    ! always terminates. If retrying is not possible or does not help, the
+    ! pivot is replaced by a safe one and the number of these is reported.
+    ! -------------------------------------------------------------------------
+    Retry = ListGetLogical( Params, 'Linear System ILU Retry', Found )
+    MaxRetry = 0
+    cFactor = 1._dp
+    IF( Retry ) THEN
+      cFactor = ListGetCReal( Params, 'Linear System ILU Factor', Found )
+      IF( .NOT. Found .OR. cFactor <= 0._dp ) cFactor = 0.05_dp
+      cFactor = cFactor + 1._dp
+      MaxRetry = ListGetInteger( Params, 'Linear System ILU Max Retry', Found )
+      IF( .NOT. Found ) MaxRetry = 20
+    END IF
+
+    Scl = 1._dp
+    nRetry = 0
+    Warned = .FALSE.
+    nBad = 0
+
     IF ( A % Cholesky ) THEN
       CALL Info('CRS_IncompleteLU','Performing incomplete Cholesky',Level=12)
 
       ALLOCATE( T(n) )
-
-      ! Optional retry with a growing diagonal shift A + (Scl-1)*diag(A)
-      ! (Manteuffel). Without an explicit factor a small default is used, and
-      ! the number of retries is bounded so that the loop always terminates.
-      Retry = ListGetLogical( Params, 'Linear System Cholesky Retry', Found )
-      MaxRetry = 0
-      cFactor = 1._dp
-      IF( Retry ) THEN
-        cFactor = ListGetCReal( Params, 'Linear System Cholesky Factor', Found )
-        IF( .NOT. Found .OR. cFactor <= 0._dp ) cFactor = 0.05_dp
-        cFactor = cFactor + 1._dp
-        MaxRetry = ListGetInteger( Params, 'Linear System Cholesky Max Retry', Found )
-        IF( .NOT. Found ) MaxRetry = 20
-      END IF
-
-      Scl = 1._dp
-      nRetry = 0
       T = 0._dp
 
 1     CONTINUE
@@ -4229,7 +4237,6 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
      !
      ! The factorization row by row:
      ! -----------------------------
-     Warned = .FALSE.
      nBad = 0
      DO i=1,n
 
@@ -4389,29 +4396,41 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     ELSE
       CALL Info('CRS_IncompleteLU','Performing incomplete LU',Level=12)
 
+2    CONTINUE
+
      ! The factorization row by row:
      ! -----------------------------
+     nBad = 0
      DO i=1,N
 
        ! Convert current row to full form for speed,
        ! only flagging the nonzero entries:
        ! -------------------------------------------
+       aref = 0._dp
        DO k=Rows(i), Rows(i+1)-1
           S(Cols(k)) = Values(k)
+          aref = MAX( aref, ABS(Values(k)) )
        END DO
+
+       ! Diagonal shift of the retry strategy. The scaled diagonal tx and the
+       ! scale of the row aref are what the pivot is compared with:
+       ! ---------------------------------------------------------------------
+       S(i) = Scl * S(i)
+       tx = S(i)
+       aref = MAX( aref, ABS(tx) )
 
        DO k = ILURows(i), ILURows(i+1)-1
           C(ILUCols(k)) = .TRUE.
        END DO
 !
-!      This is the factorization part for the current row:
-!      ---------------------------------------------------
+!      This is the factorization part for the current row. The pivots of the
+!      previous rows are always usable as they are guarded below.
+!      ---------------------------------------------------------------------
        DO m=ILURows(i),ILUDiag(i)-1
          k = ILUCols(m)
          IF ( S(k) == 0._dp ) CYCLE
 
-         IF ( ABS(ILUValues(ILUDiag(k))) > AEPS ) &
-           S(k) = S(k) / ILUValues(ILUDiag(k))
+         S(k) = S(k) / ILUValues(ILUDiag(k))
 
 !DIR$ IVDEP
          DO l = ILUDiag(k)+1, ILURows(k+1)-1
@@ -4422,7 +4441,42 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
          END DO
        END DO
 
+!      Pivot test relative to the size of the row of A (including the shifted
+!      diagonal), so that the test does not depend on the absolute scaling of
+!      the matrix. The test is also false for NaN.
+!      ---------------------------------------------------------------------
+       IF ( .NOT. ( ABS(S(i)) > AEPS * aref .AND. &
+           ABS(S(i)) > TINY(1._dp) ) ) THEN
+         ! A zero diagonal cannot be helped by shifting it
+         IF ( Retry .AND. tx /= 0._dp .AND. nRetry < MaxRetry ) THEN
+           nRetry = nRetry + 1
+           Scl = Scl * cFactor
+           WRITE(Message,'(A,I0,A,ES12.5)') 'LU breakdown at row ',i, &
+               ', retry with diagonal scaling: ',Scl
+           CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
+           ! Clear the work row before restarting:
+           DO k=ILURows(i), ILURows(i+1)-1
+             S(ILUCols(k)) = 0._dp
+             C(ILUCols(k)) = .FALSE.
+           END DO
+           GOTO 2
+         END IF
 
+         IF ( .NOT. Warned )  THEN
+           CALL Warn( 'CRS_IncompleteLU', &
+               'LU breakdown: zero pivot or badly conditioned matrix' )
+           Warned = .TRUE.
+         END IF
+         nBad = nBad + 1
+         ! Use a pivot whose size follows the modulus of the Schur complement
+         ! (or of the row scale, if larger) and the sign of the diagonal
+         ! (positive for a zero diagonal). A zero row gets a unit pivot.
+         IF ( aref > TINY(1._dp) ) THEN
+           S(i) = SIGN( MAX( ABS(S(i)), aref ), tx )
+         ELSE
+           S(i) = 1._dp
+         END IF
+       END IF
 !
 !      Convert the row back to  CRS format:
 !      ------------------------------------
@@ -4435,14 +4489,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        END DO
      END DO
 
+     IF( nBad > 0 ) THEN
+       CALL Warn( 'CRS_IncompleteLU', 'Number of replaced LU pivots: '//I2S(nBad) )
+     END IF
+
      ! Prescale the diagonal for the LU solve:
      ! ---------------------------------------
      DO i=1,N
-       IF ( ABS(ILUValues(ILUDiag(i))) < AEPS ) THEN
-         ILUValues(ILUDiag(i)) = 1.0d0
-       ELSE
-         ILUValues(ILUDiag(i)) = 1.0d0 / ILUValues(ILUDiag(i))
-       END IF
+       ILUValues(ILUDiag(i)) = 1.0d0 / ILUValues(ILUDiag(i))
      END DO
     END IF
 

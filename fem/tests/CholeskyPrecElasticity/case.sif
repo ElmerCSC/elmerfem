@@ -89,7 +89,7 @@ Solver 1 :: Reference Norm Tolerance = Real 1.0e-6
 ! Incomplete Cholesky IC(0) with diagonal shift retry, CG
 Body Force 1 :: Stress Bodyforce 3 = Real 1.0e4
 Solver 1 :: Linear System Symmetric ILU = Logical True
-Solver 1 :: Linear System Cholesky Retry = Logical True
+Solver 1 :: Linear System ILU Retry = Logical True
 
 RUN
 

@@ -103,6 +103,6 @@ RUN
 ! IC(0) and CG with diagonal shift retry enabled (no breakdown expected here)
 Body Force 1 :: Field Source = Real -1.0
 Solver 1 :: Linear System Iterative Method = CG
-Solver 1 :: Linear System Cholesky Retry = Logical True
+Solver 1 :: Linear System ILU Retry = Logical True
 
 RUN
