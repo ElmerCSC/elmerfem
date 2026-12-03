@@ -4083,10 +4083,10 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     LOGICAL :: Status            !< Whether or not the factorization succeeded.
 !------------------------------------------------------------------------------
     LOGICAL :: Warned, Retry, Found
-    INTEGER :: i,j,k,l,m,n,p,istat
+    INTEGER :: i,j,k,l,m,n,p,istat,nRetry,MaxRetry,nBad
     INTEGER, POINTER :: Cols(:),Rows(:),Diag(:)
     REAL(KIND=dp), POINTER :: ILUValues(:), Values(:)
-    REAL(KIND=dp) :: st, tx, scl, cFactor, r1, r2, r3, r4
+    REAL(KIND=dp) :: st, tx, scl, piv, cFactor, r1, r2, r3, r4
     LOGICAL, ALLOCATABLE :: C(:), D(:)
     REAL(KIND=dp), ALLOCATABLE ::  S(:), T(:)
     INTEGER, POINTER :: ILUCols(:),ILURows(:),ILUDiag(:)
@@ -4175,35 +4175,40 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
       ALLOCATE( T(n) )
 
+      ! Optional retry with a growing diagonal shift A + (Scl-1)*diag(A)
+      ! (Manteuffel). Without an explicit factor a small default is used, and
+      ! the number of retries is bounded so that the loop always terminates.
       Retry = ListGetLogical( Params, 'Linear System Cholesky Retry', Found )
+      MaxRetry = 0
+      cFactor = 1._dp
       IF( Retry ) THEN
         cFactor = ListGetCReal( Params, 'Linear System Cholesky Factor', Found )
+        IF( .NOT. Found .OR. cFactor <= 0._dp ) cFactor = 0.05_dp
         cFactor = cFactor + 1._dp
+        MaxRetry = ListGetInteger( Params, 'Linear System Cholesky Max Retry', Found )
+        IF( .NOT. Found ) MaxRetry = 20
       END IF
 
       Scl = 1._dp
+      nRetry = 0
+      T = 0._dp
 
 1     CONTINUE
 
-     T =  0._dp
      !
      ! The factorization row by row:
      ! -----------------------------
      Warned = .FALSE.
+     nBad = 0
      DO i=1,n
 
-       ! Convert current row to full form for speed,
-       ! only flagging the nonzero entries:
+       ! Convert current row to full form for speed. The work row S needs no
+       ! initialization: every entry of the pattern is written before it is
+       ! read, as the columns are processed in ascending order.
        ! -------------------------------------------
        DO k=Rows(i), Diag(i)
          j = Cols(k)
          T(j) = Values(k)
-       END DO
-
-       DO k=ILURows(i), ILUDiag(i)
-         j = ILUCols(k)
-         C(j) = .TRUE.
-         S(j) = ILUValues(k)
        END DO
 
        ! This is the factorization part for the current row:
@@ -4227,19 +4232,41 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
          S(i) = S(i) - S(j)**2
        END DO
 
-       IF ( S(i) <= AEPS ) THEN
-         S(i) = 1._dp
+       ! Pivot test relative to the (scaled) diagonal of A, so that the
+       ! test does not depend on the absolute scaling of the matrix.
+       IF ( S(i) <= EPSILON(1._dp) * Scl * ABS(T(i)) .OR. S(i) <= TINY(1._dp) ) THEN
+         IF ( Retry .AND. T(i) > 0._dp .AND. nRetry < MaxRetry ) THEN
+           nRetry = nRetry + 1
+           Scl = Scl * cFactor
+           WRITE(Message,'(A,I0,A,ES12.5)') 'Cholesky breakdown at row ',i, &
+               ', retry with diagonal scaling: ',Scl
+           CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
+           ! Clear the work rows before restarting:
+           DO k=Rows(i), Diag(i)
+             T(Cols(k)) = 0._dp
+           END DO
+           DO k=ILURows(i), ILUDiag(i)
+             S(ILUCols(k)) = 0._dp
+           END DO
+           GOTO 1
+         END IF
+
          IF ( .NOT. Warned )  THEN
-           CALL Warn( 'Cholesky factorization:', &
-               'Negative diagonal: not pos.def. or badly conditioned matrix' )
+           CALL Warn( 'CRS_IncompleteLU', &
+               'Cholesky breakdown: not pos.def. or badly conditioned matrix' )
            Warned = .TRUE.
          END IF
-         IF ( Retry ) THEN
-           Scl = Scl * cFactor
-           WRITE(Message, *) Scl
-           CALL Warn( 'Cholesky factorization:', &
-                  'Retry using diagonal scaling:'//TRIM(Message) )
-           GOTO 1
+         nBad = nBad + 1
+         ! For a positive diagonal use a pivot whose size follows the modulus
+         ! of the Schur complement (or of the scaled diagonal of A, if larger).
+         ! Using only the diagonal of A could be far too small and make the
+         ! factor entries below it grow without bound. Rows with a zero or
+         ! negative diagonal (e.g. Lagrange multipliers) get a unit pivot.
+         IF ( T(i) > 0._dp ) THEN
+           piv = MAX( ABS(S(i)), Scl * T(i) )
+           S(i) = 1._dp / SQRT(piv)
+         ELSE
+           S(i) = 1._dp
          END IF
        ELSE
          S(i) = 1._dp / SQRT(S(i))
@@ -4256,9 +4283,12 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
          j = ILUCols(k)
          ILUValues(k) = S(j)
          S(j) =  0._dp
-         C(j) = .FALSE.
        END DO
      END DO
+
+     IF( nBad > 0 ) THEN
+       CALL Warn( 'CRS_IncompleteLU', 'Number of replaced Cholesky pivots: '//I2S(nBad) )
+     END IF
 
     ELSE
       CALL Info('CRS_IncompleteLU','Performing incomplete LU',Level=12)
@@ -4483,7 +4513,11 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     COMPLEX(KIND=dp), POINTER :: ILUValues(:)
     INTEGER, POINTER :: ILUCols(:),ILURows(:),ILUDiag(:)
     TYPE(Matrix_t), POINTER :: A1
-    REAL(KIND=dp) :: st
+    REAL(KIND=dp) :: st, dr
+    ! Max. allowed |Im|/Re of a Cholesky pivot before it is considered a breakdown:
+    REAL(KIND=dp), PARAMETER :: CholImTol = 1.0e-6_dp
+    INTEGER :: nBad
+    LOGICAL :: Warned
     COMPLEX(KIND=dp) :: r1, r2, r3, r4
     LOGICAL, ALLOCATABLE :: C(:)
     COMPLEX(KIND=dp), ALLOCATABLE :: S(:), T(:)
@@ -4602,6 +4636,8 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     IF ( A % Cholesky ) THEN
       ALLOCATE( T(n/2) )
       T =  0.0d0
+      Warned = .FALSE.
+      nBad = 0
      !
      ! The factorization row by row:
      ! -----------------------------
@@ -4620,10 +4656,9 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
           END DO
        END IF
 
-       DO j=ILURows(i), ILUDiag(i)
-          C(ILUCols(j)) = .TRUE.
-          S(ILUCols(j)) = ILUValues(j)
-       END DO
+       ! The work row S needs no initialization: every entry of the pattern
+       ! is written before it is read, as the columns are processed in
+       ! ascending order.
 
        ! This is the factorization part for the current row:
        ! ---------------------------------------------------
@@ -4646,7 +4681,32 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
          S(i) = S(i) - S(j)*CONJG(S(j))
        END DO
 
-       S(i) = 1._dp / SQRT(S(i))
+       ! Hermitian factorization: the pivot must be real and positive.
+       ! Test relative to the diagonal of A. A pivot with a non-negligible
+       ! imaginary part means that A is not Hermitian (e.g. complex symmetric
+       ! with damping), so it is treated as a breakdown as well. On breakdown
+       ! use a real positive pivot whose size follows the modulus of the
+       ! Schur complement (or of the diagonal of A, if larger). Using only the
+       ! diagonal of A could be far too small and make the factor entries
+       ! below it grow without bound.
+       dr = REAL(S(i), KIND=dp)
+       IF ( dr <= EPSILON(1._dp) * ABS(T(i)) .OR. dr <= TINY(1._dp) .OR. &
+           ABS(AIMAG(S(i))) > CholImTol * dr ) THEN
+         IF ( .NOT. Warned )  THEN
+           CALL Warn( 'CRS_ComplexIncompleteLU', &
+               'Cholesky breakdown: not Hermitian pos.def. or badly conditioned matrix' )
+           Warned = .TRUE.
+         END IF
+         nBad = nBad + 1
+         dr = MAX( ABS(S(i)), ABS(T(i)) )
+         IF ( dr > TINY(1._dp) ) THEN
+           S(i) = 1._dp / SQRT(dr)
+         ELSE
+           S(i) = 1._dp
+         END IF
+       ELSE
+         S(i) = 1._dp / SQRT(dr)
+       END IF
 
        ! Convert the row back to  CRS format:
        ! ------------------------------------
@@ -4663,9 +4723,13 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        DO k=ILURows(i), ILUDiag(i)
          ILUValues(k)  = S(ILUCols(k))
          S(ILUCols(k)) =  0._dp
-         C(ILUCols(k)) = .FALSE.
        END DO
      END DO
+
+     IF( nBad > 0 ) THEN
+       CALL Warn( 'CRS_ComplexIncompleteLU', &
+           'Number of replaced Cholesky pivots: '//I2S(nBad) )
+     END IF
 
     ELSE
 
@@ -5530,11 +5594,12 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       END DO
 
       !
-      ! Backward substitute — scatter, no unrolling
+      ! Backward substitute with L^H — scatter, no unrolling. The diagonal
+      ! of L is real, the off-diagonal entries must be conjugated.
       DO i=n,1,-1
          b(i) = b(i) * Values(Diag(i))
          DO j=Rows(i),Diag(i)-1
-           b(Cols(j)) = b(Cols(j)) - Values(j) * b(i)
+           b(Cols(j)) = b(Cols(j)) - CONJG(Values(j)) * b(i)
          END DO
       END DO
     ELSE

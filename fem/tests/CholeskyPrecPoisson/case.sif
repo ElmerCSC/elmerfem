@@ -1,0 +1,108 @@
+! Test for the incomplete Cholesky preconditioner (Linear System Symmetric ILU)
+! with a scalar Poisson equation, -div(D grad u) = 1 in the unit square, u = 0 on
+! the boundary, and diffusion coefficient D = 1 outside and D = 100 inside the
+! center square [0.3,0.7]^2.
+!
+! The first run uses ILU0 + CG and gives the reference solution. The following
+! runs use incomplete Cholesky IC(0) with CG, with BiCGStab, and with CG and the
+! diagonal shift retry enabled; they must reproduce the same norm. For a
+! symmetric matrix IC(0) and ILU(0) are mathematically equal, so also the
+! iteration counts should be about the same.
+!
+! The previous solution is the initial guess of the next run, hence the sign of
+! the source is flipped in every run so that each solve starts far from the
+! solution while the norm stays the same. The ILU level is kept the same in all
+! runs, as the factorization pattern is created only once for a matrix.
+!
+! P.R. 3.12.2026
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Output Intervals(1) = 1
+! Post File = "case.vtu"
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body 2
+  Equation = 1
+  Material = 2
+  Body Force = 1
+End
+
+Material 1
+  Diffusion Coefficient = 1.0
+End
+
+Material 2
+  Diffusion Coefficient = 100.0
+End
+
+Body Force 1
+  Field Source = Real 1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = "ModelPDE"
+  Variable = "Field"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Residual Output = 10
+  Linear System Abort Not Converged = True
+
+  Steady State Convergence Tolerance = 1.0e-9
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Field = Real 0.0
+End
+
+! Reference solution with ILU0
+Solver 1 :: Reference Norm = Real 3.85387707E-02
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-7
+
+! Computation of reference eliminated for now!
+!RUN
+
+! Incomplete Cholesky IC(0) with CG
+Body Force 1 :: Field Source = Real -1.0
+Solver 1 :: Linear System Symmetric ILU = Logical True
+
+RUN
+
+! Incomplete Cholesky IC(0) with BiCGStab
+Body Force 1 :: Field Source = Real 1.0
+Solver 1 :: Linear System Iterative Method = BiCGStab
+
+RUN
+
+! IC(0) and CG with diagonal shift retry enabled (no breakdown expected here)
+Body Force 1 :: Field Source = Real -1.0
+Solver 1 :: Linear System Iterative Method = CG
+Solver 1 :: Linear System Cholesky Retry = Logical True
+
+RUN

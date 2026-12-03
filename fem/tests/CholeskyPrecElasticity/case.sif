@@ -1,0 +1,100 @@
+! Test for the incomplete Cholesky preconditioner (Linear System Symmetric ILU)
+! with linear elasticity: a 3D cantilever beam 4 x 1 x 1 fixed at x = 0 and
+! loaded by its own weight. The material is nearly incompressible (nu = 0.47),
+! for which the incomplete Cholesky factorization of level 0 breaks down.
+!
+! The first run uses ILU0 + CG and gives the reference solution. The following
+! runs use incomplete Cholesky IC(0) with the diagonal shift retry
+! (A + (s-1)*diag(A), s = 1.05^k), with CG and with BiCGStab; they must
+! reproduce the same norm. With this mesh one retry is needed, after which the
+! preconditioner is clearly better than ILU0 (about 65 vs. 350 CG iterations).
+!
+! The previous solution is the initial guess of the next run, hence the sign of
+! the load is flipped in every run so that each solve starts far from the
+! solution while the norm stays the same. The ILU level is kept the same in all
+! runs, as the factorization pattern is created only once for a matrix.
+!
+! P.R. 3.12.2026
+
+Check Keywords "Warn"
+
+$ nu = 0.47
+
+Header
+  Mesh DB "." "beam"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Output Intervals(1) = 1
+! Post File = "case.vtu"
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Material 1
+  Youngs Modulus = 1.0e9
+  Poisson Ratio = $ nu
+  Density = 1000.0
+End
+
+Body Force 1
+  Stress Bodyforce 3 = Real -1.0e4
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = "Linear Elasticity"
+  Variable = "Displacement"
+  Variable DOFs = 3
+  Procedure = "StressSolve" "StressSolver"
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 2000
+  Linear System Convergence Tolerance = 1.0e-8
+  Linear System Preconditioning = ILU0
+  Linear System Residual Output = 10
+  Linear System Abort Not Converged = True
+
+  Steady State Convergence Tolerance = 1.0e-9
+End
+
+! Fixed end at x = 0
+Boundary Condition 1
+  Target Boundaries(1) = 4
+  Displacement 1 = Real 0.0
+  Displacement 2 = Real 0.0
+  Displacement 3 = Real 0.0
+End
+
+! Reference solution with ILU0
+Solver 1 :: Reference Norm = Real 1.04881472E-03
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6
+
+! Computation of reference eliminated for now!
+!RUN
+
+! Incomplete Cholesky IC(0) with diagonal shift retry, CG
+Body Force 1 :: Stress Bodyforce 3 = Real 1.0e4
+Solver 1 :: Linear System Symmetric ILU = Logical True
+Solver 1 :: Linear System Cholesky Retry = Logical True
+
+RUN
+
+! Incomplete Cholesky IC(0) with diagonal shift retry, BiCGStab
+Body Force 1 :: Stress Bodyforce 3 = Real -1.0e4
+Solver 1 :: Linear System Iterative Method = BiCGStab
+
+RUN

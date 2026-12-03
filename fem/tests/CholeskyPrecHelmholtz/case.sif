@@ -1,0 +1,110 @@
+! Test for the incomplete Cholesky preconditioner (Linear System Symmetric ILU)
+! with a complex valued system: the Helmholtz equation in a uniform flow,
+!
+!   div((I - v v^T/c^2) grad p) + 2 i k (v/c).grad p - k^2 p = f,   k = w/c,
+!
+! in the unit square with p = 0 on the boundary and a complex source f. With
+! homogeneous Dirichlet conditions the convection term i*C is Hermitian (C is
+! antisymmetric) and, as k is below the lowest eigenvalue, the whole matrix is
+! Hermitian positive definite with genuinely complex off-diagonal entries. This
+! is the case where the conjugates of the factorization A = L L^H matter.
+!
+! The first run uses ILU2 + BiCGStab and gives the reference solution. The
+! following runs use incomplete Cholesky IC(2) with BiCGStab and with GCR, and
+! must reproduce the same norm. For a Hermitian matrix IC(2) and ILU(2) are
+! mathematically equal, so also the iteration counts should be the same (6 for
+! BiCGStab, 10 for GCR). The iteration limits are kept tight so that a wrong
+! factor is detected: e.g. without the conjugate in the backward substitution
+! with L^H, BiCGStab needs 9 iterations. The mesh is coarse on purpose, as the
+! relative size of the imaginary part of the matrix scales with h. Note that CG is not used: for complex systems it uses the
+! unconjugated bilinear form x^T y, intended for complex symmetric matrices.
+!
+! The previous solution is the initial guess of the next run, hence the sign of
+! the source is flipped in every run so that each solve starts far from the
+! solution while the norm stays the same. The ILU level is kept the same in all
+! runs, as the factorization pattern is created only once for a matrix.
+!
+! P.R. 3.12.2026
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Output Intervals(1) = 1
+  Angular Frequency = Real 2.0
+! Post File = "case.vtu"
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Material 1
+  Density = Real 1.0
+  Sound Speed = Real 1.0
+  Convection Velocity 1 = Real 0.5
+  Convection Velocity 2 = Real 0.3
+End
+
+Body Force 1
+  Pressure Source 1 = Real 1.0
+  Pressure Source 2 = Real 0.5
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = "Helmholtz"
+  Variable = "Pressure"
+  Variable DOFs = 2
+  Procedure = "HelmholtzSolve" "HelmholtzSolver"
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Symmetric = True
+  Linear System Max Iterations = 20
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU2
+  Linear System Residual Output = 1
+  Linear System Abort Not Converged = True
+
+  Steady State Convergence Tolerance = 1.0e-9
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Pressure 1 = Real 0.0
+  Pressure 2 = Real 0.0
+End
+
+! Reference solution with ILU2
+Solver 1 :: Reference Norm = Real 5.83368055E-02
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-7
+
+! Computation of reference eliminated for now!
+!RUN
+
+! Incomplete Cholesky IC(2) with BiCGStab
+Body Force 1 :: Pressure Source 1 = Real -1.0
+Body Force 1 :: Pressure Source 2 = Real -0.5
+Solver 1 :: Linear System Symmetric ILU = Logical True
+
+RUN
+
+! Incomplete Cholesky IC(2) with GCR
+Body Force 1 :: Pressure Source 1 = Real 1.0
+Body Force 1 :: Pressure Source 2 = Real 0.5
+Solver 1 :: Linear System Iterative Method = GCR
+
+RUN
