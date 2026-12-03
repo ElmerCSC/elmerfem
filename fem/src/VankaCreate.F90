@@ -1821,6 +1821,8 @@
 !>     the shift is eps*|x| where there is no conductivity term, and eps*min(|x|,|y|) where there is
 !>     one: the shift stays well below the conductivity term also where that is small (e.g. a weakly
 !>     conducting air), which then keeps fixing the gradient part. Otherwise the shift is eps*|a_ii|.
+!>     With a single precision method (smumps, cmumps) eps must be well above its precision
+!>     (e.g. 1e-5), otherwise the shift is lost in the rounding; a warning is given then.
 !> Keywords starting with "mumps" are passed on to the direct solver.
 !> In parallel a distributed method (mumps, zmumps, cmumps, smumps) factorizes the whole system,
 !> as in serial. A local one (mumpslocal, zmumpslocal, umfpack) factorizes only the block of the
@@ -1981,6 +1983,15 @@
         CALL Info(Caller,'Preconditioning with the complex-linear part, method: '//Method,Level=5)
       ELSE
         CALL Info(Caller,'Preconditioning with the system matrix, method: '//Method,Level=5)
+      END IF
+
+      ! A single precision factorization does not see a shift below its precision: the values are
+      ! rounded to single precision, and the shifted pivots would be dominated by roundoff anyway.
+      IF( Regul > 0.0_dp .AND. Regul < 10 * EPSILON(1.0) .AND. &
+          ( Method == 'smumps' .OR. Method == 'cmumps' ) ) THEN
+        WRITE( Message,'(A,ES9.2,A,ES9.2,A)') 'Regularization', Regul, ' is lost in single precision '//&
+            '"'//Method//'", use at least ~', 10 * EPSILON(1.0), ' (e.g. 1e-5)'
+        CALL Warn(Caller,Message)
       END IF
     ELSE
       sv => P % Solver
