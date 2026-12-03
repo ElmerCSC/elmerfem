@@ -33,6 +33,10 @@ Solver 1
   Nonlinear System Convergence Tolerance = 1.0e-7
   Nonlinear System Newton After Iterations = 0
   Harmonic Newton Exact = Logical True
+  ! convergence from the change of B = curl A: the gradient part of A does not matter
+  Nonlinear System Flux Density Convergence = Logical True
+  ! the norm of the shared dofs is counted once, so that it is the same in parallel
+  Nonlinear System Consistent Norm = True
 
   ! the exact Newton system is real (set by the solver); GCR on it, preconditioned by a
   ! complex factorization of its complex-linear part
@@ -42,12 +46,19 @@ Solver 1
   Linear System Max Iterations = 500
   Linear System Convergence Tolerance = 1.0e-8
   Linear System Preconditioning = direct
+  ! in parallel zmumps factorizes the whole system: the GCR iterations are as in serial
   Linear System Direct Method = zmumps
+  ! a small shift of the diagonal of the factorized matrix only, against the gradient part of the
+  ! corrections where the system is (nearly) singular; it is scaled down where there is a conductivity
+  ! term (here also in air and cable), so that it does not override that term
+  Linear System Preconditioning Regularization = Real 1.0e-10
 End
 
 Solver 2
   Equation = "MGDynamicsCalc"
   Procedure = "MagnetoDynamics" "MagnetoDynamicsCalcFields"
+  ! the norm of the shared dofs is counted once, so that it is the same in parallel
+  Nonlinear System Consistent Norm = True
   Potential Variable = String "P"
   Calculate Magnetic Flux Density = True
   Calculate Current Density = Logical True
@@ -124,6 +135,8 @@ End
 
 ! exact Newton: 12 iterations to a change of 1e-9; the default iteration is at 715805.4 (change 1e-7) after 100
 ! iterations, 'Harmonic Newton Weight = 0.5' ends in a 2-cycle for this case
+Solver 1 :: Reference Norm = Real 1.1105117E-07
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6
 Solver 2 :: Reference Norm = Real 715809.44
 Solver 2 :: Reference Norm Tolerance = Real 1.0e-5
 RUN
