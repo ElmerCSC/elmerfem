@@ -955,6 +955,9 @@ MODULE Types
      TYPE(Projector_t), POINTER :: Next=>NULL()
      TYPE(Mesh_t), POINTER :: Mesh=>NULL()
      TYPE(Matrix_t), POINTER :: Matrix=>NULL(), TMatrix=>NULL()
+     ! The basis used in creating the projector, so that a projector created
+     ! for edge (or nodal) fields is not reused for nodal (or edge) fields:
+     LOGICAL :: EdgeBasis = .FALSE., PiolaT = .FALSE.
    END TYPE Projector_t
 
 

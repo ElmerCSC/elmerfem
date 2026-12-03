@@ -195,7 +195,7 @@ CONTAINS
          Proj => IntegralProjector(Model,Solver % Mesh, i, IsBodyForce )
        ELSE
          ! This is the same for mortar and contact!
-         Proj => PeriodicProjector(Model,Solver % Mesh,i,j,dim,.TRUE.)
+         Proj => PeriodicProjector(Model,Solver % Mesh,i,j,dim,.TRUE.,Solver)
        END IF
 
        Solver % MortarBCs(i) % Projector => Proj

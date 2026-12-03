@@ -8400,16 +8400,47 @@ CONTAINS
 !> The projector may be a nodal projector x=Px or a weighted
 !> Galerkin projector such that Qx=Px. In the first case the projector
 !> will be P and in the second case [Q-P].
+!> The basis used in the projector (nodal or edge, with or without Piola transform)
+!> is determined by the keywords of the solver given by USolver. The active solver
+!> Model % Solver is used if USolver is not given.
 !------------------------------------------------------------------------------
   FUNCTION PeriodicProjector( Model, Mesh, This, Trgt, cdim, &
+      Galerkin, USolver ) RESULT(Projector)
+!------------------------------------------------------------------------------
+    TYPE(Model_t) :: Model
+    TYPE(Mesh_t), TARGET :: Mesh
+    INTEGER :: This, Trgt
+    INTEGER, OPTIONAL :: cdim
+    LOGICAL, OPTIONAL :: Galerkin
+    TYPE(Solver_t), OPTIONAL, TARGET :: USolver
+!------------------------------------------------------------------------------
+    TYPE(Solver_t), POINTER :: SaveSolver
+    TYPE(Matrix_t), POINTER :: Projector
+!------------------------------------------------------------------------------
+    ! The routines called below (also the basis function routines) read the
+    ! solver-specific data from the active solver, so make the owner solver
+    ! active for the time of creating the projector:
+    SaveSolver => Model % Solver
+    IF( PRESENT( USolver ) ) Model % Solver => USolver
+    Projector => PeriodicProjectorSolver( Model, Mesh, This, Trgt, cdim, Galerkin )
+    Model % Solver => SaveSolver
+!------------------------------------------------------------------------------
+  END FUNCTION PeriodicProjector
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> The worker of PeriodicProjector, using the active solver Model % Solver.
+!------------------------------------------------------------------------------
+  FUNCTION PeriodicProjectorSolver( Model, Mesh, This, Trgt, cdim, &
       Galerkin ) RESULT(Projector)
 !------------------------------------------------------------------------------
     TYPE(Model_t) :: Model
+    TYPE(Mesh_t), TARGET :: Mesh
     INTEGER :: This, Trgt
     INTEGER, OPTIONAL :: cdim
-    TYPE(Mesh_t), TARGET :: Mesh
-    TYPE(Matrix_t), POINTER :: Projector
     LOGICAL, OPTIONAL :: Galerkin
+    TYPE(Matrix_t), POINTER :: Projector
 !------------------------------------------------------------------------------
     INTEGER :: i,j,k,n,dim
     LOGICAL :: GotIt, UseQuadrantTree, Success, WeakProjector, &
@@ -8807,7 +8838,7 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-  END FUNCTION PeriodicProjector
+  END FUNCTION PeriodicProjectorSolver
 !------------------------------------------------------------------------------
 
 

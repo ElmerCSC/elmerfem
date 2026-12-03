@@ -685,17 +685,32 @@ END SUBROUTINE InterpolateMeshToMesh
 
        FoundCnt = 0
        IF ( OldMesh % NumberOfNodes == 0 ) RETURN
+
+       ! The basis is determined by the keywords of the active solver:
+       EdgeBasis = .FALSE.
+       IF (ASSOCIATED(CurrentModel % Solver)) &
+           EdgeBasis = ListGetLogical(CurrentModel % Solver % Values,'Edge Basis',Found)
+
+       PiolaT = .FALSE.
+       IF (EdgeBasis) THEN
+         IF (.NOT. ASSOCIATED(CurrentModel % Solver % Mesh)) CALL Fatal('InterpolateMeshToMeshQ', &
+             'Edge basis functions need an associated mesh')
+         PiolaT = ListGetLogical(CurrentModel % Solver % Values,'Use Piola Transform',Found)
+       END IF
 !
 !      If projector argument given, search for existing
 !      projector matrix, or generate new projector, if
-!      not already there:
+!      not already there. A projector is reused only if
+!      it was created using the same basis:
 !      ------------------------------------------------
        IF ( PRESENT(Projector) ) THEN
          Projector => NewMesh % Projector
 
          DO WHILE( ASSOCIATED( Projector ) )
-           IF ( ASSOCIATED(Projector % Mesh, OldMesh) ) THEN
-              CALL Info('InterpolateMesh2Mesh','Applying exiting projector in interpolation',Level=12)
+           IF ( ASSOCIATED(Projector % Mesh, OldMesh) .AND. &
+               (Projector % EdgeBasis .EQV. EdgeBasis) .AND. &
+               (Projector % PiolaT .EQV. PiolaT) ) THEN
+              CALL Info('InterpolateMesh2Mesh','Applying existing projector in interpolation',Level=12)
               IF ( PRESENT(OldVariables) ) CALL ApplyProjector()
              RETURN
            END IF
@@ -788,17 +803,6 @@ END SUBROUTINE InterpolateMeshToMesh
 
        QTreeFails = 0
        TotFails = 0
-
-       EdgeBasis = .FALSE.
-       IF (ASSOCIATED(CurrentModel % Solver)) &
-           EdgeBasis = ListGetLogical(CurrentModel % Solver % Values,'Edge Basis',Found)
-
-       PiolaT = .FALSE.
-       IF (EdgeBasis) THEN
-         IF (.NOT. ASSOCIATED(CurrentModel % Solver % Mesh)) CALL Fatal('InterpolateMeshToMeshQ', &
-             'Edge basis functions need an associated mesh')
-         PiolaT = ListGetLogical(CurrentModel % Solver % Values,'Use Piola Transform',Found)
-       END IF
 
        TryLinear = ListGetLogical( CurrentModel % Simulation, 'Try Linear Search If Qtree Fails', Found)
        IF(.NOT.Found) TryLinear = .TRUE.
@@ -1248,6 +1252,8 @@ END SUBROUTINE InterpolateMeshToMesh
             Projector % Next => NewMesh % Projector
             NewMesh % Projector => Projector
             NewMesh % Projector % Mesh => OldMesh
+            NewMesh % Projector % EdgeBasis = EdgeBasis
+            NewMesh % Projector % PiolaT = PiolaT
 
             IF( .NOT.EdgeBasis) THEN
               ALLOCATE(Rind(OldMesh % NumberOfNodes)); Rind = 0

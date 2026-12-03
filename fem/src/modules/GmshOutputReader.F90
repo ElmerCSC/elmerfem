@@ -451,7 +451,7 @@ CONTAINS
 
 
 
-  ! Interpolate from the loaded Gmsh file to exiting mesh.
+  ! Interpolate from the loaded Gmsh file to existing mesh.
   !------------------------------------------------------
   SUBROUTINE InterpolateFromGmshFile()
 
