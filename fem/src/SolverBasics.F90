@@ -3463,7 +3463,7 @@ END FUNCTION SearchNodeL
     TYPE(Variable_t), POINTER :: dtVar, VeloVar, pVar
     CHARACTER(:), ALLOCATABLE :: str
     INTEGER, POINTER :: UpdateComponents(:)
-    INTEGER :: k
+    INTEGER :: i,j,k,l
     CHARACTER(*), PARAMETER :: Caller = 'UpdateDependentObjects'
 
     SolverParams => Solver % Values
@@ -3541,7 +3541,21 @@ END FUNCTION SearchNodeL
         END IF
         CALL Info(Caller,'Updating variable velocity: '//TRIM(str))
         VeloVar => VariableGet( Solver % Mesh % Variables, str )        
-        VeloVar % Values = (pVar % Values - pVar % PrevValues(:,1)) / dt
+        IF( pVar % TYPE == Variable_on_splitfem ) THEN
+          ! The SplitFEM field has its own numbering, only the mesh nodes have a place in VeloVar.
+          VeloVar % Values = 0.0_dp
+          DO i=1,Solver % Mesh % NumberOfNodes
+            j = pVar % Perm(i)
+            k = VeloVar % Perm(i)
+            IF( j == 0 .OR. k == 0 ) CYCLE
+            DO l=1,pVar % Dofs
+              VeloVar % Values(pVar % Dofs*(k-1)+l) = ( pVar % Values(pVar % Dofs*(j-1)+l) - &
+                  pVar % PrevValues(pVar % Dofs*(j-1)+l,1) ) / dt
+            END DO
+          END DO
+        ELSE
+          VeloVar % Values = (pVar % Values - pVar % PrevValues(:,1)) / dt
+        END IF
       END IF
     END IF
 
