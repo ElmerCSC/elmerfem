@@ -874,6 +874,7 @@ CONTAINS
             END IF
           END DO
         END DO
+        IF( Model % Solver % SplitFEMActive ) NTzeroing_done = .FALSE.
       END IF
     END IF
 
@@ -2020,11 +2021,10 @@ CONTAINS
     SUBROUTINE SetElementValues(n)
 !------------------------------------------------------------------------------
       INTEGER :: n
-      INTEGER :: i,j,k,l,m,dim,kmax,lmax
+      INTEGER :: i,j,k,l,m,i1,i2
       LOGICAL :: CheckNT,found
-      REAL(KIND=dp) :: Condition(n), Work(n), RotVec(3)
-
-      dim = CoordinateSystemDimension()
+      REAL(KIND=dp) :: Condition(n), Work(n), r
+      TYPE(Element_t), POINTER :: pElement
 
       IF ( DOF > 0 ) THEN
         IF (Model % Solver % DG) THEN
@@ -2073,41 +2073,7 @@ CONTAINS
               m = 0
               IF ( NT % NormalTangentialNOFNodes>0 ) m = NT % BoundaryReorder(Indexes(j))
               IF ( m>0 .AND. CheckNT ) THEN
-                RotVec = 0._dp
-                RotVec(DOF) = 1._dp
-                CALL RotateNTSystem( RotVec, Indexes(j) )
-
-                ! When cartesian component "DOF" is defined set the N-T component
-                ! closest to its direction.
-                kmax = 1
-                DO k=2,dim
-                  IF ( ABS(RotVec(k)) > ABS(RotVec(kmax)) ) THEN
-                    kmax = k
-                  END IF
-                END DO
-
-                lmax = NDOFs * (Perm(Indexes(j))-1) + kmax
-                IF ( .NOT. NTZeroing_done(m,kmax) ) THEN
-                  b(lmax) = 0._dp
-
-                  IF( .NOT. OffDiagonal ) THEN
-                    b(lmax) = b(lmax) + Work(j)
-                  END IF
-
-                  ! Consider all components of the cartesian vector mapped to the
-                  ! N-T coordinate system. Should this perhaps have scaling included?
-                  DirCount = DirCount + 1
-                  CALL ZeroRow( A,lmax )
-                  IF( .NOT. OffDiagonal) THEN
-                    DO k=1,dim
-                      l = NDOFs * (Perm(Indexes(j))-1) + k
-                      CALL SetMatrixElement( A,lmax,l,RotVec(k) )
-                    END DO
-                  END IF
-
-                  NTZeroing_done(m,kmax)   = .TRUE.
-                  A % ConstrainedDOF(lmax) = .FALSE.
-                END IF
+                CALL SetRotatedPoint(Indexes(j),m,Work(j))
               ELSE
                 CALL SetSinglePoint(k,DOF,Work(j),.FALSE.)
               END IF
@@ -2118,9 +2084,101 @@ CONTAINS
             END IF
           END IF
         END DO
+
+        ! SplitFEM: also set the nodes where the levelset cuts the edges of this element.
+        IF( Model % Solver % SplitFEMActive ) THEN
+          pElement => Element
+          IF( ASSOCIATED( Element % BoundaryInfo ) ) THEN
+            pElement => Element % BoundaryInfo % Left
+            IF( .NOT. ASSOCIATED( pElement ) ) pElement => Element % BoundaryInfo % Right
+            IF( .NOT. ASSOCIATED( pElement ) ) RETURN
+          END IF
+
+          DO i=1,pElement % TYPE % NumberOfEdges
+            j = Mesh % NumberOfNodes + pElement % EdgeIndexes(i)
+            k = Perm(j)
+            IF( k == 0 ) CYCLE
+
+            ! The edge must belong to this element: find its nodes and interpolate between them.
+            i1 = FINDLOC( Indexes(1:n), Mesh % Edges(pElement % EdgeIndexes(i)) % NodeIndexes(1), 1 )
+            i2 = FINDLOC( Indexes(1:n), Mesh % Edges(pElement % EdgeIndexes(i)) % NodeIndexes(2), 1 )
+            IF( i1 == 0 .OR. i2 == 0 ) CYCLE
+            r = Model % CutInterp( pElement % EdgeIndexes(i) )
+            IF( Conditional ) THEN
+              IF( r * Condition(i1) + (1-r) * Condition(i2) < 0.0_dp ) CYCLE
+            END IF
+
+            IF( DOF > 0 ) THEN
+              m = 0
+              IF( NT % NormalTangentialNOFNodes > 0 ) m = NT % BoundaryReorder(j)
+              IF( m > 0 .AND. CheckNT ) THEN
+                CALL SetRotatedPoint(j,m,r*Work(i1)+(1-r)*Work(i2))
+              ELSE
+                CALL SetSinglePoint(k,DOF,r*Work(i1)+(1-r)*Work(i2),.FALSE.)
+              END IF
+            ELSE
+              DO l=1,MIN( NDOFs, SIZE(WorkA,1) )
+                CALL SetSinglePoint(k,l,r*WorkA(l,1,i1)+(1-r)*WorkA(l,1,i2),.FALSE.)
+              END DO
+            END IF
+          END DO
+        END IF
       END IF
 !------------------------------------------------------------------------------
     END SUBROUTINE SetElementValues
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Set a cartesian component at a node that uses the normal-tangential coordinate system.
+!> This is just a copy of the original code in SetElementValues for NT Conds
+!> so it can be called for SplitFEM elems too
+!------------------------------------------------------------------------------
+    SUBROUTINE SetRotatedPoint(ind,m,val)
+!------------------------------------------------------------------------------
+      INTEGER :: ind,m
+      REAL(KIND=dp) :: val
+      INTEGER :: k,l,dim,kmax,lmax
+      REAL(KIND=dp) :: RotVec(3)
+
+      dim = CoordinateSystemDimension()
+      RotVec = 0._dp
+      RotVec(DOF) = 1._dp
+      CALL RotateNTSystem( RotVec, ind )
+
+      ! When cartesian component "DOF" is defined set the N-T component
+      ! closest to its direction.
+      kmax = 1
+      DO k=2,dim
+        IF ( ABS(RotVec(k)) > ABS(RotVec(kmax)) ) THEN
+          kmax = k
+        END IF
+      END DO
+
+      lmax = NDOFs * (Perm(ind)-1) + kmax
+      IF ( .NOT. NTZeroing_done(m,kmax) ) THEN
+        b(lmax) = 0._dp
+
+        IF( .NOT. OffDiagonal ) THEN
+          b(lmax) = b(lmax) + val
+        END IF
+
+        ! Consider all components of the cartesian vector mapped to the
+        ! N-T coordinate system. Should this perhaps have scaling included?
+        DirCount = DirCount + 1
+        CALL ZeroRow( A,lmax )
+        IF( .NOT. OffDiagonal) THEN
+          DO k=1,dim
+            l = NDOFs * (Perm(ind)-1) + k
+            CALL SetMatrixElement( A,lmax,l,RotVec(k) )
+          END DO
+        END IF
+
+        NTZeroing_done(m,kmax)   = .TRUE.
+        A % ConstrainedDOF(lmax) = .FALSE.
+      END IF
+!------------------------------------------------------------------------------
+    END SUBROUTINE SetRotatedPoint
 !------------------------------------------------------------------------------
 
 
@@ -4075,6 +4133,8 @@ CONTAINS
       END IF
     END DO
 
+    IF( Model % Solver % SplitFEMActive ) n = MAX( n, Mesh % NumberOfNodes + Mesh % NumberOfEdges )
+
     IF ( ASSOCIATED( BoundaryReorder ) ) THEN
       IF ( SIZE(BoundaryReorder) < n ) DEALLOCATE( BoundaryReorder )
     END IF
@@ -4246,6 +4306,16 @@ CONTAINS
             END IF
           END IF
         END DO
+      END DO
+    END IF
+
+    ! SplitFEM: where the levelset cuts an edge between two n-t nodes, the new node is rotated too.
+    IF( Model % Solver % SplitFEMActive ) THEN
+      DO i=1,Mesh % NumberOfEdges
+        IF( Model % Solver % Variable % Perm(Mesh % NumberOfNodes+i) == 0 ) CYCLE
+        IF( ANY( BoundaryReorder( Mesh % Edges(i) % NodeIndexes(1:2) ) == 0 ) ) CYCLE
+        NumberOfBoundaryNodes = NumberOfBoundaryNodes + 1
+        BoundaryReorder(Mesh % NumberOfNodes+i) = NumberOfBoundaryNodes
       END DO
     END IF
 
@@ -4895,6 +4965,21 @@ CONTAINS
               IF ( s > TINY(s) ) BoundaryTangent2(k,:) = BoundaryTangent2(k,:) / s
             END IF
           END DO
+        END DO
+      END IF
+
+      ! SplitFEM: a cut edge uses the normal of the end that is in the active part.
+      !----------------------------------------------------------------------
+      IF( Model % Solver % SplitFEMActive ) THEN
+        DO i=1,Mesh % NumberOfEdges
+          k = BoundaryReorder(Mesh % NumberOfNodes+i)
+          IF( k == 0 ) CYCLE
+          i1 = Mesh % Edges(i) % NodeIndexes(1)
+          IF( Model % Solver % Variable % Perm(i1) == 0 ) i1 = Mesh % Edges(i) % NodeIndexes(2)
+          k1 = BoundaryReorder(i1)
+          BoundaryNormals(k,:) = BoundaryNormals(k1,:)
+          BoundaryTangent1(k,:) = BoundaryTangent1(k1,:)
+          BoundaryTangent2(k,:) = BoundaryTangent2(k1,:)
         END DO
       END IF
 

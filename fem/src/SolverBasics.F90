@@ -3014,7 +3014,7 @@ END FUNCTION SearchNodeL
     IF( ndofs < dim ) RETURN
 
 
-    DO i=1,SIZE(NT % BoundaryReorder)
+    DO i=1,MIN( SIZE(NT % BoundaryReorder), SIZE(Perm) )
        k = NT % BoundaryReorder(i)
        IF ( k <= 0 ) CYCLE
        j = Perm(i)
@@ -3074,7 +3074,7 @@ END FUNCTION SearchNodeL
 
      CALL Info('BackRotateNTSystem','Rotating n-t solution back to cartesian coordinates',Level=12)
 
-     DO i=1,SIZE(NT % BoundaryReorder)
+     DO i=1,MIN( SIZE(NT % BoundaryReorder), SIZE(Perm) )
        k = NT % BoundaryReorder(i)
        IF ( k <= 0 ) CYCLE
        j = Perm(i)
