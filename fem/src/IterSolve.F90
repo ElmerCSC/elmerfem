@@ -94,6 +94,21 @@ MODULE IterSolve
 
    REAL(KIND=dp), POINTER :: fm_Diag(:), fm_G(:,:)
 
+   ! Hooks for the partitionwise (block-Jacobi) preconditioners of the parallel
+   ! path, set by SParIterSolve::SolveHutiter around its IterSolver call and
+   ! honoured only when IterSolver works on that very matrix, so that nested
+   ! solves are not affected.
+   !
+   ! ParHookPrecWrap: preconditioner that wraps the local one (two-level,
+   !   coarse correction). Which local one it wraps is in ParHookPrecBase:
+   !   0 = none, 1 = diagonal, 2 = ILU/IC solve. Set here, read there.
+   TYPE(Matrix_t), POINTER :: ParHookMatrix => NULL()
+   INTEGER(KIND=AddrInt) :: ParHookPrecWrap = 0
+   INTEGER :: ParHookPrecBase = -1
+   ! ParHookSkipFactor: the wrapper brings its own local factorization
+   !   (overlapping Schwarz), so the one of the owned rows is not needed.
+   LOGICAL :: ParHookSkipFactor = .FALSE.
+
 CONTAINS
 
 
@@ -1135,6 +1150,8 @@ END FUNCTION MaskedNorm
         CALL ResetTimer("Prec-"//TRIM(str))
         CALL DirectPrecCreate( A, Solver )
         CALL CheckTimer("Prec-"//TRIM(str),Level=8,Delete=.TRUE.)
+      ELSE IF ( ParHookSkipFactor .AND. ASSOCIATED( ParHookMatrix, A ) ) THEN
+        CALL Info('IterSolver','Local factorization done by the parallel wrapper',Level=8)
       ELSE IF ( .NOT. ListGetLogical( Params, 'No Precondition Recompute',GotIt ) ) THEN
         CALL ResetTimer("Prec-"//TRIM(str))
 
@@ -1447,6 +1464,28 @@ END FUNCTION MaskedNorm
       CASE DEFAULT
         pcondProc = 0
       END SELECT
+
+      ! Parallel two-level preconditioner: wrap the local one.
+      IF( ParHookPrecWrap /= 0 .AND. .NOT. ComplexSystem ) THEN
+        IF( ASSOCIATED( ParHookMatrix, A ) ) THEN
+          SELECT CASE( PCondType )
+          CASE( PRECOND_NONE )
+            ParHookPrecBase = 0
+          CASE( PRECOND_DIAGONAL )
+            ParHookPrecBase = 1
+          CASE( PRECOND_ILUn, PRECOND_ILUT, PRECOND_BILUn )
+            ParHookPrecBase = 2
+          CASE DEFAULT
+            ParHookPrecBase = -1
+            CALL Warn('IterSolver','Coarse correction works only with none, '//&
+                'diagonal or ILU preconditioning, ignoring it.')
+          END SELECT
+          IF( ParHookPrecBase >= 0 ) THEN
+            CALL Info('IterSolver','Adding parallel coarse correction to the preconditioner',Level=8)
+            pcondProc = ParHookPrecWrap
+          END IF
+        END IF
+      END IF
     END IF
 
 
