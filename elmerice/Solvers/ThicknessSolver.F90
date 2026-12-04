@@ -92,6 +92,11 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
   INTEGER :: GLnIP ! number of Integ. Points for GL Sub-element melting
   LOGICAL :: ComputeResidual
   LOGICAL :: SplitFEMOn
+  LOGICAL :: UseFrontVelocity
+  INTEGER :: LastStep = -1
+  LOGICAL :: FrontTooFast
+  TYPE(Variable_t), POINTER :: LSVar
+  REAL(KIND=dp), ALLOCATABLE :: LSNew(:), LSOld(:)
   INTEGER :: NLimit
   CHARACTER(LEN=MAX_NAME_LEN) :: MeltParam
 
@@ -101,7 +106,7 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
   SAVE STIFF, MASS, FORCE, SMB,BMB, &
        ElementNodes, AllocationsDone, Velo,  TimeForce, &
        UseBodyForce, LimitedSolution, LowerLimit, UpperLimit, ActiveNode, &
-       MeshVelocity
+       MeshVelocity, LastStep, LSNew, LSOld
 
   !------------------------------------------------------------------------------
   !    Get variable/solver name
@@ -179,6 +184,23 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
     END DO
     IF( .NOT. Found ) CALL Warn( SolverName, &
         TRIM(VariableName)//' should be an >Isoline Variable< when using SplitFEM')
+  END IF
+
+  ! Ice advancing along polyline and calculte the velocity from LS
+  UseFrontVelocity = GetLogical( SolverParams, 'SplitFEM Front Velocity', Found) .AND. Solver % SplitFEM
+  IF( UseFrontVelocity ) THEN
+    IF( .NOT. ListGetLogical( Model % Simulation, 'SplitFEM Polyline History', Found) ) &
+        CALL Fatal(SolverName, '>SplitFEM Front Velocity< needs >SplitFEM Polyline History = True< in Simulation')
+    LSVar => VariableGet( Model % Mesh % Variables, &
+        ListGetString( Model % Simulation, 'Levelset Variable'), UnFoundFatal=.TRUE.)
+    IF( GetTimestep() /= LastStep ) THEN
+      LastStep = GetTimestep()
+      n = Model % Mesh % NumberOfNodes
+      CALL MOVE_ALLOC( LSNew, LSOld )
+      LSNew = LSVar % Values(LSVar % Perm(1:n))
+      IF( .NOT. ALLOCATED(LSOld) ) LSOld = LSNew
+      IF( SIZE(LSOld) /= n ) LSOld = LSNew
+    END IF
   END IF
 
   StabilizeFlag = GetString( SolverParams, &
@@ -378,6 +400,8 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
      !------------------------------------------------------------------------------
 
 
+     FrontTooFast = .FALSE.
+
 100   DO t=1,Solver % NumberOfActiveElements
         Element => GetActiveElement(t)
         Passive=CheckPassiveElement(Element)
@@ -463,10 +487,9 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
       !------------------------------------------------------------------------------
       ! Get mesh velocity
       !------------------------------------------------------------------------------
-      IF( AleFormulation ) THEN
-        MeshVelocity = 0.0_dp
-        CALL GetVectorLocalSolution( MeshVelocity, 'Mesh Velocity',Element)
-      END IF
+      MeshVelocity = 0.0_dp
+      IF( AleFormulation ) CALL GetVectorLocalSolution( MeshVelocity, 'Mesh Velocity',Element)
+      IF( UseFrontVelocity ) CALL AddFrontVelocity()
 
       !------------------------------------------------------------------------------
       !      get the accumulation/ablation rate (i.e. normal surface flux)
@@ -488,7 +511,7 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
              SMB,BMB,  Velo, NSDOFs, MeshVelocity, &
              Element, n, ElementNodes, NodeIndexes, &
              TransientSimulation,&
-              ALEFormulation,Eacabf,Elibmassbf, SEM)
+              ALEFormulation .OR. UseFrontVelocity,Eacabf,Elibmassbf, SEM)
 
         IF ((ComputeMassBalance).AND.(.NOT. SplitFEMon)) THEN
           acabf % Values ( acabf % Perm (Element % ElementIndex)) = Eacabf
@@ -542,6 +565,9 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
        GOTO 100
      END IF
      
+     IF( FrontTooFast .AND. iter == 1 ) &
+         CALL Warn( SolverName, 'The SplitFEM front advances faster than the ice' )
+
      CALL DefaultFinishAssembly()
      CALL DefaultDirichletBCs()
 
@@ -704,6 +730,44 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
       
      !------------------------------------------------------------------------------
    CONTAINS
+
+     ! Velocity of the points that were outside the old front: (new position - old front) / dt.
+     !------------------------------------------------------------------------------
+     SUBROUTINE AddFrontVelocity()
+       REAL(KIND=dp) :: phi(n), Basis(n), dBasisdx(n,3), detJ, g(3), r, vf, vn
+       TYPE(GaussIntegrationPoints_t) :: IP
+       TYPE(Element_t), POINTER :: Edge
+       INTEGER :: i, nn
+       LOGICAL :: stat
+
+       nn = Model % Mesh % NumberOfNodes
+       DO i=1,n
+         IF( NodeIndexes(i) <= nn ) THEN
+           phi(i) = LSOld(NodeIndexes(i))
+         ELSE
+           Edge => Model % Mesh % Edges(NodeIndexes(i)-nn)
+           r = CurrentModel % CutInterp(NodeIndexes(i)-nn)
+           phi(i) = r * LSOld(Edge % NodeIndexes(1)) + (1-r) * LSOld(Edge % NodeIndexes(2))
+         END IF
+       END DO
+       IF( ALL(phi <= 0.0_dp) ) RETURN
+
+       IP = GaussPoints( Element )
+       stat = ElementInfo( Element, ElementNodes, IP % u(1), IP % v(1), IP % w(1), detJ, Basis, dBasisdx )
+       g = MATMUL( phi, dBasisdx )
+       r = SUM( g(1:2)**2 )
+       IF( r < TINY(r) ) RETURN
+       g = g / SQRT(r)
+       DO i=1,n
+         IF( phi(i) <= 0.0_dp ) CYCLE
+         vf = phi(i) / ( SQRT(r) * dt )
+         ! The front can not outrun the ice: there is no ice outside the front to flow in.
+         vn = SUM( Velo(1:2,i) * g(1:2) )
+         IF( vf > 1.01_dp * vn .AND. phi(i) > 1.0e-6_dp * SQRT(detJ) ) FrontTooFast = .TRUE.
+         MeshVelocity(1:2,i) = MeshVelocity(1:2,i) + MIN( vf, vn ) * g(1:2)
+       END DO
+     END SUBROUTINE AddFrontVelocity
+
 
      !------------------------------------------------------------------------------
      !==============================================================================
