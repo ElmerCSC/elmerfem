@@ -809,7 +809,7 @@ CONTAINS
   END SUBROUTINE SplitFEMRevertBodies
 
 
-  !> Swap the field variables of the active SplitFEM solvers between the SplitFEM
+  !> Swap the field variables of the SplitFEM solvers between the SplitFEM
   !> storage (Perm => CutPerm) and the original nodal storage kept in Solver % Orig*.
   !> ToOrig = .TRUE.  : make the original nodal fields visible, e.g. for non-SplitFEM solvers.
   !>                    The original values are kept up-to-date by SplitFEMVariableExtrapolate
@@ -830,7 +830,6 @@ CONTAINS
     DO k=1,Model % NumberOfSolvers
       pSolver => Model % Solvers(k)
       IF(.NOT. pSolver % SplitFEM ) CYCLE
-      IF(.NOT. pSolver % SplitFEMActive ) CYCLE
       Var => pSolver % Variable
       IF(.NOT. ASSOCIATED(Var) ) CYCLE
       IF(.NOT. ASSOCIATED(pSolver % OrigValues) ) CYCLE
@@ -887,6 +886,17 @@ CONTAINS
     END IF
 
     Variable => Solver % Variable
+
+    ! If the field was prepared earlier start again from the nodal values, as they may have changed.
+    IF( Variable % TYPE == Variable_on_splitfem .AND. ASSOCIATED(Solver % OrigValues) ) THEN
+      DEALLOCATE(Variable % Values)
+      IF(ASSOCIATED(Variable % PrevValues)) DEALLOCATE(Variable % PrevValues)
+      Variable % Perm => Solver % OrigPerm
+      Variable % Values => Solver % OrigValues
+      Variable % PrevValues => Solver % OrigPrevValues
+      Variable % TYPE = Variable_on_nodes
+    END IF
+
     IF( Variable % TYPE /= Variable_on_nodes ) THEN
       CALL Fatal(Caller,'Only nodal Variables supported, not: '//I2S(Variable % Type))
     END IF

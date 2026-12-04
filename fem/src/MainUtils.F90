@@ -5766,6 +5766,7 @@ END BLOCK
        BLOCK 
          LOGICAL :: DoCreate
          TYPE(Matrix_t), POINTER :: pMatrix
+         INTEGER :: iSolver
 
          IF(.NOT. Solver % SplitFEMActive ) THEN                  
            pMatrix => Solver % Matrix
@@ -5775,6 +5776,12 @@ END BLOCK
              CALL Info('SolverActivate','First SplitFEM solver creates the splitted mesh!',Level=10)
              CALL CreateSplitFEMPerm(Model,Solver,.TRUE.)                 
              CALL CreateSplitFEMAddMesh(Solver,.FALSE.) 
+
+             !create all splitfem vars on first call in case they are needed
+             DO iSolver=1,Model % NumberOfSolvers
+               IF( iSolver == Solver % SolverId ) CYCLE  ! done below
+               IF( Model % Solvers(iSolver) % SplitFEM ) CALL CreateSplitFEMVariable(Model % Solvers(iSolver))
+             END DO
            ELSE
              CALL CreateSplitFEMAddMesh(Solver,.TRUE.) 
            END IF
