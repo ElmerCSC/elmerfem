@@ -3593,13 +3593,17 @@ END FUNCTION SearchNodeL
 !> Different convergence measures may be used.
 !> Also performs relaxation if a non-unity relaxation factor is given.
 !------------------------------------------------------------------------------
-  SUBROUTINE ComputeChange(Solver,SteadyState,nsize,values,values0,Matrix,RHS)
+  SUBROUTINE ComputeChange(Solver,SteadyState,nsize,values,values0,Matrix,RHS,ExtNorm,ExtChange)
 !------------------------------------------------------------------------------
     TYPE(Solver_t), TARGET :: Solver
     LOGICAL :: SteadyState
     TYPE(Matrix_t), OPTIONAL, TARGET :: Matrix
     INTEGER, OPTIONAL :: nsize
     REAL(KIND=dp), OPTIONAL, TARGET :: values(:), values0(:), RHS(:)
+    !> Norm and change computed by the solver itself, e.g. from a derived field, used instead
+    !> of the ones computed here from the solution vector. Relaxation and the convergence
+    !> checks are applied as usual.
+    REAL(KIND=dp), OPTIONAL :: ExtNorm, ExtChange
 !------------------------------------------------------------------------------
     INTEGER :: i, n, nn, RelaxAfter, IterNo, MinIter, MaxIter, dofs
     TYPE(Matrix_t), POINTER :: A
@@ -3902,7 +3906,11 @@ END FUNCTION SearchNodeL
     END IF
 
 
-    Norm = ComputeNorm(Solver, n, x)
+    IF( PRESENT(ExtNorm) ) THEN
+      Norm = ExtNorm
+    ELSE
+      Norm = ComputeNorm(Solver, n, x)
+    END IF
     Solver % Variable % Norm = Norm
 
     !--------------------------------------------------------------------------
@@ -3930,7 +3938,12 @@ END FUNCTION SearchNodeL
       CALL NumericalError(Caller,'Norm of solution exceeded given bounds')
     END IF
 
+    IF( PRESENT(ExtChange) ) ConvergenceType = 'external'
+
     SELECT CASE( ConvergenceType )
+
+    CASE('external')
+      Change = ExtChange
 
     CASE('residual')
       !--------------------------------------------------------------------------
@@ -4168,7 +4181,7 @@ END FUNCTION SearchNodeL
         x(1:n) = (1-Relaxation)*x0(1:n) + Relaxation*x(1:n)
       END IF
       IF( RelativeP ) x(dofs:n:dofs) = x(dofs:n:dofs) + Poffset
-      Solver % Variable % Norm = ComputeNorm(Solver,n,x)
+      IF(.NOT. PRESENT(ExtNorm)) Solver % Variable % Norm = ComputeNorm(Solver,n,x)
     END IF
     IF(LimitRelax) DEALLOCATE(LimitMask)
 

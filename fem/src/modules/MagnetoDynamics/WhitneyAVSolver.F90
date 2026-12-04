@@ -391,9 +391,9 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
 
   REAL(KIND=dp) :: NewtonTol
   INTEGER :: NewtonIter
-  ! Nonlinear convergence from the change of B = curl A instead of A: the gradient part of A is
-  ! not fixed where the system is (nearly) singular, B is
-  LOGICAL :: BConvergence
+  ! 'Use Magnetic Norm': nonlinear convergence from the change of B = curl A instead of A: the
+  ! gradient part of A is not fixed where the system is (nearly) singular, B is
+  LOGICAL :: UseMagNorm, CalcMagNorm
   REAL(KIND=dp), ALLOCATABLE :: Aprev(:)
   LOGICAL :: Newton
 
@@ -692,8 +692,13 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
     CALL ListAddLogical( SolverParams, 'Linear System Refactorize', .TRUE. )
   END IF
 
-  BConvergence = GetLogical( SolverParams, 'Nonlinear System Flux Density Convergence', Found )
-  IF( BConvergence ) CALL Info(Caller,'Nonlinear convergence from the change of the flux density B',Level=5)
+  UseMagNorm = GetLogical( SolverParams, 'Use Magnetic Norm', Found )
+  IF( UseMagNorm .AND. GetLogical( SolverParams, 'Linear System Residual Mode', Found ) ) THEN
+    CALL Warn(Caller,'"Use Magnetic Norm" does not work with "Linear System Residual Mode", not used')
+    UseMagNorm = .FALSE.
+  END IF
+  CalcMagNorm = UseMagNorm .OR. GetLogical( SolverParams, 'Calculate Magnetic Norm', Found )
+  IF( UseMagNorm ) CALL Info(Caller,'Nonlinear convergence from the change of the flux density B',Level=5)
 
   CALL DefaultStart()
 
@@ -1329,9 +1334,13 @@ END BLOCK
      END IF
   END IF
 
-  IF( BConvergence ) Aprev = Solver % Variable % Values
+  IF( UseMagNorm ) CALL MagneticNormStart( Solver, Aprev )
   norm = DefaultSolve()
-  IF( BConvergence ) CALL FluxDensityConvergence( Aprev, IterNo )
+  IF( UseMagNorm ) THEN
+    CALL MagneticNorm( Solver, PiolaVersion, SecondOrder, Aprev )
+  ELSE IF( CalcMagNorm ) THEN
+    CALL MagneticNorm( Solver, PiolaVersion, SecondOrder )
+  END IF
 
   Converged = ( Solver % Variable % NonlinConverged == 1 )
 
@@ -1360,64 +1369,6 @@ END BLOCK
     END IF
   END IF
 
-  IF( ListGetLogical( SolverParams,'Calculate Magnetic Norm',Found ) .OR. &
-      ListGetLogical( SolverParams,'Use Magnetic Norm', Found ) ) THEN
-    BLOCK
-      REAL(KIND=dp) :: binteg, bmin, bmax, vinteg, bnorm
-
-      binteg = 0.0_dp
-      vinteg = 0.0_dp
-      bmin = HUGE( bmin )
-      bmax = -HUGE( bmax )
-
-      Active = GetNOFActive()
-      DO t=1,active
-        Element => GetActiveElement(t)
-
-        IF( ParEnv % PEs > 1 ) THEN
-          IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
-        END IF
-
-        n  = GetElementNOFNodes()
-        nd = GetElementNOFDOFs()
-        nb = GetElementNOFBDOFs()
-
-        CALL AddLocalBNorm( Element, n, nd+nb, PiolaVersion, SecondOrder, binteg, vinteg, bmin, bmax)
-      END DO
-
-      IF( ParEnv % PEs > 1 ) THEN
-        binteg = ParallelReduction( binteg )
-        vinteg = ParallelReduction( vinteg )
-        bmin = ParallelReduction( bmin,1 )
-        bmax = ParallelReduction( bmax,2 )
-      END IF
-
-      ! We used square to avoid taking root every time.
-      bmin = SQRT(bmin)
-      bmax = SQRT(bmax)
-      bnorm = SQRT(binteg/vinteg)
-
-      WRITE( Message,'(A,ES15.6)') 'Magnetic field norm:',bnorm
-      CALL Info(Caller, Message, Level=4)
-
-      CALL ListAddConstReal( Model % Simulation,'res: magnetic norm',bnorm )
-
-      WRITE( Message,'(A,ES15.6)') 'Magnetic field minimum value:',bmin
-      CALL Info(Caller, Message, Level=8 )
-
-      WRITE( Message,'(A,ES15.6)') 'Magnetic field maximum value:',bmax
-      CALL Info(Caller, Message, Level=8 )
-
-      IF( ListGetLogical( SolverParams,'Use Magnetic Norm',Found ) ) THEN
-        CALL Info(Caller,'Setting solver norm to magnetic norm!')
-        Solver % Variable % Norm = bnorm
-      END IF
-
-    END BLOCK
-  END IF
-
-
-
 10 CONTINUE
 
   IF ( ALLOCATED(FluxMap) ) DEALLOCATE(FluxMap)
@@ -1430,112 +1381,6 @@ END BLOCK
 !------------------------------------------------------------------------------
 
 
-!------------------------------------------------------------------------------
-!> Nonlinear change from B = curl A: 2|B-Bprev|/(|B|+|Bprev|) in the L2 norm over the
-!> domain, with A before (Aprev) and after the solution of this iteration. It replaces the
-!> change ComputeChange computed from A, which also sees the gradient part of A: that part is
-!> not fixed where the system is (nearly) singular (an ungauged formulation with nonconducting
-!> regions) and may vary from one iteration to the next, depending on the linear solver.
-!> In a transient run Aprev of the first iteration of a time step is the previous time step.
-!------------------------------------------------------------------------------
-  SUBROUTINE FluxDensityConvergence( Aprev, IterNo )
-!------------------------------------------------------------------------------
-    IMPLICIT NONE
-    REAL(KIND=dp) :: Aprev(:)
-    INTEGER :: IterNo
-!------------------------------------------------------------------------------
-    TYPE(Element_t), POINTER :: Elem
-    TYPE(Nodes_t), SAVE :: BNodes
-    TYPE(GaussIntegrationPoints_t) :: IPs
-    REAL(KIND=dp), ALLOCATABLE :: WB(:,:), RotWB(:,:), Bas(:), dBas(:,:), Anew(:), Aold(:)
-    REAL(KIND=dp) :: Bn(3), Bo(3), B2, B2o, dB2, detJ, w, Change, Tol
-    REAL(KIND=dp), POINTER :: Vals(:)
-    INTEGER, POINTER :: VPerm(:)
-    INTEGER, ALLOCATABLE :: Ind(:)
-    INTEGER :: e, k, l, m, c, ne, ned, nep, Degree, Dofs
-    LOGICAL :: stat, Found
-!------------------------------------------------------------------------------
-    Dofs = Solver % Variable % Dofs
-    IF( Dofs /= 1 ) THEN
-      CALL Warn(Caller,'Flux density convergence needs a scalar variable, not applied')
-      RETURN
-    END IF
-    Degree = 1
-    IF( SecondOrder ) Degree = 2
-    Vals => Solver % Variable % Values
-    VPerm => Solver % Variable % Perm
-    ALLOCATE( Ind(Solver % Mesh % MaxElementDOFs) )
-
-    B2 = 0.0_dp; B2o = 0.0_dp; dB2 = 0.0_dp
-    DO e=1,GetNOFActive()
-      Elem => GetActiveElement(e)
-      IF( ParEnv % PEs > 1 ) THEN
-        IF( Elem % PartIndex /= ParEnv % MyPE ) CYCLE
-      END IF
-      ne = GetElementNOFNodes(Elem)
-      ned = GetElementDOFs( Ind, Elem )
-      nep = ne * Solver % Def_Dofs(GetElementFamily(Elem),Elem % BodyId,1)
-      IF( ned <= nep ) CYCLE
-
-      IF( ALLOCATED(Anew) ) THEN
-        IF( SIZE(Anew) < ned ) DEALLOCATE( Anew, Aold, WB, RotWB, Bas, dBas )
-      END IF
-      IF( .NOT. ALLOCATED(Anew) ) ALLOCATE( Anew(ned), Aold(ned), WB(ned,3), RotWB(ned,3), &
-          Bas(ned), dBas(ned,3) )
-
-      DO l=1,ned
-        m = VPerm(Ind(l))
-        IF( m > 0 ) THEN
-          Anew(l) = Vals(m)
-          Aold(l) = Aprev(m)
-        ELSE
-          Anew(l) = 0.0_dp; Aold(l) = 0.0_dp
-        END IF
-      END DO
-
-      CALL GetElementNodes( BNodes, Elem )
-      IPs = GaussPoints( Elem, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
-          EdgeBasisDegree=Degree )
-      DO k=1,IPs % n
-        stat = ElementInfo( Elem, BNodes, IPs % U(k), IPs % V(k), IPs % W(k), detJ, &
-            Bas(1:ned), dBas(1:ned,:), EdgeBasis = WB(1:ned,:), RotBasis = RotWB(1:ned,:), &
-            USolver = pSolver )
-        DO c=1,3
-          Bn(c) = SUM( Anew(nep+1:ned) * RotWB(1:ned-nep,c) )
-          Bo(c) = SUM( Aold(nep+1:ned) * RotWB(1:ned-nep,c) )
-        END DO
-        w = IPs % s(k) * detJ
-        B2  = B2  + w * SUM( Bn**2 )
-        B2o = B2o + w * SUM( Bo**2 )
-        dB2 = dB2 + w * SUM( (Bn-Bo)**2 )
-      END DO
-    END DO
-
-    IF( ParEnv % PEs > 1 ) THEN
-      B2  = ParallelReduction( B2 )
-      B2o = ParallelReduction( B2o )
-      dB2 = ParallelReduction( dB2 )
-    END IF
-
-    Change = 0.0_dp
-    IF( B2 + B2o > 0.0_dp ) Change = 2 * SQRT(dB2) / ( SQRT(B2) + SQRT(B2o) )
-
-    Solver % Variable % NonlinChange = Change
-    Tol = ListGetCReal( SolverParams,'Nonlinear System Convergence Tolerance', Found )
-    IF( Found ) THEN
-      IF( Change <= Tol ) THEN
-        Solver % Variable % NonlinConverged = 1
-      ELSE
-        Solver % Variable % NonlinConverged = 0
-      END IF
-    END IF
-
-    WRITE( Message,'(A,I0,A,ES15.8,ES15.8,A)') 'FluxDensityChange: NS (ITER=',IterNo, &
-        ') (|B|,RELC): (', SQRT(B2), Change, ' ) :: '//TRIM(GetVarName(Solver % Variable))
-    CALL Info(Caller, Message, Level=3)
-!------------------------------------------------------------------------------
-  END SUBROUTINE FluxDensityConvergence
-!------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
@@ -3505,55 +3350,6 @@ END SUBROUTINE LocalConstraintMatrix
     Found=.TRUE.; RETURN
 !------------------------------------------------------------------------------
   END FUNCTION FloodFill
-!------------------------------------------------------------------------------
-
-
-!-----------------------------------------------------------------------------
-  SUBROUTINE AddLocalBNorm( Element, n, nd, PiolaVersion, SecondOrder, &
-      BInteg, vinteg, BMin, BMax )
-!------------------------------------------------------------------------------
-    IMPLICIT NONE
-    INTEGER :: n, nd
-    TYPE(Element_t), POINTER :: Element
-    LOGICAL :: PiolaVersion, SecondOrder
-    REAL(KIND=dp) :: BInteg, vinteg, BMin, BMax
-!------------------------------------------------------------------------------
-    REAL(KIND=dp) :: Aloc(nd), B_ip(3), B2
-    REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3),Basis(n),dBasisdx(n,3),DetJ
-    LOGICAL :: Stat
-    INTEGER :: t, i, j, np, EdgeBasisDegree
-    TYPE(GaussIntegrationPoints_t) :: IP
-    TYPE(Nodes_t) :: Nodes
-!------------------------------------------------------------------------------
-    IF (SecondOrder) THEN
-       EdgeBasisDegree = 2
-    ELSE
-       EdgeBasisDegree = 1
-    END IF
-
-    CALL GetElementNodes( Nodes )
-    CALL GetScalarLocalSolution(Aloc)
-
-    ! Numerical integration:
-    !------------------------
-    IP = GaussPoints(Element, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
-         EdgeBasisDegree=EdgeBasisDegree )
-
-    np = n*Solver % Def_Dofs(GetElementFamily(Element),Element % BodyId,1)
-    DO t=1,IP % n
-      stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
-          IP % W(t), detJ, Basis, dBasisdx, &
-          EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver )
-
-      B_ip = MATMUL( Aloc(np+1:nd), RotWBasis(1:nd-np,:) )
-      b2 = SUM(B_ip**2)
-
-      BMin = MIN( BMin, b2 )
-      BMax = MAX( BMax, b2 )
-      BInteg = BInteg + b2 * detJ * IP % s(t)
-      vinteg = vinteg + detJ * IP % s(t)
-    END DO
-  END SUBROUTINE AddLocalBNorm
 !------------------------------------------------------------------------------
 !------------------------------------------------------------------------------
  END SUBROUTINE WhitneyAVSolver

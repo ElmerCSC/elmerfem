@@ -1197,4 +1197,162 @@ CONTAINS
   END SUBROUTINE GaugeTreeFluxBC
 !------------------------------------------------------------------------------
 
+!------------------------------------------------------------------------------
+!> Magnetic norm sqrt(\int |B|^2 dV / \int dV) of B = curl A, for the real (one dof) and the
+!> harmonic (two dofs, re & im) A-V solvers. The norm is stored as 'res: magnetic norm'.
+!>
+!> With Aprev, the field before the solution of this iteration, this is the switch
+!> 'Use Magnetic Norm': the norm becomes the norm of the solver, and the nonlinear change is
+!> computed from B, 2|B-Bprev|/(|B|+|Bprev|) in the L2 norm over the domain. It replaces the
+!> change ComputeChange computes from A, which also sees the gradient part of A: that part is
+!> not fixed where the system is (nearly) singular (an ungauged formulation with nonconducting
+!> regions) and may vary from one iteration to the next, depending on the linear solver.
+!> In a transient run Aprev of the first iteration of a time step is the previous time step.
+!> MagneticNormStart is called before DefaultSolve: it stores Aprev and tells DefaultSolve to
+!> skip its change; MagneticNorm then gives the norm and the change of B to ComputeChange,
+!> which applies relaxation and the convergence checks as usual.
+!------------------------------------------------------------------------------
+  SUBROUTINE MagneticNormStart( Solver, Aprev )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    TYPE(Solver_t) :: Solver
+    REAL(KIND=dp), ALLOCATABLE :: Aprev(:)
+!------------------------------------------------------------------------------
+    Aprev = Solver % Variable % Values
+    CALL ListAddLogical( Solver % Values,'Skip Compute Nonlinear Change',.TRUE. )
+    CALL ListAddLogical( Solver % Values,'Skip Advance Nonlinear iter',.TRUE. )
+!------------------------------------------------------------------------------
+  END SUBROUTINE MagneticNormStart
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+  SUBROUTINE MagneticNorm( Solver, PiolaVersion, SecondOrder, Aprev )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    TYPE(Solver_t), TARGET :: Solver
+    LOGICAL :: PiolaVersion, SecondOrder
+    REAL(KIND=dp), OPTIONAL :: Aprev(:)
+!------------------------------------------------------------------------------
+    TYPE(Solver_t), POINTER :: pSolver
+    TYPE(Element_t), POINTER :: Elem
+    TYPE(Nodes_t), SAVE :: Nodes
+    TYPE(GaussIntegrationPoints_t) :: IP
+    REAL(KIND=dp), ALLOCATABLE :: WB(:,:), RotWB(:,:), Bas(:), dBas(:,:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: Anew(:), Aold(:)
+    COMPLEX(KIND=dp) :: Bn(3), Bo(3)
+    REAL(KIND=dp) :: B2, B2o, dB2, Vol, b2ip, BMin, BMax, BNorm, detJ, w, Change
+    REAL(KIND=dp), POINTER :: Vals(:)
+    INTEGER, POINTER :: VPerm(:)
+    INTEGER, ALLOCATABLE :: Ind(:)
+    INTEGER :: e, k, l, m, c, n, nd, np, Degree, Dofs
+    LOGICAL :: stat, UseNorm
+    CHARACTER(*), PARAMETER :: Caller = 'MagneticNorm'
+!------------------------------------------------------------------------------
+    UseNorm = PRESENT( Aprev )
+    Dofs = Solver % Variable % Dofs
+    IF( Dofs /= 1 .AND. Dofs /= 2 ) THEN
+      CALL Warn(Caller,'Magnetic norm needs a real or a complex scalar variable, not computed')
+      RETURN
+    END IF
+
+    pSolver => Solver
+    Degree = 1
+    IF( SecondOrder ) Degree = 2
+    Vals => Solver % Variable % Values
+    VPerm => Solver % Variable % Perm
+
+    n = Solver % Mesh % MaxElementDOFs
+    ALLOCATE( Ind(n), Anew(n), Aold(n), WB(n,3), RotWB(n,3), Bas(n), dBas(n,3) )
+    Aold = 0.0_dp
+
+    B2 = 0.0_dp; B2o = 0.0_dp; dB2 = 0.0_dp; Vol = 0.0_dp
+    BMin = HUGE( BMin ); BMax = -HUGE( BMax )
+
+    DO e=1,GetNOFActive( Solver )
+      Elem => GetActiveElement( e, Solver )
+      IF( ParEnv % PEs > 1 ) THEN
+        IF( Elem % PartIndex /= ParEnv % MyPE ) CYCLE
+      END IF
+      n = GetElementNOFNodes( Elem )
+      nd = GetElementDOFs( Ind, Elem, Solver )
+      np = n * Solver % Def_Dofs( GetElementFamily(Elem), Elem % BodyId, 1 )
+
+      DO l=1,nd
+        m = VPerm(Ind(l))
+        IF( m > 0 ) THEN
+          IF( Dofs == 1 ) THEN
+            Anew(l) = Vals(m)
+            IF( UseNorm ) Aold(l) = Aprev(m)
+          ELSE
+            Anew(l) = CMPLX( Vals(2*m-1), Vals(2*m), KIND=dp )
+            IF( UseNorm ) Aold(l) = CMPLX( Aprev(2*m-1), Aprev(2*m), KIND=dp )
+          END IF
+        ELSE
+          Anew(l) = 0.0_dp; Aold(l) = 0.0_dp
+        END IF
+      END DO
+
+      CALL GetElementNodes( Nodes, Elem, Solver )
+      IP = GaussPoints( Elem, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
+          EdgeBasisDegree=Degree )
+      DO k=1,IP % n
+        stat = ElementInfo( Elem, Nodes, IP % U(k), IP % V(k), IP % W(k), detJ, &
+            Bas, dBas, EdgeBasis = WB, RotBasis = RotWB, USolver = pSolver )
+        DO c=1,3
+          Bn(c) = SUM( Anew(np+1:nd) * RotWB(1:nd-np,c) )
+          Bo(c) = SUM( Aold(np+1:nd) * RotWB(1:nd-np,c) )
+        END DO
+        b2ip = SUM( ABS(Bn)**2 )
+        BMin = MIN( BMin, b2ip )
+        BMax = MAX( BMax, b2ip )
+
+        w = IP % s(k) * detJ
+        Vol = Vol + w
+        B2  = B2  + w * b2ip
+        IF( UseNorm ) THEN
+          B2o = B2o + w * SUM( ABS(Bo)**2 )
+          dB2 = dB2 + w * SUM( ABS(Bn-Bo)**2 )
+        END IF
+      END DO
+    END DO
+
+    IF( ParEnv % PEs > 1 ) THEN
+      B2  = ParallelReduction( B2 )
+      B2o = ParallelReduction( B2o )
+      dB2 = ParallelReduction( dB2 )
+      Vol = ParallelReduction( Vol )
+      BMin = ParallelReduction( BMin, 1 )
+      BMax = ParallelReduction( BMax, 2 )
+    END IF
+
+    ! Squares were used to avoid taking the root at every point
+    BMin = SQRT( BMin )
+    BMax = SQRT( BMax )
+    BNorm = 0.0_dp
+    IF( Vol > 0.0_dp ) BNorm = SQRT( B2 / Vol )
+
+    WRITE( Message,'(A,ES15.6)') 'Magnetic field norm:',BNorm
+    CALL Info(Caller, Message, Level=4)
+    CALL ListAddConstReal( CurrentModel % Simulation,'res: magnetic norm',BNorm )
+    WRITE( Message,'(A,ES15.6)') 'Magnetic field minimum value:',BMin
+    CALL Info(Caller, Message, Level=8 )
+    WRITE( Message,'(A,ES15.6)') 'Magnetic field maximum value:',BMax
+    CALL Info(Caller, Message, Level=8 )
+
+    IF( UseNorm ) THEN
+      Change = 0.0_dp
+      IF( B2 + B2o > 0.0_dp ) Change = 2 * SQRT(dB2) / ( SQRT(B2) + SQRT(B2o) )
+
+      CALL ListRemove( Solver % Values,'Skip Compute Nonlinear Change' )
+      CALL ListRemove( Solver % Values,'Skip Advance Nonlinear iter' )
+      CALL ComputeChange( Solver, .FALSE., Solver % Matrix % NumberOfRows, &
+          ExtNorm = BNorm, ExtChange = Change )
+    END IF
+!------------------------------------------------------------------------------
+  END SUBROUTINE MagneticNorm
+!------------------------------------------------------------------------------
+
 END MODULE MagnetoDynamicsUtils

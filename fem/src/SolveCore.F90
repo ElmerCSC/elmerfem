@@ -5651,7 +5651,7 @@ RECURSIVE SUBROUTINE SolveWithLinearRestriction( StiffMatrix, ForceVector, &
   REAL(KIND=dp) :: scl, rowsum, Relax, val
   LOGICAL :: Found, ExportMultiplier, NotExplicit, Refactorize, EnforceDirichlet, &
       NonEmptyRow, ComplexSystem, ConstraintScaling, UseTranspose, EliminateConstraints, &
-      SkipConstraints, ResidualMode, BackRotation, SkipLoads, CalcLoads
+      SkipConstraints, ResidualMode, BackRotation, SkipLoads, CalcLoads, CallerSkipsChange
   INTEGER, POINTER :: UseIPerm(:), UsePerm(:)
   REAL(KIND=dp), POINTER :: UseDiag(:)
   LOGICAL  :: Parallel, UseTreeGauge, NeedMassDampValues, DoOwnScaling
@@ -6153,6 +6153,9 @@ RECURSIVE SUBROUTINE SolveWithLinearRestriction( StiffMatrix, ForceVector, &
     CALL Info(Caller,&
         'Nonlinear system convergence measure == "solution" must skip constraints',Level=10)
   END IF
+  ! The caller may skip the change here and compute it itself (e.g. "Use Magnetic Norm")
+  CallerSkipsChange = ListGetLogical( Params,'Skip Compute Nonlinear Change',Found )
+  IF( CallerSkipsChange ) SkipConstraints = .FALSE.
   IF( SkipConstraints ) THEN
     CALL ListAddLogical( Params,'Skip Compute Nonlinear Change',.TRUE.)
     CALL ListAddLogical( Params,'Skip Advance Nonlinear iter',.TRUE.)

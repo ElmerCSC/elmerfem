@@ -34,7 +34,7 @@ Solver 1
   Nonlinear System Newton After Iterations = 0
   Harmonic Newton Exact = Logical True
   ! convergence from the change of B = curl A: the gradient part of A does not matter
-  Nonlinear System Flux Density Convergence = Logical True
+  Use Magnetic Norm = Logical True
   ! the norm of the shared dofs is counted once, so that it is the same in parallel
   Nonlinear System Consistent Norm = True
 
