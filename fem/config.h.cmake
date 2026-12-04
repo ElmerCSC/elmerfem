@@ -108,8 +108,7 @@
 #define ELMER_OMP_SIMD !$OMP SIMD
 #define ELMER_OMP_SIMD_CLAUSE(clauses) !$OMP SIMD ELMER_STRIP(clauses)
 #define ELMER_OMP_DECLARE_SIMD !$OMP DECLARE SIMD
-/* LINEAR(REF()) left out: gfortran 15 gave wrong H1Basis brick values with it */
-#define ELMER_LINEAR_REF(var)
+#define ELMER_LINEAR_REF(var) LINEAR(REF(var))
 #elif defined(_OPENMP) && _OPENMP >= 201307
 /* OpenMP 4.0 or newer */
 #define ELMER_OMP !$OMP
