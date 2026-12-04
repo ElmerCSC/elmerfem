@@ -8847,8 +8847,34 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Create a permutation between DOFs associated with two boundary meshes such
 !> that we can solve a smaller system.
+!> The solver-specific keywords needed (by CreateInterfaceMeshes in parallel)
+!> are read from the solver given by USolver. The active solver Model % Solver
+!> is used if USolver is not given.
 !------------------------------------------------------------------------------
-  SUBROUTINE PeriodicPermutation( Model, Mesh, This, Trgt, PerPerm, PerFlip )
+  SUBROUTINE PeriodicPermutation( Model, Mesh, This, Trgt, PerPerm, PerFlip, USolver )
+!------------------------------------------------------------------------------
+    TYPE(Model_t) :: Model
+    TYPE(Mesh_t), TARGET :: Mesh
+    INTEGER :: This, Trgt
+    INTEGER, POINTER :: PerPerm(:)
+    LOGICAL, POINTER :: PerFlip(:)
+    TYPE(Solver_t), OPTIONAL, TARGET :: USolver
+!------------------------------------------------------------------------------
+    TYPE(Solver_t), POINTER :: SaveSolver
+!------------------------------------------------------------------------------
+    SaveSolver => Model % Solver
+    IF( PRESENT( USolver ) ) Model % Solver => USolver
+    CALL PeriodicPermutationSolver( Model, Mesh, This, Trgt, PerPerm, PerFlip )
+    Model % Solver => SaveSolver
+!------------------------------------------------------------------------------
+  END SUBROUTINE PeriodicPermutation
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> The worker of PeriodicPermutation, using the active solver Model % Solver.
+!------------------------------------------------------------------------------
+  SUBROUTINE PeriodicPermutationSolver( Model, Mesh, This, Trgt, PerPerm, PerFlip )
 !------------------------------------------------------------------------------
     TYPE(Model_t) :: Model
     TYPE(Mesh_t), TARGET :: Mesh
@@ -9037,10 +9063,66 @@ CONTAINS
     CALL Info(Caller,'Periodic permutation created, now exiting...',Level=8)
 
 !------------------------------------------------------------------------------
-  END SUBROUTINE PeriodicPermutation
+  END SUBROUTINE PeriodicPermutationSolver
 !------------------------------------------------------------------------------
 
 
+!------------------------------------------------------------------------------
+!> The projectors of "Periodic BC" created when the mesh is read are stored
+!> in Model % BCs(:) % PMatrix and shared by all solvers, but the basis they
+!> are created with (nodal or edge, with or without Piola transform) follows
+!> the keywords of a single solver (RefSolver). Warn if another solver, which
+!> may apply these projectors, uses a different basis.
+!> TODO: Create the shared projectors using a basis that is independent of
+!> any particular solver, or create them per solver.
+!------------------------------------------------------------------------------  
+  SUBROUTINE CheckPeriodicProjectorBasis( Model, RefSolver )
+!------------------------------------------------------------------------------
+    TYPE(Model_t) :: Model
+    TYPE(Solver_t), POINTER :: RefSolver
+
+    INTEGER :: i, RefIndex
+    LOGICAL :: RefEdge, RefPiola, Edge, Piola, Found
+    LOGICAL, SAVE :: Warned = .FALSE.
+    TYPE(ValueList_t), POINTER :: Params
+
+    IF( Warned ) RETURN
+    IF( .NOT. ASSOCIATED( RefSolver ) ) RETURN
+    IF( .NOT. ASSOCIATED( RefSolver % Values ) ) RETURN
+    IF( .NOT. ListCheckPresentAnyBC( Model,'Periodic BC' ) ) RETURN
+
+    RefEdge = ListGetLogical( RefSolver % Values,'Edge Basis',Found )
+    RefPiola = RefEdge .AND. ListGetLogical( RefSolver % Values,'Use Piola Transform',Found )
+
+    RefIndex = 0
+    DO i=1,Model % NumberOfSolvers
+      IF( ASSOCIATED( Model % Solvers(i) % Values, RefSolver % Values ) ) RefIndex = i
+    END DO
+
+    DO i=1,Model % NumberOfSolvers
+      Params => Model % Solvers(i) % Values
+      IF( .NOT. ASSOCIATED( Params ) ) CYCLE
+      IF( ASSOCIATED( Params, RefSolver % Values ) ) CYCLE
+      ! Consider only solvers that solve a linear system and do not create
+      ! their own projectors from mortar BCs:
+      IF( .NOT. ListCheckPresent( Params,'Linear System Solver' ) ) CYCLE
+      IF( ListGetLogical( Params,'Apply Mortar BCs',Found ) ) CYCLE
+
+      Edge = ListGetLogical( Params,'Edge Basis',Found )
+      Piola = Edge .AND. ListGetLogical( Params,'Use Piola Transform',Found )
+      IF( (Edge .NEQV. RefEdge) .OR. (Piola .NEQV. RefPiola) ) THEN
+        CALL Warn('CheckPeriodicProjectorBasis','The projectors of "Periodic BC" are created with '//&
+            'the basis of solver: '//I2S(RefIndex))
+        CALL Warn('CheckPeriodicProjectorBasis','Solver '//I2S(i)//' has different "Edge Basis" or '//&
+            '"Use Piola Transform": its periodic constraints may be wrong!')
+        CALL Warn('CheckPeriodicProjectorBasis','Consider using mortar BCs ("Apply Mortar BCs = True") instead')
+        Warned = .TRUE.
+        EXIT
+      END IF
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CheckPeriodicProjectorBasis
+!------------------------------------------------------------------------------
 
   !> If periodic BCs given, compute boundary mesh projector.
   !> If conforming BCs given, create permutation for elimination.
@@ -9054,22 +9136,22 @@ CONTAINS
     LOGICAL, POINTER :: PerFlip(:)
 
     TYPE(Mesh_t), POINTER :: sMesh
-    TYPE(Solver_t), POINTER :: sSolver
+    TYPE(Solver_t), POINTER :: RefSolver
 
-! set these to satisfy possible call to EdgeElementInfo() - and restore later. Maybe not very
-! beautiful, but seems to work for now.
-! x
-    sSolver => Model % Solver
-    Model % Solver => Model % Solvers(1)
-    sMesh => Model % Solver % Mesh
-    Model % Solver % Mesh => Mesh
-! x
+    ! There is no active solver when the mesh is prepared. The basis of the shared
+    ! projectors of "Periodic BC" therefore follows the keywords of the first solver.
+    ! The routines creating the projector find the mesh via the solver, so make
+    ! the reference solver temporarily point to this mesh:
+    RefSolver => Model % Solvers(1)
+    sMesh => RefSolver % Mesh
+    RefSolver % Mesh => Mesh
 
+    CALL CheckPeriodicProjectorBasis( Model, RefSolver )
 
     DO i = 1,Model % NumberOfBCs
       k = ListGetInteger( Model % BCs(i) % Values, 'Periodic BC', Found )
       IF( Found ) THEN
-        Model % BCs(i) % PMatrix => PeriodicProjector( Model, Mesh, i, k )
+        Model % BCs(i) % PMatrix => PeriodicProjector( Model, Mesh, i, k, USolver = RefSolver )
       END IF
     END DO
 
@@ -9102,7 +9184,7 @@ CONTAINS
       DO i = 1,Model % NumberOfBCs
         k = ListGetInteger( Model % BCs(i) % Values, 'Conforming BC', Found )
         IF( Found ) THEN
-          CALL PeriodicPermutation( Model, Mesh, i, k, PerPerm, PerFlip)
+          CALL PeriodicPermutation( Model, Mesh, i, k, PerPerm, PerFlip, USolver = RefSolver )
         END IF
       END DO
 
@@ -9130,8 +9212,7 @@ CONTAINS
       IF(noflip>0) CALL Info('GeneratePeriodicProjectors','Number of periodic flips: '//I2S(noflip),Level=8)
     END IF
 
-    Model % Solver % Mesh => sMesh
-    Model % Solver => sSolver
+    RefSolver % Mesh => sMesh
 
 
   END SUBROUTINE GeneratePeriodicProjectors

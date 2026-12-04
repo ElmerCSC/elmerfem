@@ -87,7 +87,7 @@
      USE MeshTransform, ONLY : CoordinateTransformation, RigidMeshMapping
      USE MeshTagging, ONLY : TagBodiesUsingCondition
      USE MeshExtrusion, ONLY : MeshExtrude, MeshExtrudeSlices
-     USE MortarUtils, ONLY : PeriodicProjector
+     USE MortarUtils, ONLY : PeriodicProjector, CheckPeriodicProjectorBasis
      USE MainUtils, ONLY : AddEquationBasics, AddEquationSolution, AddExecWhenFlag, &
          PredictorCorrectorControl, SingleSolver, SolveEquations, SolverActivate, &
          SetGlobalBubblesFlag, SwapMesh
@@ -1080,6 +1080,8 @@
        ! but only for the primary mesh.
        ! ------------------------------------------------------
        IF(.NOT. PrimaryMesh) RETURN
+
+       CALL CheckPeriodicProjectorBasis( CurrentModel, CurrentModel % Solver )
 
        DO i = 1,CurrentModel % NumberOfBCs
          IF(ASSOCIATED(CurrentModel % Bcs(i) % PMatrix)) &

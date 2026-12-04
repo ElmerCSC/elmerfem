@@ -1,0 +1,116 @@
+! Steady k-epsilon channel flow with wall laws (FlowSolve + KESolver).
+! Checks that the K-Epsilon clipping resets K together with epsilon:
+! without it the k-epsilon iteration cycles and never converges.
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "mesh"
+  Include Path ""
+End
+
+Simulation
+  Max Output Level = Integer 5
+  Coordinate System = String "Cartesian 2D"
+  Coordinate Mapping(3) = 1 2 3
+  Simulation Type = String "Steady State"
+  Steady State Max Iterations = Integer 100
+  Output Intervals(1) = 0
+  Solver Input File = File "case.sif"
+End
+
+Constants
+  Gravity(4) = 0 -1 0 9.80665
+  Stefan Boltzmann = Real 5.670374419e-08
+  Permittivity of Vacuum = Real 8.8541878128e-12
+  Permeability of Vacuum = Real 1.25663706212e-06
+  Boltzmann Constant = Real 1.380649e-23
+  Unit Charge = Real 1.602176634e-19
+End
+
+Body 1
+  Name = "Domain 1"
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Solver 1
+  ! Laminar Flow (spf)
+  Exec Solver = String "Always"
+  Equation = String "K-Epsilon"
+  Procedure = "KESolver" "KESolver"
+  Variable = K-eps[Kinetic Energy:1 Kinetic Dissipation:1]
+  Stabilization Method = String "Stabilized"
+  Nonlinear System Max Iterations = Integer 1
+  Nonlinear System Convergence Tolerance = Real 1e-07
+  Nonlinear System Newton After Iterations = Integer 20
+  Nonlinear System Newton After Tolerance = Real 0.001
+  Nonlinear System Relaxation Factor = Real 0.75
+  Steady State Convergence Tolerance = Real 1e-05
+  Linear System Solver = String "Direct"
+  Linear System Direct Method = String "UMFPack"
+End
+
+Solver 2
+  ! Laminar Flow (spf)
+  Exec Solver = String "Always"
+  Equation = String "Navier-Stokes"
+  Procedure = "FlowSolve" "FlowSolver"
+  Variable = Flow Solution[Velocity:2 Pressure:1]
+  Stabilize = Logical True
+  Nonlinear System Max Iterations = Integer 1
+  Nonlinear System Convergence Tolerance = Real 1e-07
+  Nonlinear System Newton After Iterations = Integer 10
+  Nonlinear System Newton After Tolerance = Real 0.001
+  Nonlinear System Relaxation Factor = Real 0.75
+  Steady State Convergence Tolerance = Real 1e-05
+  Linear System Solver = String "Direct"
+  Linear System Direct Method = String "UMFPack"
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Material 1
+  Density = Real 998.2
+  Viscosity = Real 0.001002
+  Viscosity Model = String "ke"
+  KE SigmaK = Real 1.0
+  KE SigmaE = Real 1.3
+  KE C1 = Real 1.44
+  KE C2 = Real 1.92
+  KE Cmu = Real 0.09
+  KE Clip = Real 1e-06
+End
+
+Initial Condition 1
+  Velocity 1 = Real 0.0
+  Velocity 2 = Real 0.0
+  Pressure = Real 0.0
+  Kinetic Energy = Real 0.375
+  Kinetic Dissipation = Real 7.54672942406
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Normal-Tangential Velocity = Logical True
+  Velocity 1 = Real -10.0
+  Velocity 2 = Real 0.0
+  Kinetic Energy = Real 0.375
+  Kinetic Dissipation = Real 7.54672942406
+End
+
+Boundary Condition 2
+  Target Boundaries(2) = 2 3
+  Normal-Tangential Velocity = Logical True
+  Velocity 1 = Real 0.0
+  Wall Law = Logical True
+  Boundary Layer Thickness = Real 0.0002
+End
+
+Solver 1 :: Reference Norm = Real 301.87151
+Solver 1 :: Reference Norm Tolerance = Real 1e-4
+Solver 2 :: Reference Norm = Real 6.6046196
+Solver 2 :: Reference Norm Tolerance = Real 1e-4
