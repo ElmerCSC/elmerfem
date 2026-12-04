@@ -49,6 +49,19 @@ SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
 #SET_PROPERTY(SOURCE MaxwellAxiS.F90 PROPERTY
 #COMPILE_DEFINITIONS FULL_INDUCTION)
 
+IF(WITH_OpenMP AND "${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
+  # Some tests are failing with enabled OpenMP if ElmerFEM is built with
+  # `-fopenmp -fPIC -O3 -march=x86-64-v3` (which is the default for Ubuntu 26.04
+  # on x86_64). The same issue occurs with `gfortran` from Homebrew on macOS
+  # aarch64.
+  # That seems to be an issue in the codegen of GCC for the epilogue of
+  # vectorized loops involving `LINEAR(REF())`.
+  # Disabling epilogue vectorization in H1Basis.F90 seems to avoid this issue.
+  # FIXME: Consider adding a version check if this is fixed in GCC.
+  set_source_files_properties(H1Basis.F90 PROPERTIES
+    COMPILE_FLAGS "--param vect-epilogues-nomask=0")
+ENDIF()
+
 IF(WITH_EXTOPTIM)
   LIST(APPEND solverlib_SOURCES minpack.F90 minpack_kinds.F90
   PowellOptBobyqa.F90 PowellOptNewuoa.F90)
