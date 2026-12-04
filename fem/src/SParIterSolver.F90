@@ -85,6 +85,12 @@ MODULE SParIterSolve
     TYPE(Matrix_t), POINTER :: AL => NULL()
     INTEGER, ALLOCATABLE :: LocOwn(:), Part(:), SPtr(:), SIdx(:), RPtr(:), RIdx(:), Req(:)
     REAL(KIND=dp), ALLOCATABLE :: bl(:), SBuf(:), RBuf(:)
+    ! Complex systems: n, the coarse numbering and ZV count complex dofs, and
+    ! Z stays real, so Z^T = Z^H and neither restriction nor E conjugates
+    ! anything. E, W and the work vectors then live in the C* arrays below.
+    ! The Schwarz halo exchange keeps working on the interleaved real layout.
+    LOGICAL :: Cplx = .FALSE.
+    COMPLEX(KIND=dp), ALLOCATABLE :: CE(:,:), cy(:), ct(:), cw(:), AZCVals(:)
   END TYPE SParCoarse_t
   TYPE(SParCoarse_t), POINTER :: CurrCoarse => NULL()
 
@@ -2707,19 +2713,24 @@ RECURSIVE SUBROUTINE SolveHutiter( SourceMatrix, SplittedMatrix, ParallelInfo, &
   SaveCoarse     => CurrCoarse
 
   Coarse => NULL()
-  IF ( .NOT. SourceMatrix % COMPLEX ) &
-    CALL SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coarse )
+  CALL SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coarse )
 
   ParHookMatrix   => SplittedMatrix % InsideMatrix
   ParHookPrecWrap =  0
   ParHookSkipFactor = .FALSE.
   IF ( ASSOCIATED( Coarse ) ) THEN
     CurrCoarse => Coarse
-    ParHookPrecWrap = AddrFunc( SParCoarsePrecond )
+    IF ( Coarse % Cplx ) THEN
+      ParHookPrecWrap = AddrFunc( SParCoarsePrecondC )
+    ELSE
+      ParHookPrecWrap = AddrFunc( SParCoarsePrecond )
+    END IF
     ParHookSkipFactor = ( Coarse % Schwarz > 0 )
     ! A-DEF2 is not a symmetric preconditioner. CG is still fine with it when
     ! the initial residual is orthogonal to the coarse space, Z^T r0 = 0.
-    IF ( Coarse % Mode == 2 ) CALL SParCoarseInitialGuess( Coarse, TmpXVec, TmpRHSVec )
+    ! Complex: below, once the block views are current.
+    IF ( Coarse % Mode == 2 .AND. .NOT. Coarse % Cplx ) &
+        CALL SParCoarseInitialGuess( Coarse, TmpXVec, TmpRHSVec )
   END IF
 
   IF ( .NOT. SourceMatrix % COMPLEX ) THEN
@@ -2737,6 +2748,16 @@ RECURSIVE SUBROUTINE SolveHutiter( SourceMatrix, SplittedMatrix, ParallelInfo, &
      ! halves of the product are always in the same form.
      IF ( ListGetLogical( Solver % Values,'Linear System Block CRS', GotIt, &
          DefValue = .TRUE. ) ) CALL SParCBuildIfBlocks( SplittedMatrix )
+
+     ! The complex deflated initial guess takes a product, and with it the
+     ! block views: refresh the local one too (IterSolver does it again).
+     IF ( ASSOCIATED( Coarse ) ) THEN
+       IF ( Coarse % Mode == 2 ) THEN
+         IF ( ASSOCIATED( SplittedMatrix % InsideMatrix % BCols ) ) &
+             CALL CRS_BuildBlockCRS( SplittedMatrix % InsideMatrix )
+         CALL SParCoarseInitialGuessC( Coarse, TmpXVec, TmpRHSVec )
+       END IF
+     END IF
 
      ! SParCMatrixVector takes the local half against the block view and the
      ! interface half against the interface blocks' own arrays, so it never
@@ -4145,6 +4166,11 @@ END SUBROUTINE RenumberDOFs
 !>    Each costs one allreduce of size nc per application. Deflated needs
 !>    Z^T A y too, from a sparse Z^T A stored at setup (from A Z when
 !>    'Linear System Symmetric' is set): no parallel product.
+!>    Complex systems: the same on the complex dofs (pairs of real rows),
+!>    with a real Z. Then Z^T = Z^H, so the coarse space is the same for the
+!>    Hermitian and the unconjugated inner product, and the complex CG of a
+!>    complex symmetric system keeps a complex symmetric preconditioner.
+!>    'Linear System Symmetric' means complex symmetric (A^T = A) there.
 !----------------------------------------------------------------------
 SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coarse )
 !----------------------------------------------------------------------
@@ -4171,9 +4197,17 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
   CHARACTER(:), ALLOCATABLE :: str, str2
   REAL(KIND=dp) :: tt
   INTEGER :: schw
+  ! Complex: s = 2 real rows per dof, else 1. n counts dofs (complex ones).
+  LOGICAL :: Cplx
+  INTEGER :: s, vdofsR, jr
+  COMPLEX(KIND=dp), ALLOCATABLE :: TrCV(:)
+  INTEGER, ALLOCATABLE :: Dst(:), Ord(:)
 
   Params => Solver % Values
   Coarse => NULL()
+  Cplx = SourceMatrix % COMPLEX
+  s = 1
+  IF( Cplx ) s = 2
 
   str = ListGetString( Params, 'Linear System Coarse Correction', DoCoarse )
   IF( DoCoarse ) DoCoarse = ( str /= 'none' )
@@ -4201,10 +4235,15 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
     IF( nsteps <= 1 .AND. schw == 0 ) RETURN
     ! Only the repeated local steps and/or Schwarz, no coarse space.
     ALLOCATE( Coarse )
-    Coarse % n = SplittedMatrix % InsideMatrix % NumberOfRows
+    Coarse % Cplx = Cplx
+    Coarse % n = SplittedMatrix % InsideMatrix % NumberOfRows / s
     Coarse % nc = 0; Coarse % nm = 0; Coarse % Mode = 0
     Coarse % Steps = nsteps
-    ALLOCATE( Coarse % t( Coarse % n ), Coarse % w( Coarse % n ) )
+    IF( Cplx ) THEN
+      ALLOCATE( Coarse % ct( Coarse % n ), Coarse % cw( Coarse % n ) )
+    ELSE
+      ALLOCATE( Coarse % t( Coarse % n ), Coarse % w( Coarse % n ) )
+    END IF
     CALL Info( 'SParBJSetup', 'Block Jacobi steps: '//I2S(nsteps), Level=6 )
     IF( schw > 0 ) CALL SParRASSetup( SourceMatrix, ParallelInfo, Solver, Coarse, schw )
     RETURN
@@ -4212,28 +4251,34 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
 
   tt = RealTime()
   A => SplittedMatrix % InsideMatrix
-  n = A % NumberOfRows
+  n = A % NumberOfRows / s
   me = ParEnv % MyPE
 
-  vdofs = 1
-  IF( ASSOCIATED( Solver % Variable ) ) vdofs = MAX( 1, Solver % Variable % DOFs )
+  ! vdofsR real components per node, vdofs (complex) ones.
+  vdofsR = 1
+  IF( ASSOCIATED( Solver % Variable ) ) vdofsR = MAX( 1, Solver % Variable % DOFs )
+  vdofs = MAX( 1, vdofsR / s )
   ncomp = ListGetInteger( Params, 'Linear System Coarse Components', Found )
   IF( .NOT. Found ) ncomp = vdofs
   IF( ncomp /= vdofs ) ncomp = 1   ! one per component, or one for all
 
   nnodal = HUGE(nnodal)
-  IF( ASSOCIATED( Solver % Mesh ) ) nnodal = vdofs * Solver % Mesh % NumberOfNodes
+  IF( ASSOCIATED( Solver % Mesh ) ) nnodal = vdofsR * Solver % Mesh % NumberOfNodes
 
   !----------------------------------------------------------------------
   ! The coarse numbering: owned rows that are nodal, not Dirichlet
   ! constrained and not extra dofs (constraints, circuits).
   !----------------------------------------------------------------------
+  ! Complex: the real rows of a dof come in pairs, owned alike; the odd
+  ! one stands for the dof.
   ALLOCATE( CompOf(n), NodeOf(n), t(n), u(n) )
   CompOf = 0; NodeOf = 0
-  j = 0
+  jr = 0
   DO i = 1, SourceMatrix % NumberOfRows
     IF ( ParallelInfo % NeighbourList(i) % Neighbours(1) /= me ) CYCLE
-    j = j + 1
+    jr = jr + 1
+    IF( MOD( jr-1, s ) /= 0 ) CYCLE
+    j = ( jr - 1 ) / s + 1
     IF( j > n ) EXIT
 
     Excl = ( i > SourceMatrix % NumberOfRows - SourceMatrix % ExtraDOFs )
@@ -4246,10 +4291,11 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
     IF( k <= 0 .OR. k > nnodal ) Excl = .TRUE.
 
     ! A row with no off-diagonal entries is a Dirichlet row in effect.
+    ! Complex: no entries outside the diagonal 2x2 block.
     IF( .NOT. Excl ) THEN
       Excl = .TRUE.
-      DO l = A % Rows(j), A % Rows(j+1)-1
-        IF( A % Cols(l) /= j .AND. A % Values(l) /= 0.0_dp ) THEN
+      DO l = A % Rows(jr), A % Rows(jr+1)-1
+        IF( (A % Cols(l)+s-1)/s /= j .AND. A % Values(l) /= 0.0_dp ) THEN
           Excl = .FALSE.; EXIT
         END IF
       END DO
@@ -4257,9 +4303,9 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
     IF( Excl ) CYCLE
 
     comp = 1
-    IF( ncomp == vdofs ) comp = MOD( k-1, vdofs ) + 1
+    IF( ncomp == vdofs ) comp = MOD( k-1, vdofsR ) / s + 1
     CompOf(j) = comp
-    NodeOf(j) = (k-1) / vdofs + 1
+    NodeOf(j) = (k-1) / vdofsR + 1
   END DO
 
   !----------------------------------------------------------------------
@@ -4349,8 +4395,15 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
     END SELECT
 
     Coarse % Steps = nsteps
-    ALLOCATE( Coarse % E(nc,nc), Coarse % Piv(nc), Coarse % y(nc), Coarse % t(n), Coarse % w(n) )
-    Coarse % E = 0.0_dp
+    Coarse % Cplx = Cplx
+    ALLOCATE( Coarse % Piv(nc) )
+    IF( Cplx ) THEN
+      ALLOCATE( Coarse % CE(nc,nc), Coarse % cy(nc), Coarse % ct(n), Coarse % cw(n) )
+      Coarse % CE = 0.0_dp
+    ELSE
+      ALLOCATE( Coarse % E(nc,nc), Coarse % y(nc), Coarse % t(n), Coarse % w(n) )
+      Coarse % E = 0.0_dp
+    END IF
 
     ! Deflation needs Z^T A u for each application. It is kept as a sparse
     ! map from this partition's dofs to the coarse unknowns, W = (Z^T A)
@@ -4361,10 +4414,18 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
     SymmAZ = Coarse % UseAZ .AND. ListGetLogical( Params, 'Linear System Symmetric', Found )
     IF( SymmAZ ) THEN
       ntr = nm * ( n + SUM( SplittedMatrix % MVRecvSize ) )
-      ALLOCATE( TrI(ntr), TrK(ntr), TrV(ntr) )
+      ALLOCATE( TrI(ntr), TrK(ntr) )
+      IF( Cplx ) THEN
+        ALLOCATE( TrCV(ntr) )
+      ELSE
+        ALLOCATE( TrV(ntr) )
+      END IF
       ntr = 0
     END IF
 
+    IF( Cplx ) THEN
+      CALL SParCoarseEC( SplittedMatrix, Coarse, SymmAZ, TrI, TrK, TrCV, ntr )
+    ELSE
     DO m = 1, nm
       ! The m'th basis vector of this partition. Every partition does the
       ! same, so that what comes in from neighbour q is A times q's vector.
@@ -4403,76 +4464,122 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
         END DO
       END DO
     END DO
+    END IF
 
     ! Not symmetric: W from the rows of A. The owned rows are in A itself,
     ! the rows owned by neighbour q and coupled to the owned columns are in
     ! the interface blocks, and need q's basis on them, sent back by q.
     IF( Coarse % UseAZ .AND. .NOT. SymmAZ ) THEN
-      CALL SParCoarseZtA( SplittedMatrix, Coarse, TrI, TrK, TrV, ntr )
+      CALL SParCoarseZtA( SplittedMatrix, Coarse, TrI, TrK, TrV, TrCV, ntr )
     END IF
 
-    ! The triplets to CSR, duplicates summed.
+    ! The triplets to CSR, duplicates summed: Dst(l) is the entry of
+    ! triplet l, found row by row through Pos.
     IF( Coarse % UseAZ ) THEN
-      ALLOCATE( Coarse % AZRows(n+1), Cnt(n), Pos(nc) )
+      ALLOCATE( Coarse % AZRows(n+1), Cnt(n+1), Pos(nc), Ord(MAX(ntr,1)), Dst(MAX(ntr,1)) )
       Cnt = 0
       DO l = 1, ntr
-        Cnt(TrI(l)) = Cnt(TrI(l)) + 1
+        Cnt(TrI(l)+1) = Cnt(TrI(l)+1) + 1
       END DO
-      Coarse % AZRows(1) = 1
+      Cnt(1) = 1
       DO i = 1, n
-        Coarse % AZRows(i+1) = Coarse % AZRows(i) + Cnt(i)
+        Cnt(i+1) = Cnt(i+1) + Cnt(i)
       END DO
-      ALLOCATE( Coarse % AZCols(ntr), Coarse % AZVals(ntr) )
-      Cnt = 0
       DO l = 1, ntr
         i = TrI(l)
-        j = Coarse % AZRows(i) + Cnt(i)
-        Coarse % AZCols(j) = TrK(l); Coarse % AZVals(j) = TrV(l)
+        Ord( Cnt(i) ) = l
         Cnt(i) = Cnt(i) + 1
       END DO
-      ! Merge in place, row by row.
+      ALLOCATE( Coarse % AZCols(MAX(ntr,1)) )
       Pos = 0
       j = 0
       k = 1
+      Coarse % AZRows(1) = 1
       DO i = 1, n
-        DO l = k, Coarse % AZRows(i+1) - 1
-          IF( Pos( Coarse % AZCols(l) ) > 0 ) THEN
-            Coarse % AZVals( Pos(Coarse % AZCols(l)) ) = &
-                Coarse % AZVals( Pos(Coarse % AZCols(l)) ) + Coarse % AZVals(l)
-          ELSE
+        DO l = k, Cnt(i) - 1
+          IF( Pos( TrK(Ord(l)) ) == 0 ) THEN
             j = j + 1
-            Coarse % AZCols(j) = Coarse % AZCols(l)
-            Coarse % AZVals(j) = Coarse % AZVals(l)
-            Pos( Coarse % AZCols(j) ) = j
+            Coarse % AZCols(j) = TrK(Ord(l))
+            Pos( TrK(Ord(l)) ) = j
           END IF
+          Dst( Ord(l) ) = Pos( TrK(Ord(l)) )
         END DO
-        k = Coarse % AZRows(i+1)
+        k = Cnt(i)
         Coarse % AZRows(i+1) = j + 1
         DO l = Coarse % AZRows(i), j
           Pos( Coarse % AZCols(l) ) = 0
         END DO
       END DO
-      DEALLOCATE( TrI, TrK, TrV, Cnt, Pos )
+      IF( Cplx ) THEN
+        ALLOCATE( Coarse % AZCVals(MAX(j,1)) )
+        Coarse % AZCVals = 0.0_dp
+        DO l = 1, ntr
+          Coarse % AZCVals( Dst(l) ) = Coarse % AZCVals( Dst(l) ) + TrCV(l)
+        END DO
+        DEALLOCATE( TrCV )
+      ELSE
+        ALLOCATE( Coarse % AZVals(MAX(j,1)) )
+        Coarse % AZVals = 0.0_dp
+        DO l = 1, ntr
+          Coarse % AZVals( Dst(l) ) = Coarse % AZVals( Dst(l) ) + TrV(l)
+        END DO
+        DEALLOCATE( TrV )
+      END IF
+      DEALLOCATE( TrI, TrK, Cnt, Pos, Ord, Dst )
       CALL Info( 'SParBJSetup', 'Deflation through stored Z^T A, entries: '//I2S(j), Level=7 )
     END IF
 
     comm = SParCoarseComm()
-    CALL MPI_ALLREDUCE( MPI_IN_PLACE, Coarse % E, nc*nc, MPI_DOUBLE_PRECISION, &
-        MPI_SUM, comm, ierr )
+    IF( Cplx ) THEN
+      CALL MPI_ALLREDUCE( MPI_IN_PLACE, Coarse % CE, nc*nc, MPI_DOUBLE_COMPLEX, &
+          MPI_SUM, comm, ierr )
+    ELSE
+      CALL MPI_ALLREDUCE( MPI_IN_PLACE, Coarse % E, nc*nc, MPI_DOUBLE_PRECISION, &
+          MPI_SUM, comm, ierr )
+    END IF
 
     ! Coarse unknowns no partition has any dofs for.
     emax = 0.0_dp
-    DO k = 1, nc
-      emax = MAX( emax, ABS( Coarse % E(k,k) ) )
-    END DO
     j = 0
-    DO k = 1, nc
-      IF( ALL( Coarse % E(:,k) == 0.0_dp ) .AND. ALL( Coarse % E(k,:) == 0.0_dp ) ) THEN
-        Coarse % E(k,k) = MAX( emax, 1.0_dp )
-        j = j + 1
-      END IF
-    END DO
+    IF( Cplx ) THEN
+      DO k = 1, nc
+        emax = MAX( emax, ABS( Coarse % CE(k,k) ) )
+      END DO
+      DO k = 1, nc
+        IF( ALL( Coarse % CE(:,k) == 0.0_dp ) .AND. ALL( Coarse % CE(k,:) == 0.0_dp ) ) THEN
+          Coarse % CE(k,k) = MAX( emax, 1.0_dp )
+          j = j + 1
+        END IF
+      END DO
+    ELSE
+      DO k = 1, nc
+        emax = MAX( emax, ABS( Coarse % E(k,k) ) )
+      END DO
+      DO k = 1, nc
+        IF( ALL( Coarse % E(:,k) == 0.0_dp ) .AND. ALL( Coarse % E(k,:) == 0.0_dp ) ) THEN
+          Coarse % E(k,k) = MAX( emax, 1.0_dp )
+          j = j + 1
+        END IF
+      END DO
+    END IF
 
+    IF( Cplx ) THEN
+      BLOCK
+        COMPLEX(KIND=dp), ALLOCATABLE :: Esave(:,:)
+        ALLOCATE( Esave(nc,nc) )
+        Esave = Coarse % CE
+        CALL ZGETRF( nc, nc, Coarse % CE, nc, Coarse % Piv, lstat )
+        IF( lstat > 0 ) THEN
+          CALL Warn( 'SParBJSetup', 'Coarse matrix singular, regularizing it.' )
+          Coarse % CE = Esave
+          DO k = 1, nc
+            Coarse % CE(k,k) = Coarse % CE(k,k) + 1.0e-10_dp * emax
+          END DO
+          CALL ZGETRF( nc, nc, Coarse % CE, nc, Coarse % Piv, lstat )
+        END IF
+        IF( lstat /= 0 ) CALL Fatal( 'SParBJSetup', 'Coarse matrix factorization failed: '//I2S(lstat) )
+      END BLOCK
+    ELSE
     BLOCK
       REAL(KIND=dp), ALLOCATABLE :: Esave(:,:)
       ALLOCATE( Esave(nc,nc) )
@@ -4489,6 +4596,7 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
       END IF
       IF( lstat /= 0 ) CALL Fatal( 'SParBJSetup', 'Coarse matrix factorization failed: '//I2S(lstat) )
     END BLOCK
+    END IF
 
     WRITE( Message,'(A,I0,A,I0,A,I0,A,I0)') 'Coarse correction (', Coarse % Mode, &
         '), coarse unknowns: ', nc, ' (', j, ' empty), block Jacobi steps: ', nsteps
@@ -4504,6 +4612,78 @@ END SUBROUTINE SParBJSetup
 
 
 !----------------------------------------------------------------------
+!> The complex E = Z^T A Z of SParBJSetup, and with SymmAZ the triplets of
+!> W = (A Z)^T (complex symmetric A). Z real on the complex dofs. As in the
+!> real case, column m of every partition's basis goes in at once, so that
+!> what comes back from neighbour q is A times q's vector.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseEC( SP, C, SymmAZ, TrI, TrK, TrCV, ntr )
+!----------------------------------------------------------------------
+  TYPE(SplittedMatrixT), POINTER :: SP
+  TYPE(SParCoarse_t), POINTER :: C
+  LOGICAL :: SymmAZ
+  INTEGER, ALLOCATABLE :: TrI(:), TrK(:)
+  COMPLEX(KIND=dp), ALLOCATABLE :: TrCV(:)
+  INTEGER :: ntr
+
+  COMPLEX(KIND=dp), ALLOCATABLE :: u(:), t(:)
+  COMPLEX(KIND=dp) :: cval
+  INTEGER, POINTER :: RevInd(:)
+  INTEGER :: i, k, l, m, n, nm, me, ni, q
+  REAL(KIND=dp) :: val
+
+  n = C % n; nm = C % nm; me = ParEnv % MyPE
+  ALLOCATE( u(n), t(n) )
+
+  DO m = 1, nm
+    u = CMPLX( C % ZV(:,m), 0.0_dp, KIND=dp )
+
+    CALL CRS_ComplexMatrixVectorMultiply( SP % InsideMatrix, u, t )
+    DO i = 1, n
+      IF( t(i) == 0.0_dp ) CYCLE
+      DO k = 1, nm
+        C % CE( me*nm+k, me*nm+m ) = C % CE( me*nm+k, me*nm+m ) + C % ZV(i,k) * t(i)
+      END DO
+      IF( SymmAZ ) THEN
+        ntr = ntr + 1
+        TrI(ntr) = i; TrK(ntr) = me*nm+m; TrCV(ntr) = t(i)
+      END IF
+    END DO
+
+    ! The neighbours' products arrive as interleaved reals indexed by the
+    ! real rows: an odd one is the real part of the dof, an even one its
+    ! imaginary part. Z being real, each counts on its own.
+    CALL SParIfExchangeC( SP, u )
+    DO ni = 1, SIZE( SP % MVNeigh )
+      q = SP % MVNeigh(ni)
+      RevInd => SP % VecIndices(q+1) % RevInd
+      DO l = 1, SP % MVRecvSize(ni)
+        i = RevInd(l)
+        IF( i <= 0 ) CYCLE
+        val = SP % MVRecvBuf(ni) % rbuf(l)
+        IF( val == 0.0_dp ) CYCLE
+        IF( MOD( i, 2 ) == 1 ) THEN
+          cval = CMPLX( val, 0.0_dp, KIND=dp )
+        ELSE
+          cval = CMPLX( 0.0_dp, val, KIND=dp )
+        END IF
+        i = ( i + 1 ) / 2
+        DO k = 1, nm
+          C % CE( me*nm+k, q*nm+m ) = C % CE( me*nm+k, q*nm+m ) + C % ZV(i,k) * cval
+        END DO
+        IF( SymmAZ ) THEN
+          ntr = ntr + 1
+          TrI(ntr) = i; TrK(ntr) = q*nm+m; TrCV(ntr) = cval
+        END IF
+      END DO
+    END DO
+  END DO
+!----------------------------------------------------------------------
+END SUBROUTINE SParCoarseEC
+!----------------------------------------------------------------------
+
+
+!----------------------------------------------------------------------
 !> The triplets (owned column, coarse unknown, value) of W = Z^T A for a
 !> nonsymmetric A, this partition's columns only. Rows owned here come
 !> from the InsideMatrix. A row owned by neighbour q appears in the
@@ -4511,12 +4691,13 @@ END SUBROUTINE SParBJSetup
 !> of the matrix-vector send buffer to q; q returns its basis vectors on
 !> those rows in the same order.
 !----------------------------------------------------------------------
-SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, ntr )
+SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, TrCV, ntr )
 !----------------------------------------------------------------------
   TYPE(SplittedMatrixT), POINTER :: SP
   TYPE(SParCoarse_t), POINTER :: C
   INTEGER, ALLOCATABLE :: TrI(:), TrK(:)
   REAL(KIND=dp), ALLOCATABLE :: TrV(:)
+  COMPLEX(KIND=dp), ALLOCATABLE :: TrCV(:)   ! complex systems, in place of TrV
   INTEGER :: ntr
 
   TYPE(Matrix_t), POINTER :: A
@@ -4529,12 +4710,19 @@ SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, ntr )
   TYPE(Buf_t), ALLOCATABLE :: SBuf(:), RBuf(:)
   INTEGER, ALLOCATABLE :: SReq(:), RReq(:)
   INTEGER, POINTER :: RevInd(:)
-  INTEGER :: i, j, k, l, m, n, nm, me, ni, nneigh, q, iseg, ns, ColInd, ierr
+  INTEGER :: i, j, k, l, m, n, nm, me, ni, nneigh, q, iseg, ns, ColInd, ierr, s
   REAL(KIND=dp) :: z, val
+  COMPLEX(KIND=dp) :: cval
 
+  ! Complex: the rows and columns walked are the real ones, s apart; an
+  ! odd row and column (2i-1,2j-1) with the next column hold the entry
+  ! a_ij = Values(k) - i Values(k+1) of the complex dofs i,j, as in
+  ! SParCMatrixVector. The basis goes out on the odd rows only.
   A => SP % InsideMatrix
   n = C % n; nm = C % nm; me = ParEnv % MyPE
   nneigh = SIZE( SP % MVNeigh )
+  s = 1
+  IF( C % Cplx ) s = 2
 
   ! Return each neighbour its basis on the rows it sends products for.
   ALLOCATE( SBuf(nneigh), RBuf(nneigh), SReq(nneigh), RReq(nneigh) )
@@ -4555,6 +4743,8 @@ SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, ntr )
     DO l = 1, ns
       i = RevInd(l)
       IF( i <= 0 ) CYCLE
+      IF( MOD( i-1, s ) /= 0 ) CYCLE
+      i = ( i - 1 ) / s + 1
       DO m = 1, nm
         SBuf(ni) % v( (m-1)*ns + l ) = C % ZV(i,m)
       END DO
@@ -4568,7 +4758,7 @@ SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, ntr )
   ! Count, then fill.
   ntr = 0
   DO i = 1, n
-    ntr = ntr + COUNT( C % ZV(i,:) /= 0.0_dp ) * ( A % Rows(i+1) - A % Rows(i) )
+    ntr = ntr + COUNT( C % ZV(i,:) /= 0.0_dp ) * ( A % Rows(s*i+1) - A % Rows(s*i-s+1) )
   END DO
   DO ni = 1, nneigh
     P => SP % MVPack(ni)
@@ -4581,19 +4771,33 @@ SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, ntr )
       END DO
     END DO
   END DO
-  ALLOCATE( TrI(MAX(ntr,1)), TrK(MAX(ntr,1)), TrV(MAX(ntr,1)) )
+  ALLOCATE( TrI(MAX(ntr,1)), TrK(MAX(ntr,1)) )
+  IF( C % Cplx ) THEN
+    ALLOCATE( TrCV(MAX(ntr,1)) )
+  ELSE
+    ALLOCATE( TrV(MAX(ntr,1)) )
+  END IF
 
   ntr = 0
   DO i = 1, n
     DO m = 1, nm
       z = C % ZV(i,m)
       IF( z == 0.0_dp ) CYCLE
-      DO l = A % Rows(i), A % Rows(i+1) - 1
-        val = A % Values(l)
-        IF( val == 0.0_dp ) CYCLE
-        ntr = ntr + 1
-        TrI(ntr) = A % Cols(l); TrK(ntr) = me*nm + m; TrV(ntr) = z * val
-      END DO
+      IF( C % Cplx ) THEN
+        DO l = A % Rows(2*i-1), A % Rows(2*i) - 1, 2
+          cval = CMPLX( A % Values(l), -A % Values(l+1), KIND=dp )
+          IF( cval == 0.0_dp ) CYCLE
+          ntr = ntr + 1
+          TrI(ntr) = ( A % Cols(l) + 1 ) / 2; TrK(ntr) = me*nm + m; TrCV(ntr) = z * cval
+        END DO
+      ELSE
+        DO l = A % Rows(i), A % Rows(i+1) - 1
+          val = A % Values(l)
+          IF( val == 0.0_dp ) CYCLE
+          ntr = ntr + 1
+          TrI(ntr) = A % Cols(l); TrK(ntr) = me*nm + m; TrV(ntr) = z * val
+        END DO
+      END IF
     END DO
   END DO
 
@@ -4608,16 +4812,24 @@ SUBROUTINE SParCoarseZtA( SP, C, TrI, TrK, TrV, ntr )
       DO l = P % SegStart(iseg), P % SegStart(iseg+1) - 1
         j = P % Row(l)
         IF( CurrIf % RowOwner(j) == me ) CYCLE   ! as in the product
+        IF( MOD( j-1, s ) /= 0 ) CYCLE
         DO m = 1, nm
           z = RBuf(ni) % v( (m-1)*ns + l )
           IF( z == 0.0_dp ) CYCLE
-          DO k = CurrIf % Rows(j), CurrIf % Rows(j+1) - 1
+          DO k = CurrIf % Rows(j), CurrIf % Rows(j+1) - 1, s
             ColInd = IfL % IfVec(k)
             IF( ColInd <= 0 ) CYCLE
-            val = CurrIf % Values(k)
-            IF( val == 0.0_dp ) CYCLE
-            ntr = ntr + 1
-            TrI(ntr) = ColInd; TrK(ntr) = q*nm + m; TrV(ntr) = z * val
+            IF( C % Cplx ) THEN
+              cval = CMPLX( CurrIf % Values(k), -CurrIf % Values(k+1), KIND=dp )
+              IF( cval == 0.0_dp ) CYCLE
+              ntr = ntr + 1
+              TrI(ntr) = ( ColInd + 1 ) / 2; TrK(ntr) = q*nm + m; TrCV(ntr) = z * cval
+            ELSE
+              val = CurrIf % Values(k)
+              IF( val == 0.0_dp ) CYCLE
+              ntr = ntr + 1
+              TrI(ntr) = ColInd; TrK(ntr) = q*nm + m; TrV(ntr) = z * val
+            END IF
           END DO
         END DO
       END DO
@@ -4719,7 +4931,9 @@ SUBROUTINE SParRASSetup( SourceMatrix, ParallelInfo, Solver, C, schw )
       IF( SIZE(NLi) <= 1 ) CYCLE
       DO l = SourceMatrix % Rows(i), SourceMatrix % Rows(i+1)-1
         val = SourceMatrix % Values(l)
-        IF( val == 0.0_dp ) CYCLE
+        ! Complex: the zeros too, so that the union keeps whole 2x2 blocks,
+        ! which the complex ILU reads in pairs.
+        IF( val == 0.0_dp .AND. .NOT. C % Cplx ) CYCLE
         j = SourceMatrix % Cols(l)
         NLj => ParallelInfo % NeighbourList(j) % Neighbours
         IF( SIZE(NLj) <= 1 ) CYCLE
@@ -4904,7 +5118,13 @@ SUBROUTINE SParRASSetup( SourceMatrix, ParallelInfo, Solver, C, schw )
   C % nl = nl
   ALLOCATE( C % bl(nl) )
 
-  IF( UseILUT ) THEN
+  IF( C % Cplx ) THEN
+    IF( UseILUT ) THEN
+      Stat = CRS_ComplexILUT( AL, tol )
+    ELSE
+      Stat = CRS_ComplexIncompleteLU( AL, ILUn )
+    END IF
+  ELSE IF( UseILUT ) THEN
     Stat = CRS_ILUT( AL, tol )
   ELSE
     Stat = CRS_IncompleteLU( AL, ILUn, Params )
@@ -4924,13 +5144,16 @@ END SUBROUTINE SParRASSetup
 
 
 !----------------------------------------------------------------------
-!> x = M^-1 b with the overlapping Schwarz of SParRASSetup.
+!> x = M^-1 b with the overlapping Schwarz of SParRASSetup. Complex systems
+!> come in as their interleaved real view: the exchange is the same, only
+!> the local solve is complex.
 !----------------------------------------------------------------------
 SUBROUTINE SParRASApply( C, x, b )
 !----------------------------------------------------------------------
   TYPE(SParCoarse_t), POINTER :: C
   REAL(KIND=dp) :: x(*), b(*)
   INTEGER :: i, k, p, np, ns, nr, ierr
+  COMPLEX(KIND=dp), POINTER CONTIG :: blc(:)
 
   np = C % np
   DO i = 1, C % nl
@@ -4958,7 +5181,12 @@ SUBROUTINE SParRASApply( C, x, b )
     C % bl( C % RIdx(k) ) = C % RBuf(k)
   END DO
 
-  CALL CRS_LUSolve( C % nl, C % AL, C % bl )
+  IF( C % Cplx ) THEN
+    CALL C_F_POINTER( C_LOC( C % bl(1) ), blc, [C % nl/2] )
+    CALL CRS_ComplexLUSolve( C % nl/2, C % AL, blc )
+  ELSE
+    CALL CRS_LUSolve( C % nl, C % AL, C % bl )
+  END IF
 
   DO i = 1, C % nl
     IF( C % LocOwn(i) > 0 ) x( C % LocOwn(i) ) = C % bl(i)
@@ -5064,6 +5292,78 @@ SUBROUTINE SParIfExchange( SP, u )
   CALL MPI_Waitall( nneigh, SP % MVSendRequests, MPI_STATUSES_IGNORE, ierr )
 !----------------------------------------------------------------------
 END SUBROUTINE SParIfExchange
+!----------------------------------------------------------------------
+
+
+!----------------------------------------------------------------------
+!> SParIfExchange for a complex u: the scalar walk of SParCMatrixVector
+!> over the odd interface rows, the products left in SP % MVRecvBuf as
+!> interleaved reals. Reads the scalar values, not the block view, which
+!> may be stale at setup.
+!----------------------------------------------------------------------
+SUBROUTINE SParIfExchangeC( SP, u )
+!----------------------------------------------------------------------
+  TYPE(SplittedMatrixT), POINTER :: SP
+  COMPLEX(KIND=dp) :: u(:)
+
+  INTEGER :: j, k, l, ni, nj, i, iseg, nneigh, ColInd, ierr
+  COMPLEX(KIND=dp) :: a
+  TYPE(IfVecT),       POINTER :: IfV
+  TYPE(IfLColsT),     POINTER :: IfL
+  TYPE(BasicMatrix_t),POINTER :: CurrIf
+  TYPE(MVPackT),      POINTER :: P
+
+  nneigh = SIZE(SP % MVNeigh)
+
+  DO ni = 1, nneigh
+    SP % MVRequests(ni) = MPI_REQUEST_NULL
+    SP % MVSendRequests(ni) = MPI_REQUEST_NULL
+    IF ( SP % MVRecvSize(ni) > 0 ) THEN
+      CALL MPI_IRECV( SP % MVRecvBuf(ni) % rbuf, SP % MVRecvSize(ni), &
+          MPI_DOUBLE_PRECISION, SP % MVNeigh(ni), 6011, &
+          ELMER_COMM_WORLD, SP % MVRequests(ni), ierr )
+    END IF
+  END DO
+
+  DO ni = 1, nneigh
+    i      = SP % MVNeigh(ni) + 1
+    CurrIf => SP % IfMatrix(i)
+    IF ( CurrIf % NumberOfRows == 0 ) CYCLE
+    IfV    => SP % IfVecs(i)
+    IfL    => SP % IfLCols(i)
+    DO j = 1, CurrIf % NumberOfRows / 2
+      a = CMPLX( 0.0_dp, 0.0_dp, KIND=dp )
+      IF ( CurrIf % RowOwner(2*j-1) /= ParEnv % MyPE ) THEN
+        DO k = CurrIf % Rows(2*j-1), CurrIf % Rows(2*j)-1, 2
+          ColInd = IfL % IfVec(k)
+          IF ( ColInd > 0 ) a = a + CMPLX( CurrIf % Values(k), &
+              -CurrIf % Values(k+1), KIND=dp ) * u( (ColInd+1)/2 )
+        END DO
+      END IF
+      IfV % IfVec(2*j-1) = REAL( a, KIND=dp )
+      IfV % IfVec(2*j  ) = AIMAG( a )
+    END DO
+  END DO
+
+  DO nj = 1, nneigh
+    IF ( SP % MVSendSize(nj) > 0 ) THEN
+      P => SP % MVPack(nj)
+      DO iseg = 1, P % nseg
+        IfV => SP % IfVecs( P % SegIf(iseg) )
+        DO l = P % SegStart(iseg), P % SegStart(iseg+1) - 1
+          SP % MVSendBuf(nj) % rbuf(l) = IfV % IfVec( P % Row(l) )
+        END DO
+      END DO
+      CALL MPI_ISEND( SP % MVSendBuf(nj) % rbuf, SP % MVSendSize(nj), &
+          MPI_DOUBLE_PRECISION, SP % MVNeigh(nj), 6011, ELMER_COMM_WORLD, &
+          SP % MVSendRequests(nj), ierr )
+    END IF
+  END DO
+
+  CALL MPI_Waitall( nneigh, SP % MVRequests, MPI_STATUSES_IGNORE, ierr )
+  CALL MPI_Waitall( nneigh, SP % MVSendRequests, MPI_STATUSES_IGNORE, ierr )
+!----------------------------------------------------------------------
+END SUBROUTINE SParIfExchangeC
 !----------------------------------------------------------------------
 
 
@@ -5192,6 +5492,128 @@ END SUBROUTINE SParCoarseProlong
 
 
 !----------------------------------------------------------------------
+!> SParCoarsePrecond for complex systems. Z is real, so restriction and
+!> prolongation take no conjugate whichever inner product the Krylov
+!> method uses.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarsePrecondC( u, v, ipar )
+!----------------------------------------------------------------------
+  COMPLEX(KIND=dp), DIMENSION(*), TARGET :: u, v
+  INTEGER, DIMENSION(*) :: ipar
+
+  TYPE(SParCoarse_t), POINTER :: C
+  INTEGER :: i, l, n, lstat, ierr
+
+  C => CurrCoarse
+  n = C % n
+
+  CALL LocalPrec( u, v )
+
+  IF( C % Mode == 1 ) CALL MoreSteps()
+
+  IF( C % nc > 0 ) THEN
+    C % cy = 0.0_dp
+    CALL SParCoarseRestrictC( C, v )
+    IF( C % Mode == 2 ) THEN
+      DO i = 1, n
+        DO l = C % AZRows(i), C % AZRows(i+1) - 1
+          C % cy( C % AZCols(l) ) = C % cy( C % AZCols(l) ) - C % AZCVals(l) * u(i)
+        END DO
+      END DO
+    END IF
+    CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
+        MPI_SUM, SParCoarseComm(), ierr )
+    CALL ZGETRS( 'N', C % nc, 1, C % CE, C % nc, C % Piv, C % cy, C % nc, lstat )
+    CALL SParCoarseProlongC( C, u )
+  END IF
+
+  IF( C % Mode /= 1 ) CALL MoreSteps()
+
+CONTAINS
+
+  SUBROUTINE LocalPrec( x, b )
+    COMPLEX(KIND=dp), DIMENSION(*), TARGET :: x, b
+    REAL(KIND=dp), POINTER CONTIG :: xr(:), br(:)
+    IF( C % Schwarz > 0 ) THEN
+      CALL C_F_POINTER( C_LOC( x(1) ), xr, [2*n] )
+      CALL C_F_POINTER( C_LOC( b(1) ), br, [2*n] )
+      CALL SParRASApply( C, xr, br )
+      RETURN
+    END IF
+    SELECT CASE( ParHookPrecBase )
+    CASE( 1 )
+      CALL CRS_ComplexDiagPrecondition( x, b, ipar )
+    CASE( 2 )
+      CALL CRS_ComplexLUPrecondition( x, b, ipar )
+    CASE DEFAULT
+      x(1:n) = b(1:n)
+    END SELECT
+  END SUBROUTINE LocalPrec
+
+  SUBROUTINE MoreSteps()
+    INTEGER :: k
+    DO k = 2, C % Steps
+      CALL SParCMatrixVector( u, C % ct, ipar )
+      C % ct(1:n) = v(1:n) - C % ct(1:n)
+      CALL LocalPrec( C % cw, C % ct )
+      u(1:n) = u(1:n) + C % cw(1:n)
+    END DO
+  END SUBROUTINE MoreSteps
+
+!----------------------------------------------------------------------
+END SUBROUTINE SParCoarsePrecondC
+!----------------------------------------------------------------------
+
+
+!----------------------------------------------------------------------
+!> SParCoarseInitialGuess for complex systems, x and b in their
+!> interleaved real form. The block views the product reads must be
+!> current: IterSolver refreshes them only after this.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseInitialGuessC( C, x, b )
+!----------------------------------------------------------------------
+  TYPE(SParCoarse_t), POINTER :: C
+  REAL(KIND=dp), TARGET :: x(:), b(:)
+  COMPLEX(KIND=dp), POINTER CONTIG :: xc(:), bc(:)
+  INTEGER :: n, lstat, ierr, ipar(1)
+
+  n = C % n
+  CALL C_F_POINTER( C_LOC( x(1) ), xc, [n] )
+  CALL C_F_POINTER( C_LOC( b(1) ), bc, [n] )
+  CALL SParCMatrixVector( xc, C % ct, ipar )
+  C % ct(1:n) = bc(1:n) - C % ct(1:n)
+  C % cy = 0.0_dp
+  CALL SParCoarseRestrictC( C, C % ct )
+  CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
+      MPI_SUM, SParCoarseComm(), ierr )
+  CALL ZGETRS( 'N', C % nc, 1, C % CE, C % nc, C % Piv, C % cy, C % nc, lstat )
+  CALL SParCoarseProlongC( C, xc )
+!----------------------------------------------------------------------
+END SUBROUTINE SParCoarseInitialGuessC
+!----------------------------------------------------------------------
+
+
+SUBROUTINE SParCoarseRestrictC( C, r )
+  TYPE(SParCoarse_t), POINTER :: C
+  COMPLEX(KIND=dp) :: r(*)
+  INTEGER :: m
+  DO m = 1, C % nm
+    C % cy( C % Off + m ) = C % cy( C % Off + m ) + SUM( C % ZV(:,m) * r(1:C % n) )
+  END DO
+END SUBROUTINE SParCoarseRestrictC
+
+
+SUBROUTINE SParCoarseProlongC( C, u )
+  TYPE(SParCoarse_t), POINTER :: C
+  COMPLEX(KIND=dp) :: u(*)
+  INTEGER :: m
+  DO m = 1, C % nm
+    u(1:C % n) = u(1:C % n) + C % cy( C % Off + m ) * C % ZV(:,m)
+  END DO
+END SUBROUTINE SParCoarseProlongC
+
+
+!----------------------------------------------------------------------
 SUBROUTINE SParCoarseFree( Coarse )
 !----------------------------------------------------------------------
   TYPE(SParCoarse_t), POINTER :: Coarse
@@ -5199,6 +5621,7 @@ SUBROUTINE SParCoarseFree( Coarse )
   IF( ASSOCIATED( Coarse % AL ) ) THEN
     ASSOCIATE( AL => Coarse % AL )
       IF( ASSOCIATED( AL % ILUValues ) ) DEALLOCATE( AL % ILUValues )
+      IF( ASSOCIATED( AL % CILUValues ) ) DEALLOCATE( AL % CILUValues )
       IF( ASSOCIATED( AL % ILURows ) .AND. .NOT. ASSOCIATED( AL % ILURows, AL % Rows ) ) &
           DEALLOCATE( AL % ILURows )
       IF( ASSOCIATED( AL % ILUCols ) .AND. .NOT. ASSOCIATED( AL % ILUCols, AL % Cols ) ) &

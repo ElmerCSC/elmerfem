@@ -1465,9 +1465,13 @@ END FUNCTION MaskedNorm
         pcondProc = 0
       END SELECT
 
-      ! Parallel two-level preconditioner: wrap the local one.
-      IF( ParHookPrecWrap /= 0 .AND. .NOT. ComplexSystem ) THEN
-        IF( ASSOCIATED( ParHookMatrix, A ) ) THEN
+      ! Parallel two-level preconditioner: wrap the local one. The wrapper
+      ! matches the arithmetic of the system, see SParIterSolver.
+      IF( ParHookPrecWrap /= 0 ) THEN
+        IF( ASSOCIATED( ParHookMatrix, A ) .AND. ( ComplexSystem .NEQV. A % COMPLEX ) ) THEN
+          CALL Warn('IterSolver','Coarse correction set up for the other arithmetic '//&
+              '("Linear System Complex" overrides the matrix), ignoring it.')
+        ELSE IF( ASSOCIATED( ParHookMatrix, A ) ) THEN
           SELECT CASE( PCondType )
           CASE( PRECOND_NONE )
             ParHookPrecBase = 0
