@@ -79,6 +79,12 @@ MODULE SplitFemUtils
   CHARACTER(:), ALLOCATABLE :: CutStr
   INTEGER :: CutDofs = 0
   INTEGER :: nCase(20)
+  TYPE PrevPolylineVals_t
+    REAL(KIND=dp), ALLOCATABLE :: Vals(:)
+  END TYPE PrevPolylineVals_t
+  REAL(KIND=dp), ALLOCATABLE :: PrevPolyline(:,:), PrevPolylineInterp(:)
+  LOGICAL, ALLOCATABLE :: PrevPolylineInside(:)
+  TYPE(PrevPolylineVals_t), ALLOCATABLE :: PrevPolylineVals(:)
 
 #define DEBUG_ORIENT 0
 #if DEBUG_ORIENT
@@ -868,9 +874,9 @@ CONTAINS
   SUBROUTINE CreateSplitFEMVariable(Solver)
 
     TYPE(Solver_t) :: Solver
-    INTEGER :: i,j,j1,j2,k,m,dofs,nn,ne,nsize
+    INTEGER :: i,j,j1,j2,k,m,dofs,nn,ne,nsize,PolylineCol,jinside
     REAL(KIND=dp), POINTER :: CutValues(:), PrevCutValues(:,:)
-    REAL(KIND=dp) :: r
+    REAL(KIND=dp) :: r, xc, yc, s, s0
     INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Variable_t), POINTER :: Variable
     CHARACTER(*), PARAMETER :: Caller = 'CreateSplitFEMVariable'
@@ -916,6 +922,10 @@ CONTAINS
       Variable % PrevValues => PrevCutValues
     END IF
 
+    ! Is this field available on the front of the previous timestep?
+    PolylineCol = 0
+    IF(m > 0) PolylineCol = GetPolylineColumn(Solver, Variable)
+
     ! Copy nodal values as initial guess to split fem values. 
     DO i=1, nn + ne
       j = CutPerm(i)
@@ -939,12 +949,113 @@ CONTAINS
           IF(m>0) PrevCutValues(dofs*(j-1)+k,1:m) = r * Solver % OrigPrevValues(dofs*(j1-1)+k,1:m) + &
               (1-r) * Solver % OrigPrevValues(dofs*(j2-1)+k,1:m)          
         END DO                
+
+        ! The value above is only good if both ends of the edge were in the ice.
+        IF(PolylineCol > 0) THEN
+          IF(.NOT. ALL(PrevPolylineInside(NodeIndexes(1:2)))) THEN
+            ! Distance of the new (s) and old (s0) front from the ice node, relative to the edge length.
+            s = 1.0_dp
+            s0 = 0.0_dp
+            IF(PrevPolylineInterp(i-nn) >= 0.0_dp) THEN
+              IF(PrevPolylineInside(NodeIndexes(1))) THEN
+                jinside = j1
+                s = 1-r
+                s0 = 1-PrevPolylineInterp(i-nn)
+              ELSE
+                jinside = j2
+                s = r
+                s0 = PrevPolylineInterp(i-nn)
+              END IF
+            END IF
+
+            IF(s0 > 0.0_dp .AND. s <= s0 * (1.0_dp + 1.0e-6_dp)) THEN
+              ! Retreated within the edge, or not moved: the new cut node was in the ice, between the
+              ! ice node and the old front.
+              s = MIN(s / s0, 1.0_dp)
+              DO k=1,dofs
+                PrevCutValues(dofs*(j-1)+k,1) = (1-s) * Solver % OrigPrevValues(dofs*(jinside-1)+k,1) + &
+                    s * PrevPolylineVals(Solver % SolverId) % Vals(dofs*(i-nn-1)+k)
+              END DO
+            ELSE
+              ! Advanced: there was no ice here, so carry the value with the front.
+              xc = r * Solver % Mesh % Nodes % x(NodeIndexes(1)) + (1-r) * Solver % Mesh % Nodes % x(NodeIndexes(2))
+              yc = r * Solver % Mesh % Nodes % y(NodeIndexes(1)) + (1-r) * Solver % Mesh % Nodes % y(NodeIndexes(2))
+              CALL GetPolylineValue(xc, yc, PolylineCol, PrevCutValues(dofs*(j-1)+1:dofs*j,1))
+            END IF
+          END IF
+        END IF
       END IF        
     END DO
 
     Variable % Type = Variable_on_splitfem
     
   END SUBROUTINE CreateSplitFEMVariable
+
+
+  ! First column of the variable in PrevPolyline, or zero if the front of the previous timestep
+  ! cannot be used. The variable must be listed as "Isoline Variable i".
+  !---------------------------------------------------------------------------------
+  FUNCTION GetPolylineColumn(Solver, Variable) RESULT(Col)
+    TYPE(Solver_t) :: Solver
+    TYPE(Variable_t) :: Variable
+    INTEGER :: Col
+
+    TYPE(Variable_t), POINTER :: Var
+    CHARACTER(:), ALLOCATABLE :: str
+    INTEGER :: i
+    LOGICAL :: Found
+
+    Col = 0
+    IF(.NOT. ALLOCATED(PrevPolyline)) RETURN
+    IF(SIZE(PrevPolylineInside) /= Solver % Mesh % NumberOfNodes) RETURN
+    IF(SIZE(PrevPolylineInterp) /= Solver % Mesh % NumberOfEdges .OR. Solver % Mesh % MeshDim /= 2) RETURN
+    IF(.NOT. ALLOCATED(PrevPolylineVals(Solver % SolverId) % Vals)) RETURN
+
+    ! Columns 1-6 are the coordinates and levelset, then two columns for each dof.
+    Col = 7
+    DO i=1,100
+      str = ListGetString(CurrentModel % Simulation,'isoline variable '//I2S(i), Found)
+      IF(.NOT. Found) EXIT
+      IF(str == CutStr) CYCLE
+      IF(str == Variable % Name) RETURN
+      Var => VariableGet(Solver % Mesh % Variables, str, ThisOnly=.TRUE.)
+      IF(.NOT. ASSOCIATED(Var)) EXIT
+      Col = Col + 2 * Var % Dofs
+    END DO
+    Col = 0
+
+  END FUNCTION GetPolylineColumn
+
+
+  ! Value at the point of the previous front that is closest to (xp,yp).
+  !---------------------------------------------------------------------------------
+  SUBROUTINE GetPolylineValue(xp, yp, Col, Vals)
+    REAL(KIND=dp) :: xp, yp, Vals(:)
+    INTEGER :: Col
+
+    REAL(KIND=dp) :: dx, dy, s, smin, dist2, mindist2
+    INTEGER :: i, k, imin
+
+    mindist2 = HUGE(mindist2)
+    DO i=1,SIZE(PrevPolyline,1)
+      dx = PrevPolyline(i,2) - PrevPolyline(i,1)
+      dy = PrevPolyline(i,4) - PrevPolyline(i,3)
+      s = ( (xp-PrevPolyline(i,1))*dx + (yp-PrevPolyline(i,3))*dy ) / (dx**2 + dy**2)
+      s = MIN( MAX( s, 0.0_dp), 1.0_dp )
+      dist2 = (xp-PrevPolyline(i,1)-s*dx)**2 + (yp-PrevPolyline(i,3)-s*dy)**2
+      IF(dist2 < mindist2) THEN
+        mindist2 = dist2
+        smin = s
+        imin = i
+      END IF
+    END DO
+
+    DO k=1,SIZE(Vals)
+      i = Col + 2*(k-1)
+      Vals(k) = (1-smin) * PrevPolyline(imin,i) + smin * PrevPolyline(imin,i+1)
+    END DO
+
+  END SUBROUTINE GetPolylineValue
       
 
   ! Given a permutation, create a matrix. We assume simple nodal elements.
@@ -2993,6 +3104,47 @@ CONTAINS
 
     IF(NodeHistory) THEN
       PhiVar2D % Values(PhiVar2D % Perm) = PhiVar2D % Values(PhiVar2D % Perm) + NodeDiff
+    END IF
+
+    ! Keep the front for the next timestep, see CreateSplitFEMVariable.
+    IF(ALLOCATED(PrevPolyline)) DEALLOCATE(PrevPolyline, PrevPolylineInside, PrevPolylineInterp, PrevPolylineVals)
+    j = 0
+    l = 0
+    DO i=1,ParEnv % PEs
+      IF(.NOT. ALLOCATED(PolylineData(i) % Vals)) CYCLE
+      j = j + PolylineData(i) % nLines
+      l = SIZE(PolylineData(i) % Vals,2)
+    END DO
+    IF(j > 0 .AND. ListGetLogical( Params,'SplitFEM polyline history',Found ) ) THEN
+      ALLOCATE(PrevPolyline(j,l), PrevPolylineInside(Mesh % NumberOfNodes))
+      PrevPolylineInside = ( CutPerm(1:Mesh % NumberOfNodes) > 0 )
+      j = 0
+      DO i=1,ParEnv % PEs
+        IF(.NOT. ALLOCATED(PolylineData(i) % Vals)) CYCLE
+        l = PolylineData(i) % nLines
+        PrevPolyline(j+1:j+l,:) = PolylineData(i) % Vals(1:l,:)
+        j = j + l
+      END DO
+
+      ! The polyline may already have moved, so also keep where the edges were cut and the values there.
+      ALLOCATE(PrevPolylineInterp(Mesh % NumberOfEdges), PrevPolylineVals(CurrentModel % NumberOfSolvers))
+      PrevPolylineInterp = -1.0_dp
+      DO i=1,Mesh % NumberOfEdges
+        IF(CutPerm(Mesh % NumberOfNodes + i) > 0) PrevPolylineInterp(i) = CutInterp(i)
+      END DO
+      DO i=1,CurrentModel % NumberOfSolvers
+        IF(.NOT. CurrentModel % Solvers(i) % SplitFEMActive) CYCLE
+        pVar => CurrentModel % Solvers(i) % Variable
+        IF(pVar % TYPE /= Variable_on_splitfem) CYCLE
+        ALLOCATE(PrevPolylineVals(i) % Vals(pVar % Dofs * Mesh % NumberOfEdges))
+        PrevPolylineVals(i) % Vals = 0.0_dp
+        DO j=1,Mesh % NumberOfEdges
+          l = CutPerm(Mesh % NumberOfNodes + j)
+          IF(l == 0) CYCLE
+          PrevPolylineVals(i) % Vals(pVar % Dofs*(j-1)+1:pVar % Dofs*j) = &
+              pVar % Values(pVar % Dofs*(l-1)+1:pVar % Dofs*l)
+        END DO
+      END DO
     END IF
 
     ! Deallocate data, next time this will be different.
