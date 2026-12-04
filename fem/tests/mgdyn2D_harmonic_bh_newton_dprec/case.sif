@@ -39,6 +39,8 @@ Solver 1
   Harmonic Newton Exact = Logical True
   Nonlinear System Max Iterations = 100
   Nonlinear System Convergence Tolerance = 1.0e-10
+  ! the norm of the shared nodes is counted once, so that it is the same in parallel
+  Nonlinear System Consistent Norm = True
   ! GCR preconditioned by a complex factorization of the complex-linear part of the
   ! Jacobian ("direct" preconditioner), reused while the nonlinear change is small
   Linear System Solver = Iterative
@@ -47,6 +49,7 @@ Solver 1
   Linear System Max Iterations = 200
   Linear System Convergence Tolerance = 1.0e-10
   Linear System Preconditioning = direct
+  ! in parallel zmumps factorizes the whole system (zmumpslocal: block Jacobi)
   Linear System Direct Method = zmumps
   Linear System Preconditioning Refactorize Tolerance = 1.0e-3
 End
