@@ -72,7 +72,7 @@
   TYPE(Element_t),POINTER :: CurrentElement, Element, ParentElement, BoundaryElement
   TYPE(Matrix_t),POINTER  :: StiffMatrix
   TYPE(ValueList_t), POINTER :: SolverParams, BodyForce, Material, BC, Constants
-  TYPE(Variable_t), POINTER  :: PointerToVariable, ZsSol, ZbSol, VeloSol, strbasemag, Ceff, GMSol
+  TYPE(Variable_t), POINTER  :: PointerToVariable, HSol, BedSol, ZsSol, ZbSol, VeloSol, strbasemag, Ceff, GMSol
 
   LOGICAL :: AllocationsDone = .FALSE., Found, GotIt, CalvingFront, UnFoundFatal=.TRUE.
   LOGICAL :: stat
@@ -159,6 +159,16 @@
   ZsSol => VariableGet( Solver % Mesh % Variables, ZsName,UnFoundFatal=UnFoundFatal)
   Zs => ZsSol % Values
   ZsPerm => ZsSol % Perm
+
+  ! SplitFEM: thickness and bed to get Zs and Zb on the front, see SplitFEMFlotation
+  NULLIFY( HSol )
+  IF( Solver % SplitFEM .AND. ListGetLogical( Model % Simulation, 'SplitFEM Polyline History', Found) ) THEN
+    HSol => VariableGet( Solver % Mesh % Variables, 'H' )
+    BedSol => VariableGet( Solver % Mesh % Variables, 'bedrock' )
+    IF( ASSOCIATED(HSol) ) THEN
+      IF( HSol % TYPE /= Variable_on_splitfem .OR. .NOT. ASSOCIATED(HSol % PrevValues) ) NULLIFY( HSol )
+    END IF
+  END IF
 
 !  Sub - element GL parameterisation
   SEP=GetLogical( SolverParams , 'Sub-Element GL parameterization',GotIt)
@@ -331,7 +341,8 @@
       ! Get the Nodal value of Zb and Zs. For SplitFEM we need something special tricks. 
       CALL GetLocalSolution( NodalZb,UElement=Element,UVariable=ZbSol)
       CALL GetLocalSolution( NodalZs,UElement=Element,UVariable=ZsSol)
-      
+      IF( ASSOCIATED(HSol) ) CALL SplitFEMFlotation( Element )
+
       ! Previous Velocity 
       NodalU(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+1)
       NodalV = 0.0_dp
@@ -438,6 +449,7 @@
           END IF
         END IF
 
+        IF( ASSOCIATED(HSol) ) CALL SplitFEMFlotation( BoundaryElement )
         CALL LocalMatrixBCSSA(  STIFF, FORCE, BoundaryElement, n, ElementNodes,&
              NodalDensity, NodalGravity, NodalZb, NodalZs, rhow, sealevel,MinH )
         CALL DefaultUpdateEquations( STIFF, FORCE )
@@ -557,7 +569,8 @@
       ! Get the Nodal value of Zb and Zs
       CALL GetLocalSolution( NodalZb,UElement=Element,UVariable=ZbSol)
       CALL GetLocalSolution( NodalZs,UElement=Element,UVariable=ZsSol)
-      
+      IF( ASSOCIATED(HSol) ) CALL SplitFEMFlotation( Element )
+
       NodalU(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+1)
       NodalV = 0.0_dp
       IF (STDOFs == 2) NodalV(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+2)
@@ -660,6 +673,33 @@
 
   
 CONTAINS
+  ! SplitFEM: Zs and Zb are only known at the mesh nodes. For the nodes on the front get them
+  ! from the thickness there: the previous one, or the one that was solved in this timestep.
+  !------------------------------------------------------------------------------------------
+  SUBROUTINE SplitFEMFlotation( Elem )
+    TYPE(Element_t), POINTER :: Elem
+    REAL(KIND=dp) :: Bed(Elem % TYPE % NumberOfNodes), H
+    INTEGER :: i, k
+
+    IF( ALL( Elem % NodeIndexes <= Solver % Mesh % NumberOfNodes ) ) RETURN
+
+    Bed = -HUGE(H)
+    IF( ASSOCIATED(BedSol) ) CALL GetLocalSolution( Bed, UElement=Elem, UVariable=BedSol )
+
+    DO i=1,Elem % TYPE % NumberOfNodes
+      IF( Elem % NodeIndexes(i) <= Solver % Mesh % NumberOfNodes ) CYCLE
+      k = HSol % Perm( Elem % NodeIndexes(i) )
+      IF( HSol % Solver % SplitFEMActive ) THEN
+        H = HSol % Values(k)
+      ELSE
+        H = HSol % PrevValues(k,1)
+      END IF
+      NodalZb(i) = MAX( Bed(i), sealevel - H * NodalDensity(i) / rhow )
+      NodalZs(i) = NodalZb(i) + H
+    END DO
+  END SUBROUTINE SplitFEMFlotation
+
+
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !  bulk rigidity matrix
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
