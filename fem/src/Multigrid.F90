@@ -90,11 +90,17 @@ CONTAINS
        TYPE(Solver_t) :: Solver
        REAL(KIND=dp) CONTIG :: ForceVector(:), Solution(:)
 !------------------------------------------------------------------------------
-       LOGICAL :: Found, Algebraic, Cluster, Geometric, Pelement
+       LOGICAL :: Found, Algebraic, Cluster, Geometric, Pelement, MarkReady
        TYPE(ValueList_t), POINTER :: Params
        CHARACTER(:), ALLOCATABLE :: MGMethod
 
        Params => Solver % Values
+
+       ! A top level call for a new system builds the hierarchy. Record it so that the
+       ! callers may later ask it to be reused (see A % MGReady). Evaluated here since
+       ! the solvers may change both Solver % MultiGridLevel and NewSystem.
+       MarkReady = ( Level == Solver % MultiGridLevel )
+       IF ( PRESENT(NewSystem) ) MarkReady = MarkReady .AND. NewSystem
        MGMethod = ListGetString( Params,'MG Method',Found)
        IF(.NOT. Found ) THEN
          IF( ListGetLogical( Params, 'MG Algebraic', Found ) ) THEN
@@ -125,6 +131,8 @@ CONTAINS
        CASE DEFAULT
          CALL Fatal('MultiGridSolve','Unknown "MG Method" given: '//TRIM(MGMethod))
        END SELECT
+
+       IF ( MarkReady ) Matrix1 % MGReady = .TRUE.
 !------------------------------------------------------------------------------
     END SUBROUTINE MultiGridSolve
 !------------------------------------------------------------------------------

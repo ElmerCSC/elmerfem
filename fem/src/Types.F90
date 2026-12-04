@@ -304,6 +304,9 @@ MODULE Types
     ! problem with a conj() term. Keeps the 2x2 pair structure like COMPLEX does; only the
     ! linear solvers differ (a complex factorization takes the complex-linear part).
     LOGICAL :: RealComplex = .FALSE.
+    ! True once a multigrid solve has built its hierarchy for this (top level) matrix;
+    ! only then may a caller ask the multigrid to reuse it for an unchanged matrix.
+    LOGICAL :: MGReady = .FALSE.
 
     INTEGER :: ProjectorBC,ProjectorType
 

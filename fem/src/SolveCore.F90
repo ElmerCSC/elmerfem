@@ -1200,7 +1200,7 @@ CONTAINS
     LOGICAL :: Relax,GotIt,Stat,ScaleSystem, EigenAnalysis, HarmonicAnalysis,&
                BackRotation, ApplyRowEquilibration, ApplyLimiter, Parallel, &
                SkipZeroRhs, SkipLoads, ComplexSystem, ComputeChangeScaled, &
-               RecursiveAnalysis, CalcLoads, NotParallel
+               RecursiveAnalysis, CalcLoads, NotParallel, MGNewSystem
     INTEGER :: n,i,j,k,l,ii,m,DOF,istat,this,mn, AllocStat
     CHARACTER(:), ALLOCATABLE :: Method, Prec, SaveSlot
     TYPE(C_FUNPTR) :: Proc
@@ -1660,6 +1660,22 @@ CONTAINS
        IF ( A % ParallelInfo % NothingShared ) NotParallel = .TRUE.
     END IF
 
+    ! By default each call to the multigrid solver is treated as a new linear system,
+    ! which rebuilds the coarse matrices and refactorizes the coarsest level. If the
+    ! caller has declared the matrix unchanged by "Linear System Constant Matrix",
+    ! reuse the existing hierarchy instead. The hierarchy must have been built before
+    ! (the matrix links alone do not tell this, since the geometric multigrid creates
+    ! its matrices already when the solver is initialized).
+    MGNewSystem = .TRUE.
+    IF ( Method == 'multigrid' ) THEN
+      IF ( A % MGReady ) THEN
+        IF ( ListGetLogical( Params, 'Linear System Constant Matrix', GotIt ) ) THEN
+          CALL Info(Caller,'Reusing the multigrid hierarchy',Level=12)
+          MGNewSystem = .FALSE.
+        END IF
+      END IF
+    END IF
+
     IF ( NotParallel ) THEN
       IF(ListGetLogical(Params, 'Linear System Use Hypre', Found)) Method = 'hypre'
       IF(ListGetLogical(Params, 'Linear System Use Permon', Found)) Method = 'permon'
@@ -1669,7 +1685,7 @@ CONTAINS
       SELECT CASE(Method)
       CASE('multigrid')
         CALL MultiGridSolve( A, x, b, &
-            DOFs, Solver, Solver % MultiGridLevel )
+            DOFs, Solver, Solver % MultiGridLevel, MGNewSystem )
       CASE('iterative')
         CALL IterSolver( A, x, b, Solver )
       CASE('feti')
@@ -1695,7 +1711,7 @@ CONTAINS
       SELECT CASE(Method)
       CASE('multigrid')
         CALL MultiGridSolve( A, x, b, &
-            DOFs, Solver, Solver % MultiGridLevel )
+            DOFs, Solver, Solver % MultiGridLevel, MGNewSystem )
       CASE('iterative')
         CALL ParallelIter( A, A % ParallelInfo, DOFs, &
             x, b, Solver, A % ParMatrix )

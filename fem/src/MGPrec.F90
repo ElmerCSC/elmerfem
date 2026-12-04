@@ -80,11 +80,11 @@
     ! which rebuilds the coarse matrices and refactorizes the coarsest level. When the
     ! caller has declared the matrix unchanged by "No Precondition Recompute" (e.g. in
     ! the shift-invert iteration of the eigen solvers), reuse the existing hierarchy
-    ! instead, as is done for the ILU preconditioners. A hierarchy must exist for this:
-    ! the p-multigrid keeps the coarser matrices in A % Child, the other variants in
-    ! A % Parent.
+    ! instead, as is done for the ILU preconditioners. The hierarchy must have been
+    ! built before (the matrix links alone do not tell this, since the geometric
+    ! multigrid creates its matrices already when the solver is initialized).
     NewSystem = FirstCall(stack_pos)
-    IF ( NewSystem .AND. (ASSOCIATED(A % Child) .OR. ASSOCIATED(A % Parent)) ) THEN
+    IF ( NewSystem .AND. A % MGReady ) THEN
       IF ( ListGetLogical( PSolver % Values, 'No Precondition Recompute', Found ) ) THEN
         CALL Info('MultigridPrec','Reusing the multigrid hierarchy',Level=12)
         NewSystem = .FALSE.
