@@ -171,6 +171,16 @@ SUBROUTINE ThicknessSolver( Model,Solver,dt,TransientSimulation )
      CALL Info(SolverName, 'Using horizontal Eulerian Formulation',Level=6 )
   END IF
 
+  ! SplitFEM need to make sure H is added to isoline
+  IF( Solver % SplitFEM .AND. TransientSimulation .AND. .NOT. AllocationsDone ) THEN
+    DO i=1,100
+      IF( ListGetString( Model % Simulation, 'Isoline Variable '//I2S(i), Found) == VariableName ) EXIT
+      IF( .NOT. Found ) EXIT
+    END DO
+    IF( .NOT. Found ) CALL Warn( SolverName, &
+        TRIM(VariableName)//' should be an >Isoline Variable< when using SplitFEM')
+  END IF
+
   StabilizeFlag = GetString( SolverParams, &
        'Stabilization Method',Found )
   SELECT CASE(StabilizeFlag)

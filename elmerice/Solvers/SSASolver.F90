@@ -187,6 +187,16 @@
     CALL INFO(SolverName, Message, level=iLev)
   END IF
 
+  ! SplitFEM need to make sure SSAVelocity is added to isoline.
+  IF( Solver % SplitFEM .AND. TransientSimulation .AND. .NOT. AllocationsDone ) THEN
+    DO i=1,100
+      IF( ListGetString( Model % Simulation, 'Isoline Variable '//I2S(i), Found) == VeloSol % Name ) EXIT
+      IF( .NOT. Found ) EXIT
+    END DO
+    IF( .NOT. Found ) CALL Warn( SolverName, &
+        TRIM(VeloSol % Name)//' should be an >Isoline Variable< when using SplitFEM')
+  END IF
+
   !--------------------------------------------------------------
   !Allocate some permanent storage, this is done first time only:
   !--------------------------------------------------------------
