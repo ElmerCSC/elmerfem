@@ -707,6 +707,9 @@ CONTAINS
           IluOrder
       REAL(KIND=dp) :: alpha, beta, omega, rho0, rho1, sigma, ddot, varrho, hatgamma
       LOGICAL rcmp, xpdt, GotIt, EarlyExit
+      LOGICAL :: CheckTrue, Restart
+      REAL(KIND=dp) :: truenrm
+      REAL(KIND=dp), ALLOCATABLE :: trueres(:)
       REAL(KIND=dp), ALLOCATABLE :: work(:,:)
       REAL(KIND=dp) :: rwork(l+1,3+2*(l+1))
       REAL(KIND=dp) :: tmpmtr(l-1,l-1), tmpvec(l-1)
@@ -791,6 +794,7 @@ CONTAINS
       IF( Converged .OR. Diverged ) RETURN
 
       EarlyExit = .FALSE.
+      Restart = .FALSE.
 
       !$OMP PARALLEL
       !$OMP DO SCHEDULE(STATIC)
@@ -910,12 +914,48 @@ CONTAINS
           Converged = (errorind < Tol)
           Diverged = (errorind /= errorind)
 
+          !----------------------------------------------------------------------
+          ! With 'Linear System Residual Check Interval' the true residual of
+          ! the solution P^-1 x + xp decides convergence. If it does not agree,
+          ! restart from the true residual.
+          !----------------------------------------------------------------------
+          IF( Converged .AND. HUTI_RESCHECK_INTERVAL /= 0 ) THEN
+            CALL C_rpcond( t, x, ipar, pcondrsubr )
+            t(1:n) = t(1:n) + work(1:n,xp)
+            IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+            CALL C_matvec( t, trueres, ipar, matvecsubr )
+            trueres(1:n) = b(1:n) - trueres(1:n)
+            truenrm = normfun(n, trueres, 1)
+            IF( truenrm / bnrm >= Tol ) THEN
+              WRITE( Message,'(A,I0,A,2ES12.3)') 'Restarting from true residual after ',Round, &
+                  ' rounds (iterated, true):', errorind, truenrm / bnrm
+              CALL Info('RealBiCGStab(l)', Message, Level=6)
+              work(1:n,xp) = t(1:n)
+              x(1:n) = zero
+              work(1:n,r) = trueres(1:n)
+              work(1:n,rr) = trueres(1:n)
+              work(1:n,bp) = trueres(1:n)
+              work(1:n,r+1:r+l) = zero
+              work(1:n,u:u+l) = zero
+              rnrm = truenrm; mxnrmx = truenrm; mxnrmr = truenrm
+              alpha = zero; omega = one; sigma = one; rho0 = one
+              errorind = truenrm / bnrm
+              Converged = .FALSE.
+              Restart = .TRUE.
+              EXIT
+            END IF
+          END IF
+
           IF (Converged .OR. Diverged) THEN
              EarlyExit = .TRUE.
              EXIT
           END IF
         END DO
 
+        IF( Restart ) THEN
+          Restart = .FALSE.
+          CYCLE
+        END IF
         IF (EarlyExit) EXIT
 
         !--------------------------------------
@@ -1134,6 +1174,37 @@ CONTAINS
         END IF
 
         Converged = (errorind < Tol)
+
+        !----------------------------------------------------------------------
+        ! With 'Linear System Residual Check Interval' the true residual decides
+        ! convergence, and it is also computed every n:th round when n > 0.
+        ! If it does not agree, continue from it as in a solution update.
+        !----------------------------------------------------------------------
+        IF( HUTI_RESCHECK_INTERVAL /= 0 ) THEN
+          CheckTrue = Converged
+          IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+              MOD(Round, HUTI_RESCHECK_INTERVAL) == 0
+          IF( CheckTrue ) THEN
+            ! Here t holds the current solution P^-1 x + xp
+            IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+            CALL C_matvec( t, trueres, ipar, matvecsubr )
+            trueres(1:n) = b(1:n) - trueres(1:n)
+            truenrm = normfun(n, trueres, 1)
+            IF( Converged .AND. truenrm / bnrm >= Tol ) THEN
+              WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',Round, &
+                  ' rounds (iterated, true):', errorind, truenrm / bnrm
+              CALL Info('RealBiCGStab(l)', Message, Level=6)
+              work(1:n,xp) = t(1:n)
+              x(1:n) = zero
+              work(1:n,r) = trueres(1:n)
+              work(1:n,bp) = trueres(1:n)
+              rnrm = truenrm; mxnrmx = truenrm; mxnrmr = truenrm
+            END IF
+            errorind = truenrm / bnrm
+            Converged = (errorind < Tol)
+          END IF
+        END IF
+
         Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
         IF( Converged .OR. Diverged) EXIT
       END DO
@@ -1286,6 +1357,7 @@ CONTAINS
       INTEGER :: i,j,k,ksum=0
       REAL(KIND=dp) :: alpha, beta, trueres(n), trueresnorm, normerr
       REAL(KIND=dp) :: beta_im
+      LOGICAL :: CheckTrue
 !------------------------------------------------------------------------------
       INTEGER :: allocstat
 
@@ -1433,13 +1505,31 @@ CONTAINS
          Converged = (Residual < MinTolerance) .AND. ( k >= MinIter )
          !-----------------------------------------------------------------
          ! Make an additional check that the true residual agrees with
-         ! the iterated residual:
+         ! the iterated residual. With 'Linear System Residual Check Interval'
+         ! the true residual decides convergence, and it is also computed
+         ! every n:th iteration when n > 0.
          !-----------------------------------------------------------------
-         IF (Converged ) THEN
+         CheckTrue = Converged
+         IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+             MOD(k, HUTI_RESCHECK_INTERVAL) == 0
+         IF ( CheckTrue ) THEN
            CALL C_matvec( x, trueres, ipar, matvecsubr )
            trueres(1:n) = b(1:n) - trueres(1:n)
            TrueResNorm = normfun(n, trueres, 1)
            NormErr = ABS(TrueResNorm - rnorm)/TrueResNorm
+           IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
+             Residual = TrueResNorm / bnorm
+             IF( Converged .AND. Residual >= MinTolerance ) THEN
+               ! The iterated residual has drifted: continue from the true one
+               WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',k, &
+                   ' iters (iterated, true):', rnorm/bnorm, Residual
+               CALL Info('IterMethod_GCR', Message, Level=6)
+               r(1:n) = trueres(1:n)
+             END IF
+             Converged = (Residual < MinTolerance) .AND. ( k >= MinIter )
+           END IF
+         END IF
+         IF (Converged ) THEN
 
            IF ( NormErr > 1.0d-1 ) THEN
              CALL Warn('IterMethod_GCR','Iterated GCR solution may not be accurate')
@@ -1620,6 +1710,9 @@ CONTAINS
       REAL(kind=dp) :: nr, nt, rho, kappa
 
       REAL(kind=dp), ALLOCATABLE :: r_s(:), x_s(:)
+      REAL(kind=dp), ALLOCATABLE :: trueres(:)
+      REAL(kind=dp) :: truenrm
+      LOGICAL :: CheckTrue
       REAL(kind=dp) :: theta
 
       INTEGER :: iter                         ! number of iterations
@@ -1806,6 +1899,36 @@ CONTAINS
           END IF
 
           Converged = (errorind < Tol)
+          ! With 'Linear System Residual Check Interval' the true residual decides
+          ! convergence (computed also every n:th iteration when n > 0). If it
+          ! does not agree, continue from the true residual.
+          IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
+            CheckTrue = Converged
+            IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+                MOD(iter, HUTI_RESCHECK_INTERVAL) == 0
+            IF( CheckTrue ) THEN
+              IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+              IF( Smoothing ) THEN
+                CALL C_matvec( x_s, trueres, ipar, matvecsubr )
+              ELSE
+                CALL C_matvec( x, trueres, ipar, matvecsubr )
+              END IF
+              trueres = b - trueres
+              truenrm = normfun(n, trueres, 1)
+              IF( Converged .AND. truenrm / normb >= Tol ) THEN
+                WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
+                    ' iters (iterated, true):', errorind, truenrm / normb
+                CALL Info('RealIDRS', Message, Level=6)
+                IF( Smoothing ) THEN
+                  r_s = trueres
+                ELSE
+                  r = trueres
+                END IF
+              END IF
+              errorind = truenrm / normb
+              Converged = (errorind < Tol)
+            END IF
+          END IF
           Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
           IF ( Converged .OR. Diverged ) EXIT
           IF (iter == MaxRounds) EXIT
@@ -1905,6 +2028,36 @@ CONTAINS
         END IF
 
         Converged = (errorind < Tol)
+        ! With 'Linear System Residual Check Interval' the true residual decides
+        ! convergence (computed also every n:th iteration when n > 0). If it
+        ! does not agree, continue from the true residual.
+        IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
+          CheckTrue = Converged
+          IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+              MOD(iter, HUTI_RESCHECK_INTERVAL) == 0
+          IF( CheckTrue ) THEN
+            IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+            IF( Smoothing ) THEN
+              CALL C_matvec( x_s, trueres, ipar, matvecsubr )
+            ELSE
+              CALL C_matvec( x, trueres, ipar, matvecsubr )
+            END IF
+            trueres = b - trueres
+            truenrm = normfun(n, trueres, 1)
+            IF( Converged .AND. truenrm / normb >= Tol ) THEN
+              WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
+                  ' iters (iterated, true):', errorind, truenrm / normb
+              CALL Info('RealIDRS', Message, Level=6)
+              IF( Smoothing ) THEN
+                r_s = trueres
+              ELSE
+                r = trueres
+              END IF
+            END IF
+            errorind = truenrm / normb
+            Converged = (errorind < Tol)
+          END IF
+        END IF
         Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
         IF (iter == MaxRounds) EXIT
       END DO ! end of while loop
@@ -2508,6 +2661,7 @@ CONTAINS
       COMPLEX(KIND=dp) :: beta, czero
       REAL(KIND=dp) :: alpha, trueresnorm, normerr
       COMPLEX(KIND=dp), ALLOCATABLE :: trueres(:)
+      LOGICAL :: CheckTrue
 !------------------------------------------------------------------------------
 
       ALLOCATE( R(n), T1(n), T2(n), trueres(n), STAT=allocstat )
@@ -2607,13 +2761,28 @@ CONTAINS
          Converged = (Residual < MinTolerance)
          !-----------------------------------------------------------------
          ! Make an additional check that the true residual agrees with
-         ! the iterated residual:
+         ! the iterated residual. See GCR for the residual check interval.
          !-----------------------------------------------------------------
-         IF (Converged ) THEN
+         CheckTrue = Converged
+         IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+             MOD(k, HUTI_RESCHECK_INTERVAL) == 0
+         IF ( CheckTrue ) THEN
             CALL matvecsubr( x, trueres, ipar )
             trueres(1:n) = b(1:n) - trueres(1:n)
             TrueResNorm = normfun(n, trueres, 1)
             NormErr = ABS(TrueResNorm - rnorm)/TrueResNorm
+            IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
+              Residual = TrueResNorm / bnorm
+              IF( Converged .AND. Residual >= MinTolerance ) THEN
+                WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',k, &
+                    ' iters (iterated, true):', rnorm/bnorm, Residual
+                CALL Info('IterMethod_GCRZ', Message, Level=6)
+                r(1:n) = trueres(1:n)
+              END IF
+              Converged = (Residual < MinTolerance)
+            END IF
+         END IF
+         IF (Converged ) THEN
             IF ( NormErr > 1.0d-1 ) THEN
                CALL Info('WARNING', 'Iterated GCR solution may not be accurate', Level=2)
                WRITE( Message, * ) 'Iterated GCR residual norm = ', rnorm
@@ -2722,6 +2891,9 @@ CONTAINS
       COMPLEX(KIND=dp) :: alpha, beta, omega, rho0, rho1, sigma, zdotc, varrho, hatgamma
       COMPLEX(KIND=dp), ALLOCATABLE :: work(:,:), rwork(:,:)
       LOGICAL rcmp, xpdt, EarlyExit
+      LOGICAL :: CheckTrue, Restart
+      REAL(KIND=dp) :: truenrm
+      COMPLEX(KIND=dp), ALLOCATABLE :: trueres(:)
       !------------------------------------------------------------------------------
 
       IF ( l < 2) CALL Fatal( 'RealBiCGStabl', 'Polynomial degree < 2' )
@@ -2769,6 +2941,7 @@ CONTAINS
 
       IF( Converged .OR. Diverged) RETURN
       EarlyExit = .FALSE.
+      Restart = .FALSE.
 
       work(1:n,rr) = work(1:n,r)
       work(1:n,bp) = work(1:n,r)
@@ -2823,6 +2996,35 @@ CONTAINS
             !----------------------------------------------------------------------
             errorind = rnrm / bnrm
             Converged = (errorind < Tol)
+
+            ! See RealBiCGStabl for the residual check interval
+            IF( Converged .AND. HUTI_RESCHECK_INTERVAL /= 0 ) THEN
+              CALL pcondrsubr( t, x, ipar )
+              t(1:n) = t(1:n) + work(1:n,xp)
+              IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+              CALL matvecsubr( t, trueres, ipar )
+              trueres(1:n) = b(1:n) - trueres(1:n)
+              truenrm = normfun(n, trueres, 1)
+              IF( truenrm / bnrm >= Tol ) THEN
+                WRITE( Message,'(A,I0,A,2ES12.3)') 'Restarting from true residual after ',Round, &
+                    ' rounds (iterated, true):', errorind, truenrm / bnrm
+                CALL Info('ComplexBiCGStab(l)', Message, Level=6)
+                work(1:n,xp) = t(1:n)
+                x(1:n) = zzero
+                work(1:n,r) = trueres(1:n)
+                work(1:n,rr) = trueres(1:n)
+                work(1:n,bp) = trueres(1:n)
+                work(1:n,r+1:r+l) = zzero
+                work(1:n,u:u+l) = zzero
+                rnrm = truenrm; mxnrmx = truenrm; mxnrmr = truenrm
+                alpha = zzero; omega = zone; sigma = zone; rho0 = zone
+                errorind = truenrm / bnrm
+                Converged = .FALSE.
+                Restart = .TRUE.
+                EXIT
+              END IF
+            END IF
+
             IF (Converged) THEN
                EarlyExit = .TRUE.
                EXIT
@@ -2830,6 +3032,10 @@ CONTAINS
 
          ENDDO
 
+         IF( Restart ) THEN
+           Restart = .FALSE.
+           CYCLE
+         END IF
          IF (EarlyExit) EXIT
 
          !--------------------------------------
@@ -2941,6 +3147,32 @@ CONTAINS
          END IF
 
          Converged = (errorind < Tol)
+
+         ! See RealBiCGStabl for the residual check interval
+         IF( HUTI_RESCHECK_INTERVAL /= 0 ) THEN
+           CheckTrue = Converged
+           IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+               MOD(Round, HUTI_RESCHECK_INTERVAL) == 0
+           IF( CheckTrue ) THEN
+             IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+             CALL matvecsubr( t, trueres, ipar )
+             trueres(1:n) = b(1:n) - trueres(1:n)
+             truenrm = normfun(n, trueres, 1)
+             IF( Converged .AND. truenrm / bnrm >= Tol ) THEN
+               WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',Round, &
+                   ' rounds (iterated, true):', errorind, truenrm / bnrm
+               CALL Info('ComplexBiCGStab(l)', Message, Level=6)
+               work(1:n,xp) = t(1:n)
+               x(1:n) = zzero
+               work(1:n,r) = trueres(1:n)
+               work(1:n,bp) = trueres(1:n)
+               rnrm = truenrm; mxnrmx = truenrm; mxnrmr = truenrm
+             END IF
+             errorind = truenrm / bnrm
+             Converged = (errorind < Tol)
+           END IF
+         END IF
+
          Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
          IF( Converged .OR. Diverged) EXIT
       END DO
@@ -3119,6 +3351,9 @@ CONTAINS
       COMPLEX(kind=dp), ALLOCATABLE :: G(:,:)
       COMPLEX(kind=dp), ALLOCATABLE :: U(:,:)
       COMPLEX(kind=dp), ALLOCATABLE :: r(:)
+      COMPLEX(kind=dp), ALLOCATABLE :: trueres(:)
+      REAL(kind=dp) :: truenrm
+      LOGICAL :: CheckTrue
       COMPLEX(kind=dp), ALLOCATABLE :: v(:)
       COMPLEX(kind=dp), ALLOCATABLE :: t(:)
       COMPLEX(kind=dp), ALLOCATABLE :: M(:,:), f(:), mu(:)
@@ -3277,6 +3512,28 @@ CONTAINS
           END IF
 
           Converged = (errorind < Tol)
+          ! With 'Linear System Residual Check Interval' the true residual decides
+          ! convergence (computed also every n:th iteration when n > 0). If it
+          ! does not agree, continue from the true residual.
+          IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
+            CheckTrue = Converged
+            IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+                MOD(iter, HUTI_RESCHECK_INTERVAL) == 0
+            IF( CheckTrue ) THEN
+              IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+              CALL matvecsubr( x, trueres, ipar )
+              trueres = b - trueres
+              truenrm = normfun(n, trueres, 1)
+              IF( Converged .AND. truenrm / normb >= Tol ) THEN
+                WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
+                    ' iters (iterated, true):', errorind, truenrm / normb
+                CALL Info('ComplexIDRS', Message, Level=6)
+                r = trueres
+              END IF
+              errorind = truenrm / normb
+              Converged = (errorind < Tol)
+            END IF
+          END IF
           Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
           IF ( Converged .OR. Diverged ) EXIT
           IF (iter == MaxRounds) EXIT
@@ -3335,6 +3592,28 @@ CONTAINS
         END IF
 
         Converged = (errorind < Tol)
+        ! With 'Linear System Residual Check Interval' the true residual decides
+        ! convergence (computed also every n:th iteration when n > 0). If it
+        ! does not agree, continue from the true residual.
+        IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
+          CheckTrue = Converged
+          IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
+              MOD(iter, HUTI_RESCHECK_INTERVAL) == 0
+          IF( CheckTrue ) THEN
+            IF(.NOT. ALLOCATED(trueres)) ALLOCATE(trueres(n))
+            CALL matvecsubr( x, trueres, ipar )
+            trueres = b - trueres
+            truenrm = normfun(n, trueres, 1)
+            IF( Converged .AND. truenrm / normb >= Tol ) THEN
+              WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
+                  ' iters (iterated, true):', errorind, truenrm / normb
+              CALL Info('ComplexIDRS', Message, Level=6)
+              r = trueres
+            END IF
+            errorind = truenrm / normb
+            Converged = (errorind < Tol)
+          END IF
+        END IF
         Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
         IF (iter == MaxRounds) EXIT
 

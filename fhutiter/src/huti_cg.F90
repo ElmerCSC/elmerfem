@@ -291,6 +291,8 @@ contains
     double precision :: alpha, beta, rho, oldrho
     integer iter_count, i
     double precision :: residual, rhsnorm, precrhsnorm
+    double precision :: estresidual
+    logical :: checktrue
 
     !
     ! End of variable declarations
@@ -419,17 +421,47 @@ contains
 #endif
        residual = normfun( HUTI_NDIM, Z, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call matvecsubr( X, Z, ipar )
+       ! With a check interval the recursively updated residual R is used as
+       ! a cheap estimate. The true residual is computed every n:th iteration
+       ! and always before accepting convergence.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         estresidual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call matvecsubr( X, Z, ipar )
 #ifdef _OPENMP
-       !$OMP PARALLEL DO 
-       DO i=1,ndim
-         work(i,Z_ind) = work(i,Z_ind) - rhsvec(i)
-       END DO
-       !$OMP END PARALLEL DO 
+         !$OMP PARALLEL DO 
+         DO i=1,ndim
+           work(i,Z_ind) = work(i,Z_ind) - rhsvec(i)
+         END DO
+         !$OMP END PARALLEL DO 
 #else
-       Z = Z - B
+         Z = Z - B
 #endif
-       residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+         residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+         ! The recursive residual has drifted from the true one: replace it.
+         if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
+           if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
+             WRITE (*, '(A,I8,2E11.4)') ' Residual replaced (iter, estimate, true):', &
+                 iter_count, estresidual, residual
+           end if
+#ifdef _OPENMP
+           !$OMP PARALLEL DO 
+           DO i=1,ndim
+             work(i,R_ind) = -work(i,Z_ind)
+           END DO
+           !$OMP END PARALLEL DO 
+#else
+           R = -Z
+#endif
+         end if
+       end if
     case (HUTI_PSEUDORESIDUAL)
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_PRESID_SCALED_BYB)
@@ -744,6 +776,8 @@ contains
     double complex :: alpha, beta, rho, oldrho
     integer iter_count
     double precision :: residual, rhsnorm, precrhsnorm
+    double precision :: estresidual
+    logical :: checktrue
 
     !
     ! End of variable declarations
@@ -825,9 +859,28 @@ contains
        Z = Z - B
        residual = normfun( HUTI_NDIM, Z, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call matvecsubr( X, Z, ipar )
-       Z = Z - B
-       residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+       ! See the double precision version for the check interval logic.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         estresidual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call matvecsubr( X, Z, ipar )
+         Z = Z - B
+         residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+         if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
+           if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
+             WRITE (*, '(A,I8,2E11.4)') ' Residual replaced (iter, estimate, true):', &
+                 iter_count, estresidual, residual
+           end if
+           R = -Z
+         end if
+       end if
     case (HUTI_PSEUDORESIDUAL)
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_PRESID_SCALED_BYB)

@@ -129,6 +129,13 @@
 #define HUTI_MYPROC ipar(20)
 #define HUTI_PROCS ipar(21)
 
+! When to compute the true residual b-Ax for the stopping test:
+!  0 or 1: every iteration
+!  n > 1 : every n:th iteration and to confirm convergence
+!  -1    : only to confirm convergence suggested by the recursive residual
+! Used by the CG solvers.
+#define HUTI_RESCHECK_INTERVAL ipar(22)
+
 ! Robust methods
 #define HUTI_ROBUST ipar(26)
 #define HUTI_ROBUST_MAXBADIT ipar(27)

@@ -585,18 +585,19 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
    } else if ( hypre_pre == 5 ) {
      int max_steps=5,max_step_size=3;
      double kap_tolerance=1.0e-3;
-#if 0
-     if (myverb > 8) fprintf( stdout,"SolveHypre: using SPAI as preconditioner\n");
+     /* max_steps = intpara[0]; max_step_size = intpara[1]; kap_tolerance = dppara[0] */
+     max_steps = hypre_intpara[0];
+     max_step_size = hypre_intpara[1];
+     kap_tolerance = hypre_dppara[0];
+     if (myverb > 8) fprintf( stdout,"SolveHypre: using FSAI as preconditioner\n");
      HYPRE_FSAICreate(&precond);
      HYPRE_FSAISetMaxSteps(precond, max_steps);
      HYPRE_FSAISetMaxStepSize(precond, max_step_size);
      HYPRE_FSAISetKapTolerance(precond, kap_tolerance);
-     i = 3*(verbosity >= 6 );
-     HYPRE_SPAISetLogging(precond, i);
-#else
-     fprintf( stdout,"Hypre preconditioning method FSAI not compiled with!\n");
-     exit(EXIT_FAILURE);
-#endif
+     /* As a preconditioner: one application of G^T G, no tolerance */
+     HYPRE_FSAISetMaxIterations(precond, 1);
+     HYPRE_FSAISetTolerance(precond, 0.0);
+     HYPRE_FSAISetPrintLevel(precond, (verbosity >= 10));
    } else if( hypre_pre != 0) {
      fprintf( stdout,"Hypre preconditioning method %d not implemented\n",hypre_pre);
      exit(EXIT_FAILURE);
@@ -642,6 +643,8 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      HYPRE_PCGSetAbsoluteTol(solver, hypre_dppara[5]);
 
      HYPRE_PCGSetTwoNorm(solver,hypre_intpara[10]);  /* use the two norm as the stopping criteria */
+     HYPRE_PCGSetRecomputeResidual(solver,hypre_intpara[13]);  /* confirm convergence with b-Ax */
+     HYPRE_PCGSetRecomputeResidualP(solver,hypre_intpara[14]); /* recompute b-Ax every n:th iteration */
      //HYPRE_PCGSetFlex(solver,hypre_intpara[11]);     /* use flexible method for robustness */
 
      i = (verbosity >= 6);
@@ -664,6 +667,9 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      } else if ( hypre_pre == 4) {
        HYPRE_PCGSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSolve,
                 (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSetup, precond);
+     } else if ( hypre_pre == 5) {
+       HYPRE_PCGSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_FSAISolve,
+                (HYPRE_PtrToSolverFcn) HYPRE_FSAISetup, precond);
      }
 
      if (myverb > 12 ) fprintf(stdout,"SolveHypre: Setting up PCG linear system");
@@ -699,6 +705,9 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      } else if (hypre_pre == 4) {
        HYPRE_BiCGSTABSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSolve,
                    (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSetup, precond);
+     } else if ( hypre_pre == 5) {
+       HYPRE_BiCGSTABSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_FSAISolve,
+                (HYPRE_PtrToSolverFcn) HYPRE_FSAISetup, precond);
      }
      if (myverb > 12 ) fprintf(stdout,"SolveHypre: Setting up BiCGStab linear system");
      HYPRE_ParCSRBiCGSTABSetup(solver, parcsr_A, par_b, par_x);
@@ -734,6 +743,9 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      } else if (hypre_pre == 4) {
        HYPRE_GMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSolve,
                 (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSetup, precond);
+     } else if ( hypre_pre == 5) {
+       HYPRE_GMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_FSAISolve,
+                (HYPRE_PtrToSolverFcn) HYPRE_FSAISetup, precond);
      }
 
      if (myverb > 12 ) fprintf(stdout,"SolveHypre: Setting up GMRes linear system");
@@ -770,6 +782,9 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      } else if ( hypre_pre == 4) {
        HYPRE_FlexGMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSolve,
                 (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSetup, precond);
+     } else if ( hypre_pre == 5) {
+       HYPRE_FlexGMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_FSAISolve,
+                (HYPRE_PtrToSolverFcn) HYPRE_FSAISetup, precond);
      }
      if (myverb > 12 ) fprintf(stdout,"SolveHypre: Setting up FlexGMRes linear system");
      HYPRE_ParCSRFlexGMRESSetup(solver, parcsr_A, par_b, par_x);
@@ -808,6 +823,9 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      } else if ( hypre_pre == 4) {
        HYPRE_LGMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSolve,
                 (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSetup, precond);
+     } else if ( hypre_pre == 5) {
+       HYPRE_LGMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_FSAISolve,
+                (HYPRE_PtrToSolverFcn) HYPRE_FSAISetup, precond);
      }
 
      if (myverb > 12 ) fprintf(stdout,"SolveHypre: Setting up LGMRes linear system");
@@ -849,6 +867,9 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      } else if (hypre_pre == 4) {
        HYPRE_COGMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSolve,
                 (HYPRE_PtrToSolverFcn) HYPRE_ParaSailsSetup, precond);
+     } else if ( hypre_pre == 5) {
+       HYPRE_COGMRESSetPrecond(solver, (HYPRE_PtrToSolverFcn) HYPRE_FSAISolve,
+                (HYPRE_PtrToSolverFcn) HYPRE_FSAISetup, precond);
      }
 
      if (myverb > 12 ) fprintf(stdout,"SolveHypre: Setting up COGMRes linear system");
@@ -1171,6 +1192,8 @@ void STDCALLBULL FC_FUNC(solvehypre4,SOLVEHYPRE4)
      HYPRE_ILUDestroy(Container->precond);
    } else if ( hypre_pre == 4 ) {
      HYPRE_ParaSailsDestroy(Container->precond);
+   } else if ( hypre_pre == 5 ) {
+     HYPRE_FSAIDestroy(Container->precond);
    }
 
 

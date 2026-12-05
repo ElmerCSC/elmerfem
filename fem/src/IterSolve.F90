@@ -942,6 +942,11 @@ END FUNCTION MaskedNorm
              HUTI_STOPC = HUTI_USUPPLIED_STOPC
           ELSE
              HUTI_STOPC = HUTI_TRESID_SCALED_BYB
+             ! When to compute the true residual: 0/1 every iteration,
+             ! n>1 every n:th and to confirm convergence, -1 only to confirm.
+             ! In between the recursively updated residual is used.
+             HUTI_RESCHECK_INTERVAL = ListGetInteger( Params, &
+                 'Linear System Residual Check Interval', GotIt, DefValue = -1 )
           END IF
        END IF
     END IF

@@ -1068,7 +1068,7 @@ END SUBROUTINE ZeroSplittedMatrix
     CHARACTER(:), ALLOCATABLE, TARGET :: PrecMethod, IterativeMethod
     CHARACTER(:), POINTER :: Method
     INTEGER :: hypre_sol, hypre_pre, i, j, k
-    LOGICAL :: BPC, Found
+    LOGICAL :: BPC, Found, GotIt
     CHARACTER(*), PARAMETER :: Caller = 'HypreParameters'
 
     CALL Info(Caller,'Setting parameters for Hypre solvers',Level=12)
@@ -1303,6 +1303,16 @@ END SUBROUTINE ZeroSplittedMatrix
       CASE(6) ! PCG
         IF( ListGetLogical(Params,'PCG Two Norm',Found ) ) THEN
           hypre_intpara(11) = 1
+        END IF
+        ! Same true residual control as for the native Krylov methods. With it
+        ! the stopping test is ||b-Ax||/||b|| as in the native solvers, and the
+        ! true residual is recomputed to confirm convergence. Any nonzero value
+        ! maps to this: Hypre's periodic check (RecomputeResidualP) replaces r
+        ! by b-Ax, which restarts CG and multiplied the iterations by ~10.
+        k = ListGetInteger( Params,'Linear System Residual Check Interval',GotIt, DefValue = -1 )
+        IF( k /= 0 ) THEN
+          IF(.NOT. Found) hypre_intpara(11) = 1
+          hypre_intpara(14) = 1
         END IF
         !IF( ListGetLogical(Params,'PCG Set Flex',Found ) ) THEN
         !  hypre_intpara(12) = 1
