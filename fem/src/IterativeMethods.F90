@@ -954,6 +954,11 @@ CONTAINS
 
         IF( Restart ) THEN
           Restart = .FALSE.
+          ! '*' marks the true residual, after a restart
+          IF( MOD(Round,OutputInterval) == 0) THEN
+            WRITE (*, '(I8, 2E11.4, A)') Round, rnrm, errorind, ' *'
+            CALL FLUSH(6)
+          END IF
           CYCLE
         END IF
         IF (EarlyExit) EXIT
@@ -3034,6 +3039,11 @@ CONTAINS
 
          IF( Restart ) THEN
            Restart = .FALSE.
+           ! '*' marks the true residual, after a restart
+           IF( MOD(Round,OutputInterval) == 0) THEN
+             WRITE (*, '(I8, E11.4, A)') Round, errorind, ' *'
+             CALL FLUSH(6)
+           END IF
            CYCLE
          END IF
          IF (EarlyExit) EXIT
