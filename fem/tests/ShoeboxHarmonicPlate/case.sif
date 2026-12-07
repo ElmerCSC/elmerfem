@@ -92,10 +92,6 @@ Solver 1
   Linear System Preconditioning = none
   Linear System Convergence Tolerance = 1.0e-8
 
-  ! To be checked, idrs pseudo norm doesn't match solution.
-  ! Turn the check off for time being
-  Linear System Residual Check Interval = 0
-
   Nonlinear System Max Iterations = 1
 
 ! "Harmonic analysis" cannot be combined with other linear strategies such
