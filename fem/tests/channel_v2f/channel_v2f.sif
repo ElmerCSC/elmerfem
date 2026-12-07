@@ -1,3 +1,6 @@
+! channel flow
+! v2-f model test
+
 Header
   Mesh DB "." "channel"
 End

@@ -1,3 +1,5 @@
+! Advection-Diffusion equation with flux corrected transport (FCT)
+!
 ! This is an original FCT test prio to 2014.
 ! It has been later fixed to a new norm.
 !

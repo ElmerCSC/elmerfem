@@ -2204,6 +2204,7 @@ END FUNCTION ComponentNameVar
       Matrix % COMPLEX   = .FALSE.
       Matrix % Symmetric = .FALSE.
       Matrix % SolveCount   = 0
+      Matrix % MGReady      = .FALSE.
       Matrix % NumberOfRows = 0
       Matrix % Ndeg = -1
       Matrix % ProjectorBC = 0

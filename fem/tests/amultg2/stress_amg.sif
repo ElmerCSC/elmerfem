@@ -1,3 +1,5 @@
+! Algebraic multigrid solver for 2d elasticity
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "angle"

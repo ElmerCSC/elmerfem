@@ -2962,6 +2962,27 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
     n = GlobalMatrix % NumberOfRows
 
+    ! Take the diagonal block straight from the view when there is one. This is
+    ! the only preconditioner that reads the coefficients on EVERY iteration, so
+    ! it is also the only one where the compact read is worth anything in time
+    ! rather than only in what the scalar form is still needed for.
+    !
+    ! It comes before the sort below, which only the scalar fallback needs.
+    ! The sort is not dead: the parallel InsideMatrix (SolveHutiter) reaches
+    ! here unordered, with A % Values already released by IterSolver, and
+    ! SortF then dereferenced the null Values (SIGSEGV with complex diagonal
+    ! preconditioning in parallel). Reordering under a live view would also
+    ! misalign it; BDiag was located by column, so the view needs no sort.
+    IF( ASSOCIATED( GlobalMatrix % BDiag ) .AND. &
+        ASSOCIATED( GlobalMatrix % CValues ) ) THEN
+      !$OMP PARALLEL DO
+      DO i=1,n/2
+         u(i) = v(i) / GlobalMatrix % CValues( GlobalMatrix % BDiag(i) )
+      END DO
+      !$OMP END PARALLEL DO
+      RETURN
+    END IF
+
     IF ( .NOT. GlobalMatrix % Ordered ) THEN
        DO i=1,N
           CALL SortF( Rows(i+1)-Rows(i),Cols(Rows(i):Rows(i+1)-1), &
@@ -2979,31 +3000,12 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        GlobalMatrix % Ordered = .TRUE.
     END IF
 
-    ! Take the diagonal block straight from the view when there is one. This is
-    ! the only preconditioner that reads the coefficients on EVERY iteration, so
-    ! it is also the only one where the compact read is worth anything in time
-    ! rather than only in what the scalar form is still needed for.
-    !
-    ! Note the sort above: it reorders Cols and Values, which would leave a view
-    ! built earlier misaligned. It is dead in practice -- SParIterSolver sorts
-    ! InsideMatrix during setup and CRS_SortMatrix marks it Ordered, so by the
-    ! time IterSolver derives the view the branch is never taken -- but anything
-    ! that reordered a matrix under a live view would corrupt it silently.
-    IF( ASSOCIATED( GlobalMatrix % BDiag ) .AND. &
-        ASSOCIATED( GlobalMatrix % CValues ) ) THEN
-      !$OMP PARALLEL DO
-      DO i=1,n/2
-         u(i) = v(i) / GlobalMatrix % CValues( GlobalMatrix % BDiag(i) )
-      END DO
-      !$OMP END PARALLEL DO
-    ELSE
-      !$OMP PARALLEL DO PRIVATE(A)
-      DO i=1,n/2
-         A = CMPLX( Values(Diag(2*i-1)), -Values(Diag(2*i-1)+1), KIND=dp )
-         u(i) = v(i) / A
-      END DO
-      !$OMP END PARALLEL DO
-    END IF
+    !$OMP PARALLEL DO PRIVATE(A)
+    DO i=1,n/2
+       A = CMPLX( Values(Diag(2*i-1)), -Values(Diag(2*i-1)+1), KIND=dp )
+       u(i) = v(i) / A
+    END DO
+    !$OMP END PARALLEL DO
 !------------------------------------------------------------------------------
   END SUBROUTINE CRS_ComplexDiagPrecondition
 !------------------------------------------------------------------------------

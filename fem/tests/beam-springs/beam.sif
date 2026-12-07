@@ -1,3 +1,5 @@
+! 3D elastic beam extraction
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "beam3d"

@@ -1,3 +1,5 @@
+! Transient advection-diffusion test with computed velocity
+
 Check Keywords Warn
 
 Header

@@ -1,0 +1,128 @@
+! Two-level and overlapping additions to the partitionwise (block Jacobi)
+! preconditioners of the parallel Krylov solvers. The same Poisson problem
+! is solved with each, and every solver should give the same solution:
+!  1) deflated coarse correction, CG + ILU0
+!  2) additive coarse correction, CG + incomplete Cholesky
+!  3) deflated coarse correction with two block Jacobi steps, CG + ILU0
+!  4) restricted Schwarz + deflated, GCR + ILU0, no symmetry assumed
+!    (the coarse part from a stored Z^T A of the nonsymmetric matrix)
+!  5) additive Schwarz, CG + incomplete Cholesky
+! The mesh is partitioned with a halo, which is the overlap of Schwarz.
+
+Header
+  Mesh DB "." "cube"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Material 1
+  Diffusion Coefficient = 1.0
+End
+
+Body Force 1
+  Field Source = 1.0
+End
+
+Equation 1
+  Active Solvers(5) = 1 2 3 4 5
+End
+
+Solver 1
+  Equation = "Deflated"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Variable = "T1"
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Coarse Correction = Deflated
+  Nonlinear System Consistent Norm = True
+End
+
+Solver 2
+  Equation = "Additive"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Variable = "T2"
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Symmetric ILU = True
+  Linear System Coarse Correction = Additive
+  Nonlinear System Consistent Norm = True
+End
+
+Solver 3
+  Equation = "Steps"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Variable = "T3"
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Coarse Correction = Deflated
+  Linear System Block Jacobi Steps = 2
+  Nonlinear System Consistent Norm = True
+End
+
+Solver 4
+  Equation = "RAS"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Variable = "T4"
+  Linear System Solver = Iterative
+  Linear System Iterative Method = GCR
+  Linear System GCR Restart = 200
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Schwarz = Restricted
+  Linear System Coarse Correction = Deflated
+  Nonlinear System Consistent Norm = True
+End
+
+Solver 5
+  Equation = "ASM"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Variable = "T5"
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Symmetric ILU = True
+  Linear System Schwarz = Additive
+  Nonlinear System Consistent Norm = True
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  T1 = Real 0
+  T2 = Real 0
+  T3 = Real 0
+  T4 = Real 0
+  T5 = Real 0
+End
+
+Solver 1 :: Reference Norm = 0.36447636
+Solver 2 :: Reference Norm = 0.36447636
+Solver 3 :: Reference Norm = 0.36447636
+Solver 4 :: Reference Norm = 0.36447636
+Solver 5 :: Reference Norm = 0.36447636

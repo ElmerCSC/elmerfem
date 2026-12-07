@@ -1,0 +1,58 @@
+! Deflated coarse correction of the parallel block Jacobi preconditioner
+! for a clamped plane strain beam. The elasticity solver makes the rigid
+! body modes (here one rotation per partition, besides the translations)
+! part of the coarse space by default.
+
+Header
+  Mesh DB "." "beam"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Material 1
+  Density = 1.0
+  Youngs Modulus = 1.0e3
+  Poisson Ratio = 0.3
+End
+
+Body Force 1
+  Stress Bodyforce 2 = -1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = "Elasticity"
+  Procedure = "StressSolve" "StressSolver"
+  Variable = "Displacement"
+  Variable DOFs = 2
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Symmetric = True
+  Linear System Max Iterations = 2000
+  Linear System Convergence Tolerance = 1.0e-8
+  Linear System Preconditioning = ILU0
+  Linear System Coarse Correction = Deflated
+  Nonlinear System Consistent Norm = True
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Displacement 1 = 0
+  Displacement 2 = 0
+End
+
+Solver 1 :: Reference Norm = 4.9551609

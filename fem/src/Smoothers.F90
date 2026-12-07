@@ -708,8 +708,14 @@ CONTAINS
           DO j=1,n/2
             k = Diag(2*j-1)
             v = CMPLX(Values(k), -Values(k+1), KIND=dp)
-            r(j) = (b(j)-r(j)) / v
-            x(j) = x(j) + w*r(j)
+            ! A zero diagonal entry (as in saddle point problems) leaves the row
+            ! unsmoothed, as InvDiag = 0 does in the real-valued smoothers.
+            IF ( v /= 0.0_dp ) THEN
+              r(j) = (b(j)-r(j)) / v
+              x(j) = x(j) + w*r(j)
+            ELSE
+              r(j) = b(j)-r(j)
+            END IF
           END DO
 !$OMP END PARALLEL DO
         END DO
@@ -960,8 +966,13 @@ CONTAINS
 
             j = A % Diag(i)
             v = CMPLX(Values(j), -Values(j+1), KIND=dp)
-            r(l) = (b(l)-s) / v
-            x(l) = x(l) + w*r(l)
+            IF ( v /= 0.0_dp ) THEN
+              r(l) = (b(l)-s) / v
+              x(l) = x(l) + w*r(l)
+            ELSE
+              ! Zero diagonal entry: leave the row unsmoothed
+              r(l) = b(l)-s
+            END IF
           END DO
 
           DO i=na-1,1,-2
@@ -978,8 +989,13 @@ CONTAINS
 
             j = A % Diag(i)
             v = CMPLX(Values(j), -Values(j+1), KIND=dp)
-            r(l) = (b(l)-s) / v
-            x(l) = x(l) + w*r(l)
+            IF ( v /= 0.0_dp ) THEN
+              r(l) = (b(l)-s) / v
+              x(l) = x(l) + w*r(l)
+            ELSE
+              ! Zero diagonal entry: leave the row unsmoothed
+              r(l) = b(l)-s
+            END IF
           END DO
         END DO
 
@@ -1178,8 +1194,13 @@ CONTAINS
 
             j = M % Diag(2*i-1)
             v = CMPLX(Values(j), -Values(j+1),KIND=dp)
-            r(i) = (b(i)-s) / v
-            x(i) = x(i) + w * r(i)
+            IF ( v /= 0.0_dp ) THEN
+              r(i) = (b(i)-s) / v
+              x(i) = x(i) + w * r(i)
+            ELSE
+              ! Zero diagonal entry: leave the row unsmoothed
+              r(i) = b(i)-s
+            END IF
           END DO
 
           DO i=n/2,1,-1
@@ -1191,8 +1212,13 @@ CONTAINS
 
             j = M % Diag(2*i-1)
             v = CMPLX(Values(j), -Values(j+1),KIND=dp)
-            r(i) = (b(i)-s) / v
-            x(i) = x(i) + w * r(i)
+            IF ( v /= 0.0_dp ) THEN
+              r(i) = (b(i)-s) / v
+              x(i) = x(i) + w * r(i)
+            ELSE
+              ! Zero diagonal entry: leave the row unsmoothed
+              r(i) = b(i)-s
+            END IF
           END DO
 
         END DO

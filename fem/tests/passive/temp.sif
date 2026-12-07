@@ -1,3 +1,5 @@
+! initially passive bodies activated during the simulation
+
 !echo on
 Check Keywords Warn
 

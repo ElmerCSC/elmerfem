@@ -1,3 +1,6 @@
+! Asymmetric diffuser
+! Spalart-Allmaras turbulence model
+
 Header
   Mesh DB "." "diffuser"
 echo on

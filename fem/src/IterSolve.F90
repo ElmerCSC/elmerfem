@@ -86,12 +86,28 @@ MODULE IterSolve
    INTEGER, PARAMETER, PRIVATE :: PRECOND_Vanka     =           560
    INTEGER, PARAMETER, PRIVATE :: PRECOND_Circuit   =           570
    INTEGER, PARAMETER, PRIVATE :: PRECOND_Slave     =           580
+   INTEGER, PARAMETER, PRIVATE :: PRECOND_Direct    =           590
 
    INTEGER, PARAMETER :: stack_max=64
    INTEGER :: stack_pos=0
    LOGICAL :: FirstCall(stack_max)
 
    REAL(KIND=dp), POINTER :: fm_Diag(:), fm_G(:,:)
+
+   ! Hooks for the partitionwise (block-Jacobi) preconditioners of the parallel
+   ! path, set by SParIterSolve::SolveHutiter around its IterSolver call and
+   ! honoured only when IterSolver works on that very matrix, so that nested
+   ! solves are not affected.
+   !
+   ! ParHookPrecWrap: preconditioner that wraps the local one (two-level,
+   !   coarse correction). Which local one it wraps is in ParHookPrecBase:
+   !   0 = none, 1 = diagonal, 2 = ILU/IC solve. Set here, read there.
+   TYPE(Matrix_t), POINTER :: ParHookMatrix => NULL()
+   INTEGER(KIND=AddrInt) :: ParHookPrecWrap = 0
+   INTEGER :: ParHookPrecBase = -1
+   ! ParHookSkipFactor: the wrapper brings its own local factorization
+   !   (overlapping Schwarz), so the one of the owned rows is not needed.
+   LOGICAL :: ParHookSkipFactor = .FALSE.
 
 CONTAINS
 
@@ -650,7 +666,9 @@ END FUNCTION MaskedNorm
     REAL(KIND=dp) :: dpar(HUTI_DPAR_DFLTSIZE),stopfun
 !   external stopfun
     REAL(KIND=dp), ALLOCATABLE :: work(:,:)
-    INTEGER :: i,j,k,N,ipar(HUTI_IPAR_DFLTSIZE),wsize,istat,IterType,PCondType,ILUn,Blocks
+    INTEGER :: i,j,k,N,ipar(HUTI_IPAR_DFLTSIZE),wsize,istat,IterType,PCondType,ILUn,Blocks,ResCheck
+    LOGICAL :: ResScaled
+    CHARACTER(:), ALLOCATABLE :: ResStr
     LOGICAL :: PoisonVals, FreeVals, ValsFreed
     INTEGER :: nScalarVals
     REAL(KIND=dp), ALLOCATABLE :: SaveVals(:)
@@ -708,6 +726,24 @@ END FUNCTION MaskedNorm
         INTEGER :: ipar(*)
         REAL(KIND=dp) :: u(*),v(*)
       END SUBROUTINE SlavePrec
+
+      SUBROUTINE DirectPrecCreate(A,Solver)
+        USE Types
+        TYPE(Matrix_t), TARGET :: A
+        TYPE(Solver_t) :: Solver
+      END SUBROUTINE DirectPrecCreate
+
+      SUBROUTINE DirectPrec(u,v,ipar)
+        USE Types
+        INTEGER :: ipar(*)
+        REAL(KIND=dp) :: u(*),v(*)
+      END SUBROUTINE DirectPrec
+
+      SUBROUTINE DirectPrecComplex(u,v,ipar)
+        USE Types
+        INTEGER :: ipar(*)
+        COMPLEX(KIND=dp) :: u(*),v(*)
+      END SUBROUTINE DirectPrecComplex
 
       SUBROUTINE SlavePrecComplex(u,v,ipar)
         USE Types
@@ -923,6 +959,11 @@ END FUNCTION MaskedNorm
              HUTI_STOPC = HUTI_USUPPLIED_STOPC
           ELSE
              HUTI_STOPC = HUTI_TRESID_SCALED_BYB
+             ! When to compute the true residual: 0/1 every iteration,
+             ! n>1 every n:th and to confirm convergence, -1 only to confirm.
+             ! In between the recursively updated residual is used.
+             HUTI_RESCHECK_INTERVAL = ListGetInteger( Params, &
+                 'Linear System Residual Check Interval', GotIt, DefValue = -1 )
           END IF
        END IF
     END IF
@@ -1103,12 +1144,22 @@ END FUNCTION MaskedNorm
         IF(.NOT.Gotit ) ILUn=-1
         PCondType = PRECOND_Circuit
 
+      ELSE IF ( str == 'direct' ) THEN
+        PCondType = PRECOND_Direct
+
       ELSE
         PCondType = PRECOND_NONE
         CALL Warn( 'IterSolve', 'Unknown preconditioner type: '//TRIM(str)//', feature disabled.' )
       END IF
 
-      IF ( .NOT. ListGetLogical( Params, 'No Precondition Recompute',GotIt ) ) THEN
+      ! The direct preconditioner decides itself when to refactorize.
+      IF ( PCondType == PRECOND_Direct ) THEN
+        CALL ResetTimer("Prec-"//TRIM(str))
+        CALL DirectPrecCreate( A, Solver )
+        CALL CheckTimer("Prec-"//TRIM(str),Level=8,Delete=.TRUE.)
+      ELSE IF ( ParHookSkipFactor .AND. ASSOCIATED( ParHookMatrix, A ) ) THEN
+        CALL Info('IterSolver','Local factorization done by the parallel wrapper',Level=8)
+      ELSE IF ( .NOT. ListGetLogical( Params, 'No Precondition Recompute',GotIt ) ) THEN
         CALL ResetTimer("Prec-"//TRIM(str))
 
         n = ListGetInteger( Params, 'Linear System Precondition Recompute', GotIt )
@@ -1136,10 +1187,13 @@ END FUNCTION MaskedNorm
 
             IF ( ComplexSystem ) THEN
               IF ( PCondType == PRECOND_ILUn .OR. (PCondType==PRECOND_Circuit.AND.ILUn>=0) ) THEN
-                NullEdges = ListGetLogical(Params, 'Edge Basis', GotIt)
                 CM => A % ConstraintMatrix
+                ! Optionally use the identity for preconditioning the whole FE block, so that only
+                ! the part corresponding to trailing extra DOFs (constraints, circuits) is
+                ! factorized (needed e.g. by the singular gauge-free curl-curl systems):
+                NullEdges = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', GotIt)
                 IF(NullEdges.OR.ASSOCIATED(CM)) THEN
-                  CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
+                  IF(NullEdges) CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
 
                   IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
@@ -1217,9 +1271,13 @@ END FUNCTION MaskedNorm
             ELSE IF (ILUn>=0 .OR. PCondType == PRECOND_ILUT) THEN  ! Not ComplexSystem
               SELECT CASE(PCondType)
               CASE(PRECOND_ILUn, PRECOND_Circuit)
-                NullEdges = ListGetLogical(Params, 'Edge Basis', GotIt)
                 CM => A % ConstraintMatrix
+                ! Optionally use the identity for preconditioning the whole FE block, so that only
+                ! the part corresponding to trailing extra DOFs (constraints, circuits) is
+                ! factorized (needed e.g. by the singular gauge-free curl-curl systems):
+                NullEdges = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', GotIt)
                 IF(NullEdges.OR.ASSOCIATED(CM)) THEN
+                  IF(NullEdges) CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
 
                   IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
@@ -1403,11 +1461,107 @@ END FUNCTION MaskedNorm
           pcondProc = AddrFunc( CircuitPrecComplex )
         END IF
 
+      CASE (PRECOND_Direct)
+        IF ( .NOT. ComplexSystem ) THEN
+          pcondProc = AddrFunc( DirectPrec )
+        ELSE
+          pcondProc = AddrFunc( DirectPrecComplex )
+        END IF
+
       CASE DEFAULT
         pcondProc = 0
       END SELECT
+
+      ! Parallel two-level preconditioner: wrap the local one. The wrapper
+      ! matches the arithmetic of the system, see SParIterSolver.
+      IF( ParHookPrecWrap /= 0 ) THEN
+        IF( ASSOCIATED( ParHookMatrix, A ) .AND. ( ComplexSystem .NEQV. A % COMPLEX ) ) THEN
+          CALL Warn('IterSolver','Coarse correction set up for the other arithmetic '//&
+              '("Linear System Complex" overrides the matrix), ignoring it.')
+        ELSE IF( ASSOCIATED( ParHookMatrix, A ) ) THEN
+          SELECT CASE( PCondType )
+          CASE( PRECOND_NONE )
+            ParHookPrecBase = 0
+          CASE( PRECOND_DIAGONAL )
+            ParHookPrecBase = 1
+          CASE( PRECOND_ILUn, PRECOND_ILUT, PRECOND_BILUn )
+            ParHookPrecBase = 2
+          CASE DEFAULT
+            ParHookPrecBase = -1
+            CALL Warn('IterSolver','Coarse correction works only with none, '//&
+                'diagonal or ILU preconditioning, ignoring it.')
+          END SELECT
+          IF( ParHookPrecBase >= 0 ) THEN
+            CALL Info('IterSolver','Adding parallel coarse correction to the preconditioner',Level=8)
+            pcondProc = ParHookPrecWrap
+          END IF
+        END IF
+      END IF
     END IF
 
+    !------------------------------------------------------------------------------
+    ! Say which residual the iteration lines show ('Linear System Residual Check
+    ! Interval') and what it measures. '*' marks a line with the residual
+    ! recomputed from x, followed by the iterated estimate it was checked against.
+    !------------------------------------------------------------------------------
+    IF( HUTI_DBUGLVL > 0 .AND. HUTI_STOPC == HUTI_TRESID_SCALED_BYB ) THEN
+      SELECT CASE( IterType )
+      CASE( ITER_BiCGStab, ITER_BiCGStab2, ITER_TFQMR, ITER_CG, ITER_CGS, &
+          ITER_GCR, ITER_BICGSTABL, ITER_IDRS )
+        ResCheck = HUTI_RESCHECK_INTERVAL
+        IF( ResCheck == 1 ) THEN
+          Message = 'recomputed every iteration'
+        ELSE IF( ResCheck == 0 ) THEN
+          SELECT CASE( IterType )
+          CASE( ITER_GCR, ITER_BICGSTABL, ITER_IDRS )
+            Message = 'iterated estimate only'
+          CASE DEFAULT
+            Message = 'recomputed every iteration'
+          END SELECT
+        ELSE IF( ResCheck > 1 ) THEN
+          IF( IterType == ITER_BICGSTABL ) THEN
+            WRITE( Message,'(A,I0,A)') 'iterated estimate, recomputed (*) every ', ResCheck, &
+                ' rounds and at convergence'
+          ELSE
+            WRITE( Message,'(A,I0,A)') 'iterated estimate, recomputed (*) every ', ResCheck, &
+                ' iterations and at convergence'
+          END IF
+        ELSE
+          Message = 'iterated estimate, recomputed (*) at convergence only'
+        END IF
+        CALL Info('IterSolver','Residual output: '//TRIM(Message), Level=5)
+
+        ! The norm is that of the system the solver sees. Mirrors the scaling
+        ! choice of SolveCore/ScaleLinearSystem; the rhs scaling by a scalar
+        ! cancels in the ratio, the diagonal one does not.
+        ResScaled = .NOT. ListGetLogical( Params,'Linear System Skip Scaling', GotIt )
+        IF( ResScaled ) THEN
+          ResScaled = ListGetLogical( Params,'Linear System Scaling', GotIt )
+          IF( .NOT. GotIt ) ResScaled = .TRUE.
+        END IF
+        Message = '||b-Ax||/||b||'
+        IF( ResScaled ) THEN
+          IF( ListGetLogical( Params,'Linear System Row Equilibration', GotIt ) ) THEN
+            ResStr = 'row equilibration'
+          ELSE
+            ResStr = ListGetString( Params,'Linear System Scaling Method', GotIt )
+            IF( .NOT. GotIt ) ResStr = 'diagonal'
+          END IF
+          SELECT CASE( ResStr )
+          CASE( 'diagonal' )
+            Message = '||D(b-Ax)||/||Db||, D=diag(1/sqrt|a_ii|)'
+          CASE( 'row equilibration', 'rowsum' )
+            Message = '||D(b-Ax)||/||Db||, D=diag(1/sum_j|a_ij|)'
+          END SELECT
+        END IF
+        ! Only these two apply the left preconditioner to the recomputed residual
+        IF( LeftOriented .AND. PCondType /= PRECOND_NONE .AND. &
+            ( IterType == ITER_BiCGStab2 .OR. IterType == ITER_TFQMR ) ) THEN
+          Message = '||M^-1 '//Message(3:)
+        END IF
+        CALL Info('IterSolver','Residual norm: '//TRIM(Message), Level=5)
+      END SELECT
+    END IF
 
     IF ( .NOT. ComplexSystem ) THEN
       SELECT CASE ( IterType )
@@ -1685,7 +1839,6 @@ END FUNCTION MaskedNorm
       DEALLOCATE( work )
     END IF
 
-!------------------------------------------------------------------------------
   END SUBROUTINE IterSolver
 !------------------------------------------------------------------------------
 

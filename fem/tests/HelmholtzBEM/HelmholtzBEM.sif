@@ -1,3 +1,5 @@
+! Helmholtz equation solver by BEM
+
 $ fem = 0
 $ r =  1.224
 $ c = 340

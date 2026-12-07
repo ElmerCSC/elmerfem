@@ -191,8 +191,6 @@ CONTAINS
     NoFound = 0
 
 
-    EdgeBasis = GetLogical( Params,'Edge Basis', Stat )
-
     RhsSol => VariableGet( GlobalMesh % Variables,GlobalRhsName, .TRUE. )
     IF(.NOT. ASSOCIATED( RhsSol) ) THEN
       CALL Fatal(Caller,'Could not find variable: '//TRIM(GlobalRhsName))

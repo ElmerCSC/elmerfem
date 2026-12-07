@@ -3172,11 +3172,11 @@ END FUNCTION SearchNodeL
     INTEGER :: nin
     REAL(KIND=dp), TARGET, OPTIONAL :: values(:)
 
-    INTEGER :: NormDim, NormDofs, Dofs,i,j,k,n,nn,totn,PermStart
+    INTEGER :: NormDim, NormDofs, Dofs,i,j,k,n,nn,totn,PermStart,MaxRow
     INTEGER, POINTER :: NormComponents(:)
     INTEGER, ALLOCATABLE :: iPerm(:), RowOf(:)
     REAL(KIND=dp) :: Norm, nscale, val
-    LOGICAL :: Stat, ComponentsAllocated, ConsistentNorm
+    LOGICAL :: Stat, ComponentsAllocated, ConsistentNorm, OwnersOk
     REAL(KIND=dp), POINTER :: x(:)
     REAL(KIND=dp), ALLOCATABLE, TARGET :: y(:)
     LOGICAL :: Parallel
@@ -3276,19 +3276,40 @@ END FUNCTION SearchNodeL
 
 
     IF( ConsistentNorm ) THEN
+      ! The owners of the dofs: usually available in the parallel matrix. When there is no
+      ! matrix, and hence no associated communication, we have to use the communication
+      ! structure of the mesh. Note that this is currently limited to scalar fields!
+      NULLIFY( NeighbourList )
+      IF( ASSOCIATED(Solver % Matrix) ) THEN
+        IF( ASSOCIATED(Solver % Matrix % ParallelInfo) ) &
+            NeighbourList => Solver % Matrix % ParallelInfo % NeighbourList
+      ELSE IF( ASSOCIATED(Solver % Mesh % ParallelInfo % NeighbourList) ) THEN
+        NeighbourList => Solver % Mesh % ParallelInfo % NeighbourList
+      END IF
+
+      ! Without owners for all the values (e.g. a matrix free solver with values that are not
+      ! nodal, as the circuit variables) the keyword is ignored. Decided alike in all
+      ! partitions, the two ways of computing the norm communicate differently.
+      MaxRow = n
+      IF( ALLOCATED(iPerm) .AND. n > 0 ) MaxRow = MAXVAL(iPerm(1:n))
+      OwnersOk = ASSOCIATED( NeighbourList )
+      IF( OwnersOk ) OwnersOk = ( SIZE(NeighbourList) >= MaxRow )
+      IF( ParallelReduction( MERGE(0,1,OwnersOk), 2 ) > 0 ) THEN
+        IF( ASSOCIATED( NeighbourList ) ) THEN
+          CALL Info('ComputeNorm','No owners for all '//I2S(MaxRow)//' values ('//&
+              I2S(SIZE(NeighbourList))//' known), ignoring > Nonlinear System Consistent Norm <',Level=6)
+        ELSE
+          CALL Info('ComputeNorm','No owners for the values, ignoring > Nonlinear System Consistent Norm <',&
+              Level=6)
+        END IF
+        ConsistentNorm = .FALSE.
+      END IF
+    END IF
+
+    IF( ConsistentNorm ) THEN
       ! In consistent norm we have to skip the dofs not owned by the partition in order
       ! to count each dof only once.
       Norm = 0.0_dp
-
-      IF( ASSOCIATED(Solver % Matrix) ) THEN
-        ! Usually the neighbours are available in the parallel matrix.
-        NeighbourList => Solver % Matrix % ParallelInfo % NeighbourList
-      ELSE
-        ! There are some exceptions when no matrix, and hence no associated
-        ! communication has been created and we have to use the communication structure
-        ! of the mesh. Note that this is currently limited to scalar fields!
-        NeighbourList => Solver % Mesh % ParallelInfo % NeighbourList
-      END IF
 
       ! When "Norm Permutation" compacted x above, j below indexes that
       ! compacted array, but NeighbourList is still indexed by the original

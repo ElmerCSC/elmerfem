@@ -50,6 +50,8 @@ jobs:
 
         # It looks like "gfortran" isn't working correctly unless "gcc" is
         # re-installed.
+
+        # VTK's CMake config needs eigen, expat and utf8cpp from Homebrew.
         run: |
           brew update
           brew install --overwrite openssl@3 python@3.14
@@ -58,9 +60,10 @@ jobs:
             cmake \
             ${{ matrix.blas == 'openblas' && 'openblas' || '' }} \
             ${{ matrix.blas == 'accelerate' && 'veclibfort' || '' }} \
-            open-mpi \
-            libomp suitesparse \
-            qwt vtk opencascade expat
+            libomp open-mpi \
+            suitesparse \
+            qwt opencascade vtk \
+            eigen expat utf8cpp
           echo "HOMEBREW_PREFIX=$(brew --prefix)" >> $GITHUB_ENV
 
       - name: configure

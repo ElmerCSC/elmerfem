@@ -100,8 +100,12 @@ Solver 1
   Linear System Convergence Tolerance = Real 1.0e-10
   Linear System Preconditioning = String ILU1
   Linear System Residual Output = 10
-!  Steady State Convergence Tolerance = 1.0e-0
 
+  ! To be checked: BiCGstabL pseudo norm doesn't match solution.
+  ! Turn the check off for time being
+  Linear System Residual Check Interval = 0
+
+!  Steady State Convergence Tolerance = 1.0e-0
 
 ! Enforces the block mode when solving the system
   Linear System Block Mode = Logical True

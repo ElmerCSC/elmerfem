@@ -85,6 +85,11 @@ MODULE LoadMod
         END SUBROUTINE ElmerSetNoMPI
     END INTERFACE
 
+    INTERFACE
+        SUBROUTINE ElmerHwlocNoGL() BIND(C,name='elmerhwlocnogl')
+        END SUBROUTINE ElmerHwlocNoGL
+    END INTERFACE
+
     ! MATC
 
     INTERFACE

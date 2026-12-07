@@ -171,6 +171,13 @@ SUBROUTINE WhitneyAVSolver_Init0(Model,Solver,dt,Transient)
 
   CALL ListAddNewString( SolverParams,'Variable','AV')
 
+  ! The singular gauge-free curl-curl systems (and saddle point systems from mortars
+  ! and circuits) may benefit from using a partial factorization where the identity is
+  ! used for preconditioning the FE block. This is tied to "Edge Basis" here to retain
+  ! the earlier behaviour:
+  CALL ListAddNewLogical( SolverParams,'Linear System ILU without Edge DOFs', &
+      ListGetLogical( SolverParams,'Edge Basis', Found ) )
+
   IF (LagrangeGauge .AND. Transient .AND. &
       ListCheckPrefixAnyBC( Model, "Mortar BC" ) ) THEN
     CALL Info("WhitneyAVSolver_Init0", "Gauge field is not projected across mortar boundaries.")
@@ -374,7 +381,7 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
   LOGICAL, ALLOCATABLE, SAVE :: TreeEdges(:)
   LOGICAL :: Stat, TG, DoneAssembly=.FALSE., &
          SkipAssembly, ConstantSystem, ConstantBulk, JFix, JFixSolve, FoundRelax, &
-         PiolaVersion, SecondOrder, LFact, LFactFound, EdgeBasis, &
+         PiolaVersion, SecondOrder, LFact, LFactFound, &
          HasTensorReluctivity
   LOGICAL :: SteadyGauge, TransientGauge, TransientGaugeCollected=.FALSE., &
        HasStabC, RegularizeWithMass
@@ -384,6 +391,10 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
 
   REAL(KIND=dp) :: NewtonTol
   INTEGER :: NewtonIter
+  ! Nonlinear convergence from the change of B = curl A instead of A: the gradient part of A is
+  ! not fixed where the system is (nearly) singular, B is
+  LOGICAL :: BConvergence
+  REAL(KIND=dp), ALLOCATABLE :: Aprev(:)
   LOGICAL :: Newton
 
   TYPE(Variable_t), POINTER :: Var, JFixVar, CoordVar
@@ -680,7 +691,9 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
   IF ( dt /= PrevDT .AND. LFactFound .AND. .NOT. LFact ) THEN
     CALL ListAddLogical( SolverParams, 'Linear System Refactorize', .TRUE. )
   END IF
-  EdgeBasis = .NOT.LFactFound .AND. GetLogical( SolverParams, 'Edge Basis', Found )
+
+  BConvergence = GetLogical( SolverParams, 'Nonlinear System Flux Density Convergence', Found )
+  IF( BConvergence ) CALL Info(Caller,'Nonlinear convergence from the change of the flux density B',Level=5)
 
   CALL DefaultStart()
 
@@ -698,12 +711,10 @@ SUBROUTINE WhitneyAVSolver( Model,Solver,dt,Transient )
     IF( DoSolve(i) ) THEN
       IF(i>=NoIterationsMin) EXIT
     END IF
-    IF( EdgeBasis ) CALL ListAddLogical(SolverParams,'Linear System Refactorize',.FALSE.)
 
     ! Currently assume that the source terms are constant over the nonlinear iteration
     JFixSolve = .FALSE.
   END DO
-  IF ( EdgeBasis ) CALL ListRemove( SolverParams, 'Linear System Refactorize' )
 
   IF ( dt /= PrevDT .AND. LFactFound .AND. .NOT. LFact ) THEN
     CALL ListAddLogical( SolverParams, 'Linear System Refactorize', .FALSE. )
@@ -1318,7 +1329,9 @@ END BLOCK
      END IF
   END IF
 
+  IF( BConvergence ) Aprev = Solver % Variable % Values
   norm = DefaultSolve()
+  IF( BConvergence ) CALL FluxDensityConvergence( Aprev, IterNo )
 
   Converged = ( Solver % Variable % NonlinConverged == 1 )
 
@@ -1414,6 +1427,114 @@ END BLOCK
 
 !------------------------------------------------------------------------------
  END FUNCTION DoSolve
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Nonlinear change from B = curl A: 2|B-Bprev|/(|B|+|Bprev|) in the L2 norm over the
+!> domain, with A before (Aprev) and after the solution of this iteration. It replaces the
+!> change ComputeChange computed from A, which also sees the gradient part of A: that part is
+!> not fixed where the system is (nearly) singular (an ungauged formulation with nonconducting
+!> regions) and may vary from one iteration to the next, depending on the linear solver.
+!> In a transient run Aprev of the first iteration of a time step is the previous time step.
+!------------------------------------------------------------------------------
+  SUBROUTINE FluxDensityConvergence( Aprev, IterNo )
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    REAL(KIND=dp) :: Aprev(:)
+    INTEGER :: IterNo
+!------------------------------------------------------------------------------
+    TYPE(Element_t), POINTER :: Elem
+    TYPE(Nodes_t), SAVE :: BNodes
+    TYPE(GaussIntegrationPoints_t) :: IPs
+    REAL(KIND=dp), ALLOCATABLE :: WB(:,:), RotWB(:,:), Bas(:), dBas(:,:), Anew(:), Aold(:)
+    REAL(KIND=dp) :: Bn(3), Bo(3), B2, B2o, dB2, detJ, w, Change, Tol
+    REAL(KIND=dp), POINTER :: Vals(:)
+    INTEGER, POINTER :: VPerm(:)
+    INTEGER, ALLOCATABLE :: Ind(:)
+    INTEGER :: e, k, l, m, c, ne, ned, nep, Degree, Dofs
+    LOGICAL :: stat, Found
+!------------------------------------------------------------------------------
+    Dofs = Solver % Variable % Dofs
+    IF( Dofs /= 1 ) THEN
+      CALL Warn(Caller,'Flux density convergence needs a scalar variable, not applied')
+      RETURN
+    END IF
+    Degree = 1
+    IF( SecondOrder ) Degree = 2
+    Vals => Solver % Variable % Values
+    VPerm => Solver % Variable % Perm
+    ALLOCATE( Ind(Solver % Mesh % MaxElementDOFs) )
+
+    B2 = 0.0_dp; B2o = 0.0_dp; dB2 = 0.0_dp
+    DO e=1,GetNOFActive()
+      Elem => GetActiveElement(e)
+      IF( ParEnv % PEs > 1 ) THEN
+        IF( Elem % PartIndex /= ParEnv % MyPE ) CYCLE
+      END IF
+      ne = GetElementNOFNodes(Elem)
+      ned = GetElementDOFs( Ind, Elem )
+      nep = ne * Solver % Def_Dofs(GetElementFamily(Elem),Elem % BodyId,1)
+      IF( ned <= nep ) CYCLE
+
+      IF( ALLOCATED(Anew) ) THEN
+        IF( SIZE(Anew) < ned ) DEALLOCATE( Anew, Aold, WB, RotWB, Bas, dBas )
+      END IF
+      IF( .NOT. ALLOCATED(Anew) ) ALLOCATE( Anew(ned), Aold(ned), WB(ned,3), RotWB(ned,3), &
+          Bas(ned), dBas(ned,3) )
+
+      DO l=1,ned
+        m = VPerm(Ind(l))
+        IF( m > 0 ) THEN
+          Anew(l) = Vals(m)
+          Aold(l) = Aprev(m)
+        ELSE
+          Anew(l) = 0.0_dp; Aold(l) = 0.0_dp
+        END IF
+      END DO
+
+      CALL GetElementNodes( BNodes, Elem )
+      IPs = GaussPoints( Elem, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
+          EdgeBasisDegree=Degree )
+      DO k=1,IPs % n
+        stat = ElementInfo( Elem, BNodes, IPs % U(k), IPs % V(k), IPs % W(k), detJ, &
+            Bas(1:ned), dBas(1:ned,:), EdgeBasis = WB(1:ned,:), RotBasis = RotWB(1:ned,:), &
+            USolver = pSolver )
+        DO c=1,3
+          Bn(c) = SUM( Anew(nep+1:ned) * RotWB(1:ned-nep,c) )
+          Bo(c) = SUM( Aold(nep+1:ned) * RotWB(1:ned-nep,c) )
+        END DO
+        w = IPs % s(k) * detJ
+        B2  = B2  + w * SUM( Bn**2 )
+        B2o = B2o + w * SUM( Bo**2 )
+        dB2 = dB2 + w * SUM( (Bn-Bo)**2 )
+      END DO
+    END DO
+
+    IF( ParEnv % PEs > 1 ) THEN
+      B2  = ParallelReduction( B2 )
+      B2o = ParallelReduction( B2o )
+      dB2 = ParallelReduction( dB2 )
+    END IF
+
+    Change = 0.0_dp
+    IF( B2 + B2o > 0.0_dp ) Change = 2 * SQRT(dB2) / ( SQRT(B2) + SQRT(B2o) )
+
+    Solver % Variable % NonlinChange = Change
+    Tol = ListGetCReal( SolverParams,'Nonlinear System Convergence Tolerance', Found )
+    IF( Found ) THEN
+      IF( Change <= Tol ) THEN
+        Solver % Variable % NonlinConverged = 1
+      ELSE
+        Solver % Variable % NonlinConverged = 0
+      END IF
+    END IF
+
+    WRITE( Message,'(A,I0,A,ES15.8,ES15.8,A)') 'FluxDensityChange: NS (ITER=',IterNo, &
+        ') (|B|,RELC): (', SQRT(B2), Change, ' ) :: '//TRIM(GetVarName(Solver % Variable))
+    CALL Info(Caller, Message, Level=3)
+!------------------------------------------------------------------------------
+  END SUBROUTINE FluxDensityConvergence
 !------------------------------------------------------------------------------
 
 
@@ -2089,7 +2210,7 @@ END SUBROUTINE LocalConstraintMatrix
     REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3), C(3,3), &
                      RotMLoc(3,3), velo(3), omega(3), omega_velo(3,n), &
                      lorentz_velo(3,n), VeloCrossW(3), RotWJ(3), CVelo(3), &
-                     A_t(3,3), A_t_der(3,3), eps=1.0d-3, Permittivity(n), P_ip
+                     A_t(3,3), A_t_der(3,3), Ht_der(3), eps=1.0d-3, Permittivity(n), P_ip
     REAL(KIND=dp) :: Basis(n),dBasisdx(n,3),DetJ, L(3), G(3), M(3), JFixPot(n), weight
     REAL(KIND=dp) :: LocalLamThick, LocalLamCond, CVeloSum
     REAL(KIND=dp), POINTER :: MuTensor(:,:)
@@ -2192,21 +2313,23 @@ END SUBROUTINE LocalConstraintMatrix
        ELSE IF( HasReluctivityFunction ) THEN
          B_ip = MATMUL( Aloc(np+1:nd), RotWBasis(1:nd-np,:) )
          babs = MAX( SQRT(SUM(B_ip**2)), 1.d-8 )
-         mu = ListGetElementReal( mu_h, Basis, Element, &
-             GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = B_ip )
-         IF (mudim < 2) CALL Fatal(Caller, &
-             'Specify Reluctivity Function as a full (3x3)-tensor')
-         A_t(1:3,1:3) = muTensor(1:3,1:3)
-
          IF( Newton ) THEN
-           ! Use central differencing
+           ! Central differencing along B: A_t_der = d(nu)/d|B|. Done before the
+           ! evaluation at B so that any side effect of a user function finally
+           ! corresponds to the unperturbed B.
            mu = ListGetElementReal( mu_h, Basis, Element, &
                GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = (1+newton_eps)*B_ip )
            A_t_der(1:3,1:3) = muTensor(1:3,1:3)
            mu = ListGetElementReal( mu_h, Basis, Element, &
                GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = (1-newton_eps)*B_ip )
            A_t_der(1:3,1:3) = ( A_t_der(1:3,1:3) - muTensor(1:3,1:3) ) / ( 2*newton_eps*babs)
+           Ht_der = MATMUL(A_t_der, B_ip) / babs
          END IF
+         mu = ListGetElementReal( mu_h, Basis, Element, &
+             GaussPoint = t, Rdim=mudim, Rtensor=MuTensor, DummyVals = B_ip )
+         IF (mudim < 2) CALL Fatal(Caller, &
+             'Specify Reluctivity Function as a full (3x3)-tensor')
+         A_t(1:3,1:3) = muTensor(1:3,1:3)
 
        ELSE IF( HasTensorReluctivity ) THEN
          IF (SIZE(Acoef_t,2) == 1) THEN
@@ -2464,11 +2587,9 @@ END SUBROUTINE LocalConstraintMatrix
                JAC(p,q) = JAC(p,q) + muder * SUM(B_ip(:)*RotWBasis(j,:)) * &
                    SUM(B_ip(:)*RotWBasis(i,:))*detJ*IP % s(t)/Babs
              ELSE IF( HasReluctivityFunction ) THEN
-               ! Note: check this though for anisotropic cases!!!
-               DO k=1,3
-                 JAC(p,q) = JAC(p,q) + SUM(A_t_der(k,:) *  B_ip(k) * RotWBasis(j,:)) * &
-                     SUM(B_ip(:)*RotWBasis(i,:))*detJ*IP % s(t)/Babs
-               END DO
+               ! d(nu(|B|)B)/dB = nu + (d nu/d|B|) B B^T/|B|; row i is the test function
+               JAC(p,q) = JAC(p,q) + SUM(RotWBasis(i,:) * Ht_der(:)) * &
+                   SUM(B_ip(:)*RotWBasis(j,:))*detJ*IP % s(t)
              END IF
            END IF
          END DO

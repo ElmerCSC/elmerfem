@@ -1,3 +1,6 @@
+! Asymmetric diffuser
+! V2-F model test
+
 Header
   Mesh DB "." "diffuser"
 End
@@ -179,11 +182,15 @@ End
 ! again once V2FSolver's own default changed to match it).
 ! Re-pinned: Newton with bubbles now linearises the Picard problem (bubble
 ! trial functions out of the Newton terms); old value 6.99200832E+01
-Solver 1 :: Reference Norm = 7.00532011E+01
+! Re-pinned: KESolver positivity clip resets K again together with epsilon
+! (converged fields shift ~3e-4); old value 7.00532011E+01
+Solver 1 :: Reference Norm = 7.00222541E+01
 Solver 1 :: Reference Norm Tolerance = Real 1.0e-4
 ! Re-pinned: Newton with bubbles now linearises the Picard problem (bubble
 ! trial functions out of the Newton terms); old value 1.46282906E+03
-Solver 2 :: Reference Norm = 1.46437280E+03
+! Re-pinned: KESolver positivity clip resets K again together with epsilon
+! (converged fields shift ~3e-4); old value 1.46437280E+03
+Solver 2 :: Reference Norm = 1.46470370E+03
 Solver 2 :: Reference Norm Tolerance = Real 1.0e-4
 ! Re-pinned: Newton with bubbles now linearises the Picard problem (bubble
 ! trial functions out of the Newton terms); old value 1.00889183E+01

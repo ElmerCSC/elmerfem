@@ -1,3 +1,5 @@
+! Free surface solver test (Flowsolve internal, steady, axisymmetric)
+
 Header
   Check Keywords    Warn
   Mesh DB "." "Free"

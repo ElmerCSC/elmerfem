@@ -282,6 +282,8 @@ MODULE Types
 #endif
 
   TYPE Matrix_t
+    ! PrecMatrix: matrix factorized by the "direct" preconditioner (VankaCreate.F90)
+    TYPE(Matrix_t), POINTER :: PrecMatrix => NULL()
     TYPE(Matrix_t), POINTER :: Child => NULL(), Parent => NULL(), CircuitMatrix => NULL(), &
         ConstraintMatrix=>NULL(), EMatrix=>NULL(), AddMatrix=>NULL(), CollectionMatrix=>NULL()
 
@@ -298,6 +300,13 @@ MODULE Types
 
     INTEGER :: Subband, FORMAT, SolveCount, Comm=-1
     LOGICAL :: Ordered, Lumped, Symmetric, COMPLEX, DGMatrix, Cholesky
+    ! Real matrix whose unknowns come in (re,im) pairs, e.g. the real form of a complex
+    ! problem with a conj() term. Keeps the 2x2 pair structure like COMPLEX does; only the
+    ! linear solvers differ (a complex factorization takes the complex-linear part).
+    LOGICAL :: RealComplex = .FALSE.
+    ! True once a multigrid solve has built its hierarchy for this (top level) matrix;
+    ! only then may a caller ask the multigrid to reuse it for an unchanged matrix.
+    LOGICAL :: MGReady = .FALSE.
 
     INTEGER :: ProjectorBC,ProjectorType
 
@@ -950,6 +959,9 @@ MODULE Types
      TYPE(Projector_t), POINTER :: Next=>NULL()
      TYPE(Mesh_t), POINTER :: Mesh=>NULL()
      TYPE(Matrix_t), POINTER :: Matrix=>NULL(), TMatrix=>NULL()
+     ! The basis used in creating the projector, so that a projector created
+     ! for edge (or nodal) fields is not reused for nodal (or edge) fields:
+     LOGICAL :: EdgeBasis = .FALSE., PiolaT = .FALSE.
    END TYPE Projector_t
 
 

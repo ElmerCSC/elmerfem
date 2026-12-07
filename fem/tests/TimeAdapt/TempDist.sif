@@ -1,3 +1,6 @@
+! Test adaptive time integration
+! runge-kutta time stepping
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "Mesh"

@@ -1,3 +1,5 @@
+! Elasticity solver test in 2D
+
 Header
   Mesh DB "." "elasticity"
 End

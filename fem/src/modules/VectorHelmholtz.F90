@@ -299,7 +299,7 @@ SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
   INTEGER :: i, NoIterationsMax, EdgeBasisDegree
   TYPE(Mesh_t), POINTER :: Mesh
   COMPLEX(KIND=dp) :: PrecDampCoeff
-  LOGICAL :: PiolaVersion, EdgeBasis, LowFrequencyModel, LorenzCondition
+  LOGICAL :: PiolaVersion, LowFrequencyModel, LorenzCondition
   LOGICAL :: UseGaussLaw, ChargeConservation
   LOGICAL :: EigenProblem, ZeroShift, ModeProjection
   TYPE(ValueList_t), POINTER :: SolverParams
@@ -407,16 +407,11 @@ SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
       'Nonlinear System Max Iterations',Found)
   IF(.NOT. Found) NoIterationsMax = 1
 
-  EdgeBasis = .NOT. ListCheckPresent( SolverParams,'Linear System Refactorize' ) .AND. &
-      GetLogical( SolverParams, 'Edge Basis', Found )
-
   CALL DefaultStart()
 
   DO i=1,NoIterationsMax
     IF( DoSolve() ) EXIT
-    IF( EdgeBasis ) CALL ListAddLogical( SolverParams,'Linear System Refactorize',.FALSE.)
   END DO
-  IF ( EdgeBasis ) CALL ListRemove( SolverParams, 'Linear System Refactorize' )
 
   CALL DefaultFinish()
 
