@@ -992,6 +992,9 @@ CONTAINS
               yc = r * Solver % Mesh % Nodes % y(NodeIndexes(1)) + (1-r) * Solver % Mesh % Nodes % y(NodeIndexes(2))
               CALL GetPolylineValue(xc, yc, PolylineCol, PrevCutValues(dofs*(j-1)+1:dofs*j,1))
             END IF
+
+            ! Use it as the initial guess too
+            CutValues(dofs*(j-1)+1:dofs*j) = PrevCutValues(dofs*(j-1)+1:dofs*j,1)
           END IF
         END IF
       END IF        
