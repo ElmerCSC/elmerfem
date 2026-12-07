@@ -535,6 +535,10 @@ void STDCALLBULL FC_FUNC(solvehypre1,SOLVEHYPRE1)
      /* (Recommended) General solver options */
      HYPRE_ILUSetType(precond, ilu_type=*ILUn); /* 0, 1, 10, 11, 20, 21, 30, 31, 40, 41, 50 */
      HYPRE_ILUSetMaxIter(precond, max_iter=1);
+     /* As a preconditioner: one application, no tolerance. Otherwise the default
+        tol (1e-7) is never met in one sweep and every application raises the
+        sticky HYPRE_ERROR_CONV flag, reported after an otherwise converged solve. */
+     HYPRE_ILUSetTol(precond, 0.0);
 #if 0
      HYPRE_ILUSetTol(precond, tol);
      HYPRE_ILUSetLocalReordering(precond, reordering); /* 0: none, 1: RCM */
