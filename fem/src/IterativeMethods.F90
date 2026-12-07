@@ -449,16 +449,15 @@ CONTAINS
       LOGICAL :: Converged, Diverged
       REAL(KIND=dp) :: MinTolerance, MaxTolerance, Residual
       INTEGER :: OutputInterval
-      REAL(KIND=dp) :: bnorm,rnorm,s,q
-      INTEGER, POINTER :: Cols(:),Rows(:)
+      REAL(KIND=dp) :: bnorm,rnorm,s,sabs
+      INTEGER, POINTER :: Rows(:)
       REAL(KIND=dp), POINTER :: Values(:)
       REAL(KIND=dp), ALLOCATABLE :: R(:), M(:)
 !------------------------------------------------------------------------------
-      INTEGER :: i,j,k,n
+      INTEGER :: i,j,k,n,nfix
 !------------------------------------------------------------------------------
 
       Rows   => A % Rows
-      Cols   => A % Cols
       Values => A % Values
 
       Converged = .FALSE.
@@ -475,25 +474,47 @@ CONTAINS
       Residual = rnorm / bnorm
       Converged = (Residual < MinTolerance)
       Diverged = (Residual > MaxTolerance) .OR. (Residual /= Residual)
-      IF( Converged .OR. Diverged) RETURN
+      IF( Converged .OR. Diverged) THEN
+        DEALLOCATE( R, M )
+        RETURN
+      END IF
 
-      ! Perform preconditioning by mass lumping
+      ! Perform preconditioning by mass lumping. If some row sums are not
+      ! positive (e.g. vertex rows of quadratic mass matrices, or pure diffusion)
+      ! use the absolute row sum instead for all (local) rows. For symmetric positive
+      ! definite matrices this always converges, and for matrices with
+      ! nonnegative entries it is the same as the row sum.
+      nfix = 0
       DO i=1,n
         s = 0.0_dp
+        sabs = 0.0_dp
         DO j=Rows(i),Rows(i+1)-1
           s = s + Values( j )
+          sabs = sabs + ABS( Values(j) )
         END DO
-        M(i) = s
+        IF( s > 1.0d-10 * sabs ) THEN
+          M(i) = s
+        ELSE
+          nfix = nfix + 1
+          M(i) = 0.0_dp
+        END IF
       END DO
 
-      DO k=1,Rounds
+      IF( nfix > 0 ) THEN
+        WRITE( Message,'(A,I0,A)') 'Row sum not positive in ',nfix,' rows, using absolute row sums'
+        CALL Info('Richardson',Message,Level=6)
         DO i=1,n
-          IF( k == 1 ) THEN
-            x(i) = b(i) / M(i)
+          sabs = SUM( ABS( Values(Rows(i):Rows(i+1)-1) ) )
+          IF( sabs > 0.0_dp ) THEN
+            M(i) = sabs
           ELSE
-            x(i) = x(i) + r(i) / M(i)
+            M(i) = 1.0_dp
           END IF
         END DO
+      END IF
+
+      DO k=1,Rounds
+        x(1:n) = x(1:n) + r(1:n) / M(1:n)
 
         CALL matvecsubr( x, r, ipar )
 

@@ -1704,11 +1704,19 @@ CONTAINS
         'partition neighbours checksum')
       ParOper = 'sum'
 
-    CASE('max','max abs','boundary max','boundary max abs')
+    CASE('max','boundary max')
       ParOper = 'max'
 
-    CASE('min','min abs','boundary min','boundary min abs')
+    CASE('min','boundary min')
       ParOper = 'min'
+
+      ! These return the signed value having the largest/smallest magnitude. Hence
+      ! they cannot be reduced with a plain 'max' or 'min' of the signed values.
+    CASE('max abs','boundary max abs')
+      ParOper = 'max abs'
+
+    CASE('min abs','boundary min abs')
+      ParOper = 'min abs'
 
       ! These operators should already be more of less parallel
     CASE('partitions','cpu time','wall time','cpu memory','norm','nonlin change','steady state change',&
@@ -1742,7 +1750,7 @@ CONTAINS
     LOGICAL, OPTIONAL :: CheckForDuplicates
     !------------------------------------------------------------------------
     INTEGER :: i,n
-    REAL(KIND=dp) :: ParVal
+    REAL(KIND=dp) :: ParVal, ParVal2, AbsVal
     CHARACTER(LEN=MAX_NAME_LEN) :: Str, ParOper
 
     LOGICAL, ALLOCATABLE :: TmpValuesInteger(:)
@@ -1852,6 +1860,10 @@ CONTAINS
           MPIOper = 2
         CASE('mean' )
           MPIOper = 3
+        CASE('max abs' )
+          MPIOper = 4
+        CASE('min abs' )
+          MPIOper = 5
         CASE('none' )
           MPIOper = -1
 
@@ -1861,7 +1873,26 @@ CONTAINS
 
         END SELECT
 
-        IF( MPIOper >= 0 ) THEN
+        IF( MPIOper == 4 ) THEN
+          ! Signed value of largest magnitude: it is either the global max or the global min.
+          ParVal = ParallelReduction( Val, 2 )
+          ParVal2 = ParallelReduction( Val, 1 )
+          IF( ABS(ParVal2) > ABS(ParVal) ) ParVal = ParVal2
+          Values(n) = ParVal
+          WRITE( ValueNames(n),'(A)') TRIM( ValueNames(n) )//' : mpi_max'
+        ELSE IF( MPIOper == 5 ) THEN
+          ! Signed value of smallest magnitude: find the magnitude first and then the
+          ! value among the partitions having it.
+          AbsVal = ParallelReduction( ABS(Val), 1 )
+          IF( ABS(Val) == AbsVal ) THEN
+            ParVal2 = Val
+          ELSE
+            ParVal2 = -HUGE(Val)
+          END IF
+          ParVal = ParallelReduction( ParVal2, 2 )
+          Values(n) = ParVal
+          WRITE( ValueNames(n),'(A)') TRIM( ValueNames(n) )//' : mpi_min'
+        ELSE IF( MPIOper >= 0 ) THEN
           ParVal = ParallelReduction( Val, MPIOper )
           Values(n) = ParVal
           WRITE( ValueNames(n),'(A)') TRIM( ValueNames(n) )//' : mpi_'//TRIM(ParOper)
@@ -2305,6 +2336,11 @@ CONTAINS
       n = Element % TYPE % NumberOfNodes
 
       IF ( Element % TYPE % ElementCode == 101 ) CYCLE
+
+      ! Skip halo elements, they are owned and integrated by another partition.
+      IF( ParEnv % PEs > 1 ) THEN
+        IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
+      END IF
 
       IF( ElementalVar ) THEN
         PermIndexes => Element % DgIndexes

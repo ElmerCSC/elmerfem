@@ -1200,7 +1200,7 @@ CONTAINS
     LOGICAL :: Relax,GotIt,Stat,ScaleSystem, EigenAnalysis, HarmonicAnalysis,&
                BackRotation, ApplyRowEquilibration, ApplyLimiter, Parallel, &
                SkipZeroRhs, SkipLoads, ComplexSystem, ComputeChangeScaled, &
-               RecursiveAnalysis, CalcLoads, NotParallel, MGNewSystem
+               RecursiveAnalysis, CalcLoads, NotParallel, DoFCT, FCTSteady, MGNewSystem
     INTEGER :: n,i,j,k,l,ii,m,DOF,istat,this,mn, AllocStat
     CHARACTER(:), ALLOCATABLE :: Method, Prec, SaveSlot
     TYPE(C_FUNPTR) :: Proc
@@ -1512,6 +1512,22 @@ CONTAINS
     END IF
 
 
+! Flux corrected transport (FCT): In steady state (TimeOrder=0) the limited
+! antidiffusive fluxes of the previous iterate are added to the r.h.s. of the low
+! order system before the solution (defect correction). In transient cases the
+! correction is applied after the solution, see below.
+! The recursive call within FCT_Correction has 'fct: Linear System FCT' set False.
+!-----------------------------------------------------------------------------
+    DoFCT = .FALSE.
+    FCTSteady = .FALSE.
+    IF( ListGetLogical( Params,'Linear System FCT',GotIt ) ) THEN
+      IF( ASSOCIATED( A, Solver % Matrix ) ) THEN
+        DoFCT = .TRUE.
+        FCTSteady = ( Solver % TimeOrder == 0 )
+      END IF
+    END IF
+    IF( DoFCT .AND. FCTSteady ) CALL FCT_Correction( Solver, b )
+
 ! Check whether b=0 since then equation Ax=b has only the trivial solution, x=0.
 ! In case of a limiter one still may need to check the limiter for contact.
 !-----------------------------------------------------------------------------
@@ -1556,6 +1572,15 @@ CONTAINS
     ComputeChangeScaled = ListGetLogical(Params,&
         'Nonlinear System Compute Change in Scaled System',GotIt)
     IF(.NOT.GotIt) ComputeChangeScaled = .FALSE.
+
+    ! FCT correction is applied before the nonlinear change is computed in the
+    ! original scaling. Hence the change can not be computed in the scaled system.
+    IF( ComputeChangeScaled ) THEN
+      IF( ListGetLogical( Params,'Linear System FCT',GotIt ) ) THEN
+        CALL Warn(Caller,'Nonlinear change cannot be computed in scaled system with FCT!')
+        ComputeChangeScaled = .FALSE.
+      END IF
+    END IF
 
     IF(ComputeChangeScaled) THEN
       ALLOCATE(NonlinVals(SIZE(x)))
@@ -1789,6 +1814,11 @@ CONTAINS
 !------------------------------------------------------------------------------
 ! Compute the change of the solution with different methods
 !------------------------------------------------------------------------------
+    ! If flux corrected transport is used then apply the corrector to the low order
+    ! solution before computing the change. Then the nonlinear change and relaxation
+    ! concern the corrected solution and the fixed point is the true FCT solution.
+    IF( DoFCT .AND. .NOT. FCTSteady ) CALL FCT_Correction( Solver )
+
     IF(.NOT.ComputeChangeScaled) THEN
       CALL ComputeChange(Solver,.FALSE.,n, x, Matrix=A, RHS=b )
     END IF
@@ -7666,9 +7696,12 @@ CONTAINS
   !> For more information see, for example,
   !> Dmitri Kuzmin (2008): "Explicit and implicit FEM-FCT algorithms with flux linearization"
   !----------------------------------------------------------------------
-  SUBROUTINE FCT_Correction( Solver )
+  SUBROUTINE FCT_Correction( Solver, b )
 
     TYPE(Solver_t) :: Solver
+    !> Steady state: r.h.s. vector to which the limited antidiffusive fluxes are added.
+    !> Transient: not present, the correction is applied to the low order solution.
+    REAL(KIND=dp), OPTIONAL :: b(:)
 
     TYPE(Valuelist_t), POINTER :: Params
     TYPE(Mesh_t), POINTER :: Mesh
@@ -7682,17 +7715,25 @@ CONTAINS
     REAL(KIND=dp) :: rsum, Norm,m_ij,k_ij,du,d_ij,f_ij,c_ij,Ceps,CorrCoeff,&
         rmi,rmj,rpi,rpj,dt
     TYPE(Variable_t), POINTER :: Var, Variables
-    LOGICAL :: Found, Symmetric, SaveFields, SkipCorrection
+    LOGICAL :: Found, SaveFields, SkipCorrection
     CHARACTER(:), ALLOCATABLE :: VarName, TmpVarName
 
     REAL(KIND=dp), POINTER :: mmc(:), mmc_h(:), fct_d(:)
+    REAL(KIND=dp), POINTER :: EdgeW(:)
+    REAL(KIND=dp) :: w_ij
+    LOGICAL :: SmoothLimiter
+    CHARACTER(:), ALLOCATABLE :: LimiterType
+    REAL(KIND=dp) :: du_eps, umin, umax, PreWidth
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:)
+    LOGICAL :: Steady
+    ! Nodal coefficient of the limiter: M_L/dt (transient) or sum of l_ij (steady)
+    REAL(KIND=dp), ALLOCATABLE :: Mdt(:)
 
     Params => Solver % Values
+    Steady = PRESENT( b )
 
     SkipCorrection = ListGetLogical( Params,'FCT Correction Skip',Found )
-    Symmetric = ListGetLogical( Params,'FCT Correction Symmetric',Found )
     SaveFields = ListGetLogical( Params,'FCT Correction Save',Found )
 
     IF( SkipCorrection .AND. .NOT. SaveFields ) THEN
@@ -7716,11 +7757,19 @@ CONTAINS
     M_C => A % MassValues
     Perm => Solver % Variable % Perm
 
-    M_L => A % MassValuesLumped
-    IF (ParEnv % PEs>1) CALL ParallelSumVector(A,M_L)
+    ALLOCATE( Mdt(n) )
+    IF( Steady ) THEN
+      CALL Info('FCT_Correction','Steady state: adding limited fluxes to r.h.s.',Level=8)
+      M_L => NULL()
+      dt = 1.0_dp
+    ELSE
+      M_L => A % MassValuesLumped
+      IF (ParEnv % PEs>1) CALL ParallelSumVector(A,M_L)
 
-    Var => VariableGet( Variables,'timestep size')
-    dt = Var % Values(1)
+      Var => VariableGet( Variables,'timestep size')
+      dt = Var % Values(1)
+      Mdt = M_L / dt
+    END IF
 
     ! low order solution at the start, high order in the end
     u => Solver % Variable % Values
@@ -7811,7 +7860,7 @@ CONTAINS
           TmpVarName, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
-    Var % Values = M_L
+    IF( .NOT. Steady ) Var % Values = M_L
 
     ! higher order correction
     TmpVarName = TRIM( VarName )//' fctcorr'
@@ -7827,42 +7876,27 @@ CONTAINS
     ! 1) Compute the nodal time derivatives
     ! M_C*udot=K*ulow  (M_C is the consistent mass matrix)
     !----------------------------------------------------------------------
+    ! Compute: ku = K*ulow-b, with Dirichlet rows replaced.
+    ! In steady state there is no time derivative.
+    udot = 0.0_dp
+    IF( .NOT. Steady ) THEN
     CALL Info('FCT_Correction','Compute nodal time derivatives',Level=10)
-    ! Compute: ku = K*ulow
-#if 0
-    DO i=1,n
-      rsum = 0.0_dp
-      DO k=Rows(i),Rows(i+1)-1
-        j = Cols(k)
-        K_ij = BulkValues(k)
-        rsum = rsum + K_ij * u(j)
-      END DO
-      ku(i) = rsum
-    END DO
-    ! Solve the linear system for udot
-    ! The stiffness matrix is momentarily replaced by the consistent mass matrix M_C
-    ! Also the namespace is replaced to 'fct:' so that different strategies may
-    ! be applied to the mass matrix solution.
-    CALL ListPushNameSpace('fct:')
-    CALL ListAddLogical( Params,'fct: Skip Compute Nonlinear Change',.TRUE.)
-    CALL ListAddLogical( Params,'fct: Skip Advance Nonlinear iter',.TRUE.)
-    SaveValues => A % Values
-    A % Values => M_C
-    CALL SolveLinearSystem( A, ku, udot, Norm, 1, Solver )
-    A % Values => SaveValues
-    CALL ListPopNamespace()
-#else
 
   BLOCK
     REAL(KIND=dp), ALLOCATABLE :: TmpRhsVec(:), TmpXVec(:)
+    REAL(KIND=dp), ALLOCATABLE, TARGET :: McMod(:)
+    REAL(KIND=dp), POINTER :: uprev(:)
+    LOGICAL :: HasCons
 
     SaveValues => A % Values
-
+    HasCons = .FALSE.
+    IF( ALLOCATED( A % ConstrainedDOF ) ) HasCons = ANY( A % ConstrainedDOF(1:n) )
+    A % Values => BulkValues
+    
     IF (Parenv % PEs>1) THEN
       ALLOCATE(TmpRHSVec(n), TmpXVec(n))
       TmpxVec = 0._dp; tmpRHSVec = 0._dp
 
-      A % Values => BulkValues
       CALL ParallelInitSolve(A,TmpXVec,TmpRhsVec,u)
       CALL ParallelVector(A,TmpRhsvec,u)
 
@@ -7871,34 +7905,101 @@ CONTAINS
       CALL PartitionVector(A,Ku,TmpXVec)
       DEALLOCATE(TmpRhsVec, TmpXVec)
     ELSE
+      CALL MatrixVectorMultiply(A,u,ku)
+    END IF
+           
+    ! Include the source term, i.e. M_C*udot = A*u - b. Here udot = -du/dt.
+    IF( ASSOCIATED( A % BulkRHS ) ) ku(1:n) = ku(1:n) - A % BulkRHS(1:n)
+    
+    ! At Dirichlet dofs A*u-b does not give the time derivative since the boundary
+    ! flux is missing. Use the known time derivative there instead, and eliminate it
+    ! from the other rows. Otherwise the error would spread to the whole domain.
+    IF( HasCons ) THEN
+      uprev => Solver % Variable % PrevValues(:,1)
+      ALLOCATE( McMod(SIZE(M_C)) )
+      McMod = M_C
+
+      ! We will misuse "udot" here for a while.
+      udot = 0.0_dp
+      WHERE( A % ConstrainedDOF(1:n) ) udot = -( u(1:n) - uprev(1:n) ) / dt
+
       DO i=1,n
-        rsum = 0._dp
-        DO k=Rows(i),Rows(i+1)-1
-          j = Cols(k)
-          K_ij = BulkValues(k)
-          rsum = rsum + K_ij * u(j)
-        END DO
-        ku(i) = rsum
+        IF( A % ConstrainedDOF(i) ) THEN
+          McMod(Rows(i):Rows(i+1)-1) = 0.0_dp
+          McMod(A % Diag(i)) = 1.0_dp
+          ku(i) = udot(i)
+        ELSE
+          DO k=Rows(i),Rows(i+1)-1
+            j = Cols(k)
+            IF( A % ConstrainedDOF(j) ) THEN
+              ku(i) = ku(i) - M_C(k) * udot(j)
+              McMod(k) = 0.0_dp
+            END IF
+          END DO
+        END IF
       END DO
+      A % Values => McMod
+    ELSE
+      A % Values => M_C      
     END IF
 
+    ! The consistent mass matrix is temporarily the system matrix. Detach it from
+    ! MassValues as otherwise e.g. the matrix scaling would be applied twice to it.
+    A % MassValues => NULL()
+    
     CALL ListPushNameSpace('fct:')
     CALL ListAddLogical( Params,'fct: Skip Compute Nonlinear Change',.TRUE.)
     CALL ListAddLogical( Params,'fct: Skip Advance Nonlinear iter',.TRUE.)
+    CALL ListAddLogical( Params,'fct: Linear System FCT',.FALSE.)
 
-    A % Values => M_C
+    ! Initialize udot since it may have crap.
     udot = 0._dp
     CALL SolveLinearSystem(A,Ku,Udot,Norm,1,Solver)
     CALL ListPopNamespace()
 
     A % Values => SaveValues
+    A % MassValues => M_C
+    IF( HasCons ) DEALLOCATE( McMod )
   END BLOCK
-#endif
+    END IF
+
 
     ! Computation of correction factors (Zalesak's limiter)
     ! Code derived initially from Kuzmin's subroutine
     !---------------------------------------------------------
     CALL Info('FCT_Correction','Compute correction factors',Level=10)
+
+    ! Choose the limiter. The default is the classical Zalesak limiter.
+    ! The smooth limiter replaces the non-smooth parts of the Zalesak limiter by
+    ! smooth functions that never exceed the original ones. This improves the
+    ! convergence of nonlinear iterations as the limiter does not switch on and off.
+    LimiterType = ListGetString( Params,'FCT Limiter',Found )
+    IF( .NOT. Found ) LimiterType = 'zalesak'
+    SELECT CASE( LimiterType )
+    CASE('zalesak')
+      SmoothLimiter = .FALSE.
+    CASE('smooth')
+      SmoothLimiter = .TRUE.
+    CASE DEFAULT
+      CALL Fatal('FCT_Correction','Unknown "FCT Limiter": '//TRIM(LimiterType))
+    END SELECT
+
+    IF( SmoothLimiter ) THEN
+      ! Width of the smooth prelimiting ramp relative to the range of the solution
+      PreWidth = ListGetCReal( Params,'FCT Prelimiting Width',Found )
+      IF( .NOT. Found ) PreWidth = 1.0e-2_dp
+      umax = MAXVAL( u(1:n) )
+      umin = MINVAL( u(1:n) )
+      IF( ParEnv % PEs > 1 ) THEN
+        umax = ParallelReduction( umax, 2 )
+        umin = ParallelReduction( umin, 1 )
+      END IF
+      du_eps = PreWidth * ( umax - umin )
+      IF( du_eps <= TINY( du_eps ) ) du_eps = TINY( du_eps )
+      WRITE( Message,'(A,ES12.3)') 'Using smooth limiter with prelimiting width: ',du_eps
+      CALL Info('FCT_Correction',Message,Level=10)
+    END IF
+
     pp = 0
     pm = 0
     qp = 0
@@ -7915,6 +8016,14 @@ CONTAINS
         IF ( Element % PartIndex /= ParEnv % MyPE ) CYCLE
         Activenodes(Solver % Variable % Perm(Element % NodeIndexes)) = .TRUE.
       END DO
+
+      ! Share of each edge for this partition. The sums over the edges are computed
+      ! with the shares and then summed over the partitions.
+      ! These have been computed in CRS_FCTLowOrder
+      EdgeW => A % FCT_W
+      IF( .NOT. ASSOCIATED( EdgeW ) ) THEN
+        CALL Fatal('FCT_Correction','Parallel edge weights > FCT_W < not computed!')
+      END IF
     ELSE
       fct_d => A % FCT_D
       mmc => A % MassValues
@@ -7927,8 +8036,11 @@ CONTAINS
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
 
+        w_ij = 1.0_dp
         IF (ParEnv % PEs>1) THEN
           IF ( .NOT.ActiveNodes(j) ) CYCLE
+          w_ij = EdgeW(k)
+          IF( w_ij <= 0.0_dp ) CYCLE
         END IF
 
         ! Compute the raw antidiffusive fluxes
@@ -7937,8 +8049,7 @@ CONTAINS
         ! d_ij and m_ij are both symmetric
         ! Hence F_ji = -F_ij
 
-        f_ij = mmc(k)*(udot(i)-udot(j)) + fct_d(k)*(u(i)-u(j))
-        IF ( ParEnv % PEs>1 ) f_ij=f_ij+mmc_h(k)*(udot(i)-udot(j))
+        f_ij = AntidiffusiveFlux( i, j, k )
         ! Compared to Kuzmin's paper F_ij=-F_ij since d_ij and
         ! udot have different signs.
         f_ij = -f_ij
@@ -7947,12 +8058,16 @@ CONTAINS
         du = u(j)-u(i)
 
         ! Prelimiting of antidiffusive fluxes i.e. du and the flux have different signs
-        IF (f_ij*du >= TINY(du)) THEN
+        IF( SmoothLimiter ) THEN
+          f_ij = PrelimitFactor( f_ij, du ) * f_ij
+          pp(i) = pp(i) + w_ij * MAX(0._dp,f_ij)
+          pm(i) = pm(i) + w_ij * MIN(0._dp,f_ij)
+        ELSE IF (f_ij*du >= TINY(du)) THEN
           f_ij = 0._dp
         ELSE
           ! Positive/negative edge contributions
-          pp(i) = pp(i) + MAX(0._dp,f_ij)
-          pm(i) = pm(i) + MIN(0._dp,f_ij)
+          pp(i) = pp(i) + w_ij * MAX(0._dp,f_ij)
+          pm(i) = pm(i) + w_ij * MIN(0._dp,f_ij)
         END IF
 
         ! Maximum/minimum solution increments
@@ -7973,17 +8088,51 @@ CONTAINS
 
     ! Correct the low-order solution
     ! (M_L*ufct)_i=(M_L*ulow)_i+dt*sum(alpha_ij*f_ij)
+    ! Zalesak: R+_i = min(1,M_L*Q+_i/(dt*P+_i)), R-_i = min(1,M_L*Q-_i/(dt*P-_i))
     !-------------------------------------------------
     ! Symmetric flux limiting
     ! Correction of the right-hand side
 
 
-    !   IF (ParEnv % PEs>1) THEN
-    !     CALL ParallelSumVector(A,pm)
-    !     CALL ParallelSumVector(A,pp)
-    !     CALL ParallelSumVector(A,qm)
-    !     CALL ParallelSumVector(A,qp)
-    !   END IF
+    ! In parallel the edge sums are partial, sum them over the partitions.
+    ! The extreme increments are taken over all partitions sharing the node.
+    IF (ParEnv % PEs>1) THEN
+      CALL ParallelSumVector(A,pm)
+      CALL ParallelSumVector(A,pp)
+      CALL ParallelSumVector(A,qm,OPER_MIN)
+      CALL ParallelSumVector(A,qp,OPER_MAX)
+    END IF
+
+    ! In steady state the role of M_L/dt in the limiter is taken by the sum of the
+    ! off-diagonal entries l_ij = -(a_ij+d_ij) >= 0 of the full low order matrix, i.e.
+    ! Q+_i = q_i*(u_i^max-u_i), q_i = sum_j l_ij. This guarantees the local discrete
+    ! maximum principle for the converged solution (Kuzmin).
+    IF( Steady ) THEN
+      Mdt = 0.0_dp
+      DO i=1,n
+        IF( ParEnv % PEs > 1 ) THEN
+          IF( .NOT. ActiveNodes(i) ) CYCLE
+        END IF
+        DO k=Rows(i),Rows(i+1)-1
+          j = Cols(k)
+          IF( j == i ) CYCLE
+          w_ij = 1.0_dp
+          k_ij = BulkValues(k)
+          IF( ParEnv % PEs > 1 ) THEN
+            IF( .NOT. ActiveNodes(j) ) CYCLE
+            w_ij = EdgeW(k)
+            IF( w_ij <= 0.0_dp ) CYCLE
+            k_ij = k_ij + A % HaloValues(k)
+          END IF
+          Mdt(i) = Mdt(i) + w_ij * MAX( 0.0_dp, -( k_ij + fct_d(k) ) )
+        END DO
+      END DO
+      IF( ParEnv % PEs > 1 ) CALL ParallelSumVector(A,Mdt)
+      IF( SaveFields ) THEN
+        Var => VariableGet( Variables, TRIM( VarName )//' fctmm' )
+        IF( ASSOCIATED( Var ) ) Var % Values = Mdt
+      END IF
+    END IF
 
     CorrCoeff = ListGetCReal( Params,'FCT Correction Coefficient',Found )
     IF( .NOT. Found ) CorrCoeff = 1._dp
@@ -7996,57 +8145,66 @@ CONTAINS
         IF( .NOT. ActiveNodes(i)) CYCLE
       END IF
 
-      IF( pp(i) > Ceps ) THEN
-        rpi = MIN( 1._dp, M_L(i)*qp(i)/pp(i) )
-      ELSE
-        rpi = 0._dp
+      ! Dirichlet dofs keep their value, they get no correction.
+      IF( ALLOCATED( A % ConstrainedDOF ) ) THEN
+        IF( A % ConstrainedDOF(i) ) CYCLE
       END IF
 
-      IF( pm(i) < -Ceps ) THEN
-        rmi = MIN( 1._dp, M_L(i)*qm(i)/pm(i) )
-      ELSE
-        rmi = 0._dp
-      END IF
+      rpi = NodalFactor( pp(i), Mdt(i)*qp(i) )
+      rmi = NodalFactor( -pm(i), -Mdt(i)*qm(i) )
 
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
+        w_ij = 1.0_dp
         IF(ParEnv % PEs>1) THEN
           IF(.NOT.ActiveNodes(j)) CYCLE
+          w_ij = EdgeW(k)
+          IF( w_ij <= 0.0_dp ) CYCLE
         END IF
 
-        f_ij = mmc(k)*(udot(i)-udot(j))  + fct_d(k)*(u(i)-u(j))
-        IF (ParEnv % PEs>1) f_ij = f_ij + mmc_h(k)*(udot(i)-udot(j))
+        f_ij = AntidiffusiveFlux( i, j, k )
         f_ij = -f_ij
 
-        IF (f_ij > 0) THEN
-          IF( pm(j) < -Ceps ) THEN
-            rmj = MIN( 1.0_dp, M_L(j)*qm(j)/pm(j) )
-          ELSE
-            rmj = 0._dp
-          END IF
-          c_ij = MIN(rpi,rmj)
+        ! Fluxes that were prelimited above are not applied either
+        IF( SmoothLimiter ) THEN
+          f_ij = PrelimitFactor( f_ij, u(j)-u(i) ) * f_ij
         ELSE
-          IF( pp(j) > Ceps ) THEN
-            rpj = MIN( 1._dp, M_L(j)*qp(j)/pp(j) )
-          ELSE
-            rpj = 0._dp
-          END IF
-          c_ij = MIN(rmi,rpj)
+          IF( f_ij * (u(j)-u(i)) >= TINY(du) ) CYCLE
         END IF
-        corr(i) = corr(i) + c_ij * f_ij
+
+        IF (f_ij > 0) THEN
+          rmj = NodalFactor( -pm(j), -Mdt(j)*qm(j) )
+          c_ij = EdgeFactor(rpi,rmj)
+        ELSE
+          rpj = NodalFactor( pp(j), Mdt(j)*qp(j) )
+          c_ij = EdgeFactor(rmi,rpj)
+        END IF
+        corr(i) = corr(i) + w_ij * c_ij * f_ij
       END DO
-      corr(i) = CorrCoeff * corr(i) / M_L(i)
+      IF( Steady ) THEN
+        ! Limited antidiffusive flux to the r.h.s. In parallel this is the share of this
+        ! partition, the r.h.s. contributions are summed by the parallel solver.
+        corr(i) = CorrCoeff * corr(i)
+      ELSE
+        corr(i) = CorrCoeff * corr(i) / Mdt(i)
+      END IF
     END DO
 
     IF (ParEnv % PEs>1) THEN
-!     CALL ParallelSumVector(A,corr)
-      DEALLOCATE(A % HaloValues, A % HaloMassValues)
+      ! The correction of shared nodes is the sum of the partial corrections.
+      ! The scaling with M_L above is linear and M_L is already summed.
+      IF( .NOT. Steady ) CALL ParallelSumVector(A,corr)
+      IF( ASSOCIATED( A % HaloValues ) ) DEALLOCATE( A % HaloValues )
+      IF( ASSOCIATED( A % HaloMassValues ) ) DEALLOCATE( A % HaloMassValues )
       A % HaloValues => Null(); A % HaloMassValues => Null()
     END IF
 
     ! Optionally skip applying the correction, just for debugging purposes
     IF( SkipCorrection ) THEN
       CALL Info('FCT_Correction','Skipping Applying corrector',Level=6)
+    ELSE IF( Steady ) THEN
+      CALL Info('FCT_Correction','Adding limited antidiffusive fluxes to r.h.s.',Level=10)
+      b(1:n) = b(1:n) + corr(1:n)
     ELSE
       CALL Info('FCT_Correction','Applying corrector for the low order solution',Level=10)
 
@@ -8054,6 +8212,88 @@ CONTAINS
 
       ! PRINT *,'FCT Norm After Correction:',SQRT( SUM( Solver % Variable % Values**2) )
     END IF
+
+  CONTAINS
+
+    ! Raw antidiffusive flux f_ij = m_ij*[udot(i)-udot(j)]+d_ij*[u(i)-u(j)].
+    ! There is no mass term in steady state.
+    !------------------------------------------------------------------------------
+    FUNCTION AntidiffusiveFlux( i, j, k ) RESULT ( f )
+      INTEGER :: i, j, k
+      REAL(KIND=dp) :: f
+
+      f = fct_d(k)*(u(i)-u(j))
+      IF( .NOT. Steady ) THEN
+        f = f + mmc(k)*(udot(i)-udot(j))
+        IF( ParEnv % PEs > 1 ) f = f + mmc_h(k)*(udot(i)-udot(j))
+      END IF
+    END FUNCTION AntidiffusiveFlux
+
+
+    ! Nodal correction factor R = min(1,Q/P) for P,Q >= 0.
+    ! Smooth version: R = s(Q/P) with s(r) = r - r^2/4 for r < 2, and s(r) = 1 otherwise.
+    ! s is C1 continuous and s(r) <= min(1,r). Hence the bounds are preserved as with the
+    ! Zalesak limiter and the full correction is applied when Q/P >= 2.
+    !------------------------------------------------------------------------------
+    FUNCTION NodalFactor( P, Q ) RESULT ( R )
+      REAL(KIND=dp) :: P, Q, R
+      REAL(KIND=dp) :: rat
+
+      IF( P > Ceps ) THEN
+        rat = MAX( 0.0_dp, Q / P )
+        IF( SmoothLimiter ) THEN
+          IF( rat < 2.0_dp ) THEN
+            R = rat - 0.25_dp * rat**2
+          ELSE
+            R = 1.0_dp
+          END IF
+        ELSE
+          R = MIN( 1.0_dp, rat )
+        END IF
+      ELSE
+        ! No fluxes to limit. The Zalesak limiter traditionally sets zero here.
+        ! For the smooth limiter set one to have continuity as P -> 0.
+        IF( SmoothLimiter ) THEN
+          R = 1.0_dp
+        ELSE
+          R = 0.0_dp
+        END IF
+      END IF
+    END FUNCTION NodalFactor
+
+
+    ! Edge correction factor from the two nodal factors.
+    ! Zalesak: min(Ri,Rj). Smooth: Ri*Rj which is smooth and Ri*Rj <= min(Ri,Rj)
+    ! as Ri,Rj are in [0,1].
+    !------------------------------------------------------------------------------
+    FUNCTION EdgeFactor( Ri, Rj ) RESULT ( c )
+      REAL(KIND=dp) :: Ri, Rj, c
+
+      IF( SmoothLimiter ) THEN
+        c = Ri * Rj
+      ELSE
+        c = MIN( Ri, Rj )
+      END IF
+    END FUNCTION EdgeFactor
+
+
+    ! Smooth prelimiting factor. The flux is fully kept when it is diffusive with respect
+    ! to the solution i.e. f*(u_j-u_i) <= 0 and fully removed when f*(u_j-u_i) >= |f|*du_eps.
+    ! In between a C1 continuous cubic ramp is used. The Zalesak limiter uses a jump instead.
+    !------------------------------------------------------------------------------
+    FUNCTION PrelimitFactor( f, du ) RESULT ( phi )
+      REAL(KIND=dp) :: f, du, phi
+      REAL(KIND=dp) :: t
+
+      t = SIGN( 1.0_dp, f ) * du / du_eps
+      IF( t <= 0.0_dp ) THEN
+        phi = 1.0_dp
+      ELSE IF( t >= 1.0_dp ) THEN
+        phi = 0.0_dp
+      ELSE
+        phi = (1.0_dp - t)**2 * (1.0_dp + 2.0_dp * t)
+      END IF
+    END FUNCTION PrelimitFactor
 
   END SUBROUTINE FCT_Correction
 

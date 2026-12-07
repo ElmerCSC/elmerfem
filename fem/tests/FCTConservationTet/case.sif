@@ -1,0 +1,119 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT): conservation and bounds, 3D version of
+! FCTConservation.
+!
+! Pure diffusion of u0 = x + 2y + z with natural (zero flux) boundary conditions.
+! The antidiffusive fluxes are antisymmetric, hence the integral of u must stay
+! exactly at its initial value 2.0 (exact also for the P1 interpolant).
+! Also the solution must stay within the initial bounds [0,4].
+!
+! In parallel the mesh is partitioned with -haloedge. The face based halo of
+! -halo misses elements attached by an edge only in 3D.
+!
+! P.R. / 01.12.2026 (tetrahedral version)
+!------------------------------------------------------------------------------
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "cube"
+  Include Path ""
+  Results Directory ""
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Newmark Beta = 0.5
+  Timestep Sizes = 0.01
+  Timestep Intervals = 10
+  Output Intervals = 10
+  Steady State Max Iterations = 1
+!  Post File = case.vtu
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = ModelPDE
+  Variable = Field
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+! Iterative solver
+  Linear System Solver = Iterative
+  Linear System Iterative Method = IDRS
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Nonlinear System Max Iterations = 1
+
+! The time derivative of FCT, i.e. the consistent mass matrix system, is solved
+! with Richardson iteration preconditioned by the lumped mass.
+  fct: Linear System Solver = Iterative
+  fct: Linear System Iterative Method = Richardson
+  fct: Linear System Preconditioning = None
+  fct: Linear System Max Iterations = 1000
+  fct: Linear System Convergence Tolerance = 1.0e-10
+  fct: Linear System Residual Output = 0
+
+! Flux corrected transport: low order solution + limited antidiffusive correction
+  Linear System FCT = Logical True
+  Nonlinear System Consistent Norm = Logical True
+
+  Exported Variable 1 = Overshoot
+  Update Exported Variables = Logical True
+End
+
+Solver 2
+  Equation = "integral"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Field
+  Operator 1 = int
+  Show Norm Index = 1
+End
+
+Solver 3
+  Equation = "overshoot"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Overshoot
+  Operator 1 = max abs
+  Show Norm Index = 1
+End
+
+Material 1
+  Time Derivative Coefficient = 1.0
+  Diffusion Coefficient = 0.05
+End
+
+Body Force 1
+  Overshoot = Variable Field
+    Real MATC "if(tx>4) {tx-4} else {if(tx<0) {-tx} else {0}}"
+End
+
+Initial Condition 1
+  Field = Variable Coordinate 1, Coordinate 2, Coordinate 3
+    Real MATC "tx(0)+2*tx(1)+tx(2)"
+End
+
+Solver 1 :: Reference Norm = 2.16260469E+00
+! The integral is conserved exactly
+Solver 2 :: Reference Norm = 2.0
+Solver 2 :: Reference Norm Tolerance = 1.0e-8
+! No new extrema are allowed
+Solver 3 :: Reference Norm = 0.0
+Solver 3 :: Reference Norm Absolute = Logical True
+Solver 3 :: Reference Norm Tolerance = 1.0e-10
