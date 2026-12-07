@@ -126,5 +126,5 @@ Name = "outerBoundary"
 Potential = Real 0
 End
 
-Solver 1 :: Reference Norm = Real 2.97036857E-01
+Solver 1 :: Reference Norm = Real 2.97036311E-01
 Solver 2 :: Reference Norm = Real 0.00000000E+00

@@ -1099,6 +1099,9 @@ CONTAINS
             M_ip(1)*dBasisdx(1:nd,2)-M_ip(2)*dBasisdx(1:nd,1))
       END IF
       IF(zirka) then
+        ! Linearization H(B) ~ H_ip + dHdB (B-B_ip): only the Zirka part of the
+        ! stiffness is moved to the rhs, not the linear London/Lorentz terms.
+        H_ip = H_ip - MATMUL(nu_tensor, B_ip)
         FORCE(1:nd) = FORCE(1:nd) - (H_ip(1)*Bt(1:nd,1) + H_ip(2)*Bt(1:nd,2)) * IP % s(t) * detJ
       END IF
     END DO
@@ -1107,10 +1110,6 @@ CONTAINS
       IF(UseNewtonRelax) JAC = JAC * NewtonRelax
       STIFF = STIFF + JAC
       FORCE = FORCE + MATMUL(JAC,POT)
-    END IF
-
-    IF(Zirka) THEN
-      FORCE = FORCE + MATMUL(STIFF, POT)
     END IF
 
     IF(Transient) THEN
@@ -1145,7 +1144,7 @@ CONTAINS
     TYPE(Nodes_t) :: Nodes
     TYPE(ValueList_t), POINTER :: Material
     REAL(KIND=dp) :: B_ip(2), Ht(nd,2), Bt(nd,2), Agrad(2), JAC(nd,nd), Alocal, &
-            Permittivity(nd), P_ip, A_t_der(2,2), nu_tensor(2,2)
+            Permittivity(nd), P_ip, A_t_der(2,2), Ht_der(2), nu_tensor(2,2)
     CHARACTER(LEN=MAX_NAME_LEN) :: CoilType
     LOGICAL :: StrandedCoil
     REAL(KIND=dp), POINTER :: NuTensor(:,:)
@@ -1287,20 +1286,21 @@ CONTAINS
         B_ip(1) = Agrad(2)
         B_ip(2) = -Agrad(1)
         Babs = MAX( SQRT(SUM(B_ip**2)), 1.d-8 )
-        Babs = MAX( SQRT(SUM(B_ip**2)), 1.d-8 )
-        nu = ListGetElementReal( nu_h, Basis, Element, &
-             GaussPoint = t, Rdim=nudim, Rtensor=NuTensor, DummyVals = B_ip )
-        IF (nudim < 2) CALL Fatal(Caller, &
-             'Specify Reluctivity Function as a full (2x2)-tensor')
         IF( NewtonRaphson ) THEN
-           ! Use central differencing
+          ! Central differencing along B: A_t_der = d(nu)/d|B|. This is done
+          ! before the evaluation at B so that NuTensor (and any side effect
+          ! of a user function) finally corresponds to the unperturbed B.
           nu = ListGetElementReal( nu_h, Basis, Element, &
-               GaussPoint = t, Rdim=nudim, Rtensor=NuTensor, DummyVals = (1+newton_eps)*B_ip )
-           A_t_der(1:2,1:2) = NuTensor(1:2,1:2)
-           nu = ListGetElementReal( nu_h, Basis, Element, &
-               GaussPoint = t, Rdim=nudim, Rtensor=NuTensor, DummyVals = (1-newton_eps)*B_ip )
-           A_t_der(1:2,1:2) = ( A_t_der(1:2,1:2) - NuTensor(1:2,1:2) ) / ( 2*newton_eps*babs)
-         END IF
+              GaussPoint = t, Rdim=nudim, Rtensor=NuTensor, DummyVals = (1+newton_eps)*B_ip )
+          A_t_der(1:2,1:2) = NuTensor(1:2,1:2)
+          nu = ListGetElementReal( nu_h, Basis, Element, &
+              GaussPoint = t, Rdim=nudim, Rtensor=NuTensor, DummyVals = (1-newton_eps)*B_ip )
+          A_t_der(1:2,1:2) = ( A_t_der(1:2,1:2) - NuTensor(1:2,1:2) ) / ( 2*newton_eps*babs)
+        END IF
+        nu = ListGetElementReal( nu_h, Basis, Element, &
+            GaussPoint = t, Rdim=nudim, Rtensor=NuTensor, DummyVals = B_ip )
+        IF (nudim < 2) CALL Fatal(Caller, &
+            'Specify Reluctivity Function as a full (2x2)-tensor')
         nu_tensor(1:2,1:2) = NuTensor(1:2,1:2)
       ELSE
         Nu = ListGetElementReal( RelPermCoeff_h, Basis, Element, Found, GaussPoint = t )
@@ -1344,12 +1344,12 @@ CONTAINS
           END DO
         END DO
       ELSE IF (HasReluctivityFunction .AND. NewtonRaphson) THEN
+        ! d(nu(|B|)B)/dB = nu + (d nu/d|B|) B B^T/|B|, tested with Bt(p,:)
+        Ht_der(1:2) = MATMUL(A_t_der, B_ip) / Babs
         DO p=1,nd
           DO q=1,nd
-            DO k=1,2
-              JAC(p,q) = JAC(p,q) + detJ*IP % s(t) * &
-                SUM(A_t_der(k,:) * B_ip(k) * Bt(q,:)) * SUM(B_ip(:)*Bt(p,:))/Babs
-            END DO
+            JAC(p,q) = JAC(p,q) + Weight * &
+                SUM(Bt(p,:)*Ht_der(1:2)) * SUM(B_ip(:)*Bt(q,:))
           END DO
         END DO
       END IF
