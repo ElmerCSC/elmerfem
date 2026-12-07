@@ -707,8 +707,8 @@ CONTAINS
           IluOrder
       REAL(KIND=dp) :: alpha, beta, omega, rho0, rho1, sigma, ddot, varrho, hatgamma
       LOGICAL rcmp, xpdt, GotIt, EarlyExit
-      LOGICAL :: CheckTrue, Restart
-      REAL(KIND=dp) :: truenrm
+      LOGICAL :: CheckTrue, Restart, MarkTrue
+      REAL(KIND=dp) :: truenrm, iterind
       REAL(KIND=dp), ALLOCATABLE :: trueres(:)
       REAL(KIND=dp), ALLOCATABLE :: work(:,:)
       REAL(KIND=dp) :: rwork(l+1,3+2*(l+1))
@@ -824,6 +824,7 @@ CONTAINS
       rho0 = one
 
       DO Round=1,MaxRounds
+        MarkTrue = .FALSE.
         !-------------------------
         ! --- The BiCG part ---
         !-------------------------
@@ -926,6 +927,8 @@ CONTAINS
             CALL C_matvec( t, trueres, ipar, matvecsubr )
             trueres(1:n) = b(1:n) - trueres(1:n)
             truenrm = normfun(n, trueres, 1)
+            MarkTrue = .TRUE.
+            iterind = errorind
             IF( truenrm / bnrm >= Tol ) THEN
               WRITE( Message,'(A,I0,A,2ES12.3)') 'Restarting from true residual after ',Round, &
                   ' rounds (iterated, true):', errorind, truenrm / bnrm
@@ -954,9 +957,10 @@ CONTAINS
 
         IF( Restart ) THEN
           Restart = .FALSE.
-          ! '*' marks the true residual, after a restart
-          IF( MOD(Round,OutputInterval) == 0) THEN
-            WRITE (*, '(I8, 2E11.4, A)') Round, rnrm, errorind, ' *'
+          ! '*': the recomputed residual after a restart, next to the iterated one
+          IF( OutputInterval /= HUGE(OutputInterval) ) THEN
+            WRITE (*, '(I8, 2E11.4, A, E11.4, A)') Round, rnrm, errorind, &
+                ' * (est', iterind, ')'
             CALL FLUSH(6)
           END IF
           CYCLE
@@ -1155,11 +1159,6 @@ CONTAINS
 
         errorind = rnrm / bnrm
 
-        IF( MOD(Round,OutputInterval) == 0) THEN
-          WRITE (*, '(I8, 2E11.4)') Round, rnrm, errorind
-          CALL FLUSH(6)
-        END IF
-
         IF( Robust ) THEN
           IF (Round>=RobustStart ) THEN
             IF( errorInd < RobustStep * BestNorm ) THEN
@@ -1195,6 +1194,8 @@ CONTAINS
             CALL C_matvec( t, trueres, ipar, matvecsubr )
             trueres(1:n) = b(1:n) - trueres(1:n)
             truenrm = normfun(n, trueres, 1)
+            MarkTrue = .TRUE.
+            iterind = errorind
             IF( Converged .AND. truenrm / bnrm >= Tol ) THEN
               WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',Round, &
                   ' rounds (iterated, true):', errorind, truenrm / bnrm
@@ -1208,6 +1209,20 @@ CONTAINS
             errorind = truenrm / bnrm
             Converged = (errorind < Tol)
           END IF
+        END IF
+
+        !----------------------------------------------------------------------
+        ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+        ! output interval, unless it is computed every round anyway.
+        !----------------------------------------------------------------------
+        IF( MarkTrue .AND. ( MOD(Round,OutputInterval) == 0 .OR. &
+            ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+          WRITE (*, '(I8, 2E11.4, A, E11.4, A)') Round, truenrm, errorind, &
+              ' * (est', iterind, ')'
+          CALL FLUSH(6)
+        ELSE IF( MOD(Round,OutputInterval) == 0) THEN
+          WRITE (*, '(I8, 2E11.4)') Round, rnrm, errorind
+          CALL FLUSH(6)
         END IF
 
         Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
@@ -1228,7 +1243,12 @@ CONTAINS
         END IF
       ELSE
         IF(OutputInterval /= HUGE(OutputInterval)) THEN
-          WRITE (*, '(A, I8, 2E11.4)') 'BiCGStabl: ', MIN(MaxRounds,Round), rnrm, errorind
+          IF( MarkTrue ) THEN
+            WRITE (*, '(A, I8, 2E11.4, A)') 'BiCGStabl: ', MIN(MaxRounds,Round), &
+                truenrm, truenrm / bnrm, ' *'
+          ELSE
+            WRITE (*, '(A, I8, 2E11.4)') 'BiCGStabl: ', MIN(MaxRounds,Round), rnrm, errorind
+          END IF
           CALL FLUSH(6)
         END IF
       END IF
@@ -1362,7 +1382,7 @@ CONTAINS
       INTEGER :: i,j,k,ksum=0
       REAL(KIND=dp) :: alpha, beta, trueres(n), trueresnorm, normerr
       REAL(KIND=dp) :: beta_im
-      LOGICAL :: CheckTrue
+      LOGICAL :: CheckTrue, MarkTrue
 !------------------------------------------------------------------------------
       INTEGER :: allocstat
 
@@ -1497,14 +1517,6 @@ CONTAINS
            END IF
          ELSE
            Residual = rnorm / bnorm
-           IF( MOD(k,OutputInterval) == 0) THEN
-             IF( PseudoComplex ) THEN
-               WRITE (*, '(A, I6, 3E12.4, A)') '   gcr:',k, residual, beta, beta_im,'i'
-             ELSE
-               WRITE (*, '(A, I6, 2E12.4)') '   gcr:',k, residual, beta
-             END IF
-             CALL FLUSH(6)
-           END IF
          END IF
 
          Converged = (Residual < MinTolerance) .AND. ( k >= MinIter )
@@ -1515,6 +1527,7 @@ CONTAINS
          ! every n:th iteration when n > 0.
          !-----------------------------------------------------------------
          CheckTrue = Converged
+         MarkTrue = .FALSE.
          IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
              MOD(k, HUTI_RESCHECK_INTERVAL) == 0
          IF ( CheckTrue ) THEN
@@ -1524,6 +1537,7 @@ CONTAINS
            NormErr = ABS(TrueResNorm - rnorm)/TrueResNorm
            IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
              Residual = TrueResNorm / bnorm
+             MarkTrue = .TRUE.
              IF( Converged .AND. Residual >= MinTolerance ) THEN
                ! The iterated residual has drifted: continue from the true one
                WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',k, &
@@ -1534,6 +1548,29 @@ CONTAINS
              Converged = (Residual < MinTolerance) .AND. ( k >= MinIter )
            END IF
          END IF
+         IF( .NOT. UseStopCFun ) THEN
+           ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+           ! output interval, unless it is computed every iteration anyway.
+           IF( MarkTrue .AND. ( MOD(k,OutputInterval) == 0 .OR. &
+               ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+             IF( PseudoComplex ) THEN
+               WRITE (*, '(A, I6, 3E12.4, 2A, E11.4, A)') '   gcr:',k, residual, beta, beta_im,'i', &
+                   ' * (est', rnorm / bnorm, ')'
+             ELSE
+               WRITE (*, '(A, I6, 2E12.4, A, E11.4, A)') '   gcr:',k, residual, beta, &
+                   ' * (est', rnorm / bnorm, ')'
+             END IF
+             CALL FLUSH(6)
+           ELSE IF( MOD(k,OutputInterval) == 0) THEN
+             IF( PseudoComplex ) THEN
+               WRITE (*, '(A, I6, 3E12.4, A)') '   gcr:',k, residual, beta, beta_im,'i'
+             ELSE
+               WRITE (*, '(A, I6, 2E12.4)') '   gcr:',k, residual, beta
+             END IF
+             CALL FLUSH(6)
+           END IF
+         END IF
+
          IF (Converged ) THEN
 
            IF ( NormErr > 1.0d-1 ) THEN
@@ -1716,8 +1753,8 @@ CONTAINS
 
       REAL(kind=dp), ALLOCATABLE :: r_s(:), x_s(:)
       REAL(kind=dp), ALLOCATABLE :: trueres(:)
-      REAL(kind=dp) :: truenrm
-      LOGICAL :: CheckTrue
+      REAL(kind=dp) :: truenrm, iterind
+      LOGICAL :: CheckTrue, MarkTrue
       REAL(kind=dp) :: theta
 
       INTEGER :: iter                         ! number of iterations
@@ -1899,9 +1936,7 @@ CONTAINS
             errorind = normr/normb
           END IF
 
-          IF( MOD(iter,OutputInterval) == 0) THEN
-            WRITE (*, '(I8, E11.4)') iter, errorind
-          END IF
+          MarkTrue = .FALSE.
 
           Converged = (errorind < Tol)
           ! With 'Linear System Residual Check Interval' the true residual decides
@@ -1920,6 +1955,8 @@ CONTAINS
               END IF
               trueres = b - trueres
               truenrm = normfun(n, trueres, 1)
+              MarkTrue = .TRUE.
+              iterind = errorind
               IF( Converged .AND. truenrm / normb >= Tol ) THEN
                 WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
                     ' iters (iterated, true):', errorind, truenrm / normb
@@ -1933,6 +1970,15 @@ CONTAINS
               errorind = truenrm / normb
               Converged = (errorind < Tol)
             END IF
+          END IF
+          ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+          ! output interval, unless it is computed every iteration anyway.
+          IF( MarkTrue .AND. ( MOD(iter,OutputInterval) == 0 .OR. &
+              ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+            WRITE (*, '(I8, E11.4, A, E11.4, A)') iter, errorind, ' * (est', iterind, ')'
+            CALL FLUSH(6)
+          ELSE IF( MOD(iter,OutputInterval) == 0) THEN
+            WRITE (*, '(I8, E11.4)') iter, errorind
           END IF
           Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
           IF ( Converged .OR. Diverged ) EXIT
@@ -2004,10 +2050,7 @@ CONTAINS
           errorind = normr/normb
         END IF
 
-        IF( MOD(iter,OutputInterval) == 0) THEN
-          WRITE (*, '(I8, E11.4)') iter, errorind
-          CALL FLUSH(6)
-        END IF
+        MarkTrue = .FALSE.
 
         IF( Robust ) THEN
           ! Always store the best solution so far (with some small margin)
@@ -2049,6 +2092,8 @@ CONTAINS
             END IF
             trueres = b - trueres
             truenrm = normfun(n, trueres, 1)
+            MarkTrue = .TRUE.
+            iterind = errorind
             IF( Converged .AND. truenrm / normb >= Tol ) THEN
               WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
                   ' iters (iterated, true):', errorind, truenrm / normb
@@ -2062,6 +2107,16 @@ CONTAINS
             errorind = truenrm / normb
             Converged = (errorind < Tol)
           END IF
+        END IF
+        ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+        ! output interval, unless it is computed every iteration anyway.
+        IF( MarkTrue .AND. ( MOD(iter,OutputInterval) == 0 .OR. &
+            ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+          WRITE (*, '(I8, E11.4, A, E11.4, A)') iter, errorind, ' * (est', iterind, ')'
+          CALL FLUSH(6)
+        ELSE IF( MOD(iter,OutputInterval) == 0) THEN
+          WRITE (*, '(I8, E11.4)') iter, errorind
+          CALL FLUSH(6)
         END IF
         Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
         IF (iter == MaxRounds) EXIT
@@ -2666,7 +2721,7 @@ CONTAINS
       COMPLEX(KIND=dp) :: beta, czero
       REAL(KIND=dp) :: alpha, trueresnorm, normerr
       COMPLEX(KIND=dp), ALLOCATABLE :: trueres(:)
-      LOGICAL :: CheckTrue
+      LOGICAL :: CheckTrue, MarkTrue
 !------------------------------------------------------------------------------
 
       ALLOCATE( R(n), T1(n), T2(n), trueres(n), STAT=allocstat )
@@ -2757,10 +2812,6 @@ CONTAINS
            END IF
          ELSE
            Residual = rnorm / bnorm
-           IF( MOD(k,OutputInterval) == 0) THEN
-             WRITE (*, '(A, I8, 3ES12.4,A)') '   gcrz:',k, residual, beta,'i'
-             CALL FLUSH(6)
-           END IF
          END IF
 
          Converged = (Residual < MinTolerance)
@@ -2769,6 +2820,7 @@ CONTAINS
          ! the iterated residual. See GCR for the residual check interval.
          !-----------------------------------------------------------------
          CheckTrue = Converged
+         MarkTrue = .FALSE.
          IF( HUTI_RESCHECK_INTERVAL > 0 ) CheckTrue = CheckTrue .OR. &
              MOD(k, HUTI_RESCHECK_INTERVAL) == 0
          IF ( CheckTrue ) THEN
@@ -2778,6 +2830,7 @@ CONTAINS
             NormErr = ABS(TrueResNorm - rnorm)/TrueResNorm
             IF( HUTI_RESCHECK_INTERVAL /= 0 .AND. .NOT. UseStopCFun ) THEN
               Residual = TrueResNorm / bnorm
+              MarkTrue = .TRUE.
               IF( Converged .AND. Residual >= MinTolerance ) THEN
                 WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',k, &
                     ' iters (iterated, true):', rnorm/bnorm, Residual
@@ -2787,6 +2840,20 @@ CONTAINS
               Converged = (Residual < MinTolerance)
             END IF
          END IF
+         IF( .NOT. UseStopCFun ) THEN
+           ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+           ! output interval, unless it is computed every iteration anyway.
+           IF( MarkTrue .AND. ( MOD(k,OutputInterval) == 0 .OR. &
+               ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+             WRITE (*, '(A, I8, 3ES12.4, 2A, E11.4, A)') '   gcrz:',k, residual, beta,'i', &
+                 ' * (est', rnorm / bnorm, ')'
+             CALL FLUSH(6)
+           ELSE IF( MOD(k,OutputInterval) == 0) THEN
+             WRITE (*, '(A, I8, 3ES12.4,A)') '   gcrz:',k, residual, beta,'i'
+             CALL FLUSH(6)
+           END IF
+         END IF
+
          IF (Converged ) THEN
             IF ( NormErr > 1.0d-1 ) THEN
                CALL Info('WARNING', 'Iterated GCR solution may not be accurate', Level=2)
@@ -2896,8 +2963,8 @@ CONTAINS
       COMPLEX(KIND=dp) :: alpha, beta, omega, rho0, rho1, sigma, zdotc, varrho, hatgamma
       COMPLEX(KIND=dp), ALLOCATABLE :: work(:,:), rwork(:,:)
       LOGICAL rcmp, xpdt, EarlyExit
-      LOGICAL :: CheckTrue, Restart
-      REAL(KIND=dp) :: truenrm
+      LOGICAL :: CheckTrue, Restart, MarkTrue
+      REAL(KIND=dp) :: truenrm, iterind
       COMPLEX(KIND=dp), ALLOCATABLE :: trueres(:)
       !------------------------------------------------------------------------------
 
@@ -2962,6 +3029,7 @@ CONTAINS
       rho0 = zone
 
       DO Round=1,MaxRounds
+         MarkTrue = .FALSE.
          !-------------------------
          ! --- The BiCG part ---
          !-------------------------
@@ -3010,6 +3078,8 @@ CONTAINS
               CALL matvecsubr( t, trueres, ipar )
               trueres(1:n) = b(1:n) - trueres(1:n)
               truenrm = normfun(n, trueres, 1)
+              MarkTrue = .TRUE.
+              iterind = errorind
               IF( truenrm / bnrm >= Tol ) THEN
                 WRITE( Message,'(A,I0,A,2ES12.3)') 'Restarting from true residual after ',Round, &
                     ' rounds (iterated, true):', errorind, truenrm / bnrm
@@ -3039,9 +3109,9 @@ CONTAINS
 
          IF( Restart ) THEN
            Restart = .FALSE.
-           ! '*' marks the true residual, after a restart
-           IF( MOD(Round,OutputInterval) == 0) THEN
-             WRITE (*, '(I8, E11.4, A)') Round, errorind, ' *'
+           ! '*': the recomputed residual after a restart, next to the iterated one
+           IF( OutputInterval /= HUGE(OutputInterval) ) THEN
+             WRITE (*, '(I8, E11.4, A, E11.4, A)') Round, errorind, ' * (est', iterind, ')'
              CALL FLUSH(6)
            END IF
            CYCLE
@@ -3151,10 +3221,6 @@ CONTAINS
          END IF
 
          errorind = rnrm/bnrm
-         IF( MOD(Round,OutputInterval) == 0) THEN
-           WRITE (*, '(I8, E11.4)') Round, errorind
-           CALL FLUSH(6)
-         END IF
 
          Converged = (errorind < Tol)
 
@@ -3168,6 +3234,8 @@ CONTAINS
              CALL matvecsubr( t, trueres, ipar )
              trueres(1:n) = b(1:n) - trueres(1:n)
              truenrm = normfun(n, trueres, 1)
+             MarkTrue = .TRUE.
+             iterind = errorind
              IF( Converged .AND. truenrm / bnrm >= Tol ) THEN
                WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',Round, &
                    ' rounds (iterated, true):', errorind, truenrm / bnrm
@@ -3183,12 +3251,26 @@ CONTAINS
            END IF
          END IF
 
+         ! See RealBiCGStabl for the '*' lines
+         IF( MarkTrue .AND. ( MOD(Round,OutputInterval) == 0 .OR. &
+             ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+           WRITE (*, '(I8, E11.4, A, E11.4, A)') Round, errorind, ' * (est', iterind, ')'
+           CALL FLUSH(6)
+         ELSE IF( MOD(Round,OutputInterval) == 0) THEN
+           WRITE (*, '(I8, E11.4)') Round, errorind
+           CALL FLUSH(6)
+         END IF
+
          Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
          IF( Converged .OR. Diverged) EXIT
       END DO
 
       IF( EarlyExit .AND. (OutputInterval/=HUGE(OutputInterval)) ) THEN
-        WRITE (*, '(I8, E11.4)') Round, errorind
+        IF( MarkTrue ) THEN
+          WRITE (*, '(I8, E11.4, A)') Round, truenrm / bnrm, ' *'
+        ELSE
+          WRITE (*, '(I8, E11.4)') Round, errorind
+        END IF
         CALL FLUSH(6)
       END IF
 
@@ -3362,8 +3444,8 @@ CONTAINS
       COMPLEX(kind=dp), ALLOCATABLE :: U(:,:)
       COMPLEX(kind=dp), ALLOCATABLE :: r(:)
       COMPLEX(kind=dp), ALLOCATABLE :: trueres(:)
-      REAL(kind=dp) :: truenrm
-      LOGICAL :: CheckTrue
+      REAL(kind=dp) :: truenrm, iterind
+      LOGICAL :: CheckTrue, MarkTrue
       COMPLEX(kind=dp), ALLOCATABLE :: v(:)
       COMPLEX(kind=dp), ALLOCATABLE :: t(:)
       COMPLEX(kind=dp), ALLOCATABLE :: M(:,:), f(:), mu(:)
@@ -3516,10 +3598,7 @@ CONTAINS
           END IF
           iter = iter + 1
 
-          IF( MOD(iter,OutputInterval) == 0) THEN
-            WRITE (*, '(I8, E11.4)') iter, errorind
-            CALL FLUSH(6)
-          END IF
+          MarkTrue = .FALSE.
 
           Converged = (errorind < Tol)
           ! With 'Linear System Residual Check Interval' the true residual decides
@@ -3534,6 +3613,8 @@ CONTAINS
               CALL matvecsubr( x, trueres, ipar )
               trueres = b - trueres
               truenrm = normfun(n, trueres, 1)
+              MarkTrue = .TRUE.
+              iterind = errorind
               IF( Converged .AND. truenrm / normb >= Tol ) THEN
                 WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
                     ' iters (iterated, true):', errorind, truenrm / normb
@@ -3543,6 +3624,16 @@ CONTAINS
               errorind = truenrm / normb
               Converged = (errorind < Tol)
             END IF
+          END IF
+          ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+          ! output interval, unless it is computed every iteration anyway.
+          IF( MarkTrue .AND. ( MOD(iter,OutputInterval) == 0 .OR. &
+              ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+            WRITE (*, '(I8, E11.4, A, E11.4, A)') iter, errorind, ' * (est', iterind, ')'
+            CALL FLUSH(6)
+          ELSE IF( MOD(iter,OutputInterval) == 0) THEN
+            WRITE (*, '(I8, E11.4)') iter, errorind
+            CALL FLUSH(6)
           END IF
           Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
           IF ( Converged .OR. Diverged ) EXIT
@@ -3596,10 +3687,7 @@ CONTAINS
         END IF
         iter = iter + 1
 
-        IF( MOD(iter,OutputInterval) == 0) THEN
-          WRITE (*, '(I8, E11.4)') iter, errorind
-          CALL FLUSH(6)
-        END IF
+        MarkTrue = .FALSE.
 
         Converged = (errorind < Tol)
         ! With 'Linear System Residual Check Interval' the true residual decides
@@ -3614,6 +3702,8 @@ CONTAINS
             CALL matvecsubr( x, trueres, ipar )
             trueres = b - trueres
             truenrm = normfun(n, trueres, 1)
+            MarkTrue = .TRUE.
+            iterind = errorind
             IF( Converged .AND. truenrm / normb >= Tol ) THEN
               WRITE( Message,'(A,I0,A,2ES12.3)') 'Residual replaced after ',iter, &
                   ' iters (iterated, true):', errorind, truenrm / normb
@@ -3623,6 +3713,16 @@ CONTAINS
             errorind = truenrm / normb
             Converged = (errorind < Tol)
           END IF
+        END IF
+        ! '*': a recomputed residual, next to the iterated one. Shown whatever the
+        ! output interval, unless it is computed every iteration anyway.
+        IF( MarkTrue .AND. ( MOD(iter,OutputInterval) == 0 .OR. &
+            ( HUTI_RESCHECK_INTERVAL /= 1 .AND. OutputInterval /= HUGE(OutputInterval) ) ) ) THEN
+          WRITE (*, '(I8, E11.4, A, E11.4, A)') iter, errorind, ' * (est', iterind, ')'
+          CALL FLUSH(6)
+        ELSE IF( MOD(iter,OutputInterval) == 0) THEN
+          WRITE (*, '(I8, E11.4)') iter, errorind
+          CALL FLUSH(6)
         END IF
         Diverged = (errorind > MaxTol) .OR. (errorind /= errorind)
         IF (iter == MaxRounds) EXIT

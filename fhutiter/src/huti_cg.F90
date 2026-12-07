@@ -306,6 +306,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
 
     ! Norms of right-hand side vector are used in convergence tests
 
@@ -447,10 +449,6 @@ contains
          residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
          ! The recursive residual has drifted from the true one: replace it.
          if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
-           if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-             WRITE (*, '(A,I8,2E11.4)') ' Residual replaced (iter, estimate, true):', &
-                 iter_count, estresidual, residual
-           end if
 #ifdef _OPENMP
            !$OMP PARALLEL DO 
            DO i=1,ndim
@@ -500,7 +498,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E11.4, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
          WRITE (*, '(I8, E11.4)') iter_count, residual
          CALL FLUSH(6)
        end if
@@ -537,7 +542,11 @@ contains
 
 1000 continue
     IF ( HUTI_DBUGLVL .NE. HUTI_NO_DEBUG ) THEN
-      WRITE (*, '(I8, E11.4)') iter_count, residual
+      if ( checktrue .and. estresidual < huge( estresidual ) ) then
+        write (*, '(I8, E11.4, A)') iter_count, residual, ' *'
+      else
+        write (*, '(I8, E11.4)') iter_count, residual
+      end if
       CALL FLUSH(6)
     END IF
 
@@ -791,6 +800,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
 
     ! Norms of right-hand side vector are used in convergence tests
 
@@ -874,10 +885,6 @@ contains
          Z = Z - B
          residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
          if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
-           if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-             WRITE (*, '(A,I8,2E11.4)') ' Residual replaced (iter, estimate, true):', &
-                 iter_count, estresidual, residual
-           end if
            R = -Z
          end if
        end if
@@ -903,7 +910,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E11.4, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
          WRITE (*, '(I8, E11.4)') iter_count, residual
          call flush(6)
        end if
@@ -939,7 +953,11 @@ contains
 
 1000 continue
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-      WRITE (*, '(I8, E11.4)') iter_count, residual
+      if ( checktrue .and. estresidual < huge( estresidual ) ) then
+        write (*, '(I8, E11.4, A)') iter_count, residual, ' *'
+      else
+        write (*, '(I8, E11.4)') iter_count, residual
+      end if
       CALL FLUSH(6)
     end if
 

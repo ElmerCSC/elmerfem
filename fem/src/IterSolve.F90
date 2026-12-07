@@ -651,7 +651,9 @@ END FUNCTION MaskedNorm
     REAL(KIND=dp) :: dpar(HUTI_DPAR_DFLTSIZE),stopfun
 !   external stopfun
     REAL(KIND=dp), ALLOCATABLE :: work(:,:)
-    INTEGER :: i,j,k,N,ipar(HUTI_IPAR_DFLTSIZE),wsize,istat,IterType,PCondType,ILUn,Blocks
+    INTEGER :: i,j,k,N,ipar(HUTI_IPAR_DFLTSIZE),wsize,istat,IterType,PCondType,ILUn,Blocks,ResCheck
+    LOGICAL :: ResScaled
+    CHARACTER(:), ALLOCATABLE :: ResStr
     LOGICAL :: PoisonVals, FreeVals, ValsFreed
     INTEGER :: nScalarVals
     REAL(KIND=dp), ALLOCATABLE :: SaveVals(:)
@@ -1454,6 +1456,69 @@ END FUNCTION MaskedNorm
       END SELECT
     END IF
 
+    !------------------------------------------------------------------------------
+    ! Say which residual the iteration lines show ('Linear System Residual Check
+    ! Interval') and what it measures. '*' marks a line with the residual
+    ! recomputed from x, followed by the iterated estimate it was checked against.
+    !------------------------------------------------------------------------------
+    IF( HUTI_DBUGLVL > 0 .AND. HUTI_STOPC == HUTI_TRESID_SCALED_BYB ) THEN
+      SELECT CASE( IterType )
+      CASE( ITER_BiCGStab, ITER_BiCGStab2, ITER_TFQMR, ITER_CG, ITER_CGS, &
+          ITER_GCR, ITER_BICGSTABL, ITER_IDRS )
+        ResCheck = HUTI_RESCHECK_INTERVAL
+        IF( ResCheck == 1 ) THEN
+          Message = 'recomputed every iteration'
+        ELSE IF( ResCheck == 0 ) THEN
+          SELECT CASE( IterType )
+          CASE( ITER_GCR, ITER_BICGSTABL, ITER_IDRS )
+            Message = 'iterated estimate only'
+          CASE DEFAULT
+            Message = 'recomputed every iteration'
+          END SELECT
+        ELSE IF( ResCheck > 1 ) THEN
+          IF( IterType == ITER_BICGSTABL ) THEN
+            WRITE( Message,'(A,I0,A)') 'iterated estimate, recomputed (*) every ', ResCheck, &
+                ' rounds and at convergence'
+          ELSE
+            WRITE( Message,'(A,I0,A)') 'iterated estimate, recomputed (*) every ', ResCheck, &
+                ' iterations and at convergence'
+          END IF
+        ELSE
+          Message = 'iterated estimate, recomputed (*) at convergence only'
+        END IF
+        CALL Info('IterSolver','Residual output: '//TRIM(Message), Level=5)
+
+        ! The norm is that of the system the solver sees. Mirrors the scaling
+        ! choice of SolveCore/ScaleLinearSystem; the rhs scaling by a scalar
+        ! cancels in the ratio, the diagonal one does not.
+        ResScaled = .NOT. ListGetLogical( Params,'Linear System Skip Scaling', GotIt )
+        IF( ResScaled ) THEN
+          ResScaled = ListGetLogical( Params,'Linear System Scaling', GotIt )
+          IF( .NOT. GotIt ) ResScaled = .TRUE.
+        END IF
+        Message = '||b-Ax||/||b||'
+        IF( ResScaled ) THEN
+          IF( ListGetLogical( Params,'Linear System Row Equilibration', GotIt ) ) THEN
+            ResStr = 'row equilibration'
+          ELSE
+            ResStr = ListGetString( Params,'Linear System Scaling Method', GotIt )
+            IF( .NOT. GotIt ) ResStr = 'diagonal'
+          END IF
+          SELECT CASE( ResStr )
+          CASE( 'diagonal' )
+            Message = '||D(b-Ax)||/||Db||, D=diag(1/sqrt|a_ii|)'
+          CASE( 'row equilibration', 'rowsum' )
+            Message = '||D(b-Ax)||/||Db||, D=diag(1/sum_j|a_ij|)'
+          END SELECT
+        END IF
+        ! Only these two apply the left preconditioner to the recomputed residual
+        IF( LeftOriented .AND. PCondType /= PRECOND_NONE .AND. &
+            ( IterType == ITER_BiCGStab2 .OR. IterType == ITER_TFQMR ) ) THEN
+          Message = '||M^-1 '//Message(3:)
+        END IF
+        CALL Info('IterSolver','Residual norm: '//TRIM(Message), Level=5)
+      END SELECT
+    END IF
 
     IF ( .NOT. ComplexSystem ) THEN
       SELECT CASE ( IterType )

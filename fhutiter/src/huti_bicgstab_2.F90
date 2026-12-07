@@ -380,6 +380,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
 
     ! The following applies for all matrix operations in this solver
 
@@ -521,10 +523,6 @@ contains
          call pcondlsubr( S, T1V, ipar )
          residual = normfun( HUTI_NDIM, S, 1 ) / rhsnorm
          if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
-           if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-             WRITE (*, '(A,I8,2E11.4)') ' Residual replaced (iter, estimate, true):', &
-                 iter_count, estresidual, residual
-           end if
            R = -S
          end if
        end if
@@ -552,7 +550,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E11.4, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
           write (*, '(I8, E11.4)') iter_count, residual
        end if
     end if
@@ -587,7 +592,11 @@ contains
 
 1000 continue
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       write (*, '(I8, E11.4)') iter_count, residual
+       if ( checktrue .and. estresidual < huge( estresidual ) ) then
+         write (*, '(I8, E11.4, A)') iter_count, residual, ' *'
+       else
+         write (*, '(I8, E11.4)') iter_count, residual
+       end if
     end if
 
     HUTI_ITERS = iter_count
@@ -903,6 +912,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
 
     ! The following applies for all matrix operations in this solver
 
@@ -1044,10 +1055,6 @@ contains
          call pcondlsubr( S, T1V, ipar )
          residual = normfun( HUTI_NDIM, S, 1 ) / rhsnorm
          if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
-           if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-             WRITE (*, '(A,I8,2E11.4)') ' Residual replaced (iter, estimate, true):', &
-                 iter_count, estresidual, residual
-           end if
            R = -S
          end if
        end if
@@ -1075,7 +1082,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E11.4, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
           write (*, '(I8, E11.4)') iter_count, residual
        end if
     end if
@@ -1110,7 +1124,11 @@ contains
 
 1000 continue
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       write (*, '(I8, E11.4)') iter_count, residual
+       if ( checktrue .and. estresidual < huge( estresidual ) ) then
+         write (*, '(I8, E11.4, A)') iter_count, residual, ' *'
+       else
+         write (*, '(I8, E11.4)') iter_count, residual
+       end if
     end if
 
     HUTI_ITERS = iter_count

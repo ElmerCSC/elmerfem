@@ -497,6 +497,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
     rescalib = 1.0d0 / UPPERB_TOL_RATIO
     upperbest = 0
 
@@ -773,7 +775,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E17.7, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
           if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
              write (*, '(I8, 2E17.7)') iter_count, residual, upperb
           else
@@ -827,7 +836,11 @@ contains
        if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
           write (*, '(I8, 2E17.7)') iter_count, residual, upperb
        else
-          write (*, '(I8, E17.7)') iter_count, residual
+          if ( checktrue .and. estresidual < huge( estresidual ) ) then
+            write (*, '(I8, E17.7, A)') iter_count, residual, ' *'
+          else
+            write (*, '(I8, E17.7)') iter_count, residual
+          end if
        end if
     end if
     HUTI_ITERS = iter_count
@@ -1250,6 +1263,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
     rescalib = 1.0d0 / UPPERB_TOL_RATIO
     upperbest = 0
 
@@ -1526,7 +1541,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E17.7, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
           if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
              write (*, '(I8, 2E17.7)') iter_count, residual, upperb
           else
@@ -1580,7 +1602,11 @@ contains
        if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
           write (*, '(I8, 2E17.7)') iter_count, residual, upperb
        else
-          write (*, '(I8, E17.7)') iter_count, residual
+          if ( checktrue .and. estresidual < huge( estresidual ) ) then
+            write (*, '(I8, E17.7, A)') iter_count, residual, ' *'
+          else
+            write (*, '(I8, E17.7)') iter_count, residual
+          end if
        end if
     end if
     HUTI_ITERS = iter_count
