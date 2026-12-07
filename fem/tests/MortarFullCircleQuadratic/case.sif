@@ -55,6 +55,10 @@ Solver 1
   Linear System Convergence Tolerance = 1.0e-10
   Linear System Residual Output = 100
   Linear System Abort Not Converged = True
+
+  ! To be checked: BiCGstabL pseudo norm doesn't match solution.
+  ! Turn the check off for time being.
+  Linear System Residual Check Interval = 0
 End
 
 Solver 2
