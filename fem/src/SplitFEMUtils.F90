@@ -85,6 +85,13 @@ MODULE SplitFemUtils
   REAL(KIND=dp), ALLOCATABLE :: PrevPolyline(:,:), PrevPolylineInterp(:)
   LOGICAL, ALLOCATABLE :: PrevPolylineInside(:)
   TYPE(PrevPolylineVals_t), ALLOCATABLE :: PrevPolylineVals(:)
+  TYPE SplitFEMExported_t
+    TYPE(Variable_t), POINTER :: Var => NULL()
+    INTEGER, POINTER :: OrigPerm(:) => NULL()
+    REAL(KIND=dp), POINTER :: OrigValues(:) => NULL(), OrigPrevValues(:,:) => NULL()
+  END TYPE SplitFEMExported_t
+  TYPE(SplitFEMExported_t), ALLOCATABLE :: SplitExp(:)
+  INTEGER :: nSplitExp = 0
 
 #define DEBUG_ORIENT 0
 #if DEBUG_ORIENT
@@ -891,9 +898,188 @@ CONTAINS
       END IF
     END DO
 
+    DO k=1,nSplitExp
+      IF(.NOT. ASSOCIATED(SplitExp(k) % OrigValues) ) CYCLE
+      Var => SplitExp(k) % Var
+      IF( ToOrig ) THEN
+        IF( Var % TYPE /= Variable_on_splitfem ) CYCLE
+        ! Exported fields are not copied back by DefaultFinish, so do it here
+        CALL SplitFEMExportedCopyBack(k)
+      ELSE
+        IF( Var % TYPE /= Variable_on_nodes ) CYCLE
+      END IF
+
+      tPerm => Var % Perm
+      tValues => Var % Values
+      tPrevValues => Var % PrevValues
+
+      Var % Perm => SplitExp(k) % OrigPerm
+      Var % Values => SplitExp(k) % OrigValues
+      Var % PrevValues => SplitExp(k) % OrigPrevValues
+
+      SplitExp(k) % OrigPerm => tPerm
+      SplitExp(k) % OrigValues => tValues
+      SplitExp(k) % OrigPrevValues => tPrevValues
+
+      IF( ToOrig ) THEN
+        Var % TYPE = Variable_on_nodes
+      ELSE
+        Var % TYPE = Variable_on_splitfem
+      END IF
+    END DO
+
     SplitFEMVarsSwapped = ToOrig
 
   END SUBROUTINE SplitFEMSwapVariables
+
+
+  !---------------------------------------------------------------------------------
+  !> Give the exported variables named by "SplitFEM Exported Variable i" values at
+  !> the cut points, like the primary variable.
+  !---------------------------------------------------------------------------------
+  SUBROUTINE CreateSplitFEMExported(Solver)
+    TYPE(Solver_t) :: Solver
+
+    TYPE(Variable_t), POINTER :: Var
+    TYPE(SplitFEMExported_t), ALLOCATABLE :: Tmp(:)
+    CHARACTER(:), ALLOCATABLE :: VarName
+    INTEGER :: i,j,j1,j2,k,l,m,dofs,nn,ne,nsize
+    INTEGER, POINTER :: NodeIndexes(:)
+    REAL(KIND=dp) :: r
+    REAL(KIND=dp), POINTER :: Vals(:), PrevVals(:,:)
+    LOGICAL :: Found
+    CHARACTER(*), PARAMETER :: Caller = 'CreateSplitFEMExported'
+
+    nn = Solver % Mesh % NumberOfNodes
+    ne = Solver % Mesh % NumberOfEdges
+
+    DO i=1,100
+      VarName = ListGetString(Solver % Values,'SplitFEM Exported Variable '//I2S(i),Found)
+      IF(.NOT. Found) EXIT
+
+      Var => VariableGet(Solver % Mesh % Variables, VarName, ThisOnly=.TRUE.)
+      IF(.NOT. ASSOCIATED(Var)) CALL Fatal(Caller,'Variable not found: '//TRIM(VarName))
+
+      l = 0
+      DO k=1,nSplitExp
+        IF(ASSOCIATED(SplitExp(k) % Var, Var)) l = k
+      END DO
+      IF(l == 0) THEN
+        IF(.NOT. ALLOCATED(SplitExp)) ALLOCATE(SplitExp(4))
+        IF(nSplitExp == SIZE(SplitExp)) THEN
+          ALLOCATE(Tmp(2*nSplitExp))
+          Tmp(1:nSplitExp) = SplitExp(1:nSplitExp)
+          CALL MOVE_ALLOC(Tmp, SplitExp)
+        END IF
+        nSplitExp = nSplitExp + 1
+        l = nSplitExp
+        SplitExp(l) % Var => Var
+      END IF
+
+      ! If the field was prepared earlier start again from the nodal values.
+      CALL SplitFEMExportedRestore(l)
+
+      IF( Var % TYPE /= Variable_on_nodes ) THEN
+        CALL Fatal(Caller,'Only nodal variables supported: '//TRIM(VarName))
+      END IF
+      CALL Info(Caller,'Creating SplitFEM storage for exported variable: '//TRIM(VarName),Level=10)
+
+      dofs = Var % Dofs
+      nsize = MAXVAL(CutPerm)
+      SplitExp(l) % OrigPerm => Var % Perm
+      SplitExp(l) % OrigValues => Var % Values
+      SplitExp(l) % OrigPrevValues => Var % PrevValues
+
+      ALLOCATE(Vals(dofs*nsize))
+      Vals = 0.0_dp
+      m = 0
+      NULLIFY(PrevVals)
+      IF(ASSOCIATED(Var % PrevValues)) THEN
+        m = SIZE(Var % PrevValues,2)
+        ALLOCATE(PrevVals(dofs*nsize,m))
+        PrevVals = 0.0_dp
+      END IF
+
+      ! Initial values: nodal values, and at cut points interpolated along the edge
+      DO j=1,nn+ne
+        k = CutPerm(j)
+        IF(k == 0) CYCLE
+        IF(j <= nn) THEN
+          j1 = SplitExp(l) % OrigPerm(j)
+          IF(j1 == 0) CYCLE
+          Vals(dofs*(k-1)+1:dofs*k) = SplitExp(l) % OrigValues(dofs*(j1-1)+1:dofs*j1)
+          IF(m > 0) PrevVals(dofs*(k-1)+1:dofs*k,:) = SplitExp(l) % OrigPrevValues(dofs*(j1-1)+1:dofs*j1,:)
+        ELSE
+          r = CutInterp(j-nn)
+          NodeIndexes => Solver % Mesh % Edges(j-nn) % NodeIndexes
+          j1 = SplitExp(l) % OrigPerm(NodeIndexes(1))
+          j2 = SplitExp(l) % OrigPerm(NodeIndexes(2))
+          IF(j1 == 0 .OR. j2 == 0) CYCLE
+          Vals(dofs*(k-1)+1:dofs*k) = r * SplitExp(l) % OrigValues(dofs*(j1-1)+1:dofs*j1) + &
+              (1-r) * SplitExp(l) % OrigValues(dofs*(j2-1)+1:dofs*j2)
+          IF(m > 0) PrevVals(dofs*(k-1)+1:dofs*k,:) = r * SplitExp(l) % OrigPrevValues(dofs*(j1-1)+1:dofs*j1,:) + &
+              (1-r) * SplitExp(l) % OrigPrevValues(dofs*(j2-1)+1:dofs*j2,:)
+        END IF
+      END DO
+
+      Var % Perm => CutPerm
+      Var % Values => Vals
+      IF(m > 0) Var % PrevValues => PrevVals
+      Var % TYPE = Variable_on_splitfem
+    END DO
+
+  END SUBROUTINE CreateSplitFEMExported
+
+
+  !---------------------------------------------------------------------------------
+  !> Copy the values of a SplitFEM exported variable to its nodal storage.
+  !---------------------------------------------------------------------------------
+  SUBROUTINE SplitFEMExportedCopyBack(l)
+    INTEGER :: l
+
+    TYPE(Variable_t), POINTER :: Var
+    INTEGER :: i,j,k,dofs
+
+    Var => SplitExp(l) % Var
+    dofs = Var % Dofs
+    DO i=1,SIZE(SplitExp(l) % OrigPerm)
+      IF(i > SIZE(Var % Perm)) EXIT
+      j = Var % Perm(i)
+      k = SplitExp(l) % OrigPerm(i)
+      IF(j == 0 .OR. k == 0) CYCLE
+      SplitExp(l) % OrigValues(dofs*(k-1)+1:dofs*k) = Var % Values(dofs*(j-1)+1:dofs*j)
+    END DO
+
+  END SUBROUTINE SplitFEMExportedCopyBack
+
+
+  !---------------------------------------------------------------------------------
+  !> Return a SplitFEM exported variable to its nodal storage, copying the values back.
+  !---------------------------------------------------------------------------------
+  SUBROUTINE SplitFEMExportedRestore(l)
+    INTEGER :: l
+
+    TYPE(Variable_t), POINTER :: Var
+
+    IF(.NOT. ASSOCIATED(SplitExp(l) % OrigValues)) RETURN
+    Var => SplitExp(l) % Var
+
+    IF(Var % TYPE == Variable_on_splitfem) THEN
+      CALL SplitFEMExportedCopyBack(l)
+      DEALLOCATE(Var % Values)
+      IF(ASSOCIATED(SplitExp(l) % OrigPrevValues)) DEALLOCATE(Var % PrevValues)
+      Var % Perm => SplitExp(l) % OrigPerm
+      Var % Values => SplitExp(l) % OrigValues
+      Var % PrevValues => SplitExp(l) % OrigPrevValues
+      Var % TYPE = Variable_on_nodes
+    ELSE
+      ! Swapped to the nodal storage: the split storage is held here
+      DEALLOCATE(SplitExp(l) % OrigValues)
+      IF(ASSOCIATED(Var % PrevValues)) DEALLOCATE(SplitExp(l) % OrigPrevValues)
+    END IF
+    NULLIFY(SplitExp(l) % OrigPerm, SplitExp(l) % OrigValues, SplitExp(l) % OrigPrevValues)
+
+  END SUBROUTINE SplitFEMExportedRestore
 
   
   
@@ -1033,6 +1219,8 @@ CONTAINS
     END DO
 
     Variable % Type = Variable_on_splitfem
+
+    CALL CreateSplitFEMExported(Solver)
     
   END SUBROUTINE CreateSplitFEMVariable
 
@@ -2311,6 +2499,10 @@ CONTAINS
     TYPE(Solver_t), POINTER :: Solver
     TYPE(Mesh_t), POINTER :: Mesh
     
+    DO k=1,nSplitExp
+      CALL SplitFEMExportedRestore(k)
+    END DO
+
     l = 0 ! Remember some solver with the primary mesh 
     DO k=1,Model % NumberOfSolvers
       Solver => Model % Solvers(k)          
