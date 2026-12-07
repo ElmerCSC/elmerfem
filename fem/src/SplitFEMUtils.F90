@@ -537,13 +537,45 @@ CONTAINS
       CutPerm(1:nn) = 1
     END IF
     
-    j = 0
-    DO i=1,nn+ne
-      IF(CutPerm(i) > 0) THEN
-        j = j+1
-        CutPerm(i) = j
+    ! Number the dofs in the bandwidth optimized order of the nodal field, each cut dof next to its edge.
+    BLOCK
+      INTEGER, ALLOCATABLE :: SortKey(:), SortInd(:)
+      INTEGER, POINTER :: OptPerm(:)
+      INTEGER :: m, p1, p2
+      OptPerm => NULL()
+      IF( ASSOCIATED(Solver % Variable) ) THEN
+        IF( ASSOCIATED(Solver % Variable % Perm) ) THEN
+          IF( SIZE(Solver % Variable % Perm) >= nn ) OptPerm => Solver % Variable % Perm
+        END IF
       END IF
-    END DO
+      m = COUNT(CutPerm > 0)
+      ALLOCATE(SortKey(m), SortInd(m))
+      j = 0
+      DO i=1,nn+ne
+        IF(CutPerm(i) == 0) CYCLE
+        j = j+1
+        SortInd(j) = i
+        IF(.NOT. ASSOCIATED(OptPerm)) THEN
+          SortKey(j) = i
+        ELSE IF(i <= nn) THEN
+          p1 = OptPerm(i)
+          IF(p1 == 0) p1 = nn + i
+          SortKey(j) = 2*p1
+        ELSE
+          p1 = OptPerm(Mesh % Edges(i-nn) % NodeIndexes(1))
+          IF(p1 == 0) p1 = 2*nn
+          p2 = OptPerm(Mesh % Edges(i-nn) % NodeIndexes(2))
+          IF(p2 == 0) p2 = 2*nn
+          SortKey(j) = 2*MIN(p1,p2) + 1
+        END IF
+      END DO
+      CALL SortI(m, SortKey, SortInd)
+      DO j=1,m
+        CutPerm(SortInd(j)) = j
+      END DO
+      j = m
+      DEALLOCATE(SortKey, SortInd)
+    END BLOCK
     k = COUNT(CutPerm(1:nn)>0) 
     CALL Info(Caller,'SplitFEM number of nodes: '//I2S(j)//' (original '//I2S(k)//')',Level=7)
 
