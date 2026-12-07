@@ -231,6 +231,7 @@ CONTAINS
       REAL(KIND=dp) :: MinTolerance, MaxTolerance, Residual, bnorm,rnorm,w,s
 
       Rows   => A % Rows
+      Cols   => A % Cols
       Values => A % Values
 
       ALLOCATE( R(n) )
