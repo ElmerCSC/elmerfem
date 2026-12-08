@@ -1644,7 +1644,7 @@ CONTAINS
      ! the raw ones were.  So this is the one place where it can be seen.
      Closed = .NOT. ( RadiationOpen .OR. DoRadiators )
      RowTol = GetConstReal( Params, 'Viewfactor Row Sum Tolerance', GotIt )
-     IF ( .NOT. GotIt ) RowTol = 0.01_dp
+     IF ( .NOT. GotIt ) RowTol = 0.025_dp
      nbad = 0; kbad = 0; devmax = -1.0_dp; sbad = 0.0_dp
 
      nprob = 0

@@ -2777,7 +2777,11 @@ CONTAINS
            ELSE
              Reflect(j) = 1-Absorp(j)
            END IF
-         ELSE
+         ELSE IF( ASSOCIATED(Element % BoundaryInfo % Left) .OR. &
+             ASSOCIATED(Element % BoundaryInfo % Right) ) THEN
+           ! In parallel the radiosity model keeps parentless copies of the radiation
+           ! elements of other partitions; their material data is not available here
+           ! and not needed either (see ParallelSurfaceData in RadiationFactors).
            NodalVal(1:n) = GetParentMatProp('Emissivity',Element)
            Emiss(j) = SUM(NodalVal(1:n)) / n
            NodalVal(1:n) = GetParentMatProp('Absorptivity',Element, Found)
