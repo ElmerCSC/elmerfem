@@ -2496,7 +2496,10 @@ CONTAINS
     INTEGER :: si, sj, st
     LOGICAL :: sstat
 !------------------------------------------------------------------------------
+
     LocalSchurMatrix(1:ntot,1:ntot) = 0.0_dp
+    LocalSchurForce(1:ntot) = 0.0_dp
+
     SIP = ElasticGaussPoints( CurrentElement )
     DO st=1,SIP % n
       sstat = ElementInfo( CurrentElement, ElementNodes, SIP % u(st), SIP % v(st), &
@@ -2521,7 +2524,16 @@ CONTAINS
               - Sw * SBasis(si) * SBasis(sj) / ShearEff
         END DO
       END DO
+      
+      ! Let us assembly something also for the pressure bubbles otherwise direct
+      ! method would yield singular results. This is diagonal only!
+      DO si=n+1,ntot
+        sj = si
+        LocalSchurMatrix(si,sj) = LocalSchurMatrix(si,sj) &
+            - Sw * SBasis(si) * SBasis(sj) / ShearEff
+      END DO
     END DO
+
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalSchurComplement
 !------------------------------------------------------------------------------
@@ -3044,7 +3056,6 @@ CONTAINS
           CALL DefaultUpdateEquations( LocalStiffMatrix, LocalForce )
           IF( HaveSchurSolver ) THEN
             CALL LocalSchurComplement()
-            LocalSchurForce(1:ntot) = 0.0_dp
             CALL DefaultUpdateEquations( LocalSchurMatrix(1:ntot,1:ntot), LocalSchurForce(1:ntot), &
                 UElement=CurrentElement, USolver=SchurSolver )
           END IF
@@ -6561,7 +6572,7 @@ CONTAINS
     ! leave the previous mesh's variable list pointing at freed memory.
     ! Resolved here rather than inside the projector, which sits below MainUtils.
     GlobalBubbles = SetGlobalBubblesFlag( Solver )
-
+       
     CALL NodalProjectorSetup( Proj, Solver, 'strain:', 'Calculate Strains', &
         'StrainTemp', GlobalBubbles, Rebuilt )
 

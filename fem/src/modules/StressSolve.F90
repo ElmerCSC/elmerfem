@@ -134,13 +134,13 @@ CONTAINS
         '"Displacement Velocity".' )
 
     ! The block preconditioner's Schur variable was set up here for a Maxwell
-    ! material only, and no sif in the tree combines the two. Warned rather than
-    ! carried, so that a sif which does combine them is not left wondering.
+    ! material only, and no sif in the tree combines the two.
     IF ( ListGetLogical( Params, 'Block Preconditioner', Found ) .AND. &
-        ListGetLogicalAnyMaterial( CurrentModel, 'Maxwell material' ) ) &
-        CALL Warn( 'StressSolver', 'The "elast schur" block preconditioner variable '// &
-        'this solver used to declare for a Maxwell material is not set up by the '// &
-        'front; declare "Block Matrix Schur Variable" in the sif if it is wanted.' )
+        ListGetLogicalAnyMaterial( CurrentModel, 'Maxwell material' ) ) THEN
+      CALL ListAddNewString( Params,'Block Matrix Schur Variable','elast schur')
+      CALL ListAddNewLogical( Params,'elast schur: Variable Output',.FALSE.)
+    END IF
+
   END SUBROUTINE MapStressSolveKeywords
 
 END MODULE StressSolveFront
@@ -334,14 +334,6 @@ SUBROUTINE StressSolverLegacy_Init( Model,Solver,dt,Transient )
 
       i = GetInteger( SolverParams, 'Nonlinear System Max Iterations', Found )
       CALL ListAddInteger( SolverParams, 'Nonlinear System Max Iterations', MAX(i,2) )
-
-      ! Create solver related to variable "elast schur" when using block preconditioning
-      ! These keywords ensure that the matrix is truly used in the library version of the
-      ! block solver.
-      IF( ListGetLogical( SolverParams,'Block Preconditioner',Found ) ) THEN
-        CALL ListAddNewString( SolverParams,'Block Matrix Schur Variable','elast schur')
-        CALL ListAddNewLogical(SolverParams,'elast schur: Variable Output',.FALSE.)
-      END IF
     END IF
 
     CALL ListAddNewInteger( SolverParams, 'Time derivative order', 2 )
@@ -1417,7 +1409,9 @@ CONTAINS
 ! proportional to the pressure mass matrix scaled by the inverse of the effective
 ! shear modulus, S ~ -M_p / G, with G = E / (2(1+nu)) (nu = 1/2 if incompressible).
 !------------------------------------------------------------------------------
+
        IF( ASSOCIATED( SchurSolver ) ) THEN
+         
          SchurMass = 0.0_dp
          SchurForce = 0.0_dp
          ! Viscous (Maxwell) term: the relaxed shear modulus seen by the increment
@@ -1450,7 +1444,17 @@ CONTAINS
                SchurMass(i,j) = SchurMass(i,j) - s * SchurBasis(i)*SchurBasis(j) / ShearEff
              END DO
            END DO
+           
+           ! Let us assembly something also for the pressure bubbles otherwise direct
+           ! method would yield singular results.
+           DO i=n+1,ntot
+             j = i
+             SchurMass(i,j) = SchurMass(i,j) - s * SchurBasis(i)*SchurBasis(j) / ShearEff
+           END DO
          END DO
+
+         IF(l==1) PRINT *,'Elem:',Element % ElementIndex, Element % NodeIndexes, n, ntot, &
+             SchurBasis(1:ntot)
          CALL DefaultUpdateEquations( SchurMass, SchurForce, UElement=Element, &
              Usolver = SchurSolver )
        END IF

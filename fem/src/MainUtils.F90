@@ -2983,11 +2983,12 @@ CONTAINS
      Solver % SolverExecWhen = SOLVER_EXEC_NEVER
      Solver % LinBeforeProc = C_NULL_FUNPTR
      Solver % LinAfterProc = C_NULL_FUNPTR
-
+     Solver % GlobalBubbles = ParentSolver % GlobalBubbles
+     
      IF ( Parenv  % PEs >1 ) THEN
        CALL ParallelInitMatrix( Solver, Solver % Matrix )
      END IF
-
+     
      CALL Info('CreateChildSolver','All done for now!',Level=8)
    END FUNCTION CreateChildSolver
 !------------------------------------------------------------------------------
