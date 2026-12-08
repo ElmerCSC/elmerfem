@@ -2634,7 +2634,9 @@ CONTAINS
 
      Proj % BlockPrec = ListGetLogical( Params, 'Block Preconditioning', Found )
      IF( Proj % BlockPrec )  CALL ListAddLogical( Params, 'Block Preconditioning', .FALSE. )
-        
+
+     
+     
      ! Every component solve runs against the same matrix and differs only in its
      ! right hand side, so the factorization is formed once and kept for the whole
      ! bracket. And a component solve is not a nonlinear iteration, so it must not
@@ -2650,6 +2652,9 @@ CONTAINS
      CALL ListAddLogical( Params, 'Linear System Free Factorization', .FALSE. )
      CALL ListAddLogical( Params, 'Skip Compute Nonlinear Change', .TRUE. )
 
+     IF( ListGetString( Params,'Linear System Solver', Found ) == 'block' ) THEN
+       CALL Fatal('NodalProjectorBegin','"Linear System Solver = block" invalid option for stresses!')
+     END IF
      
      Proj % PSolver % NOFEigenValues = 0
      CurrentModel % Solver => Proj % PSolver

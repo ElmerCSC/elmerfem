@@ -1,0 +1,127 @@
+! Alternative of case.sif: the same Maxwell viscoelastic, incompressible problem, but
+! the linear system of Solver 1 is solved by the block solver with a block
+! preconditioner, whose pressure block is the Schur complement approximation that
+! ElasticSolve assembles. The reference norm is the one of case.sif, since only the
+! linear solver differs. 
+
+Header
+  Mesh DB "." "square"
+End
+
+Constants
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = String Cartesian 2D
+  Steady State Min Iterations = 1
+  Steady State Max Iterations = 1
+
+  Simulation Type = Transient
+  Timestep size = 1
+  Timestep Intervals = 4 ! 20 ! reduced to save time
+  Timestepping Method = BDF
+
+  Serendipity P Elements = False
+End
+
+Body 1
+  Equation  = 1
+  Material = 1
+End
+
+Material 1
+  Density = Real 0
+  Damping = Real 0
+  Viscosity = 1
+  Youngs Modulus = Real 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+  Plane Stress = True
+End
+
+Solver 1
+  Equation = "Elasticity Analysis"
+  Procedure = "StressSolve" "StressSolver"
+
+  Displace Mesh = Logical FALSE
+! Calculate Stresses = Logical True
+
+  Variable = String "t[d:2 p:1]"
+  Element = p:1 b:3
+  Incompressible = Logical True
+
+  Maxwell Material = Logical True
+ 
+  ! Block preconditioner with the Schur complement of the pressure block. ElasticSolve
+  ! (which StressSolve hands over to) assembles the approximation of the pressure
+  ! block, -(1/G_eff) M_p, in a child solver "schur"; G_eff = xPhi*G is the shear
+  ! modulus of the stiffness actually assembled in a Maxwell step, so the
+  ! approximation follows the timestep and the relaxation. The displacement blocks
+  ! are solved accurately, the pressure block by an ILU preconditioned iteration
+  ! on the Schur matrix, and a GCR iteration wraps them. The stresses and strains
+  ! recovered by projection get a solver of their own ("stress:" namespace,
+  ! defaulted by the solver) since a mass matrix is not a saddle point system.
+  Linear System Solver = "Block"
+  Block Gauss-Seidel = Logical True
+  Block Preconditioner = Logical True
+  Block Scaling = Logical False
+
+  Outer: Linear System Solver = "Iterative"
+  Outer: Linear System Iterative Method = GCR
+  Outer: Linear System GCR Restart = 100
+  Outer: Linear System Max Iterations = 200
+  Outer: Linear System Convergence Tolerance = 1.0e-7
+  Outer: Linear System Residual Output = 1
+  Outer: Linear System Abort Not Converged = True
+
+  block 11: Linear System Solver = "direct"
+  block 11: Linear System Direct Method = UMFPACK
+  block 22: Linear System Solver = "direct"
+  block 22: Linear System Direct Method = UMFPACK
+!  block 33: Linear System Solver = "direct"
+!  block 33: Linear System Direct Method = UMFPACK
+
+  block 33: Linear System Solver = "iterative"
+  block 33: Linear System Iterative Method = idrs
+  block 33: Linear System Preconditioning = ilu0
+  block 33: Linear System Convergence Tolerance = 1.0e-8
+  block 33: Linear System Max Iterations = 500
+  block 33: Linear System Residual Output = 0
+  block 33: Linear System Scaling = False
+
+  Nonlinear System Convergence Tolerance = 1.0e-7
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Relaxation Factor = 1
+
+  Steady State Convergence Tolerance= 1.0e-6
+End
+
+
+!----------
+Boundary Condition 1 
+  Target Boundaries(1) = 1
+  d 1 = Real 0
+  d 2 = Real 0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 3
+
+  Normal Force = Variable Timestep, Coordinate 1
+     Real MATC "if ( tx < 10 ) { -10*(tx(1)<0.5) } else { 0 }
+End
+
+!------------
+Boundary Condition 3
+  Target Boundaries(2) = 2 4
+  d 1 = Real 0
+  d 2 = Real 0
+End
+
+
+Solver 1 :: Reference Norm = 1.52596562E+00
+
+
