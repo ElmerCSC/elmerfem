@@ -5,7 +5,7 @@ Header
 End
 
 Simulation
-  Max Output Level = 10
+  Max Output Level = 5
   Coordinate System = Cartesian
   Simulation Type = Steady
   Output Intervals(1) = 1
@@ -13,7 +13,7 @@ Simulation
 !  Post File   = "ptest.ep"
 ! Output File = "ptest.dat"
 
-! Serendipity P Elements = False
+  Serendipity P Elements = False
 End
 
 Body 1
@@ -36,23 +36,11 @@ Solver 1
   Variable DOFs = 1
   Procedure = "Poisson" "PoissonSolver"
 
-  Element = "p:4"
+  Element = "p:2"
 
-! Linear System USE Hypre = True
-  Linear System Symmetric = True
+  Linear System Solver = "Direct"
 
-  Linear System Solver = Iterative
-  Linear System Iterative Method = CG
-  Linear System Residual Output = 100
-  Linear System Preconditioning = ILU
-  Linear System Max Iterations = 100000
-  Linear System Convergence Tolerance = 1e-8
-
-  Linear System Solver = Direct
   Linear System Direct Method = Umfpack
-
-  Linear System Timing = True
-
   Steady State Convergence Tolerance = 1e-09
 End
 
