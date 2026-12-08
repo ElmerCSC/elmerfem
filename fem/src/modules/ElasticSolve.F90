@@ -179,6 +179,7 @@ SUBROUTINE ElasticSolver_Init( Model,Solver,dt,Transient )
   ! ListAddNew, so the order one that a Maxwell material just imposed survives.
   CALL ListAddNewInteger( SolverParams,'Time derivative order', 2 )
   CALL ListAddNewLogical( SolverParams,'Bubbles in Global System',.TRUE.)
+
   CALL ListAddNewLogical( SolverParams,'Displace Mesh At Init',.TRUE.)
   ! The rigid body modes are the near null space here: the parallel coarse
   ! correction ('Linear System Coarse Correction') uses them unless told not to.
@@ -424,7 +425,7 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
   USE StressLocal
   USE Constitutive
   USE ModelLumping
-  USE MainUtils, ONLY : SetGlobalBubblesFlag
+  USE MainUtils, ONLY : SetGlobalBubblesFlag, CreateChildSolver
   USE ParallelUtils, ONLY : ParallelUpdateRHS
 
   IMPLICIT NONE
@@ -540,6 +541,16 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
   TYPE(IntegRuleProbe_t), SAVE :: Probe
   LOGICAL :: PStab = .FALSE.
   REAL(KIND=dp) :: PStabCoeff
+
+  ! Block preconditioning of the incompressible saddle point system. As in
+  ! IncompressibleNS, a child solver of one dof ("schur") only acts as a container
+  ! for the matrix that the library block solver uses as the Schur complement
+  ! approximation of the pressure block: -(1/G_eff) * pressure mass matrix.
+  TYPE(Solver_t), POINTER, SAVE :: SchurSolver => NULL()
+  LOGICAL :: BlockPrec, HaveSchurSolver
+  REAL(KIND=dp), ALLOCATABLE :: LocalSchurMatrix(:,:), LocalSchurForce(:)
+  SAVE LocalSchurMatrix, LocalSchurForce
+
   INTEGER :: CoordinateSystem
   INTEGER :: NPROPS, NSTATEV, MAXSTATEV
 
@@ -933,6 +944,7 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
              LocalMassMatrix,  &
              LocalStiffMatrix,  &
              LocalDampMatrix,  &
+             LocalSchurMatrix, LocalSchurForce,  &
              LoadVector, InertialLoad, Alpha, Beta, &
              NodalStressLoad, NodalStrainLoad, &
              LocalDisplacement, &
@@ -954,6 +966,7 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
           LocalMassMatrix(  STDOFs*N,STDOFs*N ),  &
           LocalStiffMatrix( STDOFs*N,STDOFs*N ),  &
           LocalDampMatrix( STDOFs*N,STDOFs*N ),  &
+          LocalSchurMatrix( N,N ), LocalSchurForce( N ),  &
           LoadVector( 4,N ), InertialLoad(3,N), Alpha( 3,N ), Beta( N ), &
           NodalStressLoad( 6,N ), NodalStrainLoad( 6,N ), &
           LocalDisplacement( 4,N ), &
@@ -1637,6 +1650,48 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
         '"Pressure Stabilization" has nothing to stabilise without "Incompressible"')
   END IF
 
+  !----------------------------------------------------------------------------
+  ! Pressure block of the block preconditioner, made the way IncompressibleNS makes
+  ! it: a child solver "schur" of one dof whose matrix is assembled alongside the
+  ! system, and which the library block solver picks up through "Block Matrix
+  ! Schur Variable". For incompressible elasticity the Schur complement
+  ! -B A^-1 B^T is spectrally equivalent to -(1/G) M_p, G the shear modulus, and
+  ! for a Maxwell material the modulus that the pressure mode sees is the
+  ! relaxed one, G_eff = xPhi*G (see LocalMatrix). The sign follows the saddle
+  ! point form [A B^T; B -C] used here.
+  !----------------------------------------------------------------------------
+  BlockPrec = ListGetLogical( SolverParams,'Block Preconditioner',GotIt )
+  IF( BlockPrec ) THEN
+    IF( .NOT. LinearIncompressible ) THEN
+      CALL Warn( Caller,'"Block Preconditioner" builds a pressure block only with "Incompressible"')
+      BlockPrec = .FALSE.
+    ELSE IF( UseUMAT .OR. NeoHookeanMaterial ) THEN
+      CALL Warn( Caller,'The pressure block is not made for a UMAT or the neo-Hookean model')
+      BlockPrec = .FALSE.
+    ELSE IF( ListGetLogical( SolverParams,'Create Schur Matrix Approximation',GotIt ) ) THEN
+      CALL Info( Caller,'Schur complement not created, matrix approximation used instead!')
+      BlockPrec = .FALSE.
+    ELSE IF( ListCheckPrefix( SolverParams,'Schur Operator' ) ) THEN
+      CALL Info( Caller,'Schur complement not created, matrix operations used instead!')
+      BlockPrec = .FALSE.
+    END IF
+  END IF
+  IF( BlockPrec ) THEN
+    CALL Info( Caller,'Creating pressure block for block preconditioner',Level=5)
+    CALL ListAddNewString( SolverParams,'Block Matrix Schur Variable','elast schur')
+    CALL ListAddNewLogical( SolverParams,'elast schur: Variable Output',.FALSE.)
+    CALL ListAddNewString( SolverParams,'elast schur: Linear System Solver','Iterative')
+    CALL ListAddNewString( SolverParams,'elast schur: Linear System Iterative Method','CG')
+    CALL ListAddNewString( SolverParams,'elast schur: Linear System Preconditioning','ILU0')
+    CALL ListAddNewInteger( SolverParams,'elast schur: Linear System Max Iterations',500)
+    CALL ListAddNewConstReal( SolverParams,'elast schur: Linear System Convergence Tolerance',1.0e-8_dp)
+    IF( .NOT. ASSOCIATED( SchurSolver ) ) THEN
+      SchurSolver => CreateChildSolver( Solver,'elast schur', 1,'elast schur:')
+    END IF
+  ELSE
+    NULLIFY( SchurSolver )
+  END IF
+  HaveSchurSolver = BlockPrec .AND. ASSOCIATED( SchurSolver )
   ConstantSystem     = ListGetLogical( SolverParams, 'Constant System', GotIt )
   ConstantBulkSystem = ListGetLogical( SolverParams, 'Constant Bulk System', GotIt )
   ConstantBulkMatrix = ListGetLogical( SolverParams, 'Constant Bulk Matrix', GotIt )
@@ -1755,6 +1810,7 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
 
      !------------------------------------------------------------------------------
 100  CALL DefaultInitialize()
+     IF( HaveSchurSolver ) CALL DefaultInitialize( USolver=SchurSolver )
 
      !---------------------------------------------------------------------------
      ! Reuse what the previous pass assembled, at one of three depths. The bulk
@@ -1832,6 +1888,7 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
      END IF
 
      CALL DefaultDirichletBCs()
+     IF( HaveSchurSolver ) CALL DefaultDirichletBCs( USolver=SchurSolver )
 
      IF (UseUMAT) THEN
        ! ---------------------------------------------------------------------------------
@@ -2420,6 +2477,55 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
+
+!------------------------------------------------------------------------------
+!> Element matrix of the pressure block of the block preconditioner, assembled in
+!> the same way as in StressSolve: separately from the stiffness, with its own
+!> integration over the element. The Schur complement of the incompressible
+!> system is approximated by -M_p / G_eff, M_p the pressure mass matrix and
+!> G_eff the effective shear modulus, G = E/(2(1+nu)) (nu = 1/2 when
+!> incompressible, giving E/3). For a Maxwell material the response is relaxed,
+!> G_eff = xPhi*G with xPhi = 1/(1+G*dt/eta). Pressure lives on the corner nodes;
+!> the other dofs of the element (bubbles, higher order nodes) are pinned in the
+!> main matrix, so they get the mean diagonal here to keep the block regular.
+!------------------------------------------------------------------------------
+  SUBROUTINE LocalSchurComplement()
+!------------------------------------------------------------------------------
+    TYPE(GaussIntegrationPoints_t) :: SIP
+    REAL(KIND=dp) :: SBasis(ntot), SdBasisdx(ntot,3), SdetJ, Sw, ShearEff, SMu, SVisc, SDiag
+    INTEGER :: si, sj, st
+    LOGICAL :: sstat
+!------------------------------------------------------------------------------
+    LocalSchurMatrix(1:ntot,1:ntot) = 0.0_dp
+    SIP = ElasticGaussPoints( CurrentElement )
+    DO st=1,SIP % n
+      sstat = ElementInfo( CurrentElement, ElementNodes, SIP % u(st), SIP % v(st), &
+          SIP % w(st), SdetJ, SBasis, SdBasisdx )
+      Sw = SdetJ * SIP % s(st)
+      IF( AxialSymmetry ) Sw = Sw * SUM( ElementNodes % x(1:n) * SBasis(1:n) )
+
+      IF( LinearIncompressible ) THEN
+        SMu = SUM( ElasticModulus(1,1,1:n) * SBasis(1:n) ) / 3.0_dp
+      ELSE
+        SMu = SUM( ElasticModulus(1,1,1:n) / ( 2*(1.0_dp + PoissonRatio(1:n)) ) * SBasis(1:n) )
+      END IF
+      ShearEff = SMu
+      IF( MaxwellHere ) THEN
+        SVisc = SUM( MaxwellViscosity(1:n) * SBasis(1:n) )
+        ShearEff = SMu / ( 1.0_dp + SMu / SVisc * dt )
+      END IF
+
+      DO si=1,n
+        DO sj=1,n
+          LocalSchurMatrix(si,sj) = LocalSchurMatrix(si,sj) &
+              - Sw * SBasis(si) * SBasis(sj) / ShearEff
+        END DO
+      END DO
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE LocalSchurComplement
+!------------------------------------------------------------------------------
+
 !------------------------------------------------------------------------------
 !> Re-assemble THIS element at each rule the probe asks for. The ladder, the
 !> comparison and the report are IntegRuleProbe_t's; what belongs here is the
@@ -2936,6 +3042,12 @@ CONTAINS
           CALL DefaultUpdateForce( LocalForce )
         ELSE
           CALL DefaultUpdateEquations( LocalStiffMatrix, LocalForce )
+          IF( HaveSchurSolver ) THEN
+            CALL LocalSchurComplement()
+            LocalSchurForce(1:ntot) = 0.0_dp
+            CALL DefaultUpdateEquations( LocalSchurMatrix(1:ntot,1:ntot), LocalSchurForce(1:ntot), &
+                UElement=CurrentElement, USolver=SchurSolver )
+          END IF
         END IF
         !------------------------------------------------------------------------------
 

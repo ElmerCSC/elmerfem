@@ -503,8 +503,11 @@ SUBROUTINE StressSolverLegacy_Init( Model,Solver,dt,Transient )
 
      TYPE(Solver_t), POINTER, SAVE :: SchurSolver => NULL()
      REAL(KIND=dp), ALLOCATABLE :: SchurMass(:,:), SchurForce(:)
-     REAL(KIND=dp) :: schurMult
-     LOGICAL :: BlockPrec
+     REAL(KIND=dp) :: ShearEff, SchurDiag, detJ
+     REAL(KIND=dp), ALLOCATABLE :: SchurBasis(:), SchurdBasisdx(:,:)
+     TYPE(GaussIntegrationPoints_t) :: IP
+     LOGICAL :: BlockPrec, SchurMaxwell
+     REAL(KIND=dp), ALLOCATABLE :: SchurVisc(:)
 
      REAL(KIND=dp),ALLOCATABLE:: MASS(:,:),STIFF(:,:),&
        DAMP(:,:), LOAD(:,:),LOAD_im(:,:),FORCE(:),FORCE_im(:), &
@@ -749,9 +752,8 @@ SUBROUTINE StressSolverLegacy_Init( Model,Solver,dt,Transient )
        IF(.NOT. ASSOCIATED( SchurSolver ) ) THEN
          SchurSolver => CreateChildSolver( Solver,'elast schur', 1,'elast schur:')
        END IF
-       schurMult = ListGetCReal( SolverParams,'Schur matrix multiplier', Found )
-       IF(.NOT. Found) schurMult = 1.0_dp
-       ALLOCATE(SchurMass(n,n),SchurForce(n))
+       k = Mesh % MaxElementDOFs
+       ALLOCATE(SchurMass(k,k),SchurForce(k),SchurBasis(k),SchurdBasisdx(k,3),SchurVisc(k))
      END IF
 
 !------------------------------------------------------------------------------
@@ -1411,16 +1413,42 @@ CONTAINS
        END SELECT
 
 !------------------------------------------------------------------------------
-! Add approximation for Schur complement currently assuming that is is proportional
-! to mass matrix. This is misuse since probably the matrix should be proportional
-! to the elastic or viscous properties.
+! Add approximation for the Schur complement of the incompressible system. It is
+! proportional to the pressure mass matrix scaled by the inverse of the effective
+! shear modulus, S ~ -M_p / G, with G = E / (2(1+nu)) (nu = 1/2 if incompressible).
 !------------------------------------------------------------------------------
        IF( ASSOCIATED( SchurSolver ) ) THEN
          SchurMass = 0.0_dp
          SchurForce = 0.0_dp
-         DO i=1,ntot
-           DO j=1,ntot
-             SchurMass(i,j) = schurMult * MASS(STDOFS*(i-1)+1,STDOFS*(j-1)+1)
+         ! Viscous (Maxwell) term: the relaxed shear modulus seen by the increment
+         ! over a timestep is G/(1+G*dt/eta), as in Stress.F90 (xPhi*G).
+         SchurMaxwell = GetLogical( Material, 'Maxwell material', Found )
+         IF( SchurMaxwell ) THEN
+           SchurVisc(1:n) = GetReal( Material, 'Viscosity', Found )
+           IF( .NOT. Found ) CALL Fatal('StressSolver', &
+               '"Maxwell material" needs a "Viscosity" for the Schur complement')
+         END IF
+         IP = GaussPoints( Element, RelOrder = RelIntegOrder )
+         DO l=1,IP % n
+           stat = ElementInfo( Element, ElementNodes, IP % U(l), IP % V(l), &
+               IP % W(l), detJ, SchurBasis, SchurdBasisdx )
+           s = detJ * IP % s(l)
+           IF( CurrentCoordinateSystem() == AxisSymmetric .OR. &
+               CurrentCoordinateSystem() == CylindricSymmetric ) &
+               s = s * SUM( ElementNodes % x(1:n) * SchurBasis(1:n) )
+           ShearEff = SUM( ElasticModulus(1,1,1:n) * SchurBasis(1:n) ) / 3.0_dp
+           IF( .NOT. Incompr ) THEN
+             ShearEff = SUM( ElasticModulus(1,1,1:n) / (2*(1+PoissonRatio(1:n))) * &
+                 SchurBasis(1:n) )
+           END IF
+           IF( SchurMaxwell ) THEN
+             ShearEff = ShearEff / ( 1.0_dp + ShearEff * dt / &
+                 SUM( SchurVisc(1:n) * SchurBasis(1:n) ) )
+           END IF
+           DO i=1,n
+             DO j=1,n
+               SchurMass(i,j) = SchurMass(i,j) - s * SchurBasis(i)*SchurBasis(j) / ShearEff
+             END DO
            END DO
          END DO
          CALL DefaultUpdateEquations( SchurMass, SchurForce, UElement=Element, &
