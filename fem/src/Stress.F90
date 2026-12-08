@@ -95,6 +95,7 @@ MODULE StressLocal
     LOGICAL :: Factorize = .FALSE., FoundFactorize = .FALSE.
     LOGICAL :: FreeFactorize = .FALSE., FoundFreeFactorize = .FALSE.
     LOGICAL :: SkipChange = .FALSE., FoundSkipChange = .FALSE.
+    LOGICAL :: BlockPrec = .FALSE.
   END TYPE NodalProjector_t
 
 !------------------------------------------------------------------------------
@@ -2562,7 +2563,6 @@ CONTAINS
      OptimizeBW = GetLogical( Proj % PSolver % Values, 'Optimize Bandwidth', Found )
      IF ( .NOT. Found ) OptimizeBW = .TRUE.
 
-
      ! Restrict the projection to the bodies that asked for it, when any did.
      IF ( ListGetLogicalAnyEquation( CurrentModel, MaskKeyword ) ) THEN
        Proj % UseMask = .TRUE.
@@ -2632,6 +2632,9 @@ CONTAINS
      IF ( .NOT. Proj % RelaxFound ) Proj % Relax = 1.0_dp
      CALL ListAddConstReal( Params, 'Nonlinear System Relaxation Factor', 1.0_dp )
 
+     Proj % BlockPrec = ListGetLogical( Params, 'Block Preconditioning', Found )
+     IF( Proj % BlockPrec )  CALL ListAddLogical( Params, 'Block Preconditioning', .FALSE. )
+        
      ! Every component solve runs against the same matrix and differs only in its
      ! right hand side, so the factorization is formed once and kept for the whole
      ! bracket. And a component solve is not a nonlinear iteration, so it must not
@@ -2647,6 +2650,7 @@ CONTAINS
      CALL ListAddLogical( Params, 'Linear System Free Factorization', .FALSE. )
      CALL ListAddLogical( Params, 'Skip Compute Nonlinear Change', .TRUE. )
 
+     
      Proj % PSolver % NOFEigenValues = 0
      CurrentModel % Solver => Proj % PSolver
 !------------------------------------------------------------------------------
@@ -2859,7 +2863,9 @@ CONTAINS
      ELSE
        CALL ListRemove( Params, 'Skip Compute Nonlinear Change' )
      END IF
-
+     
+     IF( Proj % BlockPrec ) CALL ListAddLogical( Params, 'Block Preconditioning', .TRUE. )
+     
      CurrentModel % Solver => Solver
      CALL ListSetNameSpace('')
 !------------------------------------------------------------------------------
