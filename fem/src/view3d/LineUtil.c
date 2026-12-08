@@ -402,7 +402,24 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
 
     if ( Fa < 1.0e-10 && Fb < 1.0e-10 ) return;
 
-    if ( (Fa<FactorEPS || GB->Area<AreaEPS) && (Fb<FactorEPS || GA->Area<AreaEPS) )
+    double R2 = RelAreaEPS > 0.0 ? PairDist2( GA,GB ) : 0.0;
+
+    if ( RelAreaEPS > 0.0 && !PairSeparated(GA,GB,R2) )
+    {
+        /* the centroid samples are not to be trusted here, see PairSeparated:
+           refuse the factor shortcut, and split the larger of the two */
+        if ( Fa < FactorEPS && Fb < FactorEPS )
+        {
+            Fa = Fb = FactorEPS;
+            if ( GB->Area > GA->Area ) Fa *= 2; else Fb *= 2;
+        } else
+        {
+            if ( Fa < FactorEPS ) Fa = FactorEPS;
+            if ( Fb < FactorEPS ) Fb = FactorEPS;
+        }
+    }
+
+    if ( (Fa<FactorEPS || PatchSmall(GB,LevelB,R2,1.0)) && (Fb<FactorEPS || PatchSmall(GA,LevelA,R2,1.0)) )
     {
        GeometryList_t *Link;
 
@@ -429,8 +446,8 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || ( ((Fa<FactorEPS/2 || GB->Area < AreaEPS/2) &&
-                 (Fb<FactorEPS/2 || GA->Area < AreaEPS/2) ) ))
+        if ( Hit == Nrays || ( ((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
+                 (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5)) ) ))
         {
             F = 0.0;
 #if 1
@@ -579,7 +596,12 @@ LinearComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double d
 
     if ( Fa < 1.0e-10 && Fb < 1.0e-10 ) return;
 
-    if ( Fa<FactorEPS || GA->Area<AreaEPS )
+    double R2 = RelAreaEPS <= 0.0 ? 0.0 : LineFlag ?
+
+        PatchDist2( GA,dx+nx/2,dy+ny/2,dz+nz/2 ) : PatchDist2( GA,dx,dy,dz );
+
+
+    if ( Fa<FactorEPS || PatchSmall(GA,LevelA,R2,1.0) )
     {
        GeometryList_t *Link;
 
@@ -601,7 +623,7 @@ LinearComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double d
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || Fa<FactorEPS/2 || GA->Area < AreaEPS/2 )
+        if ( Hit == Nrays || Fa<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5) )
         {
             F = Hit*Fa/(1.0*Nrays);
             Fa = Fb = F / GA->Area / PI;

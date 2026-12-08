@@ -572,7 +572,24 @@ void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Leve
 #endif
     if ( Fa < 1.0E-10 && Fb < 1.0E-10 ) return;
 
-    if ( (Fa<FactorEPS || GB->Area<AreaEPS) && (Fb<FactorEPS || GA->Area<AreaEPS) )
+    double R2 = RelAreaEPS > 0.0 ? PairDist2( GA,GB ) : 0.0;
+
+    if ( RelAreaEPS > 0.0 && !PairSeparated(GA,GB,R2) )
+    {
+        /* the centroid samples are not to be trusted here, see PairSeparated:
+           refuse the factor shortcut, and split the larger of the two */
+        if ( Fa < FactorEPS && Fb < FactorEPS )
+        {
+            Fa = Fb = FactorEPS;
+            if ( GB->Area > GA->Area ) Fa *= 2; else Fb *= 2;
+        } else
+        {
+            if ( Fa < FactorEPS ) Fa = FactorEPS;
+            if ( Fb < FactorEPS ) Fb = FactorEPS;
+        }
+    }
+
+    if ( (Fa<FactorEPS || PatchSmall(GB,LevelB,R2,1.0)) && (Fb<FactorEPS || PatchSmall(GA,LevelA,R2,1.0)) )
     {
         GeometryList_t *Link;
 

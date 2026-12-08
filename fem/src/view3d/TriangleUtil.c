@@ -457,7 +457,24 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
 
     if ( Fa < 1.0E-10 && Fb < 1.0E-10 ) return;
 
-    if ( (Fa<FactorEPS || GB->Area<AreaEPS) && (Fb<FactorEPS || GA->Area<AreaEPS) )
+    double R2 = RelAreaEPS > 0.0 ? PairDist2( GA,GB ) : 0.0;
+
+    if ( RelAreaEPS > 0.0 && !PairSeparated(GA,GB,R2) )
+    {
+        /* the centroid samples are not to be trusted here, see PairSeparated:
+           refuse the factor shortcut, and split the larger of the two */
+        if ( Fa < FactorEPS && Fb < FactorEPS )
+        {
+            Fa = Fb = FactorEPS;
+            if ( GB->Area > GA->Area ) Fa *= 2; else Fb *= 2;
+        } else
+        {
+            if ( Fa < FactorEPS ) Fa = FactorEPS;
+            if ( Fb < FactorEPS ) Fb = FactorEPS;
+        }
+    }
+
+    if ( (Fa<FactorEPS || PatchSmall(GB,LevelB,R2,1.0)) && (Fb<FactorEPS || PatchSmall(GA,LevelA,R2,1.0)) )
     {
         GeometryList_t *Link;
 
@@ -499,8 +516,8 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
                  * across the penumbra edge, so that criterion still earns its
                  * keep even though the inner one is now exact.
                  */
-                if ( nc > 0 && !((Fa<FactorEPS/2 || GB->Area < AreaEPS/2) &&
-                                 (Fb<FactorEPS/2 || GA->Area < AreaEPS/2)) )
+                if ( nc > 0 && !((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
+                                 (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5))) )
                     goto subdivide;
 
                 F = 0.0;
@@ -571,8 +588,8 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || ((Fa<FactorEPS/2 || GB->Area < AreaEPS/2) &&
-                 (Fb<FactorEPS/2 || GA->Area < AreaEPS/2) ))
+        if ( Hit == Nrays || ((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
+                 (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5)) ))
         {
             Hit /= Nrays;
 
@@ -761,7 +778,12 @@ TriangleComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double
 
     if ( Fa < 1.0e-10 ) return;
 
-    if ( Fa<FactorEPS || GA->Area<AreaEPS )
+    double R2 = RelAreaEPS <= 0.0 ? 0.0 : LineFlag ?
+
+        PatchDist2( GA,dx+nx/2,dy+ny/2,dz+nz/2 ) : PatchDist2( GA,dx,dy,dz );
+
+
+    if ( Fa<FactorEPS || PatchSmall(GA,LevelA,R2,1.0) )
     {
        GeometryList_t *Link;
 
@@ -791,7 +813,7 @@ TriangleComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || Fa<FactorEPS/2 || GA->Area < AreaEPS/2 )
+        if ( Hit == Nrays || Fa<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5) )
         {
             F = Hit*Fa/(1.0*Nrays);
             Fa = Fb = F / GA->Area / (4*PI);

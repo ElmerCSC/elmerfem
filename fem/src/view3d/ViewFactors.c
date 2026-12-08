@@ -703,12 +703,14 @@ void Combine2DRaytraceElements( int N, int *Topo, int *RT_N, int *RT_Topo, doubl
 void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int RT_N0,
     int *RT_Topo0, double *RT_Data, int *RT_Perm, int *RT_Type, double *RT_Coord,
       double Feps, double Aeps, double Reps, int Nr, int NInteg2, int NInteg3, int NInteg4, int Combine,
-        int ClosedForm, int ShaftStat, int Clip, int RayCull )
+        int ClosedForm, int ShaftStat, int Clip, int RayCull, double RelAeps, int MaxLev )
 {
    int i,j,k,l,n,NOFRayElements;
    int RT_N=0, *RT_Topo=NULL;
 
    AreaEPS   = Aeps;
+   RelAreaEPS  = RelAeps;
+   MaxSubLevel = MaxLev;
    RayEPS    = Reps;
    FactorEPS = Feps;
    Nrays     = Nr;
@@ -793,11 +795,11 @@ void radiatorfactors3d
   ( int *N,  int *Topo, int *Type, double *Coord, double *Normals, int *RT_N0, int *RT_Topo0, double *RT_Data,
       int *RT_Perm, int *RT_Type, double *RT_Coord, int *NofRadiators, double *RadiatorCoords, int *LineFlag,
         double *Factors, double *Feps, double *Aeps, double *Reps, int *Nr, int *NInteg2, int *NInteg3,int *NInteg4, int  *Combine,
-          int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull )
+          int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull, double *RelAeps, int *MaxLev )
 {
    /* Radiator factors: no MPI row decomposition (radiators typically few) */
    InitStuff( *N, Topo, Type, Coord, Normals, *RT_N0, RT_Topo0, RT_Data, RT_Perm, RT_Type, RT_Coord,
-       *Feps, *Aeps, *Reps, *Nr, *NInteg2, *NInteg3, *NInteg4, *Combine, *ClosedForm, *ShaftStat, *Clip, *RayCull );
+       *Feps, *Aeps, *Reps, *Nr, *NInteg2, *NInteg3, *NInteg4, *Combine, *ClosedForm, *ShaftStat, *Clip, *RayCull, *RelAeps, *MaxLev );
 
    *RayCull = ShaftRayCull;     /* tell the caller how an automatic (-1) went */
 
@@ -818,12 +820,13 @@ void viewfactors3d
   ( int *N,  int *Topo, int *Type, double *Coord, double *Normals, int *RT_N0, int *RT_Topo0,
        double *RT_Data, int *RT_Perm, int *RT_Type, double *RT_Coord, double *Factors, double *Feps, double *Aeps,
           double *Reps, int *Nr, int *NInteg2,int *NInteg3, int *NInteg4, int *Combine,
-          int *iStart, int *nLocal, int *mpiRank, int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull )
+          int *iStart, int *nLocal, int *mpiRank, int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull,
+            double *RelAeps, int *MaxLev )
 {
    MPIRank = *mpiRank;
 
    InitStuff( *N, Topo, Type, Coord, Normals, *RT_N0, RT_Topo0, RT_Data, RT_Perm, RT_Type, RT_Coord,
-            *Feps, *Aeps, *Reps, *Nr, *NInteg2, *NInteg3, *NInteg4, *Combine, *ClosedForm, *ShaftStat, *Clip, *RayCull );
+            *Feps, *Aeps, *Reps, *Nr, *NInteg2, *NInteg3, *NInteg4, *Combine, *ClosedForm, *ShaftStat, *Clip, *RayCull, *RelAeps, *MaxLev );
 
    *RayCull = ShaftRayCull;     /* tell the caller how an automatic (-1) went */
 
