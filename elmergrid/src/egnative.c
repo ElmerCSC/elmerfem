@@ -230,6 +230,7 @@ void Instructions()
   printf("-halobc              : create halo for the partitioning at boundaries only\n");
   printf("-haloz / -halor      : create halo for the the special z- or r-partitioning\n");
   printf("-halogreedy          : create halo being greedy over the partition interfaces\n");
+  printf("-haloedge            : create halo of elements sharing an edge with the partition (e.g. FCT in 3D)\n");
   printf("-periodic int[3]     : periodic coordinate directions for parallel & conforming meshes\n");
   printf("-partoptim           : apply aggressive optimization to node sharing\n");
   printf("-partnobcoptim       : do not apply optimization to bc ownership sharing\n");
@@ -3843,6 +3844,9 @@ int InlineParameters(struct ElmergridType *eg,int argc,char *argv[],int first,in
     }
     else if(strcmp(argv[arg],"-halogreedy") == 0) {
       eg->parthalo[4] = TRUE;
+    }
+    else if(strcmp(argv[arg],"-haloedge") == 0) {
+      eg->parthalo[5] = TRUE;
     }    
     else if(strcmp(argv[arg],"-metisorder") == 0) {
       eg->order = 3;
@@ -4659,6 +4663,10 @@ int LoadCommands(char *prefix,struct ElmergridType *eg,
       if(eg->dim == 2) sscanf(params,"%d%d",&eg->periodicdim[0],&eg->periodicdim[1]);
       if(eg->dim == 3) sscanf(params,"%d%d%d",&eg->periodicdim[0],
 			      &eg->periodicdim[1],&eg->periodicdim[2]);
+    }
+    else if(strstr(command,"EDGE HALO")) {
+      for(j=0;j<MAXLINESIZE;j++) params[j] = toupper(params[j]);
+      if(strstr(params,"TRUE")) eg->parthalo[5] = TRUE;
     }
     else if(strstr(command,"HALO")) {
       for(j=0;j<MAXLINESIZE;j++) params[j] = toupper(params[j]);
