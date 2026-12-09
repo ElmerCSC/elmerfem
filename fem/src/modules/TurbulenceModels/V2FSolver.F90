@@ -786,6 +786,15 @@ SUBROUTINE V2F_LDM( Model,Solver,dt,TransientSimulation )
   GlobalBubbles = Solver % GlobalBubbles
   Stabilize = GetStabilizeFlag( Solver % Values, GotIt )
 
+  ! FCT limits each component towards local bounds. F is an elliptic relaxation
+  ! variable without a sign or a time derivative, and V2 and F are coupled both
+  ! ways, so the limiter has no positivity to preserve here (it was observed to
+  ! diverge at once on Step_v2f). Use FCT for the KESolver part only.
+  IF( ListGetLogical( Solver % Values,'Linear System FCT', GotIt ) ) THEN
+    CALL Warn( Caller,'"Linear System FCT" is not meaningful for the V2-F system, '//&
+        'expect divergence! Consider using it only for KESolver.' )
+  END IF
+
   ! Only LocalMatrixScalar's legacy per-node branch uses this -- see the
   ! matching BubblesDefault resolution in V2FSolverLegacy.F90.
   BubblesDefault = ListGetLogical( Solver % Values, 'Bubbles', GotIt )
@@ -859,6 +868,12 @@ SUBROUTINE V2F_LDM( Model,Solver,dt,TransientSimulation )
     CALL DefaultDirichletBCs()
 
     Norm = DefaultSolve()
+
+    ! Report the unclipped minima. With a positivity preserving scheme
+    ! (e.g. "Linear System FCT") these should stay positive.
+    WRITE( Message,'(A,2ES12.3)') 'Minimum V2 and F before clipping:', &
+        MINVAL( Solver % Variable % Values(1::2) ), MINVAL( Solver % Variable % Values(2::2) )
+    CALL Info( Caller, Message, Level=6 )
 
     ! V2 positive; F is left alone (legacy only clips V2, Values(1::2)).
     Solver % Variable % Values(1::2) = &

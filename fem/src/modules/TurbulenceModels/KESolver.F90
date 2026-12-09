@@ -137,6 +137,15 @@ MODULE KESolverLocalForms
   END TYPE KEHandles_t
   TYPE(KEHandles_t), ALLOCATABLE, SAVE :: KEHandles(:)
 
+  ! "KE Diagonal Destruction": the destruction rho*epsilon of the K equation is
+  ! linearized as a reaction rho*(epsilon/K)*K on the diagonal block (Patankar)
+  ! instead of the implicit K-row/epsilon-column cross block. Both have the same
+  ! fixed point, but only the diagonal form keeps the coupled matrix free of
+  ! positive off-diagonal entries, as needed for a positivity preserving scheme
+  ! such as "Linear System FCT" (hence the default there). Set by the driver
+  ! before any (threaded) assembly, read-only afterwards.
+  LOGICAL, SAVE :: DiagonalDestruction = .FALSE.
+
 CONTAINS
 
 !------------------------------------------------------------------------------
@@ -413,7 +422,13 @@ CONTAINS
     CALL LinearForms_UdotF( ngp, ntot, BasisVec, DetJVec, LoadO, ForceO )
 
     ! K-row/epsilon-column cross block: C0(1) = Rho, exactly legacy's A(1,2).
-    CALL LinearForms_UdotU( ngp, ntot, dim, BasisVec, DetJVec, StiffKO, RhoVec )
+    ! Or with "KE Diagonal Destruction" the reaction rho*epsilon/K on the K block.
+    IF( DiagonalDestruction ) THEN
+      TmpVec(1:ngp) = RhoVec(1:ngp) * OVec(1:ngp) / KVec(1:ngp)
+      CALL LinearForms_UdotU( ngp, ntot, dim, BasisVec, DetJVec, StiffK, TmpVec )
+    ELSE
+      CALL LinearForms_UdotU( ngp, ntot, dim, BasisVec, DetJVec, StiffKO, RhoVec )
+    END IF
 
     !------------------------------------------------------------------------
     ! SUPG (equal-order) stabilization, opt-in via "Stabilize"/"Stabilization
@@ -887,7 +902,11 @@ CONTAINS
            M(1,1) = CT * Basis(q) * Basis(p)
            M(2,2) = CT * Basis(q) * Basis(p)
 
-           A(1,2) = C0(1) * Basis(q) * Basis(p)
+           IF( DiagonalDestruction ) THEN
+             A(1,1) = C0(1) * E / K * Basis(q) * Basis(p)
+           ELSE
+             A(1,2) = C0(1) * Basis(q) * Basis(p)
+           END IF
            A(2,2) = C0(2) * Basis(q) * Basis(p)
 
            IF ( CurrentCoordinateSystem() == Cartesian ) THEN
@@ -1143,6 +1162,12 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
   GlobalBubbles = Solver % GlobalBubbles
   Stabilize = GetStabilizeFlag( Solver % Values, GotIt )
 
+  DiagonalDestruction = ListGetLogical( Solver % Values, 'KE Diagonal Destruction', GotIt )
+  IF( .NOT. GotIt ) DiagonalDestruction = ListGetLogical( Solver % Values, &
+      'Linear System FCT', GotIt )
+  IF( DiagonalDestruction ) CALL Info( Caller, &
+      'Destruction of K linearized on the diagonal (KE Diagonal Destruction)', Level=6 )
+
   ! Only LocalMatrixScalar's legacy per-node branch uses this -- see the
   ! matching BubblesDefault resolution in KESolverLegacy.F90 (which also
   ! consults "Stabilization method" as a synonym for the literal "Bubbles"
@@ -1332,6 +1357,17 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
     n = Solver % Mesh % NumberOfNodes
     Kmax = MAXVAL( Solver % Variable % Values(1::2) )
     Emax = MAXVAL( Solver % Variable % Values(2::2) )
+
+    ! Report the unclipped minima and the number of clipped nodes. With a
+    ! positivity preserving scheme (e.g. "Linear System FCT") these should vanish.
+    WRITE( Message,'(A,2ES12.3)') 'Minimum K and epsilon before clipping:', &
+        MINVAL( Solver % Variable % Values(1::2) ), MINVAL( Solver % Variable % Values(2::2) )
+    CALL Info( Caller, Message, Level=6 )
+    WRITE( Message,'(A,I0,A,I0)') 'Clipped nodes, K: ', &
+        COUNT( Solver % Variable % Values(1::2) < Clip*Kmax ), '  epsilon: ', &
+        COUNT( Solver % Variable % Values(2::2) < Clip*Emax )
+    CALL Info( Caller, Message, Level=6 )
+
     DO i=1,n
       k = Solver % Variable % Perm(i)
       IF ( k <= 0 ) CYCLE

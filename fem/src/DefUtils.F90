@@ -8101,13 +8101,10 @@ CONTAINS
     END IF
 
     ! Makes a low order matrix of the initial one saving original values
-    ! to BulkValues. Also created a lumped mass matrix.
+    ! to BulkValues. Also created a lumped mass matrix. Several components are
+    ! treated component-wise, see CRS_FCTLowOrder.
     IF( ListGetLogical( Params,'Linear System FCT',Found ) ) THEN
-      IF( PSolver % Variable % Dofs == 1 ) THEN
-        CALL CRS_FCTLowOrder( A )
-      ELSE
-        CALL Fatal('DefaultFinishAssembly','FCT scheme implemented only for one dof')
-      END IF
+      CALL CRS_FCTLowOrder( A )
     END IF
 
     IF(GetLogical(Params,'Use Global Mass Matrix',Found)) THEN

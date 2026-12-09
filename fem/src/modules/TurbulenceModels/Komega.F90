@@ -859,6 +859,12 @@ SUBROUTINE KOmega( Model,Solver,dt,TransientSimulation )
 
     Norm = DefaultSolve()
 
+    ! Report the unclipped minima. With a positivity preserving scheme
+    ! (e.g. "Linear System FCT") these should stay positive.
+    WRITE( Message,'(A,2ES12.3)') 'Minimum K and omega before clipping:', &
+        MINVAL( Solver % Variable % Values(1::2) ), MINVAL( Solver % Variable % Values(2::2) )
+    CALL Info( Caller, Message, Level=6 )
+
     ! K and omega should stay positive.
     DO i=1,SIZE(Solver % Variable % Perm)
       k = Solver % Variable % Perm(i)

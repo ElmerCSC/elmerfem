@@ -3234,7 +3234,8 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     TYPE(Solver_t), POINTER :: Solver
     TYPE(element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:), RowFound(:)
-    REAL(KIND=dp) :: w
+    REAL(KIND=dp) :: w, mcross
+    INTEGER :: dofs, c
 
     TYPE(Matrix_t), POINTER :: im
 
@@ -3250,12 +3251,22 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     Diag => A % Diag
 
     Solver => CurrentModel % Solver
+
+    ! For a variable with several components (interleaved, row = dofs*(node-1)+c)
+    ! the scheme is applied component-wise: the edges (i,j) of the FCT stencil are
+    ! pairs of rows of the same component at different nodes. Entries that couple
+    ! different components (e.g. implicit reaction terms of two-equation turbulence
+    ! models) are left untouched in the low order matrix.
+    dofs = MAX( 1, Solver % Variable % Dofs )
+
     ALLOCATE(ActiveNodes(n)); activeNodes=.FALSE.
 
     DO i=1,Solver % NumberofActiveElements
       Element => Solver % Mesh % Elements(Solver % ActiveElements(i))
       IF ( Element % PartIndex /= ParEnv % MyPE ) CYCLE
-      ActiveNodes(Solver % Variable % Perm(Element % NodeIndexes)) = .TRUE.
+      DO c=1,dofs
+        ActiveNodes(dofs*(Solver % Variable % Perm(Element % NodeIndexes)-1)+c) = .TRUE.
+      END DO
     END do
 
     IF(.NOT. ASSOCIATED(A % FCT_D) ) THEN
@@ -3325,6 +3336,8 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
         IF ( .NOT. ActiveNodes(j) ) CYCLE
 
         IF( i >= j ) CYCLE
+        ! Only pairs of the same component form an edge
+        IF( MOD(i-1,dofs) /= MOD(j-1,dofs) ) CYCLE
 
         ! First find entry (j,i)
         Found = .FALSE.
@@ -3392,19 +3405,29 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
     ! Create a lumped mass matrix by computing the rowsums of the
     ! initial mass matrix. In steady state there is no mass matrix.
+    ! With several components the mass matrix must be block diagonal w.r.t. the
+    ! components since the lumped mass only lives on the diagonal.
     IF( ASSOCIATED( A % MassValues ) ) THEN
       CALL Info('CRS_FCTLowOrder','Creating lumped mass matrix',Level=10)
       IF(.NOT. ASSOCIATED(A % MassValuesLumped)) THEN
         ALLOCATE(A % MassValuesLumped(n))
       END IF
       ML => A % MassValuesLumped
+      mcross = 0.0_dp
       DO i=1,n
         msum = 0.0_dp
-        DO j=Rows(i),Rows(i+1)-1
-          msum = msum + A % MassValues(j)
+        DO k=Rows(i),Rows(i+1)-1
+          IF( MOD(i-1,dofs) == MOD(Cols(k)-1,dofs) ) THEN
+            msum = msum + A % MassValues(k)
+          ELSE
+            mcross = MAX( mcross, ABS( A % MassValues(k) ) )
+          END IF
         END DO
         ML(i) = msum
       END DO
+      IF( mcross > 0.0_dp ) THEN
+        CALL Fatal('CRS_FCTLowOrder','FCT requires a mass matrix that does not couple the components!')
+      END IF
     END IF
 
 !------------------------------------------------------------------------------
@@ -3430,12 +3453,15 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     REAL(KIND=dp), ALLOCATABLE :: EdgeAll(:)
     TYPE(Element_t), POINTER :: Element
     INTEGER, POINTER :: Perm(:)
-    INTEGER :: e,ia,ib,nd,i,j,k
+    INTEGER :: e,ia,ib,nd,i,j,k,c,dofs
 
     IF( ParEnv % PEs <= 1 ) THEN
       EdgeW = 1.0_dp
       RETURN
     END IF
+
+    ! Interleaved components: row = dofs*(node-1)+c. Edges only within a component.
+    dofs = MAX( 1, Solver % Variable % Dofs )
 
     ALLOCATE( EdgeAll(SIZE(A % Values)) )
     EdgeW = 0.0_dp; EdgeAll = 0.0_dp
@@ -3445,17 +3471,19 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       Element => Solver % Mesh % Elements(Solver % ActiveElements(e))
       nd = Element % TYPE % NumberOfNodes
       DO ia=1,nd
-        i = Perm(Element % NodeIndexes(ia))
-        IF( i <= 0 ) CYCLE
+        IF( Perm(Element % NodeIndexes(ia)) <= 0 ) CYCLE
         DO ib=1,nd
           IF( ia == ib ) CYCLE
-          j = Perm(Element % NodeIndexes(ib))
-          IF( j <= 0 ) CYCLE
-          k = CRS_Search( A % Rows(i+1)-A % Rows(i), A % Cols(A % Rows(i):A % Rows(i+1)-1), j )
-          IF( k == 0 ) CYCLE
-          k = k + A % Rows(i) - 1
-          EdgeAll(k) = EdgeAll(k) + 1.0_dp
-          IF( Element % PartIndex == ParEnv % MyPE ) EdgeW(k) = EdgeW(k) + 1.0_dp
+          IF( Perm(Element % NodeIndexes(ib)) <= 0 ) CYCLE
+          DO c=1,dofs
+            i = dofs*(Perm(Element % NodeIndexes(ia))-1)+c
+            j = dofs*(Perm(Element % NodeIndexes(ib))-1)+c
+            k = CRS_Search( A % Rows(i+1)-A % Rows(i), A % Cols(A % Rows(i):A % Rows(i+1)-1), j )
+            IF( k == 0 ) CYCLE
+            k = k + A % Rows(i) - 1
+            EdgeAll(k) = EdgeAll(k) + 1.0_dp
+            IF( Element % PartIndex == ParEnv % MyPE ) EdgeW(k) = EdgeW(k) + 1.0_dp
+          END DO
         END DO
       END DO
     END DO

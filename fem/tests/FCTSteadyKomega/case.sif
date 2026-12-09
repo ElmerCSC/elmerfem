@@ -1,0 +1,157 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT) in steady state for the k-omega model.
+!
+! Steady twin of Step_ko_vec with "Linear System FCT" and the smooth limiter on
+! Komega (p:1 element without stabilization). K and omega are limited
+! component-wise; the model has no coupling block between them.
+! Minimum K before clipping: Galerkin p:1 -1.6e-3, bubbles -1.5e-3, FCT > 0.
+! FCT converges in 14 coupled iterations (bubbles, Galerkin 20).
+!
+! J.R. / 09.12.2026
+!------------------------------------------------------------------------------
+$ bndry_layer = 0.05
+
+Header
+  Mesh DB "." "Step_ke"
+End
+
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+
+  Simulation Type = Steady
+
+  Steady State Max Iterations  = 100
+  Output Intervals = 100
+End
+
+
+Body 1
+  Name  = "Flow"
+  Equation  = 1
+  Material  = 1
+  Initial Condition = 1
+End
+
+
+Body 2
+  Name  = "Flow1"
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+
+Initial Condition 1
+  Velocity 1 = 0
+  Velocity 2 = 0
+
+  Kinetic energy = 0.003
+  Kinetic Dissipation = 0.4
+End
+
+
+Solver 1
+  Equation = komega
+
+  Procedure = "Komega" "KOmega"
+  Variable = "KE[Kinetic energy:1 Kinetic Dissipation:1]"
+
+  Nonlinear System Convergence Tolerance = 1.0e-7
+  Nonlinear System Newton After Iterations = 20
+  Nonlinear System Newton After Tolerance = 1.0e-3
+  Nonlinear System Relaxation Factor = 0.75
+
+  Steady State Convergence Tolerance = 1.0e-6
+
+  Element = "p:1"
+  Stabilize = False
+  Linear System Solver = Direct
+  Linear System Direct Method = MUMPS
+
+  Linear System FCT = Logical True
+  FCT Limiter = String smooth
+  Nonlinear System Consistent Norm = Logical True
+  Nonlinear System Max Iterations = 3
+End
+
+Solver 2
+  Equation = "NS-Vec"
+  Procedure = "IncompressibleNS" "IncompressibleNSSolver"
+
+  Element = "p:1 b:3"
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Convergence Tolerance = 1.0e-7
+  Nonlinear System Newton After Iterations = 10
+  Nonlinear System Newton After Tolerance  = 1.0e-2
+  Nonlinear System Relaxation Factor = 0.7
+
+  Linear System Solver = Iterative
+  Linear System Max Iterations = 1000
+  Linear System Iterative Method = BiCGStabL
+  Linear System Preconditioning = ILU
+  Linear System Convergence Tolerance = 1.0e-8
+
+  Steady State Convergence Tolerance = 1.0e-6
+  Nonlinear System Consistent Norm = Logical True
+End
+
+
+Equation 1 :: Active Solvers(2) = 1 2
+
+
+Material 1
+  Viscosity = $1/19000.0
+  Density = 1
+  Viscosity Model = k-omega
+End
+
+
+Boundary Condition 1
+  Name
+    String "Inflow"
+
+  Target Boundaries = 1
+
+  Velocity 1 = Variable Coordinate 2
+      Real
+        1.0000 $ bndry_layer^2
+        1.1250 0.4375
+        1.2500 0.7500
+        1.3750 0.9375
+        1.5000 1.0000
+        1.6250 0.9375
+        1.7500 0.7500
+        1.8750 0.4375
+        2.0000 $ bndry_layer^2
+      End
+
+   Velocity 2 = 0
+
+   Kinetic energy = Real 0.003
+   Kinetic Dissipation = Real 0.4
+End
+
+
+Boundary Condition 2
+  Target Boundaries(3) = 2 4 5
+  Name = "Walls x"
+
+  Velocity 2 = 0
+  Noslip Wall BC = Logical True
+End
+
+Boundary Condition 3
+  Target Boundaries(1) = 3
+  Name =  "Walls y"
+
+  Velocity 1 = 0
+  Noslip Wall BC = Logical True
+End
+
+Solver 1 :: Reference Norm = Real 0.39462581
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-4
+Solver 2 :: Reference Norm = Real 0.20564027
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-4

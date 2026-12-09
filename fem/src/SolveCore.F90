@@ -7723,7 +7723,9 @@ CONTAINS
     REAL(KIND=dp) :: w_ij
     LOGICAL :: SmoothLimiter
     CHARACTER(:), ALLOCATABLE :: LimiterType
-    REAL(KIND=dp) :: du_eps, umin, umax, PreWidth
+    REAL(KIND=dp) :: umin, umax, PreWidth
+    REAL(KIND=dp), ALLOCATABLE :: du_eps(:)
+    INTEGER :: dofs, c, ci
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: ActiveNodes(:)
     LOGICAL :: Steady
@@ -7732,6 +7734,11 @@ CONTAINS
 
     Params => Solver % Values
     Steady = PRESENT( b )
+
+    ! A variable with several components (interleaved, row = dofs*(node-1)+c) is
+    ! limited component-wise: the edges (i,j) are pairs of rows of the same
+    ! component. Entries coupling different components are not part of the stencil.
+    dofs = MAX( 1, Solver % Variable % Dofs )
 
     SkipCorrection = ListGetLogical( Params,'FCT Correction Skip',Found )
     SaveFields = ListGetLogical( Params,'FCT Correction Save',Found )
@@ -7752,6 +7759,12 @@ CONTAINS
     n = A % NumberOfRows
     Rows => A % Rows
     Cols => A % Cols
+
+    ! The low order matrix is created in DefaultFinishAssembly
+    IF( .NOT. ASSOCIATED( A % FCT_D ) ) THEN
+      CALL Fatal('FCT_Correction','Low order FCT matrix missing: '//&
+          'the solver must call DefaultFinishAssembly() before DefaultSolve()!')
+    END IF
 
     BulkValues => A % BulkValues
     M_C => A % MassValues
@@ -7786,7 +7799,7 @@ CONTAINS
       Var => VariableGet( Variables, TmpVarName )
       IF( .NOT. ASSOCIATED(Var) ) THEN
         CALL VariableAddVector( Variables, Mesh, Solver,&
-            TmpVarName, Perm = Perm, Output = SaveFields )
+            TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
         Var => VariableGet( Variables, TmpVarName )
       END IF
       ulow => Var % Values
@@ -7801,7 +7814,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     ku => Var % Values
@@ -7811,7 +7824,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     udot => Var % Values
@@ -7821,7 +7834,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     pp => Var % Values
@@ -7830,7 +7843,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     pm => Var % Values
@@ -7839,7 +7852,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     qp => Var % Values
@@ -7848,7 +7861,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     qm => Var % Values
@@ -7857,7 +7870,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     IF( .NOT. Steady ) Var % Values = M_L
@@ -7867,7 +7880,7 @@ CONTAINS
     Var => VariableGet( Variables, TmpVarName )
     IF( .NOT. ASSOCIATED(Var) ) THEN
       CALL VariableAddVector( Variables, Mesh, Solver,&
-          TmpVarName, Perm = Perm, Output = SaveFields )
+          TmpVarName, DOFs = dofs, Perm = Perm, Output = SaveFields )
       Var => VariableGet( Variables, TmpVarName )
     END IF
     corr => Var % Values
@@ -7988,16 +8001,20 @@ CONTAINS
       ! Width of the smooth prelimiting ramp relative to the range of the solution
       PreWidth = ListGetCReal( Params,'FCT Prelimiting Width',Found )
       IF( .NOT. Found ) PreWidth = 1.0e-2_dp
-      umax = MAXVAL( u(1:n) )
-      umin = MINVAL( u(1:n) )
-      IF( ParEnv % PEs > 1 ) THEN
-        umax = ParallelReduction( umax, 2 )
-        umin = ParallelReduction( umin, 1 )
-      END IF
-      du_eps = PreWidth * ( umax - umin )
-      IF( du_eps <= TINY( du_eps ) ) du_eps = TINY( du_eps )
-      WRITE( Message,'(A,ES12.3)') 'Using smooth limiter with prelimiting width: ',du_eps
-      CALL Info('FCT_Correction',Message,Level=10)
+      ! The range is computed separately for each component.
+      ALLOCATE( du_eps(dofs) )
+      DO c=1,dofs
+        umax = MAXVAL( u(c:n:dofs) )
+        umin = MINVAL( u(c:n:dofs) )
+        IF( ParEnv % PEs > 1 ) THEN
+          umax = ParallelReduction( umax, 2 )
+          umin = ParallelReduction( umin, 1 )
+        END IF
+        du_eps(c) = PreWidth * ( umax - umin )
+        IF( du_eps(c) <= TINY( umax ) ) du_eps(c) = TINY( umax )
+        WRITE( Message,'(A,ES12.3)') 'Using smooth limiter with prelimiting width: ',du_eps(c)
+        CALL Info('FCT_Correction',Message,Level=10)
+      END DO
     END IF
 
     pp = 0
@@ -8014,7 +8031,9 @@ CONTAINS
       DO i=1,Solver % NumberOfActiveElements
         Element => Solver % Mesh % Elements(Solver % ActiveElements(i))
         IF ( Element % PartIndex /= ParEnv % MyPE ) CYCLE
-        Activenodes(Solver % Variable % Perm(Element % NodeIndexes)) = .TRUE.
+        DO c=1,dofs
+          ActiveNodes(dofs*(Solver % Variable % Perm(Element % NodeIndexes)-1)+c) = .TRUE.
+        END DO
       END DO
 
       ! Share of each edge for this partition. The sums over the edges are computed
@@ -8033,8 +8052,10 @@ CONTAINS
         IF ( .NOT. ActiveNodes(i) ) CYCLE
       end if
 
+      ci = MOD(i-1,dofs)+1
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
+        IF( MOD(j-1,dofs)+1 /= ci ) CYCLE
 
         w_ij = 1.0_dp
         IF (ParEnv % PEs>1) THEN
@@ -8059,7 +8080,7 @@ CONTAINS
 
         ! Prelimiting of antidiffusive fluxes i.e. du and the flux have different signs
         IF( SmoothLimiter ) THEN
-          f_ij = PrelimitFactor( f_ij, du ) * f_ij
+          f_ij = PrelimitFactor( f_ij, du, ci ) * f_ij
           pp(i) = pp(i) + w_ij * MAX(0._dp,f_ij)
           pm(i) = pm(i) + w_ij * MIN(0._dp,f_ij)
         ELSE IF (f_ij*du >= TINY(du)) THEN
@@ -8116,6 +8137,7 @@ CONTAINS
         DO k=Rows(i),Rows(i+1)-1
           j = Cols(k)
           IF( j == i ) CYCLE
+          IF( MOD(i-1,dofs) /= MOD(j-1,dofs) ) CYCLE
           w_ij = 1.0_dp
           k_ij = BulkValues(k)
           IF( ParEnv % PEs > 1 ) THEN
@@ -8153,8 +8175,10 @@ CONTAINS
       rpi = NodalFactor( pp(i), Mdt(i)*qp(i) )
       rmi = NodalFactor( -pm(i), -Mdt(i)*qm(i) )
 
+      ci = MOD(i-1,dofs)+1
       DO k=Rows(i),Rows(i+1)-1
         j = Cols(k)
+        IF( MOD(j-1,dofs)+1 /= ci ) CYCLE
         w_ij = 1.0_dp
         IF(ParEnv % PEs>1) THEN
           IF(.NOT.ActiveNodes(j)) CYCLE
@@ -8167,7 +8191,7 @@ CONTAINS
 
         ! Fluxes that were prelimited above are not applied either
         IF( SmoothLimiter ) THEN
-          f_ij = PrelimitFactor( f_ij, u(j)-u(i) ) * f_ij
+          f_ij = PrelimitFactor( f_ij, u(j)-u(i), ci ) * f_ij
         ELSE
           IF( f_ij * (u(j)-u(i)) >= TINY(du) ) CYCLE
         END IF
@@ -8185,8 +8209,12 @@ CONTAINS
         ! Limited antidiffusive flux to the r.h.s. In parallel this is the share of this
         ! partition, the r.h.s. contributions are summed by the parallel solver.
         corr(i) = CorrCoeff * corr(i)
-      ELSE
+      ELSE IF( Mdt(i) > 0.0_dp ) THEN
         corr(i) = CorrCoeff * corr(i) / Mdt(i)
+      ELSE
+        ! No time derivative for this dof (e.g. an elliptic component of a
+        ! coupled system): no fluxes are limited and nothing is corrected.
+        corr(i) = 0.0_dp
       END IF
     END DO
 
@@ -8281,11 +8309,12 @@ CONTAINS
     ! to the solution i.e. f*(u_j-u_i) <= 0 and fully removed when f*(u_j-u_i) >= |f|*du_eps.
     ! In between a C1 continuous cubic ramp is used. The Zalesak limiter uses a jump instead.
     !------------------------------------------------------------------------------
-    FUNCTION PrelimitFactor( f, du ) RESULT ( phi )
+    FUNCTION PrelimitFactor( f, du, c ) RESULT ( phi )
       REAL(KIND=dp) :: f, du, phi
+      INTEGER :: c
       REAL(KIND=dp) :: t
 
-      t = SIGN( 1.0_dp, f ) * du / du_eps
+      t = SIGN( 1.0_dp, f ) * du / du_eps(c)
       IF( t <= 0.0_dp ) THEN
         phi = 1.0_dp
       ELSE IF( t >= 1.0_dp ) THEN

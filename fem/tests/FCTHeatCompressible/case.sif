@@ -1,0 +1,168 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT) for HeatSolve in a compressible flow.
+!
+! A channel [0,4]x[0,1] with a parabolic inflow of an ideal gas
+! ("Compressibility Model = Perfect Gas" on IncompressibleNS) at 300 K. The
+! upper half of the inlet is at 400 K, so a hot stream with a sharp front and a
+! sharp shear layer is advected into the cold gas. The heat conduction is
+! small (Peclet number ~1e5), hence the Galerkin p:1 temperature over- and
+! undershoots. The heated gas expands, which accelerates the flow through the
+! ideal gas continuity source.
+!
+! With "Linear System FCT" the temperature stays within the bounds [300,400]
+! (checked by Solvers 3 and 4), whereas Galerkin p:1 gives [266,412].
+!
+! J.R. / 09.12.2026
+!------------------------------------------------------------------------------
+Header
+  Mesh DB "." "channel"
+End
+
+$ T0 = 300
+$ T1 = 400
+$ U = 1
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Timestep Sizes = 0.1
+  Timestep Intervals = 20
+  Steady State Max Iterations = 10
+  Output Intervals = 0
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Temperature = $T0
+  Pressure = 0
+  Velocity 1 = Variable Coordinate 2
+    Real MATC "4*U*tx*(1-tx)"
+  Velocity 2 = 0
+End
+
+Solver 1
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+
+! Plain Galerkin p:1, FCT provides the stabilization
+  Element = "p:1"
+  Stabilize = False
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = Logical True
+  Steady State Convergence Tolerance = 1.0e-6
+
+  Linear System Solver = Direct
+  Linear System Direct Method = MUMPS
+
+! The time derivative of FCT, i.e. the consistent mass matrix system, is solved
+! with Richardson iteration preconditioned by the lumped mass.
+  fct: Linear System Solver = Iterative
+  fct: Linear System Iterative Method = Richardson
+  fct: Linear System Preconditioning = None
+  fct: Linear System Max Iterations = 1000
+  fct: Linear System Convergence Tolerance = 1.0e-10
+  fct: Linear System Residual Output = 0
+
+  Linear System FCT = Logical True
+End
+
+Solver 2
+  Equation = Navier-Stokes
+  Procedure = "IncompressibleNS" "IncompressibleNSSolver"
+
+  Nonlinear System Max Iterations = 10
+  Nonlinear System Convergence Tolerance = 1.0e-6
+  Nonlinear System Newton After Iterations = 3
+  Nonlinear System Newton After Tolerance = 1.0e-3
+  Nonlinear System Consistent Norm = Logical True
+  Steady State Convergence Tolerance = 1.0e-6
+
+  Linear System Solver = Direct
+  Linear System Direct Method = MUMPS
+End
+
+Solver 3
+  Equation = "T max"
+  Procedure = "SaveData" "SaveScalars"
+  Exec Solver = After Timestep
+  Parallel Reduce = Logical True
+  Variable 1 = Temperature
+  Operator 1 = max
+  Show Norm Index = 1
+End
+
+Solver 4
+  Equation = "T min"
+  Procedure = "SaveData" "SaveScalars"
+  Exec Solver = After Timestep
+  Parallel Reduce = Logical True
+  Variable 1 = Temperature
+  Operator 1 = min
+  Show Norm Index = 1
+End
+
+Equation 1
+  Convection = Computed
+  Active Solvers(4) = 1 2 3 4
+End
+
+Material 1
+  Viscosity = 0.01
+  Heat Capacity = 1000
+  Heat Conductivity = 0.01
+  Reference Temperature = $T0
+  Compressibility Model = Perfect Gas
+  Specific Heat Ratio = 1.4
+  Reference Pressure = 1.0e5
+End
+
+! Bottom wall
+Boundary Condition 1
+  Target Boundaries = 1
+  Velocity 1 = 0
+  Velocity 2 = 0
+End
+
+! Outlet
+Boundary Condition 2
+  Target Boundaries = 2
+  Pressure = 0
+  Velocity 2 = 0
+End
+
+! Top wall
+Boundary Condition 3
+  Target Boundaries = 3
+  Velocity 1 = 0
+  Velocity 2 = 0
+End
+
+! Inlet: parabolic profile, hot upper half
+Boundary Condition 4
+  Target Boundaries = 4
+  Velocity 1 = Variable Coordinate 2
+    Real MATC "4*U*tx*(1-tx)"
+  Velocity 2 = 0
+  Temperature = Variable Coordinate 2
+    Real MATC "if(tx>0.5) T1; else T0;"
+End
+
+Solver 1 :: Reference Norm = Real 316.41527
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6
+Solver 2 :: Reference Norm = Real 0.50352599
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-5
+! Maximum and minimum temperature: the bounds of the inflow
+Solver 3 :: Reference Norm = Real 400.0
+Solver 3 :: Reference Norm Tolerance = Real 1.0e-6
+Solver 4 :: Reference Norm = Real 300.0
+Solver 4 :: Reference Norm Tolerance = Real 1.0e-6
