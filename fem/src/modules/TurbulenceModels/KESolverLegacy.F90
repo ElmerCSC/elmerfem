@@ -583,9 +583,10 @@
          IF ( KVal < Clip*Kmax ) Kval = Clip*KMax
 
          IF ( Eval < Clip*EMax ) THEN
-            ! Floor epsilon only; must not clobber a valid, converged K.
-            ! Uses the viscous-sublayer bound eps_min = rho*Cmu*k^2/mu, with
-            ! this node's own material properties (not a leftover element's).
+            ! Reset K with epsilon: flooring epsilon alone at an ordinary-size K
+            ! makes the floor rho*Cmu*K^2/mu large and the K-E pair cycle.
+            ! Floor uses this node's own material properties.
+            KVal = Clip*KMax
             Eval = MAX(NodalDensity(i)*NodalCmu(i)*KVal**2/NodalViscosity(i),Clip*EMax)
          END IF
 

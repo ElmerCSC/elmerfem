@@ -1,3 +1,5 @@
+! A periodic boundary condition test with a simple 2D nonconforming mesh
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "mesh"

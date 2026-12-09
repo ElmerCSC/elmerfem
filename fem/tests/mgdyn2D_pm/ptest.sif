@@ -1,3 +1,6 @@
+! 2D vector potential
+! permanent magnet example
+
 Check Keywords "Warn"
 
 Header:: Mesh DB "." "square"

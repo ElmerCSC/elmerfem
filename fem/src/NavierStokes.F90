@@ -64,7 +64,7 @@ MODULE NavierStokes
        PotentialForce, PotentialField, PotentialCoefficient, MagneticForce,     &
        Rotating, Omega, &
        DivDiscretization,  gradPDiscretization, NewtonLinearization,            &
-       Element, n, Nodes )
+       Element, n, Nodes, BubbleVelo )
 !------------------------------------------------------------------------------
 !
 !  REAL(KIND=dp) :: MassMatrix(:,:)
@@ -134,6 +134,13 @@ MODULE NavierStokes
          NewtonLinearization, Convect, DivDiscretization, gradPDiscretization, &
          PotentialForce, MagneticForce, Rotating
      CHARACTER(LEN=*) :: StabilizeFlag
+     ! The bubble part of the velocity iterate, (component, bubble), when the
+     ! caller has it (FlowSolve keeps it for Newton). It enters only the Newton
+     ! terms: see GradN below.
+     REAL(KIND=dp), OPTIONAL :: BubbleVelo(:,:)
+     REAL(KIND=dp) :: GradN(3,3), StrainN(3,3)
+     REAL(KIND=dp) :: VForce(4)
+     INTEGER :: nbv
      REAL(KIND=dp) :: Nodalmu(:),Nodalrho(:), &
        NodalPressure(:), LoadVector(:,:), NodalTemperature(:), &
        NodalCompressibility(:), NodalDrag(:,:), PotentialField(:), &
@@ -170,7 +177,7 @@ MODULE NavierStokes
 
      REAL(KIND=dp) :: Tau_M, Tau_C, Gmat(3,3),Gvec(3), dt=0._dp, C1, NodalVelo(4,n), &
        RM(n,4,4),LC(3,n), gradP(n), PRM(4), GradNodal(n,4,3), PVelo(3), NodalPVelo(4,n), &
-       Work(3,n), maxl, minl, Strain(3,3), muder0, muder, ViscConstantCondition
+       Work(4,n), maxl, minl, Strain(3,3), muder0, muder, ViscConstantCondition
 
      INTEGER :: i,j,k,l,c,p,q,t,dim
 
@@ -203,7 +210,7 @@ MODULE NavierStokes
      REAL(KIND=dp) :: DivLapConst, ComprConvConst, ViscNewtonLinConst
      REAL(KIND=dp),POINTER :: gradPDiscPtrP(:), gradPDiscPtrQ(:)
      REAL(KIND=dp) :: gradPDiscConst, CmodelConst
-     REAL(KIND=dp) ::SWxSU(n), StrainS(2*n, 4)
+     REAL(KIND=dp) ::SWxSU(n), StrainS(2*n, 4), StrainSN(2*n, 4)
      INTEGER :: P2P1stop, ii, jj, kk, ll
      ! end of transposed variable
 
@@ -276,7 +283,7 @@ MODULE NavierStokes
      Transient = GetString(GetSimulation(),'Simulation Type',Found)=='transient'
      IF ( VMS .AND. Transient ) THEN
        dt = CurrentModel % Solver % dt
-       Order = MIN(CurrentModel % Solver % DoneTime, CurrentModel % Solver % Order)
+       Order = MIN(CurrentModel % Solver % TimeLevels, CurrentModel % Solver % Order)
      END IF
 
      Compressible = Cmodel /= Incompressible
@@ -358,6 +365,9 @@ MODULE NavierStokes
         IF ( Order<2 ) THEN
           NodalPVelo(1:dim,1:n)=(NodalVelo(1:dim,1:n)-NodalPVelo(1:dim,1:n))/dt
         ELSE
+          ! Work holds all dim+1 components (velocity and pressure), like
+          ! NodalPVelo: it was Work(3,n), too small in 3D, which scrambled
+          ! the BDF2 history and broke 3D transient VMS from the 2nd step on.
           CALL GetVectorLocalSolution( Work, tStep=-2 )
           NodalPVelo(1:dim,1:n)=(1.5_dp*NodalVelo(1:dim,1:n)- &
                  2._dp*NodalPVelo(1:dim,1:n)+0.5_dp*Work(1:dim,1:n) )/dt
@@ -457,6 +467,23 @@ MODULE NavierStokes
         Grad(2,i) = SUM( Uy(1:n) * dBasisdx(1:n,i) )
         IF ( DIM > 2 .OR. OutOfPlaneFlow ) Grad(3,i) = SUM( Uz(1:n) * dBasisdx(1:n,i) )
       END DO
+      ! GradN: of the nodal velocity, which Velo and the shear rate of mu are
+      ! built from, i.e. what the Picard problem is a function of. Grad adds
+      ! the bubble part of the iterate, when given, for the Newton terms: their
+      ! matrix part and load (u0.grad)u0 both use it and cancel at convergence
+      ! whatever it is, so it improves the Jacobian (to quadratic convergence)
+      ! without moving the solution off the Picard one.
+      GradN = Grad
+      IF ( PRESENT(BubbleVelo) ) THEN
+        nbv = MIN( NBasis-n, SIZE(BubbleVelo,2) )
+        IF ( nbv > 0 ) THEN
+          DO j=1,MIN(SIZE(BubbleVelo,1),3)
+            DO i=1,3
+              Grad(j,i) = Grad(j,i) + SUM( BubbleVelo(j,1:nbv) * dBasisdx(n+1:n+nbv,i) )
+            END DO
+          END DO
+        END IF
+      END IF
 !------------------------------------------------------------------------------
 !     Force at integration point
 !------------------------------------------------------------------------------
@@ -510,6 +537,12 @@ MODULE NavierStokes
         END DO
       END IF
 
+      ! The physical force, for the VMS residual: the Newton load added to
+      ! Force just below belongs to the Galerkin part only. The VMS residual
+      ! operator RM is the Picard one, so with the Newton load in it the
+      ! residual did not vanish at the solution (Newton converged to a wrong
+      ! one). The "stabilized" residual SU has the Newton term, and keeps Force.
+      VForce = Force
       IF ( Convect .AND. NewtonLinearization ) THEN
         Uvelo = 0.0_dp
         Uvelo(1) = SUM( Basis(1:n) * Ux(1:n) )
@@ -534,7 +567,10 @@ MODULE NavierStokes
               Element, Nodes, n, n, u, v, w,  muder0, LocalIP=t )
 
           ViscNewtonLin = NewtonLinearization .AND. muder0/=0._dp
-          IF ( ViscNewtonLin )  Strain = (Grad+TRANSPOSE(Grad))/2
+          IF ( ViscNewtonLin ) THEN
+            Strain = (Grad+TRANSPOSE(Grad))/2
+            StrainN = (GradN+TRANSPOSE(GradN))/2
+          END IF
         END IF
 
       ELSE
@@ -614,6 +650,19 @@ MODULE NavierStokes
               SW(p,j,i) = SW(p,j,i) - mu * SUM(dNodalBasisdx(p,1:n,i)*dBasisdx(1:n,j))
             END DO
           END DO
+
+          ! Coriolis term 2*rho*(Omega x u) of the rotating frame in the residual.
+          ! The centrifugal part is in Force and hence already in the load.
+          IF ( Rotating ) THEN
+            SU(p,1,2) = SU(p,1,2) - 2 * rho * Omega(3) * Basis(p)
+            SU(p,2,1) = SU(p,2,1) + 2 * rho * Omega(3) * Basis(p)
+            IF ( dim == 3 ) THEN
+              SU(p,1,3) = SU(p,1,3) + 2 * rho * Omega(2) * Basis(p)
+              SU(p,2,3) = SU(p,2,3) - 2 * rho * Omega(1) * Basis(p)
+              SU(p,3,1) = SU(p,3,1) - 2 * rho * Omega(2) * Basis(p)
+              SU(p,3,2) = SU(p,3,2) + 2 * rho * Omega(1) * Basis(p)
+            END IF
+          END IF
         END DO
       ELSE IF ( Vms ) THEN
 
@@ -693,21 +742,27 @@ MODULE NavierStokes
 !------------------------------------------------------------------------------
 !
     IF (ViscNewtonLin) THEN
+      ! Test side: the stress factor, full strain (StrainS). Trial side: the
+      ! derivative of the shear rate, nodal strain (StrainSN), see GradN.
       DO j=1,dim
         !$omp simd
         DO p=1,NBasis
           StrainS(p, j) = SUM(Strain(j,:)*dBasisdx(p,:))
+          StrainSN(p, j) = SUM(StrainN(j,:)*dBasisdx(p,:))
         END DO
       END DO
+      ! Trial functions q <= n only: mu is a function of the shear rate of the
+      ! NODAL velocity (EffectiveViscosity is given Ux(1:n)), so there is no
+      ! derivative with respect to a bubble dof; see the convection Newton term.
       DO i=1,dim
         DO j=1,dim
           !DIR$ Unroll(2)
-          DO q=1,NBasis
+          DO q=1,n
           !$omp simd
             DO p=1,NBasis
               !Jac(j,i)=Jac(j,i)
               JacMTrabsp(((j-1)*(NBasis)) + (p),((i-1)*(NBasis)) + (q)) = JacMTrabsp(((j-1)*(NBasis)) + (p),((i-1)*(NBasis)) &
-              + (q)) + s * 2 * muder0 * 4 * StrainS(q, i) * StrainS(p, j)
+              + (q)) + s * 2 * muder0 * 4 * StrainSN(q, i) * StrainS(p, j)
             END DO
           END DO
         END DO
@@ -784,7 +839,14 @@ MODULE NavierStokes
 !------------------------------------------------------------------------------
 !      Convection, Newton linearization
 !------------------------------------------------------------------------------
-            IF (NewtonLinearization ) THEN
+            ! Only for the non-bubble trial functions, q <= n. The convecting
+            ! velocity Velo, and Grad, are built from Ux(1:n), so the Picard
+            ! problem is rho*(u_nodal.grad)u and its derivative only sees
+            ! du_nodal. Including the bubble trial functions here left
+            ! rho*(u_bubble.grad)u0 uncancelled by the load (u0.grad)u0 at
+            ! convergence, and Newton converged to a different solution from
+            ! Picard (0.12 in max|u| on a Re 1000 cavity with "Bubbles").
+            IF (NewtonLinearization .AND. q <= n) THEN
               !$omp simd
               DO p=1,NBasis
                 !A(i,j) = A(i,j)
@@ -994,8 +1056,8 @@ MODULE NavierStokes
             StiffMatrixTrabsp(((3-1)*(NBasis)) + (p),((2-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((3-1)*(NBasis)) + (p), &
               ((2-1)*(NBasis)) + (q)) + masscoeff * Omega(1)
             !A(3,1) = A(3,1) &
-            StiffMatrixTrabsp(((1-1)*(NBasis)) + (p),((3-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((1-1)*(NBasis)) + (p), &
-              ((3-1)*(NBasis)) + (q)) - masscoeff * Omega(2)
+            StiffMatrixTrabsp(((3-1)*(NBasis)) + (p),((1-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((3-1)*(NBasis)) + (p), &
+              ((1-1)*(NBasis)) + (q)) - masscoeff * Omega(2)
           END DO ! p nbasis simd
         END IF
       END DO ! q nbasis
@@ -1120,10 +1182,10 @@ MODULE NavierStokes
               ((i-1)*(NBasis)) + (q)) - s * rho * Tau_M * PRM(j) * dBasisdx(q,j) * Basis(p)/2
               !A(i,j) = A(i,j) &
               StiffMatrixTrabsp(((i-1)*(NBasis)) + (p),((j-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-              ((j-1)*(NBasis)) + (q)) - s * rho * Tau_M * rho*Force(i) * Basis(q) * dBasisdx(p,j)
+              ((j-1)*(NBasis)) + (q)) - s * rho * Tau_M * rho*VForce(i) * Basis(q) * dBasisdx(p,j)
               !A(i,i) = A(i,i) &
               StiffMatrixTrabsp(((i-1)*(NBasis)) + (p),((i-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-              ((i-1)*(NBasis)) + (q)) + s * rho * Tau_M * rho*Force(j) * dBasisdx(q,j) * Basis(p)
+              ((i-1)*(NBasis)) + (q)) + s * rho * Tau_M * rho*VForce(j) * dBasisdx(q,j) * Basis(p)
               !A(i,j) = A(i,j) &
               StiffMatrixTrabsp(((i-1)*(NBasis)) + (p),((j-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((i-1)*(NBasis)) + (p), &
               ((j-1)*(NBasis)) + (q)) + s * rho*Tau_C*RM(q,dim+1,j) * dBasisdx(p,i)
@@ -1142,16 +1204,20 @@ MODULE NavierStokes
               ((i-1)*(NBasis)) + (q)) - s * rho * Tau_M**2 * rho*Basis(q) * PRM(j) * dBasisdx(p,j)
               !M(i,i) = M(i,i) &
               MassMatrixTrabsp(((i-1)*(NBasis)) + (p),((i-1)*(NBasis)) + (q)) = MassMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-              ((i-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * rho*Basis(q) * rho*Force(j) * dBasisdx(p,j)
+              ((i-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * rho*Basis(q) * rho*VForce(j) * dBasisdx(p,j)
               !M(i,j) = M(i,j) &
               MassMatrixTrabsp(((i-1)*(NBasis)) + (p),((j-1)*(NBasis)) + (q)) = MassMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-              ((j-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * rho*Basis(q) * rho*Force(i) * dBasisdx(p,j)
+              ((j-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * rho*Basis(q) * rho*VForce(i) * dBasisdx(p,j)
               !M(i,i) = M(i,i) &
               MassMatrixTrabsp(((i-1)*(NBasis)) + (p),((i-1)*(NBasis)) + (q)) = MassMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-              ((i-1)*(NBasis)) + (q)) - s * rho * Tau_M**2 * rho*Basis(q) * PVelo(j) * dBasisdx(p,j)
+              ((i-1)*(NBasis)) + (q)) - s * rho * Tau_M**2 * rho*Basis(q) * PVelo(j) * dBasisdx(p,j)/2
               !M(i,j) = M(i,j) &
               MassMatrixTrabsp(((i-1)*(NBasis)) + (p),((j-1)*(NBasis)) + (q)) = MassMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-              ((j-1)*(NBasis)) + (q)) - s * rho * Tau_M**2 * PVelo(i) * rho*Basis(q) * dBasisdx(p,j)
+              ! The time derivative part u_t(x)u_t of the Reynolds stress,
+              ! linearised as (u_t(x)PVelo + PVelo(x)u_t)/2 like the R(x)R
+              ! part: without the halves it was 2*u_t(x)u_t at convergence
+              ! and a time-dependent linear solution was not reproduced.
+              ((j-1)*(NBasis)) + (q)) - s * rho * Tau_M**2 * PVelo(i) * rho*Basis(q) * dBasisdx(p,j)/2
 
             END DO ! p nbasis simd
           END DO ! Q nbasis
@@ -1174,10 +1240,10 @@ MODULE NavierStokes
                 ((k-1)*(NBasis)) + (q)) - s * rho * Tau_M**2 * PRM(i) * RM(q,j,k) * dBasisdx(p,j)/2
                 !A(i,k) = A(i,k) &
                 StiffMatrixTrabsp(((i-1)*(NBasis)) + (p),((k-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-                ((k-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * RM(q,i,k) * rho*Force(j) * dBasisdx(p,j)
+                ((k-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * RM(q,i,k) * rho*VForce(j) * dBasisdx(p,j)
                 !A(i,k) = A(i,k) &
                 StiffMatrixTrabsp(((i-1)*(NBasis)) + (p),((k-1)*(NBasis)) + (q)) = StiffMatrixTrabsp(((i-1)*(NBasis)) + (p), &
-                ((k-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * rho*Force(i) * RM(q,j,k) * dBasisdx(p,j)
+                ((k-1)*(NBasis)) + (q)) + s * rho * Tau_M**2 * rho*VForce(i) * RM(q,j,k) * dBasisdx(p,j)
               END DO ! p nbasis simd
             END DO ! Q nbasis
           END DO ! k dim+1
@@ -1233,9 +1299,13 @@ MODULE NavierStokes
        ELSE IF ( Vms ) THEN
          DO i=1,dim
            DO j=1,dim
-             Load(i) = Load(i) - s * rho*Tau_M**2 * rho*Force(i) * rho*Force(j) * dBasisdx(p,j)
+             ! Reynolds stress -(grad v : u'(x)u'), u' = -tau_M*(R - f): its
+             ! force-force part -tau_M^2 f_i f_j dv_i/dx_j moves to the right
+             ! hand side with a PLUS. It was subtracted, so the VMS residual
+             ! did not vanish at the exact solution (linear MMS failed).
+             Load(i) = Load(i) + s * rho*Tau_M**2 * rho*VForce(i) * rho*VForce(j) * dBasisdx(p,j)
            END DO
-           Load(dim+1) = Load(dim+1) + s * rho*Tau_M * rho*Force(i) * dBasisdx(p,i)
+           Load(dim+1) = Load(dim+1) + s * rho*Tau_M * rho*VForce(i) * dBasisdx(p,i)
          END DO
        END IF
      END DO
@@ -1606,7 +1676,8 @@ MODULE NavierStokes
 
    INTERFACE
      SUBROUTINE SOLVE_UFRIC(DENSIT,VISCOS,DIST,ROUGH,UT,UFRIC,DFX)
-         DOUBLE PRECISION :: Densit, Viscos,Dist, Rough, Ut, Ufric, DFX
+         USE Types, ONLY : dp
+         REAL(KIND=dp) :: Densit, Viscos,Dist, Rough, Ut, Ufric, DFX
      END SUBROUTINE SOLVE_UFRIC
    END INTERFACE
 !------------------------------------------------------------------------------
@@ -1810,7 +1881,8 @@ MODULE NavierStokes
 
    INTERFACE
      SUBROUTINE SOLVE_UFRIC(DENSIT,VISCOS,DIST,ROUGH,UT,UFRIC,DFX)
-         DOUBLE PRECISION :: Densit, Viscos,Dist, Rough, Ut, Ufric, DFX
+         USE Types, ONLY : dp
+         REAL(KIND=dp) :: Densit, Viscos,Dist, Rough, Ut, Ufric, DFX
      END SUBROUTINE SOLVE_UFRIC
    END INTERFACE
 !------------------------------------------------------------------------------

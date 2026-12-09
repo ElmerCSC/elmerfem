@@ -386,6 +386,78 @@ EXT double AreaEPS,FactorEPS,RayEPS;
 EXT int hits, Nrays;
 
 /*
+ * Optional scale free replacement of the absolute area criterion.  With
+ * RelAreaEPS > 0 a patch counts as small when (size/distance)^2 < RelAreaEPS,
+ * size being sqrt(area) of a surface patch or the length of a line segment
+ * and distance the one between the centroids of the pair.  Patches that
+ * touch never satisfy that, so MaxSubLevel bounds the number of bisections
+ * of an original element instead; the pieces left there are integrated
+ * with the usual rule.
+ */
+EXT double RelAreaEPS;
+EXT int MaxSubLevel;
+
+static inline int PatchSmall( Geometry_t *G, int Level, double R2, double Frac )
+{
+    double S;
+
+    if ( RelAreaEPS <= 0.0 ) return G->Area < Frac*AreaEPS;
+    if ( Level >= MaxSubLevel ) return 1;
+
+    S = G->Area;
+    if ( G->GeometryType == GEOMETRY_LINE ) S *= S;
+    return S < Frac*RelAreaEPS*R2;
+}
+
+/*
+ * The factor criterion samples the point to area factor at a centroid only,
+ * which says nothing about the rest of a patch that is large against its
+ * distance to the other one: two facets across a thin gap barely see each
+ * other from their centroids, yet strongly near their common edge.  So in
+ * the relative mode the factor shortcut is only trusted for a pair that is
+ * well separated, i.e. (size_A+size_B)^2 < distance^2.
+ */
+static inline int PairSeparated( Geometry_t *GA, Geometry_t *GB, double R2 )
+{
+    double SA = GA->Area, SB = GB->Area;
+
+    if ( GA->GeometryType != GEOMETRY_LINE ) SA = sqrt(SA);
+    if ( GB->GeometryType != GEOMETRY_LINE ) SB = sqrt(SB);
+    return (SA+SB)*(SA+SB) < R2;
+}
+
+/* squared distance from a point to the centroid of a patch */
+static inline double PatchDist2( Geometry_t *G, double X, double Y, double Z )
+{
+    double U = 0.5, V = 0.5, D, R2 = 0.0;
+    double P[3];
+    int k;
+
+    if ( G->GeometryType == GEOMETRY_LINE ) V = 0.0;
+    if ( G->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
+
+    P[0] = X; P[1] = Y; P[2] = Z;
+    for( k=0; k<3; k++ )
+    {
+        D = FunctionValue( G,U,V,k ) - P[k];
+        R2 += D*D;
+    }
+    return R2;
+}
+
+/* squared distance between the centroids of two patches */
+static inline double PairDist2( Geometry_t *GA, Geometry_t *GB )
+{
+    double U = 0.5, V = 0.5;
+
+    if ( GA->GeometryType == GEOMETRY_LINE ) V = 0.0;
+    if ( GA->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
+
+    return PatchDist2( GB, FunctionValue(GA,U,V,0),
+             FunctionValue(GA,U,V,1), FunctionValue(GA,U,V,2) );
+}
+
+/*
  * Closed form ("contour formula") evaluation of the inner view factor
  * integral, in place of the Gauss quadrature.  See ContourInteg.c.
  *

@@ -35,7 +35,7 @@ SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
   SParIterPrecond.F90 SParIterSolver.F90 Messages.F90 Multigrid.F90
   Smoothers.F90 ClusteringMethods.F90 ParallelUtils.F90
   ParallelEigenSolve.F90 solve_cmplx.F90 solve_real.F90 MGPrec.F90
-  DefUtils.F90 MeshPartition.F90 MeshRemeshing.F90 CutFEMUtils.F90
+  DefUtils.F90 MeshPartition.F90 MeshRemeshing.F90 SplitFEMUtils.F90
   RadiationFactors.F90 f_stubs.c GFortranLocaleFix.c
   ExchangeCorrelations.F90 SolveHypre.c amgx.c rocalution.cpp SolverActivate_x.F90
   SolveSuperLU.c SolveCUDSS.c
@@ -48,6 +48,19 @@ SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
 
 #SET_PROPERTY(SOURCE MaxwellAxiS.F90 PROPERTY
 #COMPILE_DEFINITIONS FULL_INDUCTION)
+
+IF(WITH_OpenMP AND "${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
+  # Some tests are failing with enabled OpenMP if ElmerFEM is built with
+  # `-fopenmp -fPIC -O3 -march=x86-64-v3` (which is the default for Ubuntu 26.04
+  # on x86_64). The same issue occurs with `gfortran` from Homebrew on macOS
+  # aarch64.
+  # That seems to be an issue in the codegen of GCC for the epilogue of
+  # vectorized loops involving `LINEAR(REF())`.
+  # Disabling epilogue vectorization in H1Basis.F90 seems to avoid this issue.
+  # FIXME: Consider adding a version check if this is fixed in GCC.
+  set_source_files_properties(H1Basis.F90 PROPERTIES
+    COMPILE_FLAGS "--param vect-epilogues-nomask=0")
+ENDIF()
 
 IF(WITH_EXTOPTIM)
   LIST(APPEND solverlib_SOURCES minpack.F90 minpack_kinds.F90
@@ -327,7 +340,9 @@ IF(WITH_ROCALUTION)
 ENDIF()
 
 IF(WITH_AMGX)
-  TARGET_LINK_LIBRARIES(elmersolver Elmer::MPI_C "${AMGX_LIBRARY};${CUDA_LIBRARIES}")
+  #TARGET_LINK_LIBRARIES(elmersolver Elmer::MPI_C "${AMGX_LIBRARY};${CUDA_LIBRARIES}")
+
+  TARGET_LINK_LIBRARIES(elmersolver Elmer::MPI_C "${AMGX_LIBRARY}" CUDA::cusparse CUDA::cusolver CUDA::cudart)
   TARGET_INCLUDE_DIRECTORIES(elmersolver PRIVATE "${CUDA_INCLUDE_DIRS}")
 ENDIF()
 
@@ -342,8 +357,9 @@ IF (WITH_CHOLMOD)
 ENDIF()
 
 IF (WITH_CUDSS)
+  #FIND_PACKAGE(CUDAToolkit REQUIRED)
   TARGET_INCLUDE_DIRECTORIES(elmersolver PRIVATE "${CUDSS_INCLUDE_DIR}")
-  TARGET_LINK_LIBRARIES(elmersolver "${CUDSS_LIBRARIES}" CUDA::cudart)
+  TARGET_LINK_LIBRARIES(elmersolver "${CUDSS_LIBRARIES}")# CUDA::cudart CUDA::nvtx3)
 ENDIF()
 
 IF(WITH_PERMON)

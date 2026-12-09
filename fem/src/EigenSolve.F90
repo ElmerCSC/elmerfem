@@ -173,6 +173,7 @@ CONTAINS
       LOGICAL   ::     Stat, Iterative = .FALSE., NewSystem, Damped, Stability, ScaleSystem
 
       LOGICAL :: Factorize, FreeFactorize,FoundFactorize,FoundFreeFactorize
+      LOGICAL :: NoPrecRecompute, FoundNoPrecRecompute
       REAL(KIND=dp) :: SigmaR, SigmaI, TOL
 !
       REAL(KIND=dp), POINTER CONTIG :: SaveValues(:), SaveRhs(:)
@@ -220,7 +221,7 @@ CONTAINS
 !     %----------------------------------------------------%
 !
       NCV = ListGetInteger( Params, 'Eigen System Lanczos Vectors', stat )
-      IF ( .NOT. stat ) NCV = 3*NEIG + 1
+      IF ( .NOT. stat ) NCV = MIN( 3*NEIG + 1, n )
 
       IF ( NCV <=  NEIG ) THEN
          CALL Fatal( Caller, &
@@ -289,7 +290,7 @@ CONTAINS
       CALL ListAddLogical( Params, 'Linear System Refactorize',.TRUE. )
 
       FreeFactorize = ListGetLogical( Params, &
-          'Linear System Free Fctorization', FoundFreeFactorize )
+          'Linear System Free Factorization', FoundFreeFactorize )
       CALL ListAddLogical( Params,  &
           'Linear System Free Factorization',.FALSE. )
 
@@ -341,8 +342,8 @@ CONTAINS
       Iterative = ListGetString( Params, &
           'Linear System Solver', stat ) == 'iterative'
 
-      stat = ListGetLogical( Params,  'No Precondition Recompute', stat  )
-      IF ( Iterative .AND. Stat ) THEN
+      NoPrecRecompute = ListGetLogical( Params, 'No Precondition Recompute', FoundNoPrecRecompute )
+      IF ( Iterative .AND. NoPrecRecompute ) THEN
          CALL ListAddLogical( Params, 'No Precondition Recompute', .FALSE. )
       END IF
 
@@ -482,6 +483,12 @@ CONTAINS
         CALL ListAddLogical( Params, 'Linear System Free Factorization', FreeFactorize )
       END IF
 
+      IF ( FoundNoPrecRecompute ) THEN
+        CALL ListAddLogical( Params, 'No Precondition Recompute', NoPrecRecompute )
+      ELSE
+        CALL ListRemove( Params, 'No Precondition Recompute' )
+      END IF
+
 !     %-----------------------------------------%
 !     | Either we have convergence, or there is |
 !     | an error.                               |
@@ -510,12 +517,12 @@ CONTAINS
 !
 !        %-------------------------------------------%
 !        | No fatal errors occurred.                 |
-!        | Post-Process using DSEUPD.                |
+!        | Post-Process using DSEUPD or DNEUPD.      |
 !        |                                           |
 !        | Computed eigenvalues may be extracted.    |
 !        |                                           |
-!        | Eigenvectors may also be computed now if  |
-!        | desired.  (indicated by rvec = .true.)    |
+!        | Eigenvectors are computed as well, since  |
+!        | rvec (the first argument) is .TRUE.       |
 !        %-------------------------------------------%
 !
          D = 0.0d0
@@ -535,10 +542,7 @@ CONTAINS
 !        | of the two dimensional array D and the       |
 !        | corresponding eigenvectors are returned in   |
 !        | the First NEV columns of the two dimensional |
-!        | array V if requested.  Otherwise, an         |
-!        | orthogonal basis for the invariant subspace  |
-!        | corresponding to the eigenvalues in D is     |
-!        | returned in V.                               |
+!        | array V.                                     |
 !        %----------------------------------------------%
 !
          IF (IERR /= 0) THEN
@@ -607,7 +611,7 @@ CONTAINS
 
          END DO
 
-         IF (ScaleSystem) CALL BackScaleLinearSystem( Solver, Matrix, EigenScaling = .TRUE. )
+         IF (ScaleSystem) CALL BackScaleLinearSystem( Solver, Matrix, EigenVectors = EigVectors )
 
          ! Restore matrix values, if modified when using shift:
          ! ---------------------------------------------------
@@ -661,6 +665,9 @@ CONTAINS
 
       n = Matrix % NumberOfRows
       IF ( Matrix % Complex ) n = n / 2
+      ! The matrix may have more rows than the stored vectors, e.g. a collection
+      ! matrix with the rows of constraints, which carry no mass.
+      n = MIN( n, SIZE( EigVectors, 2 ) )
 
       DO i = 1, NoEigen
 
@@ -680,11 +687,12 @@ CONTAINS
                 s = s + ABS( EigVectors(i,j) )**2 * Matrix % MassValues( Matrix % Diag(2*j-1) )
               END DO
             ELSE
-              DO j=1,Matrix % NumberOfRows,2
+              DO j=1,2*n,2
                 DO l=Matrix % Rows(j),Matrix % Rows(j+1)-1,2
                   mx = CMPLX( Matrix % MassValues(l), -Matrix % MassValues(l+1), KIND=DP )
                   mj  = (j-1)/2 + 1
                   mk  = (Matrix % Cols(l)-1)/2 + 1
+                  IF( mk > n ) CYCLE
                   s = s + mx * CONJG( EigVectors(i,mj) ) * EigVectors(i,mk)
                 END DO
               END DO
@@ -717,6 +725,7 @@ CONTAINS
             ELSE
               DO j=1,n
                 DO l=Matrix % Rows(j), Matrix % Rows(j+1)-1
+                  IF( Matrix % Cols(l) > n ) CYCLE
                   r = r +  CONJG(EigVectors(i,j)) * Matrix % MassValues(l) * EigVectors(i,Matrix % Cols(l))
                 END DO
               END DO
@@ -899,10 +908,11 @@ END SUBROUTINE CheckResiduals
       CHARACTER ::     BMAT*1, Which*2, DirectMethod*200
       INTEGER   ::     IDO, NCV, lWORKL, kinfo, i, j, k, l, p, IERR, iter, &
                        NCONV, maxitr, ishfts, mode, istat
-      LOGICAL   ::     First, Stat, Direct = .FALSE., FactorizeSetting, &
+      LOGICAL   ::     First, Stat, Direct = .FALSE., &
                        Iterative = .FALSE., NewSystem, &
                        rvec = .TRUE.
       LOGICAL :: Factorize, FreeFactorize,FoundFactorize,FoundFreeFactorize
+      LOGICAL :: NoPrecRecompute, FoundNoPrecRecompute
       REAL(KIND=dp) :: SigmaR, SigmaI, TOL
 
       COMPLEX(KIND=dp) :: s
@@ -934,7 +944,7 @@ END SUBROUTINE CheckResiduals
          CALL Error(Caller,'Lumped matrices are not allowed in stability analysis.' )
       END IF
 
-      NCV = 3 * NEIG + 1
+      NCV = MIN( 3*NEIG + 1, n )
 
       lWORKL = NCV*(NCV+8)
 
@@ -1005,7 +1015,7 @@ END SUBROUTINE CheckResiduals
       CALL ListAddLogical( Params, 'Linear System Refactorize',.TRUE. )
 
       FreeFactorize = ListGetLogical( Params, &
-          'Linear System Refactorize', FoundFreeFactorize )
+          'Linear System Free Factorization', FoundFreeFactorize )
       CALL ListAddLogical( Params,'Linear System Free Factorization',.FALSE. )
 
       Direct = ( ListGetString( Params,'Linear System Solver', stat ) == 'direct' )
@@ -1021,8 +1031,8 @@ END SUBROUTINE CheckResiduals
 
       Iterative = ( ListGetString( Params,'Linear System Solver', stat ) == 'iterative' )
 
-      stat = ListGetLogical( Params, 'No Precondition Recompute', stat  )
-      IF ( Iterative .AND. Stat ) THEN
+      NoPrecRecompute = ListGetLogical( Params, 'No Precondition Recompute', FoundNoPrecRecompute )
+      IF ( Iterative .AND. NoPrecRecompute ) THEN
          CALL ListAddLogical( Params, 'No Precondition Recompute', .FALSE. )
       END IF
 !
@@ -1101,6 +1111,12 @@ END SUBROUTINE CheckResiduals
       ELSE
         CALL ListAddLogical( Params, 'Linear System Free Factorization', FreeFactorize )
       END IF
+
+      IF ( FoundNoPrecRecompute ) THEN
+        CALL ListAddLogical( Params, 'No Precondition Recompute', NoPrecRecompute )
+      ELSE
+        CALL ListRemove( Params, 'No Precondition Recompute' )
+      END IF
 !
 !     %-----------------------------------------%
 !     | Either we have convergence, or there is |
@@ -1124,10 +1140,7 @@ END SUBROUTINE CheckResiduals
 !        | of the two dimensional array D and the       |
 !        | corresponding eigenvectors are returned in   |
 !        | the First NEV columns of the two dimensional |
-!        | array V if requested.  Otherwise, an         |
-!        | orthogonal basis for the invariant subspace  |
-!        | corresponding to the eigenvalues in D is     |
-!        | returned in V.                               |
+!        | array V.                                     |
 !        %----------------------------------------------%
 !
          IF (IERR /= 0) THEN
@@ -1253,7 +1266,7 @@ END SUBROUTINE CheckResiduals
                        maxitr, mode, istat, dofs
       LOGICAL   ::     First, Stat, Direct = .FALSE., FoundFactorize, ScaleSystem, &
                        Iterative = .FALSE., NewSystem, Factorize, FreeFactorize, FoundFreeFactorize, &
-                       StandardForm
+                       StandardForm, NoPrecRecompute, FoundNoPrecRecompute
 
       CHARACTER(:), ALLOCATABLE :: DirectMethod, Method
       COMPLEX(KIND=dp) :: Sigma
@@ -1277,7 +1290,7 @@ END SUBROUTINE CheckResiduals
 !     | to solve problems of different sizes, and to get   |
 !     | different parts of the spectrum. However, the      |
 !     | following conditions must be satisfied:            |
-!     |               NEV + 1 <= NCV                       |
+!     |               NEV + 2 <= NCV                       |
 !     |                   NCV <= N                         |
 !     %----------------------------------------------------%
 !
@@ -1287,7 +1300,7 @@ END SUBROUTINE CheckResiduals
       Params => Solver % Values
 
       NCV = ListGetInteger( Params, 'Eigen System Lanczos Vectors', stat )
-      IF ( .NOT. stat ) NCV = 3*NEIG + 1
+      IF ( .NOT. stat ) NCV = MIN( 3*NEIG + 1, n )
 
       IF ( NCV <=  NEIG ) THEN
         CALL Fatal( 'EigenSolve', &
@@ -1343,8 +1356,7 @@ END SUBROUTINE CheckResiduals
 
       CALL ArpackSetWhich( Params, .FALSE., Mode, Which )
 
-      Maxitr = ListGetInteger( Params, 'Eigen System Max Iterations', stat )
-      IF ( .NOT. stat ) Maxitr = 300
+      Maxitr = ListGetInteger( Params, 'Eigen System Max Iterations', stat, DefValue = 300 )
 
       IPARAM = 0
       IPARAM(1) = 1
@@ -1374,7 +1386,7 @@ END SUBROUTINE CheckResiduals
       CALL ListAddLogical( Params, 'Linear System Refactorize',.TRUE. )
 
       FreeFactorize = ListGetLogical( Params, &
-          'Linear System Refactorize', FoundFreeFactorize )
+          'Linear System Free Factorization', FoundFreeFactorize )
 
       CALL ListAddLogical( Params,  &
           'Linear System Free Factorization',.FALSE. )
@@ -1424,15 +1436,15 @@ END SUBROUTINE CheckResiduals
 !     | M A I N   L O O P (Reverse communication) |
 !     %-------------------------------------------%
 !
-      iter = 1
+      iter = 0
       NewSystem = .TRUE.
 
       Iterative = ListGetString( Params, &
         'Linear System Solver', stat ) == 'iterative'
 
-      stat = ListGetLogical( Params,  'No Precondition Recompute', stat  )
+      NoPrecRecompute = ListGetLogical( Params, 'No Precondition Recompute', FoundNoPrecRecompute )
 
-      IF ( Iterative .AND. Stat ) THEN
+      IF ( Iterative .AND. NoPrecRecompute ) THEN
          CALL ListAddLogical( Params, 'No Precondition Recompute', .FALSE. )
       END IF
 
@@ -1450,12 +1462,12 @@ END SUBROUTINE CheckResiduals
            RESID, NCV, v, n, IPARAM, IPNTR, WORKD, WORKL, lWORKL, RWORK, kinfo )
 
          IF (ido == -1 .OR. ido == 1) THEN
+            Iter = Iter + 1
             IF(InfoActive(20)) THEN
-              CALL Info(Caller,'Arpack reverse communication calls: '//I2S(iter))
+              CALL Info(Caller,'Arpack reverse communication call: '//I2S(iter))
             ELSE
               CALL Info(Caller, '.', .TRUE.)
             END IF
-            Iter = Iter + 1
 !---------------------------------------------------------------------
 !           Perform  y = OP*x, with
 !                    OP*x = inv(A-sigma*M)*M*x for mode 3 and ido =-1
@@ -1541,9 +1553,23 @@ END SUBROUTINE CheckResiduals
          END IF
        END DO
 
-       CALL ListAddLogical( Params, 'Linear System Refactorize', .TRUE. )
-       CALL ListAddLogical( Params, &
-                           'Linear System Free Factorization', .TRUE. )
+       IF ( FoundFactorize ) THEN
+         CALL ListAddLogical( Params, 'Linear System Refactorize', Factorize )
+       ELSE
+         CALL ListRemove( Params, 'Linear System Refactorize' )
+       END IF
+
+       IF ( FoundFreeFactorize ) THEN
+         CALL ListAddLogical( Params, 'Linear System Free Factorization', FreeFactorize )
+       ELSE
+         CALL ListRemove( Params, 'Linear System Free Factorization' )
+       END IF
+
+       IF ( FoundNoPrecRecompute ) THEN
+         CALL ListAddLogical( Params, 'No Precondition Recompute', NoPrecRecompute )
+       ELSE
+         CALL ListRemove( Params, 'No Precondition Recompute' )
+       END IF
 !
 !     %-----------------------------------------%
 !     | Either we have convergence, or there is |
@@ -1574,8 +1600,8 @@ END SUBROUTINE CheckResiduals
 !        |                                           |
 !        | Computed eigenvalues may be extracted.    |
 !        |                                           |
-!        | Eigenvectors may also be computed now if  |
-!        | desired.  (indicated by rvec = .true.)    |
+!        | Eigenvectors are computed as well, since  |
+!        | rvec (the first argument) is .TRUE.       |
 !        %-------------------------------------------%
 !
          D = 0.0d0
@@ -1587,10 +1613,7 @@ END SUBROUTINE CheckResiduals
 !        | dimensional array D and the                  |
 !        | corresponding eigenvectors are returned in   |
 !        | the first NEV columns of the two dimensional |
-!        | array V if requested.  Otherwise, an         |
-!        | orthogonal basis for the invariant subspace  |
-!        | corresponding to the eigenvalues in D is     |
-!        | returned in V.                               |
+!        | array V.                                     |
 !        %----------------------------------------------%
 !
          IF (IERR /= 0) THEN
@@ -1649,7 +1672,7 @@ END SUBROUTINE CheckResiduals
             END DO
          END DO
 
-         IF (ScaleSystem) CALL BackScaleLinearSystem( Solver, Matrix, EigenScaling = .TRUE. )
+         IF (ScaleSystem) CALL BackScaleLinearSystem( Solver, Matrix, EigenVectors = EigVectors )
 
          ! Restore matrix values, if modified when using shift:
          ! ---------------------------------------------------
@@ -1791,19 +1814,13 @@ END SUBROUTINE CheckResidualsComplex
          CALL Error( Caller, 'Lumped matrixes are not allowed' )
       END IF
 
-      Params = Solver % Values
+      Params => Solver % Values
       IF (  ListGetString( Params, 'Linear System Solver', Stat ) == 'direct' ) THEN
         CALL Error( Caller, 'Direct solver is not allowed' )
       END IF
 
       IF ( Solver % MultiGridSolver ) THEN
         CALL Error( Caller, 'MultiGrid solver is not allowed' )
-      END IF
-
-      Stat = ListGetLogical( Params,'No Precondition Recompute', Stat  )
-
-      IF ( Stat ) THEN
-        CALL ListAddLogical( Params,'No Precondition Recompute', .FALSE. )
       END IF
 
 
@@ -1824,7 +1841,7 @@ END SUBROUTINE CheckResidualsComplex
 !     |               NEV + 1 <= NCV <= MAXNCV             |
 !     %----------------------------------------------------%
 
-      NCV = 3 * NEIG + 1
+      NCV = MIN( 3*NEIG + 1, n )
 
       ALLOCATE( workd(3*n), resid(n), dperm(n), stat=istat )
       IF ( istat /= 0 ) CALL Fatal( Caller, 'Memory allocation error.' )
@@ -2055,12 +2072,12 @@ END SUBROUTINE CheckResidualsComplex
       ELSE
 !        %-------------------------------------------%
 !        | No fatal errors occurred.                 |
-!        | Post-Process using DSEUPD.                |
+!        | Post-Process using DNEUPD.                |
 !        |                                           |
 !        | Computed eigenvalues may be extracted.    |
 !        |                                           |
-!        | Eigenvectors may also be computed now if  |
-!        | desired.  (indicated by rvec = .true.)    |
+!        | Eigenvectors are computed as well, since  |
+!        | rvec (the first argument) is .TRUE.       |
 !        %-------------------------------------------%
 
          D = 0.0d0
@@ -2072,10 +2089,7 @@ END SUBROUTINE CheckResidualsComplex
 !        | of the two dimensional array D and the       |
 !        | corresponding eigenvectors are returned in   |
 !        | the First NEV columns of the two dimensional |
-!        | array V if requested.  Otherwise, an         |
-!        | orthogonal basis for the invariant subspace  |
-!        | corresponding to the eigenvalues in D is     |
-!        | returned in V.                               |
+!        | array V.                                     |
 !        %----------------------------------------------%
 
          IF ( IERR /= 0 ) THEN

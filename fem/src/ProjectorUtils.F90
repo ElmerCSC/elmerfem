@@ -47,7 +47,8 @@ MODULE ProjectorUtils
   USE MortarUtils, ONLY : PeriodicProjector
   USE ElementUtils, ONLY : FreeMatrix, RotateMatrix
   USE MatrixAssembly, ONLY : AddToMatrixElement
-  USE CoordinateSystems, ONLY : CoordinateSystemDimension
+  USE CoordinateSystems, ONLY : CoordinateSystemDimension, CurrentCoordinateSystem, &
+      Cylindric, CylindricSymmetric, AxisSymmetric
   USE Lists
   USE ListMatrix
   IMPLICIT NONE
@@ -194,7 +195,7 @@ CONTAINS
          Proj => IntegralProjector(Model,Solver % Mesh, i, IsBodyForce )
        ELSE
          ! This is the same for mortar and contact!
-         Proj => PeriodicProjector(Model,Solver % Mesh,i,j,dim,.TRUE.)
+         Proj => PeriodicProjector(Model,Solver % Mesh,i,j,dim,.TRUE.,Solver)
        END IF
 
        Solver % MortarBCs(i) % Projector => Proj
@@ -300,6 +301,9 @@ CONTAINS
      LOGICAL :: Found
      INTEGER :: dofs
      TYPE(MortarBC_t), POINTER :: MortarBC
+     ! Axisymmetric correction, e.g, for the flux integral constraint
+     LOGICAL :: AxiCorrection
+     REAL(KIND=dp) :: AxiDiag
      CHARACTER(*), PARAMETER :: Caller="RobinProjector"
 
      IF(IsBodyForce) THEN
@@ -321,9 +325,18 @@ CONTAINS
      END IF
 
      Mesh => Solver % Mesh
-
+     
+     ! In axisymmetric case the standard constraint integrates r*Js instead of Js, and the
+     ! Lagrange multiplier is a constant offset in A_phi instead of a voltage Vcf/(2*pi*r).
+     ! The keyword below activates a corrected constraint (only for IBC 'Layer' BCs).
+     AxiCorrection = .FALSE.
+     IF( CurrentCoordinateSystem() == AxisSymmetric .OR. &
+         CurrentCoordinateSystem() == CylindricSymmetric ) THEN
+       AxiCorrection = ListGetLogical( BC,'Flux Integral BC Axi Correction', Found )
+     END IF
+     
      CALL CreateRobinProjector()
-
+       
      IF(Proj % FORMAT == MATRIX_LIST ) THEN
        CALL List_toCRSMatrix(Proj)
      END IF
@@ -346,19 +359,24 @@ CONTAINS
        MortarBC % Diag = 1.0_dp
      END IF
 
+     ! The multiplier acts as an offset w*lambda with w=1/r. The diagonal entry should hence
+     ! be w^T B w while the assembly gives Diag * w^T B 1. Set the ratio on every call
+     ! since the matrix may change.
+     IF( AxiCorrection ) MortarBC % Diag = AxiDiag
 
    CONTAINS
 
      SUBROUTINE CreateRobinProjector()
 
-       INTEGER :: i,j,k,n,t,dofs,idof,t1,t2
-       REAL(KIND=dp) :: dval
+       INTEGER :: i,j,k,l,n,t,dofs,idof,t1,t2
+       REAL(KIND=dp) :: dval, rad, corr, colrad, wBw, wB1
+       INTEGER, ALLOCATABLE :: InvPerm(:)
        TYPE(Matrix_t), POINTER :: A
        TYPE(Variable_t), POINTER :: Var
        TYPE(Element_t), POINTER :: Element
        LOGICAL, ALLOCATABLE :: ActiveDof(:)
        INTEGER, POINTER :: Indexes(:)
-
+       
        A => Solver % Matrix
        Var => Solver % Variable
        n = A % NumberOfRows
@@ -375,7 +393,7 @@ CONTAINS
          t1 = Mesh % NumberOfBulkElements + 1
          t2 = (t1-1) + Mesh % NumberOfBoundaryElements
        END IF
-
+       
        ! Mark the dofs of the matrix that are on the boundary.
        ! ActiveDof table will directly refer to the indexes of the matrix.
        ALLOCATE(ActiveDof(n))
@@ -396,22 +414,67 @@ CONTAINS
          END DO
        END DO
 
-       DO i=1, n / dofs
+       ! For the axisymmetric correction we need the radius also at the column node.
+       IF( AxiCorrection ) THEN
+         ALLOCATE( InvPerm( n / dofs ) )
+         InvPerm = 0
+         DO l=1,Mesh % NumberOfNodes
+           IF( Var % Perm(l) > 0 ) InvPerm( Var % Perm(l) ) = l
+         END DO
+       END IF
+       wBw = 0.0_dp
+       wB1 = 0.0_dp
+
+       corr = 1.0_dp
+       DO l=1,Mesh % NumberOfNodes
+         i = Var % Perm(l) 
+         IF(i==0) CYCLE
+
+         ! This fix is not exact since the condition is multiplied by radius in a weak manner
+         ! and should be divided by the weakly integrated radius, not nodal one!
+         ! Small crime, we may fix it later...
+         IF( AxiCorrection ) THEN
+           rad = Mesh % Nodes % x(l)
+           IF(rad < EPSILON(rad)) CYCLE
+           corr = 1.0_dp / rad
+         END IF
+                    
          DO idof = 1, dofs
            j = dofs*(i-1)+idof
            IF(.NOT. ActiveDof(j)) CYCLE
-
+           
            DO k=A % Rows(j),A % Rows(j+1)-1
              IF(.NOT. ActiveDof(A % Cols(k))) CYCLE
              dval = A % Values(k) - A % BulkValues(k)
              ! We use the negative sign so that we get desired sign for the lagrange multiplier!
-             CALL AddToMatrixElement(Proj, idof, A % Cols(k), -dval )
+             CALL AddToMatrixElement(Proj, idof, A % Cols(k), -corr * dval )
+
+             ! Accumulate w^T B w and w^T B 1 from the 1st component (real part for complex
+             ! fields). Their ratio is real if the boundary layer parameters are uniform.
+             IF( AxiCorrection .AND. idof == 1 ) THEN
+               IF( MODULO( A % Cols(k)-1, dofs ) == 0 ) THEN
+                 colrad = Mesh % Nodes % x( InvPerm( (A % Cols(k)-1)/dofs + 1 ) )
+                 IF( colrad > EPSILON( colrad ) ) wBw = wBw + corr * dval / colrad
+                 wB1 = wB1 + corr * dval
+               END IF
+             END IF
            END DO
          END DO
        END DO
 
-     END SUBROUTINE CreateRobinProjector
+       AxiDiag = 1.0_dp
+       IF( AxiCorrection ) THEN
+         IF( ABS( wB1 ) < TINY( wB1 ) ) THEN
+           CALL Fatal(Caller,'Zero row sum in axisymmetric flux constraint!')
+         END IF
+         AxiDiag = wBw / wB1
+         WRITE(Message,'(A,ES12.4)') 'Axisymmetric flux constraint diagonal factor: ',AxiDiag
+         CALL Info(Caller,Message,Level=6)
+         DEALLOCATE( InvPerm )
+       END IF
 
+     END SUBROUTINE CreateRobinProjector
+     
    END SUBROUTINE RobinProjector
 
 
@@ -615,7 +678,7 @@ CONTAINS
      END IF
 
 
-     ComplexMatrix = Solver % Matrix % Complex
+     ComplexMatrix = Solver % Matrix % Complex .OR. Solver % Matrix % RealComplex
      ComplexSumRow = .FALSE.
 
      IF( ComplexMatrix ) THEN
@@ -1829,6 +1892,15 @@ CONTAINS
      ! We assume that the given ConstraintMatrix is constant but we have consider it the 1st time
      IF( ASSOCIATED( Solver % Matrix % AddMatrix ) ) THEN
        CALL Info(Caller,'Releasing previous AddMatrix!',Level=12)
+       ! It may be a copy merged with the global dofs of "Constant" conditions,
+       ! then also release the previous matrix of ours it was built on.
+       Btmp => Solver % Matrix % AddMatrix % Parent
+       IF( ASSOCIATED( Btmp ) ) THEN
+         IF( ASSOCIATED( Btmp % Child, Solver % Matrix % AddMatrix ) ) THEN
+           Btmp % Child => NULL()
+           CALL FreeMatrix( Btmp )
+         END IF
+       END IF
        CALL FreeMatrix( Solver % Matrix % AddMatrix )
      END IF
 
@@ -1877,7 +1949,7 @@ CONTAINS
        END DO
      END IF
 
-     ComplexMatrix = Solver % Matrix % Complex
+     ComplexMatrix = Solver % Matrix % Complex .OR. Solver % Matrix % RealComplex
      IF( ComplexMatrix ) THEN
        IF( MODULO( Dofs,2 ) /= 0 ) CALL Fatal(Caller,&
            'Complex matrix should have even number of components!')

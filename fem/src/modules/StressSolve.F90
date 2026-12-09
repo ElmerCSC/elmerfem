@@ -347,6 +347,9 @@ SUBROUTINE StressSolverLegacy_Init( Model,Solver,dt,Transient )
     CALL ListAddNewInteger( SolverParams, 'Time derivative order', 2 )
 
     CALL ListAddNewLogical( SolverParams,'Displace Mesh At Init',.TRUE.)
+    ! The rigid body modes are the near null space here: the parallel coarse
+    ! correction ('Linear System Coarse Correction') uses them unless told not to.
+    CALL ListAddNewLogical( SolverParams,'Linear System Coarse Rigid Body Modes',.TRUE.)
 
     CalculateStrains = GetLogical(SolverParams, 'Calculate Strains', Found)
     CalcPrincipalAngle = GetLogical(SolverParams, 'Calculate PAngle', Found)

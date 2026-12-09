@@ -1039,6 +1039,8 @@
            k = A % Cols(j) - nm
            IF(k <= 0)  EXIT
            IF(k >  n) CYCLE
+           ! Rows owned by another partition are not part of the local block.
+           IF(Perm((k-1) / 2 + 1) == 0) CYCLE
            jj = 2*(Perm((k-1) / 2 + 1) - 1)
            c = CMPLX( TotValues(j), -TotValues(j+1), KIND=dp )
 
@@ -1070,6 +1072,8 @@
            k = A % Cols(j) - nm
            IF(k <= 0) EXIT
            IF(k  > n) CYCLE
+           ! Rows owned by another partition are not part of the local block.
+           IF(Perm(k) == 0) CYCLE
            jj = Perm(k)
            CALL AddToMatrixElement(tm, ii, jj,  TotValues(j))
          END DO
@@ -1783,3 +1787,468 @@
 !> \}
 
 !> \}
+
+
+!------------------------------------------------------------------------------
+!> Set up (or refresh) the "direct" preconditioner: a direct factorization of a
+!> related matrix, used as preconditioner for a Krylov method on the full system.
+!>
+!> This makes sense when the preconditioning matrix differs from the system:
+!> - a real system with (re,im) pairs of unknowns (A % RealComplex, 'Linear System Real
+!>   Complex'), e.g. the exact Newton Jacobian of a time-harmonic problem with its conjugate
+!>   part. A complex method (zmumps, cmumps, zmumpslocal) factorizes the complex-linear part,
+!>   x = (A11+A22)/2, y = (A21-A12)/2 for each block [A11 A12; A21 A22]; the MUMPS interfaces
+!>   form it directly from the real matrix (MatrixComplexEntry in DirectSolve).
+!> - the same matrix in lower precision (smumps for real, cmumps for complex systems).
+!> - a factorization that is kept over several solves while the matrix changes slowly
+!>   ('Linear System Preconditioning Refactorize Interval / Tolerance').
+!>
+!> Keywords (solver section):
+!>   Linear System Preconditioning = "direct"
+!>   Linear System Direct Method = zmumps | cmumps | smumps | dmumps | mumps | mumpslocal |
+!>     zmumpslocal | umfpack ...
+!>   Linear System Preconditioning Refactorize Interval = Integer  (default 1: every solve)
+!>   Linear System Preconditioning Refactorize Tolerance = Real  (refactorize only while the
+!>     nonlinear change is at least this; the first nonlinear iteration always refactorizes)
+!>   Linear System Preconditioning Refactorize Growth = Real  (default 2: refactorize anyway when a
+!>     solve with a reused factorization needed more than this times the iterations of the last
+!>     solve with a fresh one)
+!>   Linear System Preconditioning Regularization = Real eps  (default 0). A real shift of the
+!>     diagonal of the factorized matrix only; the Krylov method still solves the system. For a
+!>     singular system, e.g. an ungauged A-formulation with nonconducting regions, the factorization
+!>     would otherwise put a huge gradient part into the correction. For (re,im) pairs, with the
+!>     complex coefficient x+iy of the diagonal 2x2 block (x: e.g. curl-curl, y: conductivity term),
+!>     the shift is eps*|x| where there is no conductivity term, and eps*min(|x|,|y|) where there is
+!>     one: the shift stays well below the conductivity term also where that is small (e.g. a weakly
+!>     conducting air), which then keeps fixing the gradient part. Otherwise the shift is eps*|a_ii|.
+!>     With a single precision method (smumps, cmumps) eps must be well above its precision
+!>     (e.g. 1e-5), otherwise the shift is lost in the rounding; a warning is given then.
+!> Keywords starting with "mumps" are passed on to the direct solver.
+!> In parallel a distributed method (mumps, zmumps, cmumps, smumps) factorizes the whole system,
+!> as in serial. A local one (mumpslocal, zmumpslocal, umfpack) factorizes only the block of the
+!> rows and columns owned by each partition: block Jacobi.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecCreate( A, Solver )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    TYPE(Matrix_t), TARGET :: A
+    TYPE(Solver_t) :: Solver
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t), POINTER :: P, Owner, S
+    TYPE(Solver_t), POINTER :: sv
+    TYPE(ValueList_t), POINTER :: Params
+    TYPE(Variable_t), POINTER :: iterV
+    CHARACTER(:), ALLOCATABLE :: Method
+    LOGICAL :: Found, PrecComplex, Alias, Refact, NewMatrix, LastFresh, Distributed
+    INTEGER :: Interval, Cnt, i, j, n, nnz, NonlinIter, Apps, FreshApps
+    INTEGER(KIND=8) :: Hash
+    REAL(KIND=dp) :: Tol, Growth, Regul
+    CHARACTER(*), PARAMETER :: Caller = 'DirectPrecCreate'
+!------------------------------------------------------------------------------
+    Params => Solver % Values
+
+    IF( A % FORMAT /= MATRIX_CRS ) THEN
+      CALL Fatal(Caller,'The "direct" preconditioner needs a CRS matrix!')
+    END IF
+
+    Method = ListGetString( Params,'Linear System Direct Method', Found )
+    IF(.NOT. Found ) Method = 'mumps'
+
+    ! In parallel the method decides what is factorized:
+    ! - a local method (mumpslocal, zmumpslocal, umfpack): each partition factorizes the block of
+    !   its own rows and columns, A here (see SParIterSolver). This is block Jacobi: the couplings
+    !   between the partitions are left to the Krylov method.
+    ! - a distributed method (mumps, dmumps, zmumps, cmumps, smumps): the whole system, i.e. the
+    !   same preconditioner as in serial. It is factorized from the full local matrix of the
+    !   partition (A % EMatrix, with its ParallelInfo), all partitions together.
+    Distributed = .FALSE.
+    S => A
+    IF( ParEnv % PEs > 1 ) THEN
+      SELECT CASE( Method )
+      CASE( 'mumps', 'dmumps', 'zmumps', 'cmumps', 'smumps' )
+        Distributed = .TRUE.
+        S => A % EMatrix
+        IF( .NOT. ASSOCIATED( S ) ) CALL Fatal(Caller,'Full local matrix not available!')
+        IF( .NOT. ASSOCIATED( S % ParallelInfo ) ) CALL Fatal(Caller,'Full local matrix without ParallelInfo!')
+      CASE( 'mumpslocal', 'zmumpslocal', 'umfpack', 'big umfpack' )
+        CONTINUE
+      CASE DEFAULT
+        CALL Fatal(Caller,'Method "'//TRIM(Method)//'" not available in parallel, use a distributed '//&
+            'one (e.g. "zmumps") or a local one for block Jacobi (e.g. "zmumpslocal")')
+      END SELECT
+      IF( S % FORMAT /= MATRIX_CRS ) CALL Fatal(Caller,'The "direct" preconditioner needs a CRS matrix!')
+    END IF
+
+    ! A real system with (re,im) pairs (S % RealComplex) factorized by a complex method: the
+    ! factorization takes the complex-linear part of each 2x2 block (see MatrixComplexEntry).
+    PrecComplex = S % COMPLEX
+    IF( S % RealComplex ) PrecComplex = ( Method == 'zmumps' .OR. Method == 'cmumps' .OR. &
+        Method == 'zmumpslocal' )
+
+    n = S % NumberOfRows
+    nnz = S % Rows(n+1) - 1
+
+    ! Fingerprint of the structure of A, to see whether it changed since the factorization
+    Hash = 0
+    DO i=1,n
+      DO j=S % Rows(i), S % Rows(i+1)-1
+        Hash = MOD( Hash * 31_8 + INT(S % Cols(j),8) * INT(i,8), 2305843009213693951_8 )
+      END DO
+    END DO
+
+    ! The preconditioner is kept with the solver's own matrix. If A is that matrix, the
+    ! preconditioning matrix shares its structure and values (the factorization is made from
+    ! the values at that time, MUMPS keeps its own copy). If A is a temporary one built for
+    ! each solve (e.g. with circuits or constraints added), the preconditioning matrix owns
+    ! copies, so that the factorization survives.
+    IF( ASSOCIATED( Solver % Matrix ) ) THEN
+      Owner => Solver % Matrix
+    ELSE
+      Owner => S
+    END IF
+    Alias = ASSOCIATED( Owner, S )
+
+    ! A regularized preconditioning matrix needs values of its own
+    Regul = ListGetCReal( Params,'Linear System Preconditioning Regularization', Found )
+    IF( Regul < 0.0_dp ) CALL Fatal(Caller,'Negative "Linear System Preconditioning Regularization"!')
+    IF( Regul > 0.0_dp ) Alias = .FALSE.
+
+    ! Do we need a new preconditioning matrix (first call or changed structure)?
+    P => Owner % PrecMatrix
+    NewMatrix = .NOT. ASSOCIATED( P )
+    IF( .NOT. NewMatrix ) THEN
+      NewMatrix = P % NumberOfRows /= n .OR. ( P % COMPLEX .NEQV. S % COMPLEX ) .OR. &
+          ( P % RealComplex .NEQV. S % RealComplex ) .OR. &
+          ( Alias .NEQV. ListGetLogical( P % Solver % Values,'Direct Prec Alias', Found ) )
+      IF( .NOT. NewMatrix .AND. Alias ) NewMatrix = .NOT. ASSOCIATED( P % Values, S % Values )
+      IF( .NOT. NewMatrix ) NewMatrix = ( ListGetInteger( P % Solver % Values,'Direct Prec Nnz', Found ) /= nnz )
+      IF( .NOT. NewMatrix ) NewMatrix = ( NINT( ListGetConstReal( P % Solver % Values,'Direct Prec Hash', Found ) ) &
+          /= INT( MOD( Hash, 1000000007_8 ) ) )
+      IF( .NOT. NewMatrix ) NewMatrix = ( Distributed .NEQV. &
+          ListGetLogical( P % Solver % Values,'Direct Prec Distributed', Found ) )
+    END IF
+    ! The factorization of a distributed matrix is collective: start over everywhere or nowhere
+    IF( Distributed ) NewMatrix = ( ParallelReduction( MERGE(1,0,NewMatrix), 2 ) > 0 )
+    IF( NewMatrix .AND. ASSOCIATED( P ) ) THEN
+      CALL Info(Caller,'Matrix structure changed, starting over',Level=6)
+      CALL DirectPrecFree( Owner )
+      P => NULL()
+    END IF
+
+    IF( NewMatrix ) THEN
+      P => AllocateMatrix()
+      P % FORMAT = MATRIX_CRS
+      P % NumberOfRows = n
+      IF( Alias ) THEN
+        P % Rows => S % Rows
+        P % Cols => S % Cols
+        P % Diag => S % Diag
+        P % Values => S % Values
+      ELSE
+        ALLOCATE( P % Rows(n+1), P % Cols(nnz), P % Diag(n), P % Values(nnz) )
+        P % Rows = S % Rows(1:n+1)
+        P % Cols = S % Cols(1:nnz)
+        P % Diag = S % Diag(1:n)
+      END IF
+      P % ExtraDOFs = S % ExtraDOFs
+      P % Comm = S % Comm
+      P % COMPLEX = S % COMPLEX
+      P % RealComplex = S % RealComplex
+      P % Symmetric = .FALSE.
+
+      ALLOCATE( sv )
+      CALL ListAddString( sv % Values,'Linear System Direct Method', Method )
+      CALL ListAddLogical( sv % Values,'Linear System Free Factorization', .FALSE. )
+      CALL ListCopyPrefixedKeywords( Params, sv % Values, 'linear system preconditioning direct' )
+      BLOCK
+        TYPE(ValueListEntry_t), POINTER :: ptr
+        ptr => Params % Head
+        DO WHILE( ASSOCIATED( ptr ) )
+          IF( ptr % NameLen > 5 ) THEN
+            IF( ptr % Name(1:5) == 'mumps' ) CALL ListCopyItem( ptr, sv % Values, ptr % Name(1:ptr % NameLen) )
+          END IF
+          ptr => ptr % Next
+        END DO
+      END BLOCK
+      P % Solver => sv
+      Owner % PrecMatrix => P
+      CALL ListAddInteger( sv % Values,'Direct Prec Nnz', nnz )
+      CALL ListAddLogical( sv % Values,'Direct Prec Alias', Alias )
+      CALL ListAddLogical( sv % Values,'Direct Prec Distributed', Distributed )
+      CALL ListAddConstReal( sv % Values,'Direct Prec Hash', REAL( MOD( Hash, 1000000007_8 ), dp ) )
+      Cnt = 0
+
+      IF( S % RealComplex .AND. PrecComplex .AND. .NOT. S % COMPLEX ) THEN
+        CALL Info(Caller,'Preconditioning with the complex-linear part, method: '//Method,Level=5)
+      ELSE
+        CALL Info(Caller,'Preconditioning with the system matrix, method: '//Method,Level=5)
+      END IF
+
+      ! A single precision factorization does not see a shift below its precision: the values are
+      ! rounded to single precision, and the shifted pivots would be dominated by roundoff anyway.
+      IF( Regul > 0.0_dp .AND. Regul < 10 * EPSILON(1.0) .AND. &
+          ( Method == 'smumps' .OR. Method == 'cmumps' ) ) THEN
+        WRITE( Message,'(A,ES9.2,A,ES9.2,A)') 'Regularization', Regul, ' is lost in single precision '//&
+            '"'//Method//'", use at least ~', 10 * EPSILON(1.0), ' (e.g. 1e-5)'
+        CALL Warn(Caller,Message)
+      END IF
+    ELSE
+      sv => P % Solver
+      Cnt = ListGetInteger( sv % Values,'Direct Prec Count', Found )
+    END IF
+
+    ! The parallel structures of the full local matrix are borrowed, not copied. They are
+    ! refreshed for every solve, since the matrix may be rebuilt for each one (e.g. the collection
+    ! matrix with circuits). The MUMPS interfaces read them only when factorizing; the solves
+    ! use what the factorization stored in P. DirectPrecFree does not release them.
+    IF( Distributed ) THEN
+      P % ParallelInfo => S % ParallelInfo
+      P % Perm => S % Perm
+      P % Comm = S % Comm
+    END IF
+
+    ! Applications (= Krylov iterations) of the previous solve
+    Apps = ListGetInteger( sv % Values,'Direct Prec Applications', Found )
+    FreshApps = ListGetInteger( sv % Values,'Direct Prec Fresh Applications', Found )
+    LastFresh = ListGetLogical( sv % Values,'Direct Prec Last Fresh', Found )
+    IF( LastFresh ) FreshApps = Apps
+    CALL ListAddInteger( sv % Values,'Direct Prec Fresh Applications', FreshApps )
+    CALL ListAddInteger( sv % Values,'Direct Prec Applications', 0 )
+
+    ! Refactorize now?
+    Refact = NewMatrix
+    IF( .NOT. Refact ) THEN
+      Interval = ListGetInteger( Params,'Linear System Preconditioning Refactorize Interval', Found )
+      IF( .NOT. Found .OR. Interval < 1 ) Interval = 1
+      Refact = ( MOD( Cnt, Interval ) == 0 )
+
+      Tol = ListGetCReal( Params,'Linear System Preconditioning Refactorize Tolerance', Found )
+      IF( Found .AND. Refact ) THEN
+        NonlinIter = 0
+        iterV => VariableGet( Solver % Mesh % Variables, 'nonlin iter' )
+        IF( ASSOCIATED( iterV ) ) NonlinIter = NINT( iterV % Values(1) )
+        IF( NonlinIter > 1 .AND. ASSOCIATED( Solver % Variable ) ) THEN
+          IF( Solver % Variable % NonlinChange < Tol ) Refact = .FALSE.
+        END IF
+      END IF
+
+      ! The reused factorization did not do well enough last time
+      IF( .NOT. Refact .AND. .NOT. LastFresh ) THEN
+        Growth = ListGetCReal( Params,'Linear System Preconditioning Refactorize Growth', Found )
+        IF( .NOT. Found ) Growth = 2.0_dp
+        IF( Apps > Growth * MAX( FreshApps, 5 ) ) THEN
+          CALL Info(Caller,'Iterations grew from '//I2S(FreshApps)//' to '//I2S(Apps)//&
+              ', refactorizing',Level=6)
+          Refact = .TRUE.
+        END IF
+      END IF
+    END IF
+    IF( Distributed ) Refact = ( ParallelReduction( MERGE(1,0,Refact), 2 ) > 0 )
+    CALL ListAddLogical( sv % Values,'Direct Prec Last Fresh', Refact )
+    Cnt = Cnt + 1
+    CALL ListAddInteger( sv % Values,'Direct Prec Count', Cnt )
+
+    IF( .NOT. Refact ) THEN
+      CALL Info(Caller,'Reusing the factorization',Level=6)
+      CALL ListAddLogical( sv % Values,'Linear System Refactorize', .FALSE. )
+      RETURN
+    END IF
+
+    IF( .NOT. Alias ) P % Values = S % Values(1:nnz)
+
+    ! Regularization, see the keywords above. In parallel the diagonal of a shared dof is a partial
+    ! sum in each partition, the shifts are summed alike by the distributed factorization.
+    IF( Regul > 0.0_dp ) THEN
+      IF( ( P % COMPLEX .OR. P % RealComplex ) .AND. MODULO(n,2) == 0 ) THEN
+        BLOCK
+          INTEGER :: k, j11, j12, j21, j22
+          REAL(KIND=dp) :: x, y, shift
+          DO k=1,n/2
+            j11 = PrecEntry( 2*k-1, 2*k-1 ); j12 = PrecEntry( 2*k-1, 2*k )
+            j21 = PrecEntry( 2*k, 2*k-1 );   j22 = PrecEntry( 2*k, 2*k )
+            IF( j11 == 0 .OR. j22 == 0 ) CYCLE
+            x = ( P % Values(j11) + P % Values(j22) ) / 2
+            y = 0.0_dp
+            IF( j12 > 0 .AND. j21 > 0 ) y = ( P % Values(j21) - P % Values(j12) ) / 2
+            IF( ABS(y) <= EPSILON(x) * ABS(x) ) THEN
+              shift = Regul * ABS(x)
+            ELSE
+              shift = Regul * MIN( ABS(x), ABS(y) )
+            END IF
+            shift = SIGN( shift, x )
+            P % Values(j11) = P % Values(j11) + shift
+            P % Values(j22) = P % Values(j22) + shift
+          END DO
+        END BLOCK
+      ELSE
+        DO i=1,n
+          j = PrecEntry( i, i )
+          IF( j > 0 ) P % Values(j) = P % Values(j) * ( 1.0_dp + Regul )
+        END DO
+      END IF
+      WRITE( Message,'(A,ES10.3)') 'Regularized the diagonal, factor: ', Regul
+      CALL Info(Caller,Message,Level=6)
+    END IF
+
+    CALL Info(Caller,'Factorization at next application',Level=6)
+    CALL ListAddLogical( sv % Values,'Linear System Refactorize', .TRUE. )
+
+  CONTAINS
+
+    !> Position of entry (row,col) of the preconditioning matrix, 0 if not in its structure
+    FUNCTION PrecEntry( row, col ) RESULT( pos )
+      INTEGER :: row, col, pos
+      INTEGER :: l
+      pos = 0
+      DO l=P % Rows(row), P % Rows(row+1)-1
+        IF( P % Cols(l) == col ) THEN
+          pos = l; RETURN
+        END IF
+      END DO
+    END FUNCTION PrecEntry
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecCreate
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Release the "direct" preconditioner of matrix A.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecFree( A )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    TYPE(Matrix_t) :: A
+    TYPE(Matrix_t), POINTER :: P
+    TYPE(Solver_t), POINTER :: sv
+    LOGICAL :: Found
+
+    P => A % PrecMatrix
+    IF( .NOT. ASSOCIATED( P ) ) RETURN
+    A % PrecMatrix => NULL()
+    ! borrowed from the full local matrix in parallel, see DirectPrecCreate
+    P % ParallelInfo => NULL(); P % Perm => NULL()
+    sv => P % Solver
+    IF( ASSOCIATED( sv ) ) THEN
+      IF( ListGetLogical( sv % Values,'Direct Prec Alias', Found ) ) THEN
+        ! structure and values belong to the system matrix
+        P % Rows => NULL(); P % Cols => NULL(); P % Diag => NULL(); P % Values => NULL()
+      END IF
+    END IF
+    CALL FreeMatrix( P )
+    IF( ASSOCIATED( sv ) ) DEALLOCATE( sv )
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecFree
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Apply the "direct" preconditioner, real system: u = P^-1 v.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrec( u, v, ipar )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    INTEGER :: ipar(*)
+    REAL(KIND=dp) :: u(*), v(*)
+!------------------------------------------------------------------------------
+    INTEGER :: n
+
+    n = ipar(3)
+    CALL DirectPrecSolve( u, v, n, 'DirectPrec' )
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrec
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Apply the "direct" preconditioner, complex system: u = P^-1 v.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecComplex( u, v, ipar )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    INTEGER :: ipar(*)
+    COMPLEX(KIND=dp) :: u(*), v(*)
+!------------------------------------------------------------------------------
+    REAL(KIND=dp), ALLOCATABLE :: ru(:), rv(:)
+    INTEGER :: i, n
+
+    n = ipar(3)
+    ALLOCATE( ru(2*n), rv(2*n) )
+    DO i=1,n
+      rv(2*i-1) = REAL( v(i) )
+      rv(2*i)   = AIMAG( v(i) )
+    END DO
+    CALL DirectPrecSolve( ru, rv, 2*n, 'DirectPrecComplex' )
+    DO i=1,n
+      u(i) = CMPLX( ru(2*i-1), ru(2*i), KIND=dp )
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecComplex
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> u = P^-1 v for the "direct" preconditioner, u and v real, of the n rows the Krylov method
+!> works with. In parallel these are the rows owned by this partition: for a distributed
+!> factorization they are placed in the full local vector, and MUMPS sums the r.h.s. of the
+!> partitions, so the other rows are zero. All partitions call this together.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecSolve( u, v, n, Caller )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    INTEGER :: n
+    REAL(KIND=dp) :: u(*), v(*)
+    CHARACTER(*) :: Caller
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t), POINTER :: A, P
+    TYPE(Solver_t), POINTER :: sv
+    REAL(KIND=dp), ALLOCATABLE :: x(:), b(:)
+    LOGICAL :: Found
+    INTEGER :: i, j, m
+
+    A => GlobalMatrix
+    P => A % PrecMatrix
+    IF( .NOT. ASSOCIATED( P ) .AND. ASSOCIATED( CurrentModel % Solver % Matrix ) ) &
+        P => CurrentModel % Solver % Matrix % PrecMatrix
+    IF( .NOT. ASSOCIATED( P ) ) CALL Fatal(Caller,'Preconditioner not created!')
+    sv => P % Solver
+
+    IF( ListGetLogical( sv % Values,'Direct Prec Distributed', Found ) ) THEN
+      m = P % NumberOfRows
+      ALLOCATE( x(m), b(m) )
+      b = 0.0_dp
+      x = 0.0_dp
+      j = 0
+      DO i=1,m
+        IF( P % ParallelInfo % NeighbourList(i) % Neighbours(1) == ParEnv % MyPE ) THEN
+          j = j + 1
+          IF( j <= n ) b(i) = v(j)
+        END IF
+      END DO
+      IF( j /= n ) CALL Fatal(Caller,'Size mismatch: '//I2S(n)//' vs '//I2S(j)//' own rows')
+      CALL DirectSolver( P, x, b, sv )
+      j = 0
+      DO i=1,m
+        IF( P % ParallelInfo % NeighbourList(i) % Neighbours(1) == ParEnv % MyPE ) THEN
+          j = j + 1
+          u(j) = x(i)
+        END IF
+      END DO
+    ELSE
+      IF( n /= P % NumberOfRows ) CALL Fatal(Caller,'Size mismatch: '//I2S(n)//' vs '//I2S(P % NumberOfRows))
+      ! a partition without own rows has nothing to factorize (block Jacobi)
+      IF( n > 0 ) CALL DirectSolver( P, u(1:n), v(1:n), sv )
+    END IF
+
+    CALL ListAddInteger( sv % Values,'Direct Prec Applications', &
+        ListGetInteger( sv % Values,'Direct Prec Applications', Found ) + 1 )
+    ! factorized once, the following applications only solve
+    IF( ListGetLogical( sv % Values,'Linear System Refactorize', Found ) ) &
+        CALL ListAddLogical( sv % Values,'Linear System Refactorize', .FALSE. )
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecSolve
+!------------------------------------------------------------------------------

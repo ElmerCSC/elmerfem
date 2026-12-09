@@ -103,6 +103,9 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
       CALL ListAddNewLogical(SolverParams,'Jfix: Linear System Use HYPRE', .FALSE.)
       CALL ListAddNewLogical(SolverParams,'Jfix: Use Global Mass Matrix',.FALSE.)
       CALL ListAddNewString(SolverParams,'Jfix: Linear System Preconditioning', 'Ilu0')
+      ! The nodal Jfix system would otherwise inherit "Edge Basis" of the AV solver,
+      ! which makes ILUn replace the whole preconditioner (for Jfix computation) by the identity:
+      CALL ListAddNewLogical(SolverParams,'Jfix: Linear System ILU without Edge DOFs',.FALSE.)
 
       ! Use somewhat more complex logic for setting the convergence since one could try out the
       ! AV tolerances messing then Jfix tolerances too.
@@ -120,6 +123,7 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
       CALL ListAddNewString(SolverParams,'Jfix: Nonlinear System Convergence Measure','Norm')
       CALL ListAddNewInteger(SolverParams,'Jfix: Norm Permutation',1)
       CALL ListAddNewLogical(SolverParams,'Jfix: Linear System Complex',.FALSE.)
+      CALL ListAddNewLogical(SolverParams,'Jfix: Linear System Real Complex',.FALSE.)
       CALL ListAddNewLogical(SolverParams,'Jfix: Apply Conforming BCs',.FALSE.)
 
       n=SIZE(Solver % Def_Dofs,1)

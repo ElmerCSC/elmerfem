@@ -29,6 +29,7 @@
 !------------------------------------------------------------------------------
     USE Types
     USE Messages
+    USE Lists, ONLY : ListGetLogical
     USE SParIterGlobals, ONLY : ParEnv
     USE Multigrid, ONLY : MultiGridSolve
     USE IterSolve, ONLY : FirstCall, stack_pos
@@ -40,6 +41,7 @@
     REAL(KIND=dp), TARGET :: v(*)
 
     INTEGER :: i,j,k,me,n, DOFs
+    LOGICAL :: NewSystem, Found
     TYPE(Solver_t), POINTER :: PSolver
 
     TYPE(Matrix_t), POINTER :: A
@@ -73,9 +75,25 @@
     END IF
 
     DOFs =  PSolver % Variable % DOFs
+
+    ! IterSolver flags the first preconditioning call of each solve as a new system,
+    ! which rebuilds the coarse matrices and refactorizes the coarsest level. When the
+    ! caller has declared the matrix unchanged by "No Precondition Recompute" (e.g. in
+    ! the shift-invert iteration of the eigen solvers), reuse the existing hierarchy
+    ! instead, as is done for the ILU preconditioners. The hierarchy must have been
+    ! built before (the matrix links alone do not tell this, since the geometric
+    ! multigrid creates its matrices already when the solver is initialized).
+    NewSystem = FirstCall(stack_pos)
+    IF ( NewSystem .AND. A % MGReady ) THEN
+      IF ( ListGetLogical( PSolver % Values, 'No Precondition Recompute', Found ) ) THEN
+        CALL Info('MultigridPrec','Reusing the multigrid hierarchy',Level=12)
+        NewSystem = .FALSE.
+      END IF
+    END IF
+
     x = b
     CALL MultiGridSolve( A, x, b, &
-          DOFs,  PSolver, PSolver % MultiGridLevel, FirstCall(stack_pos))
+          DOFs,  PSolver, PSolver % MultiGridLevel, NewSystem)
 
     IF ( ParEnv % PEs > 1 ) THEN
       j = 0

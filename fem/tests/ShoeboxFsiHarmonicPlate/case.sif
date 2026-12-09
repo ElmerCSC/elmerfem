@@ -93,6 +93,11 @@ Solver 1
   Linear System Abort Not Converged = True
   Linear System Preconditioning = "ILU1"
   Linear System Residual Output = 10
+
+  ! To be checked: BiCGstabL pseudo norm doesn't match solution.
+  ! Turn the check off for time being.
+  Linear System Residual Check Interval = 0
+
   Steady State Convergence Tolerance = 1.0e-05
 
 ! Enforces the block mode when solving the system

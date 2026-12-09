@@ -1325,7 +1325,8 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
 
     Norm = DefaultSolve()
 
-    ! K positive; epsilon floored, using the viscous-sublayer bound
+    ! K positive; where epsilon is clipped K is reset too, and epsilon is
+    ! floored using the viscous-sublayer bound
     ! eps_min = rho*Cmu*k^2/mu with THIS node's own material properties --
     ! exactly as KESolverLegacy.F90's own positivity clip.
     n = Solver % Mesh % NumberOfNodes
@@ -1341,6 +1342,9 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
       IF ( KVal < Clip*Kmax ) KVal = Clip*Kmax
 
       IF ( EVal < Clip*Emax ) THEN
+        ! Reset K with epsilon: flooring epsilon alone at an ordinary-size K
+        ! makes the floor rho*Cmu*K^2/mu large and the K-E pair cycle.
+        KVal = Clip*Kmax
         EVal = MAX( NodalDensity(i)*NodalCmu(i)*KVal**2/NodalViscosity(i), Clip*Emax )
       END IF
 

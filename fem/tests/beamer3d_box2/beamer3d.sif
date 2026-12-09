@@ -66,8 +66,8 @@ Solver 1
   Steady State Convergence Tolerance = 1.0e-8
 
   Viewfactor raytrace tolerance = 0.001
-  Viewfactor area tolerance = 0.01
-  Viewfactor factor tolerance = 0.001
+  Viewfactor area tolerance = 0.001
+  Viewfactor factor tolerance = 0.01
   Viewfactor number Of Rays = 8
   Viewfactor Binary Output = True
 

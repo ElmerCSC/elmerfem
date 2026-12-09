@@ -1,3 +1,5 @@
+! A simple cylindric symmetric rotating flow
+
 $NST=1
 
 $MeltSurface = 2

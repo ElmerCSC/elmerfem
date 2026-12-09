@@ -1,3 +1,5 @@
+! Filling of a volume by a denser fluid using level set approach
+
 $ bw=0.0002
 $ xinit=-0.001
 

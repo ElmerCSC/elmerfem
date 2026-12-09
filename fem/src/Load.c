@@ -256,6 +256,24 @@ void elmersetnompi( int *set )
 }
 
 /*--------------------------------------------------------------------------
+  Disable hwloc's "gl" discovery component before MPI_Init.  The component
+  probes X displays via NV-CONTROL (XOpenDisplay) only to attach display
+  objects to GPUs; nothing in MPI binding/mapping or Elmer uses them.  On
+  Wayland desktops (e.g. Ubuntu 26.04) the probe can hang when the MPI library
+  discovers the topology in-process, i.e. singleton runs without mpiexec.
+  A user-provided HWLOC_COMPONENTS (even empty) is left untouched, which also
+  serves as the opt-out.  No-op on Windows (no X, no gl plugin).  On macOS the
+  usual hwloc builds have no gl plugin, so the variable is simply ignored.
+  ---------------------------------------------------------------------------*/
+void elmerhwlocnogl( void )
+{
+#if !defined(_WIN32) && !defined(WIN32) && !defined(MINGW32)
+    if ( !getenv( "HWLOC_COMPONENTS" ) )
+        setenv( "HWLOC_COMPONENTS", "-gl", 0 );
+#endif
+}
+
+/*--------------------------------------------------------------------------
   Internal: convert function names into to fortran mangled form for dynamical
   loading
   ---------------------------------------------------------------------------*/

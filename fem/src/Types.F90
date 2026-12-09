@@ -272,7 +272,18 @@ MODULE Types
   END TYPE MumpsSolPlan_t
 #endif
 
+#ifdef HAVE_CUDSS
+  TYPE Cudss_t
+    INTEGER(KIND=AddrInt) :: Handle = 0   !< pointer to the ElmerCUDSS C struct (0 = none)
+    INTEGER :: nOwnLoc = -1               !< owned rows of this rank (<0 = cache empty)
+    INTEGER :: gStartLoc = 0              !< 0-based global start of the owned block
+    INTEGER :: nGlob = 0                  !< total global DOFs
+  END TYPE Cudss_t
+#endif
+
   TYPE Matrix_t
+    ! PrecMatrix: matrix factorized by the "direct" preconditioner (VankaCreate.F90)
+    TYPE(Matrix_t), POINTER :: PrecMatrix => NULL()
     TYPE(Matrix_t), POINTER :: Child => NULL(), Parent => NULL(), CircuitMatrix => NULL(), &
         ConstraintMatrix=>NULL(), EMatrix=>NULL(), AddMatrix=>NULL(), CollectionMatrix=>NULL()
 
@@ -289,6 +300,13 @@ MODULE Types
 
     INTEGER :: Subband, FORMAT, SolveCount, Comm=-1
     LOGICAL :: Ordered, Lumped, Symmetric, COMPLEX, DGMatrix, Cholesky
+    ! Real matrix whose unknowns come in (re,im) pairs, e.g. the real form of a complex
+    ! problem with a conj() term. Keeps the 2x2 pair structure like COMPLEX does; only the
+    ! linear solvers differ (a complex factorization takes the complex-linear part).
+    LOGICAL :: RealComplex = .FALSE.
+    ! True once a multigrid solve has built its hierarchy for this (top level) matrix;
+    ! only then may a caller ask the multigrid to reuse it for an unchanged matrix.
+    LOGICAL :: MGReady = .FALSE.
 
     INTEGER :: ProjectorBC,ProjectorType
 
@@ -350,7 +368,7 @@ MODULE Types
     INTEGER(KIND=AddrInt) :: Cholmod=0
 #endif
 #ifdef HAVE_CUDSS
-    INTEGER(KIND=AddrInt) :: Cudss=0
+    TYPE(Cudss_t) :: Cudss
 #endif
 #ifdef HAVE_HYPRE
     INTEGER(KIND=C_INTPTR_T) :: Hypre=0
@@ -390,7 +408,8 @@ MODULE Types
 ! For Flux Corrected Transport
     REAL(KIND=dp), POINTER :: FCT_D(:) => NULL()
     REAL(KIND=dp), POINTER :: MassValuesLumped(:) => NULL()
-
+    REAL(KIND=dp), POINTER :: FCT_W(:) => NULL()
+    
     ! For modified krylov methods where parts of dofs are not included
     LOGICAL, POINTER :: SkipMask(:) => NULL()
 
@@ -738,6 +757,7 @@ MODULE Types
    INTEGER, PARAMETER :: Variable_on_gauss_points = 4
    INTEGER, PARAMETER :: Variable_on_elements = 5
    INTEGER, PARAMETER :: Variable_global = 6
+   INTEGER, PARAMETER :: Variable_on_splitfem = 7
 
 
    TYPE IntegrationPointsTable_t
@@ -939,6 +959,9 @@ MODULE Types
      TYPE(Projector_t), POINTER :: Next=>NULL()
      TYPE(Mesh_t), POINTER :: Mesh=>NULL()
      TYPE(Matrix_t), POINTER :: Matrix=>NULL(), TMatrix=>NULL()
+     ! The basis used in creating the projector, so that a projector created
+     ! for edge (or nodal) fields is not reused for nodal (or edge) fields:
+     LOGICAL :: EdgeBasis = .FALSE., PiolaT = .FALSE.
    END TYPE Projector_t
 
 
@@ -1028,6 +1051,7 @@ MODULE Types
      LOGICAL :: HaveHalo = .FALSE.
 
      LOGICAL :: SingleMesh = .FALSE.
+     !REAL(KIND=dp), POINTER :: CutInterp(:) => NULL()
    END TYPE Mesh_t
 
    TYPE Graph_t
@@ -1086,6 +1110,14 @@ MODULE Types
       TYPE(ValueList_t), POINTER :: Values => NULL()
 
       INTEGER :: TimeOrder=0,DoneTime=0,Order=0,NOFEigenValues=0
+      ! DoneTime counts the initialized timesteps and solvers use it to detect a
+      ! new timestep, it only increases. TimeLevels is the number of timesteps in
+      ! the history (it sets the order at the startup of multistep methods): when
+      ! a timestep is subdivided and a substep is rejected it is restored.
+      INTEGER :: TimeLevels=0
+      ! Has the solver added a time derivative term (Add1stOrderTime etc.)?
+      ! Quasi-static solvers of transient simulations (e.g. MeshSolve) do not.
+      LOGICAL :: TimeIntegrated = .FALSE.
       INTEGER :: TimesVisited = 0
       TYPE(C_FUNPTR) :: PROCEDURE = C_NULL_FUNPTR, LinBeforeProc = C_NULL_FUNPTR, LinAfterProc = C_NULL_FUNPTR
 
@@ -1138,7 +1170,12 @@ MODULE Types
       TYPE(LocalSystemStorage_t), POINTER :: LocalSystem(:) => NULL()
 
       TYPE(ParEnv_t) :: ParEnv
-      REAL(KIND=dp), POINTER :: CutInterp(:) => NULL()
+      !REAL(KIND=dp), POINTER :: CutInterp(:) => NULL()
+      ! These are the original perm and values when using SplitFEM.
+      LOGICAL :: SplitFEM = .FALSE., SplitFEMActive  = .FALSE.
+      REAL(KIND=dp), POINTER :: OrigValues(:) => NULL(), OrigPrevValues(:,:) => NULL()
+      INTEGER, POINTER :: OrigActiveElements(:) => NULL()
+      INTEGER, POINTER :: OrigPerm(:) => NULL()
     END TYPE Solver_t
 
 !------------------------------------------------------------------------------
@@ -1374,6 +1411,7 @@ MODULE Types
 ! Tag counts to speed things up
       INTEGER :: NumberOfDistTags=-1,NumberOfParTags=-1
 
+      REAL(KIND=dp), POINTER :: CutInterp(:) => NULL()  
     END TYPE Model_t
 
     TYPE(Model_t),  POINTER :: CurrentModel => NULL()

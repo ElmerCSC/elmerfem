@@ -48,7 +48,7 @@ MODULE SParIterComm
 
 !$ USE omp_lib ! conditionally, for the thread ids in the inner products below
 
-  USE LoadMod, ONLY : RealTime
+  USE LoadMod, ONLY : RealTime, ElmerHwlocNoGL
   USE Messages
   USE SParIterGlobals
 
@@ -204,6 +204,10 @@ CONTAINS
     ParEnv % ExternalInit = .FALSE.
 
     ierr = 0
+
+    ! Keep hwloc (inside MPI_Init) from probing X displays; see Load.c.
+    CALL ElmerHwlocNoGL()
+
 #ifdef _OPENMP
     req = MPI_THREAD_FUNNELED
     CALL MPI_Init_Thread(req, prov, ierr)

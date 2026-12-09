@@ -80,8 +80,8 @@
      ! parameters for the actual vf/radiator computations
      !---------------------------------------------------
      INTEGER :: divide, LineFlag, LineInteg, TriInteg, QuadInteg, NSymmetry
-     REAL(KIND=dp) :: AreaEPS, RayEPS, FactEPS
-     INTEGER :: NRays, CombineInt, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt
+     REAL(KIND=dp) :: AreaEPS, RayEPS, FactEPS, RelAreaEPS
+     INTEGER :: NRays, CombineInt, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, MaxSubLevel
      LOGICAL :: Combine, Combine3D, ElimBB
      REAL(KIND=dp), POINTER :: Coord(:)
      INTEGER, POINTER :: Type(:)
@@ -125,7 +125,8 @@
         SUBROUTINE RadiatorFactors3D(n, Surf, Type, Coord, Normals, &
            RT_n, RT_Surf, RT_Data, RT_Perm, RT_Type, RT_Coord, &
                NofRadiators, RadiatorCoord, LineFlag, Factors, Feps, &
-                 Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, Combine, ClosedForm, ShaftStat, Clip, RayCull) BIND(C)
+                 Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, Combine, ClosedForm, ShaftStat, Clip, RayCull, &
+                   RelAeps, MaxLev) BIND(C)
 
           USE, INTRINSIC :: ISO_C_BINDING
           IMPLICIT NONE
@@ -140,14 +141,15 @@
 
           REAL(KIND=dp) :: Feps, Aeps, Reps
           INTEGER :: Nr, NInteg2, NInteg3, NInteg4, Combine, LineFlag
-          INTEGER :: ClosedForm, ShaftStat, Clip, RayCull
+          INTEGER :: ClosedForm, ShaftStat, Clip, RayCull, MaxLev
+          REAL(KIND=dp) :: RelAeps
         END SUBROUTINE RadiatorFactors3D
 
 
         SUBROUTINE ViewFactors3D(n, Surf, Type, Coord, Normals, &
           RT_n, RT_Surf, RT_Data, RT_Perm, RT_Type, RT_Coord, &
               Factors, Feps, Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, Combine, &
-              iStart, nLocal, mpiRank, ClosedForm, ShaftStat, Clip, RayCull) BIND(C)
+              iStart, nLocal, mpiRank, ClosedForm, ShaftStat, Clip, RayCull, RelAeps, MaxLev) BIND(C)
 
             USE, INTRINSIC :: ISO_C_BINDING
             IMPLICIT NONE
@@ -162,7 +164,8 @@
 
             REAL(KIND=dp) :: Feps, Aeps, Reps
             INTEGER :: Nr, NInteg2, NInteg3, NInteg4, Combine
-            INTEGER :: iStart, nLocal, mpiRank, ClosedForm, ShaftStat, Clip, RayCull
+            INTEGER :: iStart, nLocal, mpiRank, ClosedForm, ShaftStat, Clip, RayCull, MaxLev
+            REAL(KIND=dp) :: RelAeps
         END SUBROUTINE ViewFactors3D
 
 
@@ -429,7 +432,8 @@
          ! ---------------------------------------------------------------------------
 
          CALL GetCartParameters( AreaEPS, FactEPS, RayEps, Nrays, LineInteg, QuadInteg, &
-                        TriInteg, UseSymmetry, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt )
+                        TriInteg, UseSymmetry, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
+                        RelAreaEPS, MaxSubLevel )
 
          Mesh % NumberOfBulkElements = n
          Mesh % Elements => RadElements
@@ -564,13 +568,14 @@
              IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
              CALL RadiatorFactors3d( n, Surf, TYPE, Coord, Normals, RT_n, RT_Surf, &
                   RT_Data, RT_Perm, RT_Type, RT_Coord, NofRadiators, Radiators, LineFlag, &
-                       Factors, AreaEPS, FactEPS, RayEPS, Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
-                         ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt )
+                       Factors, FactEPS, AreaEPS, RayEPS, Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
+                         ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, RelAreaEPS, MaxSubLevel )
            ELSE
              CALL ViewFactors3D( n, Surf, Type, Coord, Normals, RT_n, RT_Surf, &
-                  RT_Data, RT_Perm, RT_Type, RT_Coord, Factors_local, AreaEPS, FactEPS, RayEPS, &
+                  RT_Data, RT_Perm, RT_Type, RT_Coord, Factors_local, FactEPS, AreaEPS, RayEPS, &
                       Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
-                      iStart_local, nLocal, myRank, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt )
+                      iStart_local, nLocal, myRank, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
+                      RelAreaEPS, MaxSubLevel )
 
              ! RayCullInt comes back resolved: the automatic setting is only
              ! decided in InitStuff, which is where the shadow mesh size is
@@ -1628,10 +1633,20 @@ CONTAINS
      LOGICAL :: RadiationOpen
      REAL(KIND=dp) :: Factors(:)
 !------------------------------------------------------------------------------
-     INTEGER :: nprob, i,j,k
-     REAL(KIND=dp) :: s, Fmin, Fmax, Fave
+     INTEGER :: nprob, i,j,k, nbad, kbad
+     REAL(KIND=dp) :: s, Fmin, Fmax, Fave, RowTol, dev, devmax, sbad
      REAL(KIND=dp), ALLOCATABLE :: VF_cohorts(:)
+     LOGICAL :: Closed, GotIt
 !------------------------------------------------------------------------------
+     ! In a closed enclosure every raw row sum is 1 up to the integration
+     ! error, and the normalization that follows hides that error completely:
+     ! a heat balance computed from the normalized factors closes whatever
+     ! the raw ones were.  So this is the one place where it can be seen.
+     Closed = .NOT. ( RadiationOpen .OR. DoRadiators )
+     RowTol = GetConstReal( Params, 'Viewfactor Row Sum Tolerance', GotIt )
+     IF ( .NOT. GotIt ) RowTol = 0.025_dp
+     nbad = 0; kbad = 0; devmax = -1.0_dp; sbad = 0.0_dp
+
      nprob = 0
      Fave = 0.0_dp
      ALLOCATE(VF_cohorts(100))
@@ -1646,6 +1661,12 @@ CONTAINS
        END DO
 
        IF( .NOT. RadiationOpen .AND. s < 0.5 ) nprob = nprob + 1
+
+       dev = ABS(s-1.0_dp)
+       IF( dev > RowTol ) nbad = nbad + 1
+       IF( dev > devmax ) THEN
+         devmax = dev; kbad = i; sbad = s
+       END IF
 
        IF(i == 1) THEN
          Fmin = s
@@ -1678,20 +1699,21 @@ CONTAINS
      IF(nprob>0) CALL info( Caller, 'Number of rowsums below 0.5 is: '&
          //I2S(nprob)//' (out of '//I2S(n)//')')
 
+     IF( Closed .AND. RowTol > 0.0_dp .AND. nbad > 0 ) THEN
+       WRITE( Message,'(I0,A,I0,A,ES9.2,A)') nbad,' of ',Ni, &
+           ' raw row sums of the closed enclosure differ from 1 by more than ',RowTol, &
+           ' ("Viewfactor Row Sum Tolerance")'
+       CALL Warn( Caller, Message )
+       CALL Warn( Caller, 'The view factors are inaccurate there: normalization only hides it. ' // &
+           'Facets close to each other compared to their size need finer subdivision, ' // &
+           'see "Viewfactor Relative Area Tolerance".' )
+       CALL ReportRow( kbad, sbad, 'Largest deviation' )
+     END IF
+
      IF( InfoActive(10) ) THEN
        ! Report on the most problematic element which has too small viewfactors.
        IF( Fmin < 0.5 .AND. .NOT. RadiationOpen .OR. InfoActive(20) ) THEN
-         Element => RadElements(k)
-         j = Element % ElementIndex - Model % Mesh % NumberOfBulkElements
-         CALL Info( Caller,'Location of minimum rowsum '//I2S(k)//' element '//I2S(j))
-         PRINT *,'Indexes:',element % nodeindexes
-         PRINT *,'X coord:',model % nodes % x(element % nodeindexes)
-         PRINT *,'Y coord:',model % nodes % y(element % nodeindexes)
-         PRINT *,'Z coord:',model % nodes % z(element % nodeindexes)
-         DO i=1,SIZE(element % nodeindexes)
-           j = element % nodeindexes(i)
-           PRINT *,'r:',sqrt(model % nodes % x(j)**2 + model % nodes % y(j)**2 + model % nodes % z(j)**2)
-         END DO
+         CALL ReportRow( k, Fmin, 'Minimum' )
        END IF
 
        DO i=1,100
@@ -1702,6 +1724,42 @@ CONTAINS
      END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE FindInitialMinMax
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Where a row of the view factor matrix lives.  ExtractMeshInfo has compacted
+!> the node arrays and renumbered NodeIndexes and ElementIndex of the radiating
+!> elements, consistently, so the coordinates come from Mesh (which may be a
+!> separate radiation mesh, not Model % Mesh) and the element is identified
+!> by its boundary tag rather than by its, no longer original, index.
+!------------------------------------------------------------------------------
+   SUBROUTINE ReportRow( k, s, What )
+!------------------------------------------------------------------------------
+     INTEGER :: k
+     REAL(KIND=dp) :: s
+     CHARACTER(*) :: What
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: Element
+     INTEGER, POINTER :: Ind(:)
+     INTEGER :: Tag, nn
+     REAL(KIND=dp) :: c(3)
+!------------------------------------------------------------------------------
+     IF ( k < 1 .OR. k > SIZE(RadElements) ) RETURN
+     Element => RadElements(k)
+     Ind => Element % NodeIndexes
+     nn = SIZE(Ind)
+     c(1) = SUM( Mesh % Nodes % x(Ind) ) / nn
+     c(2) = SUM( Mesh % Nodes % y(Ind) ) / nn
+     c(3) = SUM( Mesh % Nodes % z(Ind) ) / nn
+
+     Tag = 0
+     IF ( ASSOCIATED( Element % BoundaryInfo ) ) Tag = Element % BoundaryInfo % Constraint
+
+     WRITE( Message,'(A,A,ES12.5,A,I0,A,I0,A,3ES12.4)') What,' row sum ',s, &
+         ' at surface ',k,', boundary condition ',Tag,', centre ',c
+     CALL Info( Caller, Message, Level=3 )
+!------------------------------------------------------------------------------
+   END SUBROUTINE ReportRow
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -2081,9 +2139,10 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
 
 !------------------------------------------------------------------------------
    SUBROUTINE GetCartParameters( AreaEPS, FactEPS, RayEPS, Nray, LineInteg, QuadInteg, &
-       TriInteg, UseSymmetry, ClosedForm, ShaftStat, Clip, RayCull )
+       TriInteg, UseSymmetry, ClosedForm, ShaftStat, Clip, RayCull, RelAreaEPS, MaxSubLevel )
 !------------------------------------------------------------------------------
-     REAL(KIND=dp) :: AreaEPS, FactEPS, RayEPS
+     REAL(KIND=dp) :: AreaEPS, FactEPS, RayEPS, RelAreaEPS
+     INTEGER :: MaxSubLevel
      LOGICAL :: UseSymmetry
      INTEGER :: Nray, LineInteg, QuadInteg, TriInteg, ClosedForm, ShaftStat, Clip, RayCull
      LOGICAL :: ClosedFormGiven
@@ -2094,10 +2153,29 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
      AreaEPS = GetConstReal( Params, 'Viewfactor Area Tolerance',  GotIt )
      IF ( .NOT. GotIt ) AreaEPS = 1.0d-1
 
+     ! The area tolerance above is absolute, in mesh units squared, so the
+     ! same geometry gets refined differently depending on the length unit,
+     ! and a mesh in metres with millimetre sized elements is never refined
+     ! at all.  The relative tolerance replaces it with a scale free test:
+     ! a patch is small enough when (sqrt(area)/distance)^2 of the pair, the
+     ! distance being the one between the patch centroids, is below it.
+     ! Touching patches never pass that test, so the bisection of an original
+     ! element is capped at "Viewfactor Max Subdivision Levels" (each level
+     ! halves the area).
+     RelAreaEPS = GetConstReal( Params, 'Viewfactor Relative Area Tolerance', GotIt )
+     IF ( .NOT. GotIt ) RelAreaEPS = 0.0_dp
+     MaxSubLevel = GetInteger( Params, 'Viewfactor Max Subdivision Levels', GotIt )
+     IF ( .NOT. GotIt ) MaxSubLevel = 8
+     IF ( RelAreaEPS > 0.0_dp ) THEN
+       WRITE( Message,'(A,ES10.3,A,I0)') 'Relative area tolerance ',RelAreaEPS, &
+           ' replaces the absolute one, max subdivision levels ',MaxSubLevel
+       CALL Info( Caller, Message )
+     END IF
+
      FactEPS = GetConstReal( Params, 'Viewfactor Factor Tolerance ', GotIt )
      IF ( .NOT. GotIt ) FactEPS = 1.0d-2
 
-     RayEPS = GetConstReal( Params, 'Viewfactor Raytrace Tolerace',  GotIt )
+     RayEPS = GetConstReal( Params, 'Viewfactor Raytrace Tolerance',  GotIt )
      IF ( .NOT. GotIt ) RayEPS = 1.0d-5
 
      Nrays = GetInteger( Params, 'Viewfactor Number of Rays ',  GotIt )
@@ -2116,6 +2194,11 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
      ! quadrature.  Exact for planar patches, and much more accurate than the
      ! Gauss rule when the two patches are close together.  Warped quads and
      ! non-geometric normals fall back to quadrature automatically.
+     ! Only the inner integral is exact: the outer one is still the Gauss
+     ! rule over the (sub)patch, so for facets that are large against their
+     ! distance the accuracy is set by the subdivision, i.e. the area
+     ! tolerance (see "Viewfactor Relative Area Tolerance") and the
+     ! "Viewfactor Quad/Triangle Integration Points".
      ClosedForm = 0
      IF ( GetLogical( Params, 'Viewfactor Closed Form Integration', GotIt ) ) ClosedForm = 1
      ClosedFormGiven = GotIt

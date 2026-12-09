@@ -1,3 +1,5 @@
+! Test for rotating elasticity matrix
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "beam3d"

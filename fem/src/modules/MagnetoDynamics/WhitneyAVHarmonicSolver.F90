@@ -74,12 +74,28 @@ SUBROUTINE WhitneyAVHarmonicSolver_Init0(Model,Solver,dt,Transient)
     CALL ListAddString( SolverParams, "Element", TRIM(ElemType) )
   END IF
 
-  CALL ListAddNewLogical( SolverParams, 'Linear System Complex', .TRUE. )
+  ! The conjugate part of the exact Newton Jacobian is not complex-linear: the system is assembled
+  ! as complex but must be solved as a real system of twice the size.
+  IF( ListGetLogical( SolverParams,'Harmonic Newton Exact', Found ) ) THEN
+    CALL Info('WhitneyHarmonicSolver_Init0','Harmonic Newton Exact: solving the linear system as real')
+    CALL ListAddLogical( SolverParams,'Linear System Complex',.FALSE.)
+    ! ... with (re,im) pairs of unknowns: keeps the pair structure, e.g. for constraints
+    CALL ListAddLogical( SolverParams,'Linear System Real Complex',.TRUE.)
+  ELSE
+    CALL ListAddNewLogical( SolverParams,'Linear System Complex',.TRUE.)
+  END IF
 
 ! This is for internal communication with the saving routines
   CALL ListAddLogical( SolverParams,'Hcurl Basis',.TRUE.)
 
   CALL ListAddNewString( SolverParams,'Variable','AV[AV re:1 AV im:1]')
+
+  ! The singular gauge-free curl-curl systems (and saddle point systems from mortars
+  ! and circuits) may benefit from using a partial factorization where the identity is
+  ! used for preconditioning the FE block. This is tied to "Edge Basis" here to retain
+  ! the earlier behaviour:
+  CALL ListAddNewLogical( SolverParams,'Linear System ILU without Edge DOFs', &
+      ListGetLogical( SolverParams,'Edge Basis', Found ) )
 
   IF(ListGetLogical(SolverParams, 'Helmholtz Projection', Found)) THEN
     Solvers => Model % Solvers
@@ -206,7 +222,7 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
 ! Local variables
 !------------------------------------------------------------------------------
   LOGICAL :: AllocationsDone = .FALSE., Found, L1
-  LOGICAL :: Stat, TG, Jfix, JfixSolve, LaminateStack, CoilBody, EdgeBasis,LFact,LFactFound
+  LOGICAL :: Stat, TG, Jfix, JfixSolve, LaminateStack, CoilBody
   LOGICAL :: PiolaVersion, SecondOrder, GotHbCurveVar, HasTensorReluctivity
   LOGICAL :: ExtNewton, StrandedHomogenization
   LOGICAL, ALLOCATABLE, SAVE :: TreeEdges(:)
@@ -228,6 +244,15 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   REAL(KIND=dp), POINTER :: Cwrk(:,:,:), Cwrk_im(:,:,:), LamThick(:)
   REAL(KIND=dp), POINTER :: sValues(:), fixpot(:)
   REAL(KIND=dp) :: NewtonTol
+  ! Weight of the complex-linear Newton term (default 1 = previous behaviour)
+  REAL(KIND=dp) :: NewtonWeight
+  ! Exact Newton: the conjugate part of the Jacobian is glued to the system matrix as real 2x2 blocks
+  LOGICAL :: ExactNewton, ElemJACC
+  ! Nonlinear convergence from the change of B = curl A instead of A: the gradient part of A is
+  ! not fixed where the system is (nearly) singular, B is
+  LOGICAL :: BConvergence
+  REAL(KIND=dp), ALLOCATABLE :: Aprev(:)
+  COMPLEX(KIND=dp), ALLOCATABLE :: JACC(:,:)
 
   CHARACTER(LEN=MAX_NAME_LEN):: LaminateStackModel, CoilType, HbCurveVarName
 
@@ -380,9 +405,31 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   NewtonTol = GetCReal( SolverParams,&
       'Nonlinear System Newton After Tolerance',Found )
 
+  ! The complex-linear Jacobian nu'(B.rotW_i)(B*.rotW_j)/|B| treats a phase change of B like a change of
+  ! its magnitude. The true derivative of nu(|B|)B is not complex-linear: it is half this term plus a
+  ! conjugate part. Weight 0.5 balances the error between magnitude and phase changes, but may end in a
+  ! 2-cycle; 'Harmonic Newton Exact' is the robust choice.
+  NewtonWeight = GetCReal( SolverParams, 'Harmonic Newton Weight', Found )
+  IF(.NOT. Found) NewtonWeight = 1.0_dp
+  ! report the weight, so that scripts can check that the keyword was applied
+  IF( Found ) THEN
+    WRITE( Message,'(A,F8.4)') 'Harmonic Newton Weight: ', NewtonWeight
+    CALL Info('WhitneyAVHarmonicSolver', Message, Level=3)
+  END IF
 
-  LFact = GetLogical( SolverParams,'Linear System Refactorize', LFactFound )
-  EdgeBasis = .NOT. LFactFound .AND. GetLogical( SolverParams, 'Edge Basis', Found )
+  ! Exact Newton: d(nu(|B|)B) = nu dB + nu'/(2|B|) B (B*.dB) + nu'/(2|B|) B (B.dB*). The last (conjugate) part is
+  ! not complex-linear.
+  ExactNewton = GetLogical( SolverParams, 'Harmonic Newton Exact', Found )
+  IF( ExactNewton ) THEN
+    NewtonWeight = 0.5_dp
+    CALL Info('WhitneyAVHarmonicSolver','Harmonic Newton Exact: conjugate part included in the Jacobian', Level=3)
+  END IF
+  ElemJACC = .FALSE.
+
+  BConvergence = GetLogical( SolverParams, 'Nonlinear System Flux Density Convergence', Found )
+  IF( BConvergence ) CALL Info('WhitneyAVHarmonicSolver',&
+      'Nonlinear convergence from the change of the flux density B', Level=5)
+
 
   CALL DefaultStart()
 
@@ -392,11 +439,9 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
     IF( DoSolve(i) ) THEN
       IF(i>=NoIterationsMin) EXIT
     END IF
-    IF( EdgeBasis ) CALL ListAddLogical(SolverParams,'Linear System Refactorize',.FALSE.)
 
     JFixSolve = .FALSE.
   END DO
-  IF ( EdgeBasis ) CALL ListRemove( SolverParams, 'Linear System Refactorize' )
 
   CALL CalculateLumped(Model % NumberOfBodyForces)
 
@@ -562,6 +607,7 @@ CONTAINS
        !---------------------------------------------------------------
        CALL DefaultUpdateEquations( STIFF, FORCE )
        IF (EigenSystem) CALL DefaultUpdateMass(MASS)
+       IF ( ElemJACC ) CALL DefaultUpdateEquationsCompConj( JACC )
 
        ! Memorize stuff for the fixing potential
        ! 1) Divergence of the source term
@@ -785,10 +831,116 @@ END BLOCK
     !
     ! Linear system solution:
     ! -----------------------
+    IF( BConvergence ) Aprev = Solver % Variable % Values
     Norm = DefaultSolve()
+    IF( BConvergence ) CALL FluxDensityConvergence( Aprev, IterNo )
     Converged = Solver % Variable % NonlinConverged==1
 !------------------------------------------------------------------------------
   END FUNCTION DoSolve
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Nonlinear change from B = curl A: 2|B-Bprev|/(|B|+|Bprev|) in the L2 norm over the
+!> domain, with A before (Aprev) and after the solution of this iteration. It replaces the
+!> change ComputeChange computed from A, which also sees the gradient part of A: that part is
+!> not fixed where the system is (nearly) singular (an ungauged formulation with nonconducting
+!> regions) and may vary from one iteration to the next, depending on the linear solver.
+!------------------------------------------------------------------------------
+  SUBROUTINE FluxDensityConvergence( Aprev, IterNo )
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    REAL(KIND=dp) :: Aprev(:)
+    INTEGER :: IterNo
+!------------------------------------------------------------------------------
+    TYPE(Element_t), POINTER :: Elem
+    TYPE(Nodes_t), SAVE :: BNodes
+    TYPE(GaussIntegrationPoints_t) :: IPs
+    REAL(KIND=dp), ALLOCATABLE :: WB(:,:), RotWB(:,:), Bas(:), dBas(:,:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: Anew(:), Aold(:)
+    COMPLEX(KIND=dp) :: Bn(3), Bo(3)
+    REAL(KIND=dp) :: B2, B2o, dB2, detJ, w, Change, Tol
+    REAL(KIND=dp), POINTER :: Vals(:)
+    INTEGER, POINTER :: VPerm(:)
+    INTEGER, ALLOCATABLE :: Ind(:)
+    INTEGER :: e, k, l, m, c, ne, ned, nep, Degree
+    LOGICAL :: stat, Found
+!------------------------------------------------------------------------------
+    Degree = 1
+    IF( SecondOrder ) Degree = 2
+    Vals => Solver % Variable % Values
+    VPerm => Solver % Variable % Perm
+    ALLOCATE( Ind(Solver % Mesh % MaxElementDOFs) )
+
+    B2 = 0.0_dp; B2o = 0.0_dp; dB2 = 0.0_dp
+    DO e=1,GetNOFActive()
+      Elem => GetActiveElement(e)
+      IF( ParEnv % PEs > 1 ) THEN
+        IF( Elem % PartIndex /= ParEnv % MyPE ) CYCLE
+      END IF
+      ne = GetElementNOFNodes(Elem)
+      ned = GetElementDOFs( Ind, Elem )
+      nep = ne * Solver % Def_Dofs(GetElementFamily(Elem),Elem % BodyId,1)
+      IF( ned <= nep ) CYCLE
+
+      IF( ALLOCATED(Anew) ) THEN
+        IF( SIZE(Anew) < ned ) DEALLOCATE( Anew, Aold, WB, RotWB, Bas, dBas )
+      END IF
+      IF( .NOT. ALLOCATED(Anew) ) ALLOCATE( Anew(ned), Aold(ned), WB(ned,3), RotWB(ned,3), &
+          Bas(ned), dBas(ned,3) )
+
+      DO l=1,ned
+        m = VPerm(Ind(l))
+        IF( m > 0 ) THEN
+          Anew(l) = CMPLX( Vals(2*m-1), Vals(2*m), KIND=dp )
+          Aold(l) = CMPLX( Aprev(2*m-1), Aprev(2*m), KIND=dp )
+        ELSE
+          Anew(l) = 0.0_dp; Aold(l) = 0.0_dp
+        END IF
+      END DO
+
+      CALL GetElementNodes( BNodes, Elem )
+      IPs = GaussPoints( Elem, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
+          EdgeBasisDegree=Degree )
+      DO k=1,IPs % n
+        stat = ElementInfo( Elem, BNodes, IPs % U(k), IPs % V(k), IPs % W(k), detJ, &
+            Bas(1:ned), dBas(1:ned,:), EdgeBasis = WB(1:ned,:), RotBasis = RotWB(1:ned,:), &
+            USolver = pSolver )
+        DO c=1,3
+          Bn(c) = SUM( Anew(nep+1:ned) * RotWB(1:ned-nep,c) )
+          Bo(c) = SUM( Aold(nep+1:ned) * RotWB(1:ned-nep,c) )
+        END DO
+        w = IPs % s(k) * detJ
+        B2  = B2  + w * SUM( ABS(Bn)**2 )
+        B2o = B2o + w * SUM( ABS(Bo)**2 )
+        dB2 = dB2 + w * SUM( ABS(Bn-Bo)**2 )
+      END DO
+    END DO
+
+    IF( ParEnv % PEs > 1 ) THEN
+      B2  = ParallelReduction( B2 )
+      B2o = ParallelReduction( B2o )
+      dB2 = ParallelReduction( dB2 )
+    END IF
+
+    Change = 0.0_dp
+    IF( B2 + B2o > 0.0_dp ) Change = 2 * SQRT(dB2) / ( SQRT(B2) + SQRT(B2o) )
+
+    Solver % Variable % NonlinChange = Change
+    Tol = ListGetCReal( SolverParams,'Nonlinear System Convergence Tolerance', Found )
+    IF( Found ) THEN
+      IF( Change <= Tol ) THEN
+        Solver % Variable % NonlinConverged = 1
+      ELSE
+        Solver % Variable % NonlinConverged = 0
+      END IF
+    END IF
+
+    WRITE( Message,'(A,I0,A,ES15.8,ES15.8,A)') 'FluxDensityChange: NS (ITER=',IterNo, &
+        ') (|B|,RELC): (', SQRT(B2), Change, ' ) :: '//TRIM(GetVarName(Solver % Variable))
+    CALL Info('WhitneyAVHarmonicSolver', Message, Level=3)
+!------------------------------------------------------------------------------
+  END SUBROUTINE FluxDensityConvergence
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -1297,6 +1449,14 @@ END BLOCK
 
     JAC = 0._dp
     Newton = .FALSE.
+    ElemJACC = .FALSE.
+    IF ( ExactNewton ) THEN
+      IF ( ALLOCATED(JACC) ) THEN
+        IF ( SIZE(JACC,1) /= nd ) DEALLOCATE(JACC)
+      END IF
+      IF ( .NOT. ALLOCATED(JACC) ) ALLOCATE(JACC(nd,nd))
+      JACC = 0._dp
+    END IF
 
     HasVelocity = .FALSE.
     IF(ASSOCIATED(BodyForce)) THEN
@@ -1313,6 +1473,10 @@ END BLOCK
       IF(.NOT. Found ) Newton = ExtNewton
 
       IF( GotHbCurveVar ) THEN
+        ! The reluctivity is frozen by an external field: the problem is linear in A,
+        ! and Aloc is not the current iterate, so a Newton term J*(A-Aloc) would
+        ! only shift the converged solution.
+        Newton = .FALSE.
         CALL GetLocalSolution(AlocR(1,:), UVariable = HbCurveVar )
         Aloc = CMPLX( AlocR(1,1:nd), 0.0_dp, KIND=dp)
       ELSE
@@ -1574,6 +1738,8 @@ END BLOCK
            IF ( Newton ) THEN
              JAC(p,q) = JAC(p,q) + muder * SUM(B_ip(:)*RotWBasis(i,:)) * &
                  SUM(CONJG(B_ip(:))*RotWBasis(j,:))*detJ*IP % s(t)/Babs
+             IF ( ExactNewton ) JACC(p,q) = JACC(p,q) + 0.5_dp * muder * SUM(B_ip(:)*RotWBasis(i,:)) * &
+                 SUM(B_ip(:)*RotWBasis(j,:))*detJ*IP % s(t)/Babs
            END IF
 
            IF( HasVelocity ) THEN
@@ -1600,8 +1766,14 @@ END BLOCK
      END DO
 
     IF ( Newton ) THEN
+      JAC = NewtonWeight * JAC
       STIFF(1:nd,1:nd) = STIFF(1:nd,1:nd) + JAC
       FORCE(1:nd) = FORCE(1:nd) + MATMUL(JAC,Aloc)
+      IF ( ExactNewton ) THEN
+        ! the conjugate part acts on conj(A): (K + H) A_new + C conj(A_new) = f + H A + C conj(A)
+        FORCE(1:nd) = FORCE(1:nd) + MATMUL(JACC,CONJG(Aloc))
+        ElemJACC = .TRUE.
+      END IF
     END IF
 
     IF(EigenSystem) THEN

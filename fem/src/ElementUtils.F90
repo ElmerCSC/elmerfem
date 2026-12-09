@@ -99,6 +99,26 @@ CONTAINS
 
      IF ( .NOT. ASSOCIATED( Matrix ) ) RETURN
 
+     ! Matrix of the "direct" preconditioner, with its factorization and solver stand-in.
+     ! Its structure and values are either its own or those of this matrix ('Direct Prec Alias').
+     IF ( ASSOCIATED( Matrix % PrecMatrix ) ) THEN
+       BLOCK
+         TYPE(Matrix_t), POINTER :: P
+         TYPE(Solver_t), POINTER :: sv
+         LOGICAL :: GotIt
+         P => Matrix % PrecMatrix
+         Matrix % PrecMatrix => NULL()
+         sv => P % Solver
+         IF ( ASSOCIATED( sv ) ) THEN
+           IF ( ListGetLogical( sv % Values,'Direct Prec Alias', GotIt ) ) THEN
+             P % Rows => NULL(); P % Cols => NULL(); P % Diag => NULL(); P % Values => NULL()
+           END IF
+         END IF
+         CALL FreeMatrix( P )
+         IF ( ASSOCIATED( sv ) ) DEALLOCATE( sv )
+       END BLOCK
+     END IF
+
      ! DirectSolver takes Solver by value, so it must not be handed a
      ! disassociated pointer, and matrices with no solver attached do reach
      ! here. Every Free_Fact path deals with the matrix and returns without
@@ -145,6 +165,8 @@ CONTAINS
      IF ( ASSOCIATED( Matrix % PrecValues ) )  DEALLOCATE( Matrix % PrecValues )
      IF ( ASSOCIATED( Matrix % BulkValues ) )  DEALLOCATE( Matrix % BulkValues )
      IF ( ASSOCIATED( Matrix % BulkRHS   ) )   DEALLOCATE( Matrix % BulkRHS )
+     IF ( ASSOCIATED( Matrix % FCT_D ) ) DEALLOCATE( Matrix % FCT_D )
+     IF ( ASSOCIATED( Matrix % FCT_W ) ) DEALLOCATE( Matrix % FCT_W )
 
      IF ( ASSOCIATED( Matrix % ILUValues ) )   DEALLOCATE( Matrix % ILUValues )
      IF ( ASSOCIATED( Matrix % ILURows ) )     DEALLOCATE( Matrix % ILURows )

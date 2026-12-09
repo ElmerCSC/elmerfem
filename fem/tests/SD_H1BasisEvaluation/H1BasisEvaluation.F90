@@ -1484,6 +1484,7 @@ CONTAINS
   END FUNCTION TestBrickElement
 
   FUNCTION TestBasis(ngp, nbasis, ndim, Basis1, Basis2, dBasisdx1, dBasisdx2, tol) RESULT(nerror)
+    USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY : IEEE_IS_NAN
     IMPLICIT NONE
 
     INTEGER, INTENT(IN) :: ngp, nbasis, ndim
@@ -1509,7 +1510,8 @@ CONTAINS
       DO i=1,ngp
         thiserr = ABS(Basis1(i,j)-Basis2(i,j))
         maxerr = MAX(maxerr,thiserr)
-        IF( thiserr >= tol ) THEN
+        ! Also count NaNs as errors, NaN >= tol is always false
+        IF( thiserr >= tol .OR. IEEE_IS_NAN(thiserr) ) THEN
           nerror = nerror + 1
           ntot = ntot + 1
           IF(ntot <= 100 ) WRITE (*,*) 'Basis:', i,j,Basis1(i,j), Basis2(i,j), thiserr
@@ -1522,7 +1524,7 @@ CONTAINS
         DO i=1,ngp
           thiserr = ABS(dBasisdx1(i,j,dim)-dBasisdx2(i,j,dim))
           maxerr = MAX(maxerr, thiserr )
-          IF( thiserr >= tol) THEN
+          IF( thiserr >= tol .OR. IEEE_IS_NAN(thiserr) ) THEN
             nerror = nerror + 1
             ntot = ntot + 1
             IF(ntot <= 100) WRITE (*,*) 'dBasisdx:', i,j,dim, dBasisdx1(i,j,dim), dBasisdx2(i,j,dim), thiserr

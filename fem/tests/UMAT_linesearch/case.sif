@@ -1,0 +1,62 @@
+! A cantilever of St Venant-Kirchhoff material (UMAT) under a large tip load,
+! applied in a single step. The first Newton steps from the straight beam
+! overshoot so far that an element inverts and plain Newton diverges. The line
+! search of the UMAT iteration ("Nonlinear System Linesearch") cuts those steps
+! back, judged by the slope du.R along the step, and the iteration converges.
+Header
+  Mesh DB "." "beam"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Output Intervals = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Number of Material Constants = Integer 3
+  Number of State Variables = Integer 0
+  ! {density, Young's modulus, Poisson's ratio}:
+  Material Constants(3) = Real 1.0 70e9 0.3
+  Density = 1.0
+  UMAT Subroutine = "./MyUMAT" "stvenant_kirchhoff"
+  Name = "st venant-kirchhoff"
+End
+
+Solver 1
+  Equation = Elasticity With UMAT
+  Variable = Displacement
+  Variable DOFs = 2
+  Procedure = "ElasticSolve" "ElasticSolver"
+  Linear System Solver = Direct
+  Nonlinear System Max Iterations = 100
+  Nonlinear System Convergence Tolerance = 1.0e-7
+  Nonlinear System Linesearch = True
+  Large Deflection = True
+  Initialize State Variables = Logical False
+End
+
+Equation 1
+  Active Solvers(1) = 1
+  Plane Stress = False
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  Displacement 1 = 0
+  Displacement 2 = 0
+End
+
+Boundary Condition 2
+  Target Boundaries = 2
+  Surface Traction 2 = Real -1.0e8
+End
+
+Solver 1 :: Reference Norm = Real 0.38412528

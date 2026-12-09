@@ -251,7 +251,10 @@ static int ConvexDifference( ClipPoly_t *P, Wedge_t *W,
         tol = 1.0e-12*( scale + ABS(W->D[i]) ) + CL_EPS;
 
         /*
-         * The plane contains the polygon, so it separates nothing: every
+         * The plane contains the polygon (parallel to it AND on it -- parallel
+         * alone is not enough: a target parallel to a wedge plane but wholly
+         * outside it must reach the 'survives entire' test below), so it
+         * separates nothing: every
          * point is in the closed half space, and both clips would keep
          * everything -- which would emit the piece as visible *and* keep it
          * for further peeling, duplicating it once per such plane.  Treat it
@@ -259,8 +262,9 @@ static int ConvexDifference( ClipPoly_t *P, Wedge_t *W,
          * occluder coplanar with the target, is removed by ClipVisible
          * before the wedge is ever built.
          */
-        if ( dmax-dmin <= tol ) continue;
+        if ( dmax-dmin <= tol && ABS(dmin) <= tol ) continue;
 
+	
         /* wholly on the shadowed side: nothing to emit, keep peeling */
         if ( dmin >= -tol ) continue;
 

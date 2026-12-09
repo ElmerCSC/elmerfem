@@ -1,3 +1,7 @@
+! Backward facing step
+! mesh grading when refining by
+! splitting elements
+
 Header
   Mesh DB "." "Step"
   Include Path ""

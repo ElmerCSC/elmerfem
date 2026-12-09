@@ -102,7 +102,6 @@ SET(ELMER_INSTALL_LIB_DIR "lib/elmersolver" CACHE PATH "Location of elmer shared
 SET(WITH_Trilinos FALSE CACHE BOOL "Use Trilinos")
 SET(WITH_FETI4I FALSE CACHE BOOL "Use FETI4I")
 SET(WITH_PERMON FALSE CACHE BOOL "Use PERMON")
-SET(WITH_ELMERPOST FALSE CACHE BOOL "Include ElmerPost (DEPRECATED)")
 SET(WITH_CONTRIB FALSE CACHE BOOL "Include contributed solvers")
 
 SET(WITH_LUA FALSE CACHE BOOL "Include LUA extensions.")
@@ -122,8 +121,6 @@ OPTION(EXTERNAL_METIS "Link to external Metis library" OFF)
 
 # Optionally, relocate the installation prefix based on binary location
 OPTION(RELOCATE_PREFIX "Relocate installation prefix on runtime" OFF)
-
-MARK_AS_ADVANCED(WITH_ELMERPOST)
 
 # if("${CMAKE_VERSION}" VERSION_GREATER 2.8.12)
 #   CMAKE_POLICY(SET CMP0022 OLD)
@@ -304,14 +301,13 @@ IF(WITH_CHOLMOD)
   FIND_PACKAGE(SPQR)
 ENDIF()
 
-# cuDSS: NVIDIA's GPU sparse direct solver. 
+# cuDSS: NVIDIA's GPU sparse direct solver.
 IF(WITH_CUDSS)
   FIND_PACKAGE(CUDAToolkit REQUIRED)
 
   # Find cuDSS from CUDSS_ROOT.
   FIND_PACKAGE(CUDSS REQUIRED)
   SET(COMPILE_CUDSS_COMMLAYER TRUE CACHE BOOL "Compile cuDSS communication layer library. Not required if the cuDSS supplied one works.")
-
 
   IF(COMPILE_CUDSS_COMMLAYER)
     SET(CUDSS_COMMLAYER_SRC_MPI "${CUDSS_INCLUDE_DIR}/../src/cudss_commlayer_openmpi.cu" CACHE FILEPATH "Source file for the cuDSS MPI communication layer.")
@@ -328,6 +324,7 @@ IF(WITH_CUDSS)
     target_link_libraries(elmer_cudss_commlayer PRIVATE MPI::MPI_C CUDA::cudart)
     install(TARGETS elmer_cudss_commlayer LIBRARY DESTINATION ${ELMER_INSTALL_LIB_DIR})
     SET(ELMER_CUDSS_COMMLAYER_NAME "\"libelmer_cudss_commlayer${CMAKE_SHARED_LIBRARY_SUFFIX}\"" CACHE INTERNAL "")
+    set_property(TARGET elmer_cudss_commlayer PROPERTY CUDA_ARCHITECTURES native)
   ELSE()
     SET(ELMER_CUDSS_COMMLAYER_NAME NULL INTERNAL)
   ENDIF(COMPILE_CUDSS_COMMLAYER)
@@ -640,7 +637,7 @@ IF(MPI_FOUND)
     SET(PERMON_INCLUDE_DIR "${PERMON_DIR}/include")
     SET(PERMON_LIB_DIR     "${PERMON_DIR}/${PETSC_ARCH}/lib")
     MESSAGE(STATUS "DEBUG PERMON_DIR=${PERMON_DIR} PETSC_ARCH=${PETSC_ARCH}")
-    
+
     IF(EXISTS "${PERMON_LIB_DIR}/libpermon.so")
       SET(PERMON_LIBRARIES "${PERMON_LIB_DIR}/libpermon.so")
     ELSEIF(EXISTS "${PERMON_LIB_DIR}/libpermon.a")
@@ -1066,12 +1063,6 @@ IF(WITH_ELMERGUILOGGER)
   MESSAGE(STATUS "  Building ElmerGUI logger")
   MESSAGE(STATUS "------------------------------------------------")
 ENDIF(WITH_ELMERGUILOGGER)
-
-IF(WITH_ELMERPOST)
-  MESSAGE(WARNING "  Building ElmerPost")
-  MESSAGE(STATUS "------------------------------------------------")
-  ADD_SUBDIRECTORY(post)
-ENDIF(WITH_ELMERPOST)
 
 IF(HAVE_LUA)
   MESSAGE(STATUS "  Building Lua")
