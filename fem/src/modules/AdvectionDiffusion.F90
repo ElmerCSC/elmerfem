@@ -117,7 +117,7 @@
      TYPE(Variable_t), POINTER :: TempSol,PhiSol,FlowSol,MeshSol
 
      INTEGER, POINTER :: TempPerm(:),PotentialPerm(:),FlowPerm(:)
-     INTEGER :: NSDOFs,NonlinearIter,body_id,lbody,rbody,eq_id,MDOFs
+     INTEGER :: NSDOFs,NSVelo,NonlinearIter,body_id,lbody,rbody,eq_id,MDOFs
      REAL(KIND=dp) :: Relax, dt
 
 ! For the moment assume a linear system
@@ -141,7 +141,7 @@
      CHARACTER(LEN=MAX_NAME_LEN) :: EquationName
      CHARACTER(LEN=MAX_NAME_LEN) :: ConcentrationUnits
 ! Keyword names that depend on the solver variable, built once per call
-     CHARACTER(:), ALLOCATABLE :: ConvectionKey, EPotFieldKey, ConvFieldKey, DiffusivityKey, &
+     CHARACTER(:), ALLOCATABLE :: ConvectionKey, DiffusivityKey, &
          SoretKey, IonChargeKey, MaxSolKey, SourceKey
      CHARACTER(LEN=MAX_NAME_LEN) :: ConvVeloKey(3)
      REAL(KIND=dp) :: UnitCharge, BoltzmannConst
@@ -306,8 +306,6 @@
      dt = Timestep
 
      ConvectionKey = TRIM(ComponentName(Solver % Variable)) // ' Convection'
-     EPotFieldKey = TRIM(ComponentName(Solver % Variable)) // ' EPotential Field Variable'
-     ConvFieldKey = TRIM(ComponentName(Solver % Variable)) // ' Convection Field Variable'
      DiffusivityKey = TRIM(ComponentName(Solver % Variable)) // ' Diffusivity'
      SoretKey = TRIM(ComponentName(Solver % Variable)) // ' Soret Diffusivity'
      IonChargeKey = TRIM(ComponentName(Solver % Variable)) // ' Ion Charge'
@@ -394,8 +392,15 @@
            k = ListGetInteger( Model % Bodies( body_id) % Values, 'Material' )
            Material => Model % Materials(k) % Values
 
-           HeatSolName = ListGetString( Material, &
-               'Temperature Field Variable', GotIt )
+           ! Each body starts from the default fields, so that an override of
+           ! an earlier body does not carry over
+           TempSol => VariableGet( Mesh % Variables, 'Temperature' )
+           IF ( ASSOCIATED( TempSol ) ) THEN
+             TempPerm    => TempSol % Perm
+             Temperature => TempSol % Values
+           END IF
+
+           HeatSolName = FieldVariableName( 'Temperature Field Variable', GotIt )
            IF ( Gotit ) THEN
              TempSol => VariableGet( Mesh % Variables, &
                  TRIM( HeatSolName ) )
@@ -409,10 +414,13 @@
              END IF
            END IF
 
-           PhiSolName = ListGetString( Material, EPotFieldKey, GotIt )
-           IF ( .NOT. GotIt ) &
-             PhiSolName = ListGetString( Material, &
-                 'EPotential Field Variable', GotIt )
+           PhiSol => VariableGet( Mesh % Variables, 'Potential' )
+           IF ( ASSOCIATED( PhiSol ) ) THEN
+             PotentialPerm => PhiSol % Perm
+             EPotential    => PhiSol % Values
+           END IF
+
+           PhiSolName = FieldVariableName( 'EPotential Field Variable', GotIt )
            IF ( Gotit ) THEN
              PhiSol => VariableGet( Mesh % Variables, &
                  TRIM( PhiSolName ) )
@@ -426,10 +434,14 @@
              END IF
            END IF
 
-           ConvectName = ListGetString( Eq, ConvFieldKey, GotIt )
-           IF ( .NOT. GotIt ) &
-             ConvectName = ListGetString( Material, &
-                 'Convection Field Variable', GotIt )
+           FlowSol => VariableGet( Mesh % Variables, 'Flow Solution' )
+           IF ( ASSOCIATED( FlowSol ) ) THEN
+             FlowPerm     => FlowSol % Perm
+             NSDOFs       =  FlowSol % DOFs
+             FlowSolution => FlowSol % Values
+           END IF
+
+           ConvectName = FieldVariableName( 'Convection Field Variable', GotIt )
            IF ( GotIt ) THEN
              FlowSol => VariableGet( Mesh % Variables, &
                  TRIM( ConvectName ) )
@@ -442,6 +454,13 @@
                    TRIM( ConvectName ) // ' available'
                CALL Fatal( 'AdvectionDiffusion', Message )
              END IF
+           END IF
+
+           ! The convection field holds the velocity, followed by the pressure
+           ! when it has more components than the space dimension
+           IF ( ASSOCIATED( FlowSol ) ) THEN
+             NSVelo = MIN( NSDOFs, 3 )
+             IF ( NSDOFs > CoordinateSystemDimension() ) NSVelo = MIN( NSDOFs-1, 3 )
            END IF
 
 !------------------------------------------------------------------------------
@@ -626,6 +645,11 @@
              IF( .NOT. ASSOCIATED( FlowSol ) ) THEN
                CALL Fatal('AdvectionDiffusion','Give > Convection Field Variable <')
              END IF
+             IF ( CompressibilityModel >= PerfectGas1 .AND. CompressibilityModel <= PerfectGas3 &
+                 .AND. NSVelo == NSDOFs ) THEN
+               CALL Fatal('AdvectionDiffusion','Perfect gas model needs the pressure '//&
+                   'as the last component of the convection field')
+             END IF
 
              DO i=1,n
                k = FlowPerm(NodeIndexes(i))
@@ -642,17 +666,11 @@
                  END SELECT
   !------------------------------------------------------------------------------
 
-                 SELECT CASE( NSDOFs )
-                   CASE(3)
-                   U(i) = FlowSolution( NSDOFs*k-2 )
-                   V(i) = FlowSolution( NSDOFs*k-1 )
-                   W(i) = 0.0D0
-
-                 CASE(4)
-                   U(i) = FlowSolution( NSDOFs*k-3 )
-                   V(i) = FlowSolution( NSDOFs*k-2 )
-                   W(i) = FlowSolution( NSDOFs*k-1 )
-                 END SELECT
+                 U(i) = FlowSolution( NSDOFs*(k-1)+1 )
+                 V(i) = 0.0_dp
+                 W(i) = 0.0_dp
+                 IF ( NSVelo >= 2 ) V(i) = FlowSolution( NSDOFs*(k-1)+2 )
+                 IF ( NSVelo >= 3 ) W(i) = FlowSolution( NSDOFs*(k-1)+3 )
 
                ELSE
                  U(i) = 0.0d0
@@ -1174,7 +1192,6 @@ CONTAINS
      CASE( 'computed' )
        Convection = .TRUE.
        IF ( .NOT. ASSOCIATED( FlowSol ) ) RETURN
-       IF ( NSDOFs /= 3 .AND. NSDOFs /= 4 ) RETURN
      CASE DEFAULT
        Convection = .FALSE.
      END SELECT
@@ -1219,6 +1236,28 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
+!> Name of a coupled field variable of the current body. The species-specific
+!> keyword '<species> Name' wins over 'Name', and the Equation section over
+!> the Material section.
+!------------------------------------------------------------------------------
+   FUNCTION FieldVariableName( Name, Found ) RESULT( VarName )
+!------------------------------------------------------------------------------
+     CHARACTER(LEN=*), INTENT(IN) :: Name
+     LOGICAL, INTENT(OUT) :: Found
+     CHARACTER(LEN=MAX_NAME_LEN) :: VarName
+!------------------------------------------------------------------------------
+     CHARACTER(LEN=MAX_NAME_LEN) :: SpeciesName
+!------------------------------------------------------------------------------
+     SpeciesName = TRIM(ComponentName(Solver % Variable)) // ' ' // Name
+     VarName = ListGetString( Eq, SpeciesName, Found )
+     IF ( .NOT. Found ) VarName = ListGetString( Material, SpeciesName, Found )
+     IF ( .NOT. Found ) VarName = ListGetString( Eq, Name, Found )
+     IF ( .NOT. Found ) VarName = ListGetString( Material, Name, Found )
+!------------------------------------------------------------------------------
+   END FUNCTION FieldVariableName
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
 !> Local matrices of the incompressible Cartesian equation with an isotropic
 !> diffusivity, with the keywords evaluated at the integration points. Gives
 !> the same terms as DiffuseConvectiveCompose without Soret, Nernst-Planck and
@@ -1255,7 +1294,7 @@ CONTAINS
        NodalVelo = 0.0_dp
        DO i=1,n
          k = FlowPerm( Element % NodeIndexes(i) )
-         IF ( k > 0 ) NodalVelo(1:NSDOFs-1,i) = FlowSolution( NSDOFs*(k-1)+1 : NSDOFs*k-1 )
+         IF ( k > 0 ) NodalVelo(1:NSVelo,i) = FlowSolution( NSDOFs*(k-1)+1 : NSDOFs*(k-1)+NSVelo )
        END DO
      END IF
 

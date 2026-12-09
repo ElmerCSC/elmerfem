@@ -9309,7 +9309,7 @@ CONTAINS
 
      IF ( .NOT.ASSOCIATED( F ) ) THEN
        ALLOCATE( F(n,m,ni) )
-     ELSE IF ( SIZE(F,1)/=n.OR.SIZE(F,2)/=n.OR.SIZE(F,3)/=ni ) THEN
+     ELSE IF ( SIZE(F,1)/=n.OR.SIZE(F,2)/=m.OR.SIZE(F,3)/=ni ) THEN
        DEALLOCATE( F )
        ALLOCATE( F(n,m,ni) )
      END IF
