@@ -423,6 +423,7 @@ MODULE elmer_icon_coupling
     yac_fget_field_source, yac_fget, yac_fput, yac_fexchange, &
     yac_fupdate, yac_fget_action, &
     yac_fdef_couple, yac_string, &
+    yac_fget_component_name, yac_fget_grid_name, &
     YAC_TIME_UNIT_ISO_FORMAT, &
     YAC_ACTION_COUPLING, YAC_ACTION_GET_FOR_RESTART, &
     YAC_ACTION_PUT_FOR_RESTART, YAC_ACTION_REDUCTION, YAC_ACTION_NONE, &
@@ -501,15 +502,13 @@ CONTAINS
 
   SUBROUTINE construct_elmer_icon_coupling( &
         comp_id, corner_point_id, iso8601_timestep, cell_point_id, &
-        boundary_corner_mask_name, elmer_comp_name, elmer_grid_name)
+        boundary_corner_mask_name)
 
     INTEGER, INTENT(IN) :: comp_id
     INTEGER, INTENT(IN) :: corner_point_id
     INTEGER, INTENT(IN) :: cell_point_id
     CHARACTER(LEN=*), INTENT(IN) :: iso8601_timestep
     CHARACTER(LEN=*), INTENT(IN) :: boundary_corner_mask_name
-    CHARACTER(LEN=*), INTENT(IN) :: elmer_comp_name
-    CHARACTER(LEN=*), INTENT(IN) :: elmer_grid_name
     CHARACTER(LEN=*), PARAMETER :: liquid_ice_sheet_flux_metadata = &
       'Liquid flux from basal melting under floating ice shelves, in m3/s water equivalent per cell'
     CHARACTER(LEN=*), PARAMETER :: solid_ice_sheet_flux_metadata = &
@@ -529,8 +528,9 @@ CONTAINS
       liquid_ice_sheet_flux_field_name, comp_id, (/cell_point_id/), 1, liquid_ice_sheet_flux_collection_size, &
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, liquid_ice_sheet_flux_field_id);
     CALL yac_fdef_field_metadata( &
-      elmer_comp_name, elmer_grid_name, liquid_ice_sheet_flux_field_name, &
-      liquid_ice_sheet_flux_metadata);
+      yac_fget_component_name(liquid_ice_sheet_flux_field_id), &
+      yac_fget_grid_name(liquid_ice_sheet_flux_field_id), &
+      liquid_ice_sheet_flux_field_name, liquid_ice_sheet_flux_metadata)
 
     ! allocate and liquid_ice_sheet_flux_field buffer
     ALLOCATE(liquid_ice_sheet_flux_field(nbr_cells, liquid_ice_sheet_flux_collection_size))
@@ -541,8 +541,9 @@ CONTAINS
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, solid_ice_sheet_flux_field_id);
 
     CALL yac_fdef_field_metadata( &
-      elmer_comp_name, elmer_grid_name, solid_ice_sheet_flux_field_name, &
-      solid_ice_sheet_flux_metadata);
+      yac_fget_component_name(solid_ice_sheet_flux_field_id), &
+      yac_fget_grid_name(solid_ice_sheet_flux_field_id), &
+      solid_ice_sheet_flux_field_name, solid_ice_sheet_flux_metadata)
     ! allocate and solid_ice_sheet_flux_field buffer
     ALLOCATE(solid_ice_sheet_flux_field(nbr_cells, solid_ice_sheet_flux_collection_size))
 
@@ -607,15 +608,19 @@ CONTAINS
       interp_stack_config_id, -3.0_c_double)
 
     CALL yac_fdef_couple( &
-      elmer_comp_name, elmer_grid_name, temp_oce_pre_field_name, &
-      elmer_comp_name, elmer_grid_name, temp_oce_post_field_name, &
+      yac_fget_component_name(t_oce_pre_field_id), &
+      yac_fget_grid_name(t_oce_pre_field_id), temp_oce_pre_field_name, &
+      yac_fget_component_name(t_oce_post_field_id), &
+      yac_fget_grid_name(t_oce_post_field_id), temp_oce_post_field_name, &
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, YAC_REDUCTION_TIME_NONE, &
       interp_stack_config_id, &
       src_mask_names=(/yac_string(boundary_corner_mask_name)/))
 
     CALL yac_fdef_couple( &
-      elmer_comp_name, elmer_grid_name, sal_oce_pre_field_name, &
-      elmer_comp_name, elmer_grid_name, sal_oce_post_field_name, &
+      yac_fget_component_name(sal_oce_pre_field_id), &
+      yac_fget_grid_name(sal_oce_pre_field_id), sal_oce_pre_field_name, &
+      yac_fget_component_name(sal_oce_post_field_id), &
+      yac_fget_grid_name(sal_oce_post_field_id), sal_oce_post_field_name, &
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, YAC_REDUCTION_TIME_NONE, &
       interp_stack_config_id, &
       src_mask_names=(/yac_string(boundary_corner_mask_name)/))
@@ -1137,7 +1142,7 @@ CONTAINS
     IF (couple_to_icon) THEN
         CALL construct_elmer_icon_coupling( &
           comp_id, corner_point_id, iso8601_timestep, cell_point_id, &
-          BOUNDARY_CORNER_MASK_NAME, ELMER_COMP_NAME, ELMER_GRID_NAME)
+          BOUNDARY_CORNER_MASK_NAME)
     END IF
     IF (couple_to_ebfm) THEN
         CALL construct_elmer_ebfm_coupling( &
