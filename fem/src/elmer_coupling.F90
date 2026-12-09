@@ -215,43 +215,47 @@ CONTAINS
       CHARACTER(LEN=:), ALLOCATABLE :: src_field_timestep
       CHARACTER(LEN=:), ALLOCATABLE :: src_field_metadata
 
-      IF (yac_fget_field_role( &
-            elmer_comp_name, elmer_grid_name, field_name) == &
-            YAC_EXCHANGE_TYPE_TARGET) THEN
+      INTEGER :: field_role
 
+      ! determine role of this field
+      field_role = yac_fget_field_role( &
+        elmer_comp_name, elmer_grid_name, field_name)
+
+      IF (field_role == YAC_EXCHANGE_TYPE_TARGET) THEN
+        ! other component owns field; need to get comp name etc.
         CALL yac_fget_field_source( &
           elmer_comp_name, elmer_grid_name, field_name, &
           src_comp_name, src_grid_name, src_field_name);
-
-        IF (yac_fget_field_role( &
-              src_comp_name, src_grid_name, src_field_name) == &
-              YAC_EXCHANGE_TYPE_SOURCE) THEN
-
-          src_field_timestep = &
-            yac_fget_field_timestep( &
-              src_comp_name, src_grid_name, src_field_name)
-
-          IF (yac_ffield_has_metadata( &
-                src_comp_name, src_grid_name, src_field_name)) THEN
-            src_field_metadata = &
-              yac_fget_field_metadata( &
-                src_comp_name, src_grid_name, src_field_name)
-          ELSE
-            src_field_metadata = "N/A"
-          END IF
-
-          PRINT *, "ELMER: field ", field_name, ":"
-          PRINT *, "ELMER:  - source:"
-          PRINT *, "ELMER:    - component: ", src_comp_name
-          PRINT *, "ELMER:    - grid:      ", src_grid_name
-          PRINT *, "ELMER:    - timestep:  ", src_field_timestep
-          PRINT *, "ELMER:    - metadata:  ", src_field_metadata
-
-        END IF
-
+      ELSE IF (field_role == YAC_EXCHANGE_TYPE_SOURCE) THEN
+        ! elmer owns field
+        src_comp_name = elmer_comp_name
+        src_grid_name = elmer_grid_name
+        src_field_name = field_name
+      ELSE
+        PRINT *, "ELMER: field ", field_name, &
+          " has unexpected role (not connected to any coupling?)"
+        RETURN
       END IF
 
-      ! TODO Add something analogously for fields where Elmer is the source?
+      src_field_timestep = &
+        yac_fget_field_timestep( &
+          src_comp_name, src_grid_name, src_field_name)
+
+      IF (yac_ffield_has_metadata( &
+            src_comp_name, src_grid_name, src_field_name)) THEN
+        src_field_metadata = &
+          yac_fget_field_metadata( &
+            src_comp_name, src_grid_name, src_field_name)
+      ELSE
+        src_field_metadata = "N/A"
+      END IF
+
+      PRINT *, "ELMER: field ", field_name, ":"
+      PRINT *, "ELMER:  - source:"
+      PRINT *, "ELMER:    - component: ", src_comp_name
+      PRINT *, "ELMER:    - grid:      ", src_grid_name
+      PRINT *, "ELMER:    - timestep:  ", src_field_timestep
+      PRINT *, "ELMER:    - metadata:  ", src_field_metadata
 
     END SUBROUTINE print_field_info
 
