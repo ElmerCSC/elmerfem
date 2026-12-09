@@ -3,7 +3,7 @@
 ! * Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! * Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! * This library is free software; you can redistribute it and/or
 ! * modify it under the terms of the GNU Lesser General Public
 ! * License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! * but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! * Lesser General Public License for more details.
-! * 
+! *
 ! * You should have received a copy of the GNU Lesser General Public
-! * License along with this library (in file ../LGPL-2.1); if not, write 
-! * to the Free Software Foundation, Inc., 51 Franklin Street, 
+! * License along with this library (in file ../LGPL-2.1); if not, write
+! * to the Free Software Foundation, Inc., 51 Franklin Street,
 ! * Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -28,7 +28,7 @@
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland 
+! *           02101 Espoo, Finland
 ! *
 ! *****************************************************************************/
 
@@ -44,7 +44,7 @@
 !-------------------------------------------------------------------------------
       USE DefUtils
       IMPLICIT NONE
-      
+
       INTEGER :: ipar(*)
       REAL(KIND=dp) u(*), v(*)
 !-------------------------------------------------------------------------------
@@ -110,7 +110,7 @@
 !------------------------------------------------------------------------------
   SUBROUTINE VankaCreate(A,Solver)
     USE DefUtils
-    IMPLICIT NONE 
+    IMPLICIT NONE
 !------------------------------------------------------------------------------
      TYPE(Matrix_t) :: A
      TYPE(Solver_t), TARGET :: Solver
@@ -125,7 +125,7 @@
      REAL(KIND=dp), ALLOCATABLE, TARGET :: rval(:)
      INTEGER, ALLOCATABLE :: cnt(:), rrow(:),rcol(:)
      REAL(KIND=dp) :: veps
-     
+
      TYPE Buf_t
         REAL(KIND=dp), ALLOCATABLE :: gval(:)
         INTEGER, ALLOCATABLE :: grow(:),gcol(:)
@@ -134,7 +134,7 @@
 
      TYPE(Matrix_t), POINTER :: B
      INTEGER :: VankaMode
-     
+
      Diag => A % Diag
      Rows => A % Rows
      Cols => A % Cols
@@ -143,10 +143,10 @@
      Perm => Solver % Variable % Perm
 
      Svalues => A % Values
-     
+
      ! If we have a block solver then we may be coming here with another dof count!
-     dofs = dofs * A % NumberOfRows / SIZE(Solver % Variable % Values) 
-     
+     dofs = dofs * A % NumberOfRows / SIZE(Solver % Variable % Values)
+
      ALLOCATE(TotValues(SIZE(A % Values)))
      IF(ASSOCIATED(A % PrecValues)) THEN
        TotValues = A % PrecValues
@@ -270,8 +270,8 @@
 
      VankaMode = ListGetInteger(Solver % Values,'Vanka Mode',Found)
      veps = ListGetCReal( Solver % Values,'Vanka epsilon',Found)
-     IF(.NOT. Found) veps = 1.0e-6
-     
+     IF(.NOT. Found) veps = 1.0d-6
+
      IF( VankaMode == 0 ) THEN
        ! For the basic mode the filling is exactly the same as for the primary matrix
        IF ( .NOT. ASSOCIATED(A % ILUValues) ) THEN
@@ -285,8 +285,8 @@
        B % FORMAT = MATRIX_LIST
        A % Values => TotValues
      END IF
-       
-     
+
+
      SELECT CASE(VankaMode)
 
      CASE(0)
@@ -309,7 +309,7 @@
            END DO
          END DO
          IF(l==0) CYCLE
-         
+
          A % Values => TotValues
          DO j=1,l
            DO k=1,l
@@ -327,22 +327,22 @@
 
      CASE(1)
        CALL Info('VankaCreate','Using block created from connections in matrix row')
-       
+
        ! Add the max index first because list matrix likes this
-       i = A % NumberOfRows 
+       i = A % NumberOfRows
        CALL List_AddToMatrixElement( B % ListMatrix,i,i,0.0_dp )
-       
+
        DO i=1,A % NumberOfRows / dofs
          j = dofs*(i-1)+1
-         
+
          nn = A % Rows(j+1)-A % Rows(j)
-         IF(nn > SIZE(ind)) CALL Fatal('VankaCreate','Index too large for "ind" table!')         
+         IF(nn > SIZE(ind)) CALL Fatal('VankaCreate','Index too large for "ind" table!')
          Ind(1:nn) = A % Cols(A % Rows(j):A % Rows(j+1)-1)
 
          CALL AssembleVankaBlock()
        END DO
-         
-     CASE(2) 
+
+     CASE(2)
 
        BLOCK
          TYPE(Matrix_t), POINTER :: NodeGraph, EdgeGraph
@@ -351,19 +351,19 @@
          INTEGER :: n0
 
          CALL Info('VankaCreate','Using aggressive block created around edge')
-         
+
          Mesh => Solver % Mesh
          IF(.NOT. ASSOCIATED(Mesh % Edges)) THEN
            CALL Fatal('VankaCreate','This version requires Edges!')
          END IF
-           
+
          ! Create a graph for node-to-edge connectivity
          !----------------------------------------------
          NodeGraph => AllocateMatrix()
-         NodeGraph % FORMAT = MATRIX_LIST         
+         NodeGraph % FORMAT = MATRIX_LIST
          DO i = Mesh % NumberOfEdges, 1, -1
            Edge => Mesh % Edges(i)
-           DO j=1, Edge % TYPE % NumberOfNodes 
+           DO j=1, Edge % TYPE % NumberOfNodes
              CALL List_AddToMatrixElement( NodeGraph % ListMatrix,Edge % NodeIndexes(j),i,1.0_dp )
            END DO
          END DO
@@ -373,10 +373,10 @@
          ! Create a graph for edge-to-edge connectivity
          !----------------------------------------------
          EdgeGraph => AllocateMatrix()
-         EdgeGraph % FORMAT = MATRIX_LIST                 
+         EdgeGraph % FORMAT = MATRIX_LIST
          DO i = Mesh % NumberOfEdges, 1, -1
            Edge => Mesh % Edges(i)
-           DO j=1, Edge % TYPE % NumberOfNodes 
+           DO j=1, Edge % TYPE % NumberOfNodes
              k = Edge % NodeIndexes(j)
              DO l = NodeGraph % Rows(k),NodeGraph % Rows(k+1)-1
                CALL List_AddToMatrixElement( EdgeGraph % ListMatrix,i,NodeGraph % Cols(l),1.0_dp )
@@ -384,13 +384,13 @@
            END DO
          END DO
          CALL FreeMatrix( NodeGraph)
-         
+
          CALL List_ToCRSMatrix(EdgeGraph)
          PRINT *,'Nonzeros per row EdgeGraph:',1.0_dp * SIZE(EdgeGraph % Values) / EdgeGraph % NumberOfRows
 
          ! Create the preconditioning matrix
          !-----------------------------------
-         i = A % NumberOfRows 
+         i = A % NumberOfRows
          CALL List_AddToMatrixElement( B % ListMatrix,i,i,0.0_dp )
 
          n0 = Mesh % NumberOfNodes
@@ -436,8 +436,8 @@
            nn = l
            CALL AssembleVankaBlock()
          END DO
-         CALL FreeMatrix( EdgeGraph )         
-         
+         CALL FreeMatrix( EdgeGraph )
+
        END BLOCK
 
 
@@ -447,9 +447,9 @@
          TYPE(Element_t), POINTER :: Face
          INTEGER :: nn2, NoElems
          INTEGER, POINTER :: Indexes2(:)
-         
+
          CALL Info('VankaCreate','Using block created around each face')
-         
+
          Mesh => Solver % Mesh
          IF( Mesh % MeshDim == 3 ) THEN
            IF(.NOT. ASSOCIATED(Mesh % Faces)) THEN
@@ -462,23 +462,23 @@
              CALL Warn('VankaCreate','This mode requires existence of Edges in 2D!')
              CALL FindMeshEdges2D(Mesh)
            END IF
-           
+
            NoElems = Mesh % NumberOfEdges
          END IF
 
          ALLOCATE(Indexes2(SIZE(Indexes)))
-         
+
          ! Add the max index first because list matrix likes this
-         i = A % NumberOfRows 
+         i = A % NumberOfRows
          CALL List_AddToMatrixElement( B % ListMatrix,i,i,0.0_dp )
-         
-         DO i=1, NoElems 
+
+         DO i=1, NoElems
            IF( Mesh % MeshDim == 3 ) THEN
              Face => Mesh % Faces(i)
            ELSE
              Face => Mesh % Edges(i)
            END IF
-             
+
            nn = 0
            nn2 = 0
            DO j=1,2
@@ -489,7 +489,7 @@
              END IF
              IF(.NOT. ASSOCIATED(Element) ) CYCLE
 
-             IF(j==1) THEN 
+             IF(j==1) THEN
                nn = GetElementDOFs(Indexes,Element)
              ELSE
                nn2 = GetElementDOFs(Indexes2,Element)
@@ -509,9 +509,9 @@
              CONTINUE
            ELSE IF( nn == 0 ) THEN
              nn = nn2
-             Indexes(1:nn) = Indexes2(1:nn2)             
+             Indexes(1:nn) = Indexes2(1:nn2)
            END IF
-             
+
            l = 0
            DO j=1,nn
              k = Indexes(j)
@@ -532,21 +532,21 @@
 #if 0
      CASE(4)
        ! This does not really work for the problems tested
-       BLOCK                  
+       BLOCK
          TYPE(Mesh_t), POINTER :: Mesh
          INTEGER :: NoLayers = 0
          INTEGER, POINTER :: DownPointer(:), TopPointer(:)
          TYPE(Variable_t), POINTER :: ExtVar
          TYPE(Solver_t), POINTER :: pSolver
-         
+
          SAVE ExtVar, DownPointer, TopPointer, NoLayers
-         
-         CALL Info('VankaCreate','Using block created by inverse extrusion') 
+
+         CALL Info('VankaCreate','Using block created by inverse extrusion')
 
          pSolver => Solver
          Mesh => Solver % Mesh
-         
-         ! Find the extruded structure 
+
+         ! Find the extruded structure
          IF( NoLayers == 0 ) THEN
            CALL DetectExtrudedStructure( Mesh, pSolver, ExtVar, &
                TopNodePointer = TopPointer, DownNodePointer = DownPointer, &
@@ -556,9 +556,9 @@
          i = (NoLayers+1)*dofs
          IF( SIZE(Ind) < i ) THEN
            DEALLOCATE( Ind, al)
-           ALLOCATE(Ind(i),al(i,i))           
+           ALLOCATE(Ind(i),al(i,i))
          END IF
-           
+
          DO i=1,Mesh % NumberOfNodes
            IF( TopPointer(i) == i ) THEN
              l = 1
@@ -569,7 +569,7 @@
                l = l+1
                Indexes(l) = k
              END DO
-             
+
              nn = l
              l = 0
              DO j=1,nn
@@ -589,35 +589,35 @@
              nn = l
              CALL AssembleVankaBlock()
            END IF
-         END DO                      
+         END DO
        END BLOCK
 #endif
 
      CASE DEFAULT
 
        CALL Fatal('VankaCreate','Unknown vanka mode: '//I2S(VankaMode))
-       
+
      END SELECT
 
-     ! This is common to all other vanka modes except the basic elemental one. 
+     ! This is common to all other vanka modes except the basic elemental one.
      IF( VankaMode > 0 ) THEN
        CALL List_ToCRSMatrix(B)
        PRINT *,'Nonzeros per row Vanka:',1.0_dp * SIZE(B % Values) / B % NumberOfRows
        PRINT *,'Fill ratio for Vanka:',1.0_dp * SIZE(B % Values) / SIZE(A % Values)
-       
+
        IF(ASSOCIATED(A % ILUValues)) DEALLOCATE(A % ILUValues)
        IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
        IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
-       
+
        A % ILUValues => B % Values
        A % ILUCols => B % Cols
        A % ILURows => B % Rows
-       
+
        ! Nullify these so that they won't be destroyed
        NULLIFY( B % Values, B % Cols, B % Rows)
-       CALL FreeMatrix( B )               
+       CALL FreeMatrix( B )
      END IF
-   
+
      A % Values => Svalues
      DEALLOCATE(AL, Indexes, Ind, TotValues)
 
@@ -637,11 +637,11 @@
      END SUBROUTINE GrowBuffers
 
      SUBROUTINE AssembleVankaBlock()
-       
+
        INTEGER :: jj, kk
        REAL(KIND=dp) :: asum, ab
-       
-       
+
+
        al(1:nn,1:nn) = 0.0_dp
        DO j=1,nn
          DO k=1,nn
@@ -661,13 +661,13 @@
              ab = SUM( ABS(AL(2*j-1:2*j,2*k-1:2*k)) )
              IF(ab < veps * asum ) CYCLE
              DO jj=-1,0
-               DO kk=-1,0                     
+               DO kk=-1,0
                  CALL List_AddToMatrixElement( B % ListMatrix,ind(2*j+jj),ind(2*k+kk),AL(2*j+jj,2*k+kk) )
                END DO
              END DO
            END DO
          END DO
-       ELSE    
+       ELSE
          DO j=1,nn
            DO k=1,nn
              ab = ABS(AL(j,k))
@@ -676,9 +676,9 @@
            END DO
          END DO
        END IF
-       
+
      END SUBROUTINE AssembleVankaBlock
-              
+
 !------------------------------------------------------------------------------
   END SUBROUTINE VankaCreate
 !------------------------------------------------------------------------------
@@ -691,7 +691,7 @@
       USE DefUtils
       !USE DirectSolve, ONLY: MumpsLocal_SolveSystem, Umfpack_SolveSystem
       IMPLICIT NONE
-      
+
       INTEGER :: ipar(*)
       REAL(KIND=dp) u(*), v(*)
 !-------------------------------------------------------------------------------
@@ -714,7 +714,7 @@
           ALLOCATE(sv)
           str = ListGetString( CurrentModel % Solver % Values, &
               'Linear System Direct Method', Stat )
-          IF(.NOT. Stat ) str = "umfpack"                    
+          IF(.NOT. Stat ) str = "umfpack"
 #if !defined (HAVE_UMFPACK) && defined (HAVE_MUMPS)
           IF( str == "umfpack" ) THEN
             CALL Warn( 'CircuitPrec', 'Umfpack solver not installed, using MUMPS instead!' )
@@ -733,11 +733,11 @@
           CALL ListAddLogical( sv % Values, 'Linear System Free Factorization', .FALSE.)
 
           CALL Info('CircuitPrec','Using direct solver '&
-              //TRIM(str)//' of size '//I2S(A % ExtraDofs),Level=10)          
+              //TRIM(str)//' of size '//I2S(A % ExtraDofs),Level=10)
         END IF
         i = ndim - A % ExtraDOFs + 1
         j = ndim - A % ExtraDOFs + n
-        
+
         IF(ANY(ABS(A % CircuitMatrix % Values)>0)) THEN
           SELECT CASE( str )
           CASE('umfpack')
@@ -753,13 +753,13 @@
 !-------------------------------------------------------------------------------
     END SUBROUTINE CircuitPrec
 !-------------------------------------------------------------------------------
- 
+
 !-------------------------------------------------------------------------------
     SUBROUTINE CircuitPrecComplex(u,v,ipar)
 !-------------------------------------------------------------------------------
       USE DefUtils
       IMPLICIT NONE
-      
+
       INTEGER :: ipar(*)
       COMPLEX(KIND=dp) u(*), v(*)
 !-------------------------------------------------------------------------------
@@ -783,7 +783,7 @@
           ALLOCATE(sv)
           str = ListGetString( CurrentModel % Solver % Values, &
               'Linear System Direct Method', Stat )
-          IF(.NOT. Stat ) str = "umfpack"                    
+          IF(.NOT. Stat ) str = "umfpack"
 #if !defined (HAVE_UMFPACK) && defined (HAVE_MUMPS)
           IF( str == "umfpack" ) THEN
             CALL Warn( 'CircuitPrecComplex', 'Umfpack solver not installed, using MUMPS instead!' )
@@ -802,16 +802,16 @@
           CALL ListAddLogical( sv % Values, 'Linear System Free Factorization', .FALSE.)
 
           CALL Info('CircuitPrecComplex','Using direct solver '&
-              //TRIM(str)//' of size '//I2S(A % ExtraDofs/2),Level=10)          
+              //TRIM(str)//' of size '//I2S(A % ExtraDofs/2),Level=10)
         END IF
- 
+
         IF(.NOT.ALLOCATED(ru)) THEN
           ALLOCATE(ru(n), rv(n))
         ELSE IF(SIZE(ru)<n) THEN
           DEALLOCATE(ru, rv)
           ALLOCATE(ru(n), rv(n))
         END IF
- 
+
         i = (ndim  - A % ExtraDOFs)/2
         j = 0
         DO k=1,n,2
@@ -827,7 +827,7 @@
         CASE DEFAULT
           CALL Fatal('CircuitPrecComplex','Impossible direct method: '//TRIM(str))
         END SELECT
-        
+
         j = 0
         DO k=1,n,2
           j = j + 1
@@ -1015,7 +1015,7 @@
      ELSE
        A % ParMatrix % SplittedMatrix % InsideMatrix % CircuitMatrix => tm
      END IF
-    
+
      ALLOCATE(Perm(n)); Perm=0
 
      IF ( A % Complex ) THEN
@@ -1039,6 +1039,8 @@
            k = A % Cols(j) - nm
            IF(k <= 0)  EXIT
            IF(k >  n) CYCLE
+           ! Rows owned by another partition are not part of the local block.
+           IF(Perm((k-1) / 2 + 1) == 0) CYCLE
            jj = 2*(Perm((k-1) / 2 + 1) - 1)
            c = CMPLX( TotValues(j), -TotValues(j+1), KIND=dp )
 
@@ -1070,6 +1072,8 @@
            k = A % Cols(j) - nm
            IF(k <= 0) EXIT
            IF(k  > n) CYCLE
+           ! Rows owned by another partition are not part of the local block.
+           IF(Perm(k) == 0) CYCLE
            jj = Perm(k)
            CALL AddToMatrixElement(tm, ii, jj,  TotValues(j))
          END DO
@@ -1083,18 +1087,18 @@
 
 
 
-  
+
 !-------------------------------------------------------------------------------
 !> This assumes that another solver is used for the preconditioning.
 !> Given a residual "v" this solves Au=v (usually in an approximate manner),
 !> where A is the matrix of the solver specified by using the keyword
 !> "Prec Solvers". The preconditioning solver must be able to read as input
 !> the residual variable (whose name is here specified with the keyword
-!> "Preconditioning Residual") and produce the correction variable (whose name 
+!> "Preconditioning Residual") and produce the correction variable (whose name
 !> is here specified as the value of the keyword "Preconditioning Update").
 !> If the discretizations are incompatible, a transformation of the equations
 !> must also be made outside this subroutine so that the equation "Au=v" can
-!> be thought.  
+!> be thought.
 !-------------------------------------------------------------------------------
   SUBROUTINE SlavePrec(u,v,ipar)
 !-------------------------------------------------------------------------------
@@ -1110,14 +1114,17 @@
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Variable_t), POINTER :: pVar
     TYPE(Matrix_t), POINTER :: Amat
-    REAL(KIND=dp), POINTER :: res(:), dx(:), r(:) => NULL(), z(:)
+    REAL(KIND=dp), POINTER :: res(:), dx(:), r(:), z(:)
     REAL(KIND=dp), ALLOCATABLE :: zshort(:), rshort(:)
-    REAL(KIND=dp) :: rnorm, coeff
-    LOGICAL :: Found, ScaleRHS, DoMask, AdditiveSmoother
+    REAL(KIND=dp) :: rnorm
+    INTEGER, POINTER :: PrecSolvers(:), TmpArray(:)
+    INTEGER, ALLOCATABLE :: AmsCycle(:)
+    LOGICAL :: Found, ScaleRHS, DoMask, Additive
     CHARACTER(MAX_NAME_LEN) :: str
-    INTEGER :: SlaveInd, SlaveCnt
-    INTEGER :: n, m, i, DOFs
-
+    INTEGER :: SlaveInd, SlaveMaxCnt, AmsCycleType, PrecIndMax, PrecInd, SmoothCnt 
+    INTEGER :: n, m, i, j, DOFs
+    INTEGER, SAVE :: SlaveCnt = 0
+    
 !-------------------------------------------------------------------------------
 
     Solver => CurrentModel % Solver
@@ -1126,31 +1133,69 @@
     Amat => Solver % Matrix
     n = SIZE(Solver % Variable % Values)
     DOFs = Solver % Variable % dofs
-
+    NULLIFY(r)
+    
     str = ListGetString( Params,'Preconditioning Residual',UnfoundFatal=.TRUE.)
     pVar => VariableGet( Mesh % Variables, str, ThisOnly = .TRUE., UnfoundFatal=.TRUE. )
 
+    PrecSolvers => ListGetIntegerArray( Params,'Prec Solvers', UnfoundFatal=.TRUE.)
+    SlaveMaxCnt = SIZE(PrecSolvers)
+
+    ! Note: cycles 4 and 6 are quite not the same as in Hypre AMS!
+    ! The residual gets updated after the first smoother step.
+    AmsCycleType = ListGetInteger( Params,'Ams Cycle Type', Found )
+    IF( Found ) THEN
+      SELECT CASE ( AmsCycleType )
+      CASE (1)
+        AmsCycle = [0,1,2,1,0]
+      CASE (2) 
+        AmsCycle = [10,11,2]
+      CASE (3)
+        AmsCycle = [0,2,1,2,0]
+      CASE (4)
+        AmsCycle = [12,0,1,0]
+      CASE (5)
+        AmsCycle = [0,1,0,2,0,1,0]
+      CASE (6) 
+        AmsCycle = [11,0,2,0]
+      CASE (7)
+        AmsCycle = [0,2,0,1,0,2,0]
+      CASE (8) 
+        AmsCycle = [0,11,2,0]
+      CASE (11) 
+        AmsCycle = [0,1,3,4,5,4,3,1,0]
+      CASE (12) 
+        AmsCycle = [10,11,13,14,15]
+      CASE (13) 
+        AmsCycle = [0,3,4,5,1,5,4,3,0]
+      CASE DEFAULT
+        CALL Fatal('SlavePrecComplex','Unknown "Ams Cycle Type": '//I2S(AmsCycleType))
+      END SELECT
+    ELSE    
+      TmpArray => ListGetIntegerArray( Params,'Ams Cycle', Found)
+      IF( Found ) THEN
+        AmsCycle = TmpArray
+      ELSE       
+        ! If not given initialize to simple multiplicative scheme: 0120
+        ALLOCATE(AmsCycle(SlaveMaxCnt+2))
+        AmsCycle = 0
+        DO i=1,SlaveMaxCnt 
+          AmsCycle(1+i) = i
+        END DO
+      END IF
+    END IF
+    PrecIndMax = SIZE(AmsCycle)
+    
     IF(pVar % Dofs /= dofs ) THEN
       CALL Fatal('SlavePrec','Residual should have the same count of DOFs as primary variable!')
     END IF
     IF(n /= SIZE(pVar % Values) ) THEN
       CALL Fatal('SlavePrec','Residual should have same size as primary variable!')
-    END IF       
+    END IF
     res => pVar % Values
 
-    IF( ParEnv % PEs > 1 ) THEN
-      ! In parallel "v" is short (only owned dofs), and "res" is long (also shared dofs).
-      !res(1:n) = v(1:n)
-      m = 0
-      DO i=1,n
-        IF( Amat % ParallelInfo % Neighbourlist(i) % Neighbours(1) == Parenv % Mype ) m=m+1
-      END DO
-      res = 0
-      CALL PartitionVector( Amat, res, v(1:m) )
-    ELSE
-      res(1:n) = v(1:n)
-    END IF
-    
+    CALL ShortRealToLongReal(v,res,m)
+
     str = ListGetString( Params,'Preconditioning Update',UnfoundFatal=.TRUE.)
     pVar => VariableGet( Mesh % Variables, str, ThisOnly = .TRUE., UnfoundFatal=.TRUE. )
     IF(pVar % Dofs /= dofs ) THEN
@@ -1164,18 +1209,68 @@
     ! Check whether the residual corresponds to a scaled linear system
     ScaleRHS = ListGetLogical(Params, 'Linear System Scaling', Found, DefValue = .TRUE.)
 
-    ! Shall we do smoother after each preconitioner step, or after all? 
-    AdditiveSmoother = ListGetLogical(Params, 'Additive Smoother', Found )
+    ! This is a counter such that we have have different parameters for different cycles.
+    SmoothCnt = 0
     
     ALLOCATE(r(n))
     IF( ParEnv % PEs > 1 ) ALLOCATE(zshort(m), rshort(m))
-
+    NULLIFY(z)
+    
     ! If we have more than one precondioning solvers assume that they are additive.
     !------------------------------------------------------------------------------
-    DO SlaveInd = 1, 10
+    DO PrecInd = 1, PrecIndMax
 
-      ! Calculate remaining residual, if we have just one slave we just need the initial residual.
-      IF( SlaveInd > 1 ) THEN
+      SlaveInd = AmsCycle(PrecInd)
+      
+      ! If the value of operator is >=10 then we assume the operator to be additive i.e.
+      ! residual is not updated after the phase.
+      Additive = ( SlaveInd/10 > 0)
+      SlaveInd = MODULO(SlaveInd,10)
+
+      ! This is a rather dirty way to solve just one component at a time
+      IF(SlaveInd > SlaveMaxCnt ) THEN
+        i = SlaveInd - SlaveMaxCnt
+        CALL ListAddInteger(CurrentModel % Simulation,'Ams Active Component',i)
+        SlaveInd = SlaveMaxCnt         
+      END IF
+      
+      dx(1:n) = 0.0_dp
+      
+      IF( SlaveInd == 0 ) THEN
+        CALL TailoredSmooth(dx,res)
+      ELSE
+        IF (ScaleRHS) THEN
+          ! Perform back-scaling since Amat may be a scaled creature, and preconditioner solvers want unscaled stuff.
+          CALL ScaleLinearSystemVectors(AMat, res, n, BackScaling = .TRUE.)
+        END IF
+        
+        ! (dx,res) are the vectors that should go in here by their name
+        CALL DefaultSlaveSolvers( Solver, 'Prec Solvers', SlaveInd = SlaveInd )
+        
+        IF (ScaleRHS) THEN
+          ! Transform the search direction so that it corresponds to the scaled linear system
+          CALL ScaleLinearSystemVectors(AMat, res, n, dx)
+        END IF
+      END IF
+      
+      ! If we just have one step in the cycle
+      IF( PrecIndMax == 1) EXIT
+      
+      ! This is just to test that the suggested search direction is a good one.
+      ! Ideally we need to multiply by "1" to get minimum norm.
+      !CALL ExperimentalStuff()
+
+      ! Sum up cumulative solution
+      IF(PrecInd == 1) THEN
+        ALLOCATE(z(n))
+        z(1:n) = dx(1:n)
+      ELSE
+        z(1:n) = z(1:n) + dx(1:n)
+      END IF
+      
+      ! If the solution is multiplicative we need to modify the residual
+      IF(.NOT. Additive .AND. PrecInd < PrecIndMax ) THEN 
+        ! Calculate remaining residual by using the cumulative solution
         r(1:n) = 0.0_dp
         IF( ParEnv % PEs > 1 ) THEN
           ! The serial matvec, mimicked with its parallel equivalent: the local
@@ -1195,85 +1290,108 @@
           res(1:n) = v(1:n) - r(1:n)
         END IF
       END IF
-
-      IF (ScaleRHS) THEN
-        ! Perform back-scaling since Amat may be a scaled creature, and preconditioner solvers want unscaled stuff.
-        CALL ScaleLinearSystemVectors(AMat, res, n, BackScaling = .TRUE.)
-      END IF
-
-      ! (dx,res) are the vectors that should go in here by their name
-      dx(1:n) = 0.0_dp
-      CALL DefaultSlaveSolvers( Solver, 'Prec Solvers', SlaveInd = SlaveInd, SlaveCnt = SlaveCnt  )
-
-      IF (ScaleRHS) THEN
-        ! Transform the search direction so that it corresponds to the scaled linear system
-        CALL ScaleLinearSystemVectors(AMat, res, n, dx)
-      END IF
-
-      IF( AdditiveSmoother ) THEN
-        CALL TailoredSmooth(dx,res,SlaveInd)
-        ! MGSmooth only updates dx at owned rows; broadcast the fresh value to
-        ! every partition holding a non-owned copy, or it stays frozen at
-        ! whatever it was before this sweep.
-        IF( ParEnv % PEs > 1 ) THEN
-          CALL ParallelVector( Amat, zshort, dx )
-          CALL PartitionVector( Amat, dx, zshort )
-          CALL ParallelSumVector( Amat, dx )
-        END IF
-      END IF
-
-      ! This is just to test that the suggested search direction is a good one.
-      ! Ideally we need to multiply by "1" to get minimum norm.
-      CALL ExperimentalStuff()
-
-      ! If we just have one solver, no need to cumulative summation etc. 
-      IF( SlaveCnt == 1 ) EXIT
-
-      ! Sum up cumulative solution
-      IF(SlaveInd == 1) THEN
-        ALLOCATE(z(n)) 
-        z(1:n) = dx(1:n)
-      ELSE          
-        z(1:n) = z(1:n) + dx(1:n)
-      END IF
-
-      ! At final solver revert the cumulative solution back to origonal vectors.
-      IF(SlaveInd == SlaveCnt) THEN
-        dx(1:n) = z(1:n)
-        IF( ParEnv % PEs > 1 ) THEN
-          CALL PartitionVector( Amat, res, v(1:m) )
-        ELSE
-          res(1:n) = v(1:n)
-        END IF
-        DEALLOCATE(z)
-        EXIT
-      END IF
-        
     END DO
-    !--------------------------------------------------------------------------   
-    
+    !--------------------------------------------------------------------------
 
-    ! If we want to perform smoothing only once at the very end.
-    IF( .NOT. AdditiveSmoother ) THEN
-      CALL TailoredSmooth(dx,res,1)
-      CALL ExperimentalStuff()            
-    END IF
-    
     DEALLOCATE(r)
-    IF( ParEnv % PEs > 1 ) DEALLOCATE(zshort, rshort)
 
+    ! At final solver revert the cumulative solution back to origonal vectors.
+    IF(PrecIndMax > 1) THEN
+      dx(1:n) = z(1:n)
+      CALL ShortRealToLongReal(v,res)
+      DEALLOCATE(z)
+    END IF
+
+#if 1
+    CALL LongRealToShortReal(dx,u)
+#else
     IF( ParEnv % PEs > 1 ) THEN
+      DEALLOCATE(zshort, rshort)
       CALL ParallelVector( Amat, u(1:m), dx )
     ELSE
       u(1:n) = dx(1:n)
     END IF
-
+#endif
+    
   CONTAINS
 
-    SUBROUTINE TailoredSmooth(dx,res,Level)
-      REAL(KIND=dp) :: dx(:), res(:)     
+    SUBROUTINE ShortRealToLongReal(v,res,m)
+      REAL(KIND=dp) v(*)
+      REAL(KIND=dp) :: res(:)
+      INTEGER, OPTIONAL :: m
+
+      INTEGER :: i,j,n
+      
+      n = Amat % NumberOfRows
+      
+      IF( ParEnv % PEs > 1 ) THEN
+        ! In parallel "v" is short (only owned dofs), and "res" is long (also shared dofs).
+        !res(1:n) = v(1:n)
+        j = 0
+        DO i=1,n
+          IF( Amat % ParallelInfo % Neighbourlist(i) % Neighbours(1) == Parenv % Mype ) THEN
+            j=j+1
+            res(i) = v(j)
+          ELSE
+            res(i) = 0.0_dp
+          END IF
+        END DO        
+        IF(PRESENT(m)) m = j
+      ELSE
+        res(1:n) = v(1:n)
+        IF(PRESENT(m)) m = n
+      END IF
+      
+    END SUBROUTINE ShortRealToLongReal
+
+
+    SUBROUTINE LongRealToShortReal(res,v)
+      REAL(KIND=dp) v(*)
+      REAL(KIND=dp) :: res(:)
+
+      INTEGER :: i,j,n
+      
+      n = Amat % NumberOfRows
+      
+      IF( ParEnv % PEs > 1 ) THEN
+        j = 0
+        DO i=1,n
+          IF( Amat % ParallelInfo % Neighbourlist(i) % Neighbours(1) == Parenv % Mype ) THEN
+            j=j+1
+            v(j) = res(i)
+          END IF
+        END DO
+      ELSE
+        v(1:n) = res(1:n) 
+      END IF
+      
+    END SUBROUTINE LongRealToShortReal
+      
+    
+    SUBROUTINE ExperimentalStuff(dx,res)
+      REAL(KIND=dp) :: dx(:), res(:)
+      REAL(KIND=dp) :: rn, bn
+
+      IF( ListGetLogical( Params,'MG Smoother Normalize Guess',Found) )  THEN
+        CALL MatrixVectorMultiply( Amat, dx, r)
+        rn = SUM( r(1:n)**2 )
+        bn = SUM( r(1:n) * res(1:n) )
+        IF( rn > TINY( rn ) ) THEN
+          bn = bn / rn
+          dx(1:n) = dx(1:n) * bn
+          WRITE( Message,'(A,ES12.3)') 'Preconditioning Normalizing Factor: ',bn
+          CALL Info('SlavePrec',Message,Level=6)
+        END IF
+
+      END IF
+    END SUBROUTINE ExperimentalStuff
+
+    
+    SUBROUTINE TailoredSmooth(dx,res)
+      REAL(KIND=dp) :: dx(:), res(:)
       LOGICAL :: DoMask
-      INTEGER :: Level
+
+      SmoothCnt = SmoothCnt + 1
       
       DoMask = .FALSE.
       str = ListGetString(Params,'MG Smoother')
@@ -1284,39 +1402,33 @@
         DoMask = ListGetLogical(Params,'Linear System Skip Mask', Found )
       END IF
 
-      r(1:n) = 0.0_dp      
+      r(1:n) = 0.0_dp
       IF(DoMask) THEN
-        BLOCK                    
+        BLOCK
           IF(.NOT. ASSOCIATED(Amat % SkipMask)) THEN
             CALL Fatal('TailoredSmooth','SkipMask not associated but here we are!?')
           END IF
           RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, &
-              Level, dofs, SkipMask = Amat % SkipMask )
+              SmoothCnt, dofs, SkipMask = Amat % SkipMask )
         END BLOCK
       ELSE
-        RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, Level, dofs )
-      END IF      
+        RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, SmoothCnt, dofs )
+      END IF
 
+      ! MGSmooth only updates dx at owned rows; broadcast the fresh value to
+      ! every partition holding a non-owned copy, or it stays frozen at
+      ! whatever it was before this sweep.
+      IF( ParEnv % PEs > 1 ) THEN
+#if 0 
+        CALL ParallelVector( Amat, zshort, dx )
+        CALL PartitionVector( Amat, dx, zshort )
+        CALL ParallelSumVector( Amat, dx )
+#endif
+      END IF
+      
     END SUBROUTINE TailoredSmooth
 
-    
-    SUBROUTINE ExperimentalStuff()
 
-      REAL(KIND=dp) :: rn, bn      
-
-      IF( ListGetLogical( Params,'MG Smoother Normalize Guess',Found) )  THEN
-        CALL MatrixVectorMultiply( Amat, dx, r) 
-        rn = SUM( r(1:n)**2 )
-        bn = SUM( r(1:n) * res(1:n) )
-        IF( rn > TINY( rn ) ) THEN
-          bn = bn / rn 
-          dx(1:n) = dx(1:n) * bn 
-          WRITE( Message,'(A,ES12.3)') 'Preconditioning Normalizing Factor: ',bn
-          CALL Info('SlavePrec',Message,Level=6) 
-        END IF
-
-      END IF
-    END SUBROUTINE ExperimentalStuff
 !-------------------------------------------------------------------------------
   END SUBROUTINE SlavePrec
 !-------------------------------------------------------------------------------
@@ -1339,16 +1451,18 @@
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Variable_t), POINTER :: pVar
     TYPE(Matrix_t), POINTER :: Amat
-    REAL(KIND=dp), POINTER :: res(:), dx(:), r(:) => NULL(), z(:)
+    REAL(KIND=dp), POINTER :: res(:), dx(:), r(:), z(:)
     ! Complex views of the interleaved (Re,Im) reals behind res and dx, so that
     ! the transfers to and from the complex vectors v and u are contiguous
     ! copies rather than pairs of stride-2 gathers and scatters.
-    COMPLEX(KIND=dp), POINTER :: cres(:), cdx(:)
+    REAL(KIND=dp), ALLOCATABLE :: zshort(:), rshort(:)
+    INTEGER, POINTER :: PrecSolvers(:), TmpArray(:) 
+    INTEGER, ALLOCATABLE :: AmsCycle(:)
     REAL(KIND=dp) :: rnorm
-    LOGICAL :: Found, ScaleRHS, AdditiveSmoother
+    LOGICAL :: Found, ScaleRHS, Additive
     CHARACTER(MAX_NAME_LEN) :: str
-    INTEGER :: SlaveInd, SlaveCnt
-    INTEGER :: n, DOFs
+    INTEGER :: SlaveInd, SlaveMaxCnt, PrecInd, PrecIndMax, AmsCycleType, SmoothCnt
+    INTEGER :: i, n, m, DOFs
 !-------------------------------------------------------------------------------
 
     Solver => CurrentModel % Solver
@@ -1357,23 +1471,71 @@
     Amat => Solver % Matrix
     n = SIZE(Solver % Variable % Values)
     DOFs = Solver % Variable % dofs
+    NULLIFY(r)
     
     str = ListGetString( Params,'Preconditioning Residual', UnfoundFatal=.TRUE.)
     pVar => VariableGet( Mesh % Variables, str, ThisOnly = .TRUE., UnfoundFatal=.TRUE. )
 
+    PrecSolvers => ListGetIntegerArray( Params,'Prec Solvers', UnfoundFatal=.TRUE.)
+    SlaveMaxCnt = SIZE(PrecSolvers)
+
+    ! Note: cycles 4 and 6 are quite not the same as in Hypre AMS!
+    ! The residual gets updated after the first smoother step.
+    AmsCycleType = ListGetInteger( Params,'Ams Cycle Type', Found )
+    IF( Found ) THEN
+      SELECT CASE ( AmsCycleType )
+      CASE (1)
+        AmsCycle = [0,1,2,1,0]
+      CASE (2) 
+        AmsCycle = [10,11,2]
+      CASE (3)
+        AmsCycle = [0,2,1,2,0]
+      CASE (4)
+        AmsCycle = [12,0,1,0]
+      CASE (5)
+        AmsCycle = [0,1,0,2,0,1,0]
+      CASE (6) 
+        AmsCycle = [11,0,2,0]
+      CASE (7)
+        AmsCycle = [0,2,0,1,0,2,0]
+      CASE (8) 
+        AmsCycle = [0,11,2,0]
+      CASE (11) 
+        AmsCycle = [0,1,3,4,5,4,3,1,0]
+      CASE (12) 
+        AmsCycle = [10,11,13,14,15]
+      CASE (13) 
+        AmsCycle = [0,3,4,5,1,5,4,3,0]
+      CASE DEFAULT
+        CALL Fatal('SlavePrecComplex','Unknown "Ams Cycle Type": '//I2S(AmsCycleType))
+      END SELECT
+    ELSE    
+      TmpArray => ListGetIntegerArray( Params,'Ams Cycle', Found)
+      IF( Found ) THEN
+        AmsCycle = TmpArray
+      ELSE       
+        ! If not given initialize to simple multiplicative scheme: 0120
+        ALLOCATE(AmsCycle(SlaveMaxCnt+2))
+        AmsCycle = 0
+        DO i=1,SlaveMaxCnt 
+          AmsCycle(1+i) = i
+        END DO
+      END IF
+    END IF
+    PrecIndMax = SIZE(AmsCycle)
+    
     IF(pVar % Dofs /= dofs ) THEN
       CALL Fatal('SlavePrecComplex','Residual should have the same count of DOFs as primary variable!')
     END IF
     IF(n /= SIZE(pVar % Values) ) THEN
       CALL Fatal('SlavePrecComplex','Residual should have same size as primary variable!')
     END IF
-    
     res => pVar % Values
-    cres => ComplexVariableValues( pVar )
-    cres(1:n/2) = v(1:n/2)
+
+    CALL CmplxShortToRealLong(v,res,m)
 
     str = ListGetString( Params,'Preconditioning Update', UnfoundFatal=.TRUE.)
-    pVar => VariableGet( Mesh % Variables, str, ThisOnly = .TRUE., UnfoundFatal=.TRUE. )    
+    pVar => VariableGet( Mesh % Variables, str, ThisOnly = .TRUE., UnfoundFatal=.TRUE. )
 
     IF(pVar % Dofs /= dofs ) THEN
       CALL Fatal('SlavePrecComplex','Update should have the same count of DOFs as primary variable!')
@@ -1382,125 +1544,711 @@
       CALL Fatal('SlavePrecComplex','Update should have same size as primary variable!')
     END IF
     dx => pVar % Values
-    cdx => ComplexVariableValues( pVar )
 
     ! Check whether the residual corresponds to a scaled linear system
     ScaleRHS = ListGetLogical(Params, 'Linear System Scaling', Found, DefValue = .TRUE.)
 
-    ! Shall we do smoother after each preconitioner step, or after all? 
-    AdditiveSmoother = ListGetLogical(Params, 'Additive Smoother', Found )
-    
-
-
+    ! This is a counter such that we have have different parameters for different cycles.
+    SmoothCnt = 0
+     
     ALLOCATE(r(n))
-      
+    IF( ParEnv % PEs > 1 ) ALLOCATE(zshort(m), rshort(m))
+    NULLIFY(z)
+    
     ! If we have more than one precondioning solvers assume that they are additive.
     !------------------------------------------------------------------------------
-    DO SlaveInd = 1, 10
+    DO PrecInd = 1, PrecIndMax
+
+      SlaveInd = AmsCycle(PrecInd)
       
-      ! Calculate remaining residual, if we have just one slave we just need the initial residual.
-      IF( SlaveInd > 1 ) THEN
-        r(1:n) = 0.0_dp
-        CALL MatrixVectorMultiply(Amat, z, r)
-        cres(1:n/2) = v(1:n/2)
-        res(1:n) = res(1:n) - r(1:n)
-      END IF
-      
-      IF (ScaleRHS) THEN
-        ! Perform back-scaling since Amat may be a scaled creature, and preconditioner solvers want unscaled stuff. 
-        CALL ScaleLinearSystemVectors(AMat, res, n, BackScaling = .TRUE.)
+      ! If the value of operator is >=10 then we assume the operator to be additive i.e.
+      ! residual is not updated after the phase.
+      Additive = ( SlaveInd/10 > 0)
+      SlaveInd = MODULO(SlaveInd,10)
+
+      ! This is a rather dirty way to solve just one component at a time
+      IF(SlaveInd > SlaveMaxCnt ) THEN
+        i = SlaveInd - SlaveMaxCnt
+        CALL ListAddInteger(CurrentModel % Simulation,'Ams Active Component',i)
+        SlaveInd = SlaveMaxCnt         
       END IF
 
-      ! (dx,res) are the vectors that should go in here by their name
       dx(1:n) = 0.0_dp
-      CALL DefaultSlaveSolvers( Solver, 'Prec Solvers', SlaveInd = SlaveInd, SlaveCnt = SlaveCnt  )
-      
-      IF (ScaleRHS) THEN
-        ! Transform the search direction so that it corresponds to the scaled linear system
-        CALL ScaleLinearSystemVectors(AMat, res, n, dx)
-      END IF
-      
-      IF( AdditiveSmoother ) THEN
-        r = 0.0_dp
-        RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, SlaveInd, dofs )
-      END IF
 
-      ! This is just to test that the suggested search direction is a good one.
-      ! Ideally we need to multiply by "1" to get minimum norm. 
-      CALL ExperimentalStuffZ()            
-      
-      ! If we just have one solver, no need to cumulative summation etc. 
-      IF( SlaveCnt == 1 ) EXIT
+      IF( SlaveInd == 0 ) THEN
+        CALL TailoredSmoothZ(dx,res)   
+      ELSE
+        IF (ScaleRHS) THEN
+          ! Perform back-scaling since Amat may be a scaled creature, and preconditioner solvers want unscaled stuff.
+          CALL ScaleLinearSystemVectors(AMat, res, n, BackScaling = .TRUE.)
+        END IF
+
+        ! (dx,res) are the vectors that should go in here by their name
+        CALL DefaultSlaveSolvers( Solver, 'Prec Solvers', SlaveInd = SlaveInd )
+
+        IF (ScaleRHS) THEN
+          ! Transform the search direction so that it corresponds to the scaled linear system
+          CALL ScaleLinearSystemVectors(AMat, res, n, dx)
+        END IF
+      END IF
+        
+      ! If we just have one step in the cycle
+      IF( PrecIndMax == 1) EXIT
 
       ! Sum up cumulative solution
-      IF(SlaveInd == 1) THEN
-        ALLOCATE(z(n)) 
+      IF(PrecInd == 1) THEN
+        ALLOCATE(z(n))
         z(1:n) = dx(1:n)
-      ELSE          
+      ELSE
         z(1:n) = z(1:n) + dx(1:n)
       END IF
 
-      ! At final solver revert the cumulative solution back to origonal vectors.
-      IF(SlaveInd == SlaveCnt) THEN
-        dx(1:n) = z(1:n)
-        cres(1:n/2) = v(1:n/2)
-        DEALLOCATE(z)
-        EXIT
+      ! If the solution is multiplicative we need to modify the residual
+      IF(.NOT. Additive .AND. PrecInd < PrecIndMax ) THEN 
+        ! Calculate remaining residual by using the cumulative solution
+        r(1:n) = 0.0_dp        
+        IF( ParEnv % PEs > 1 ) THEN
+          CALL ParallelVector( Amat, zshort, z )
+          CALL SParMatrixVectorVals( zshort, rshort, .FALSE. )
+          CALL PartitionVector( Amat, r, rshort )
+        ELSE
+          CALL MatrixVectorMultiply(Amat, z, r)
+        END IF
+        CALL CmplxShortToRealLong(v,res)
+        res(1:n) = res(1:n) - r(1:n)      
       END IF
-        
     END DO
-    !--------------------------------------------------------------------------   
-    
-
-    ! If we want to perform smoothing only once at the very end.
-    IF( .NOT. AdditiveSmoother ) THEN
-      r = 0.0_dp
-      RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, 1, dofs )
-      CALL ExperimentalStuffZ()            
-    END IF
-    
+    !--------------------------------------------------------------------------
     DEALLOCATE(r)
 
-    u(1:n/2) = cdx(1:n/2)
+    ! At final solver revert the cumulative solution back to origonal vectors.
+    IF(PrecIndMax > 1) THEN
+      dx(1:n) = z(1:n)
+      DEALLOCATE(z)
+      CALL CmplxShortToRealLong(v,res)
+    END IF    
 
+    IF( ParEnv % PEs > 1 ) THEN
+      DEALLOCATE(zshort, rshort)
+    END IF    
+    CALL RealLongToCmplxShort(dx,u)
+
+    
   CONTAINS
 
-
-    SUBROUTINE ExperimentalStuffZ()
+    ! Copy incoming complex vector to real valued serial or parallel vector
+    ! since the data going to auxiliary spaces is presented as real vector. 
+    SUBROUTINE CmplxShortToRealLong(v,res,m)
+      COMPLEX(KIND=dp) v(*)
+      REAL(KIND=dp) :: res(:)
+      INTEGER, OPTIONAL :: m
       
+      INTEGER :: i,j,n
+
+      n = Amat % NumberOfRows
+      
+      IF( ParEnv % PEs > 1 ) THEN
+        ! In parallel "v" is short (only owned dofs), and "res" is long (also shared dofs).
+        j = 0
+        DO i=1,n/2
+          IF( Amat % ParallelInfo % Neighbourlist(2*i-1) % Neighbours(1) == Parenv % Mype ) THEN
+            j=j+1            
+            res(2*i-1) = REAL(v(j))
+            res(2*i) = AIMAG(v(j))
+          ELSE
+            res(2*i-1:2*i) = 0.0_dp
+          END IF
+        END DO
+        IF(PRESENT(m)) m = 2*j
+      ELSE
+        DO i=1,n/2
+          res(2*i-1) = REAL(v(i))
+          res(2*i) = AIMAG(v(i))
+        END DO
+        IF(PRESENT(m)) m = n
+      END IF
+           
+    END SUBROUTINE CmplxShortToRealLong
+
+    ! Does the opposite to previous   
+    SUBROUTINE RealLongToCmplxShort(res,v)
+      REAL(KIND=dp) :: res(:)
+      COMPLEX(KIND=dp) v(*)
+      
+      INTEGER :: i,j,n
+
+      n = Amat % NumberOfRows
+      
+      IF( ParEnv % PEs > 1 ) THEN
+        ! In parallel "v" is short (only owned dofs), and "res" is long (also shared dofs).
+        j = 0
+        DO i=1,n/2
+          ! We assume same neighbours for "2*i-1" and "2*i" dofs.
+          IF( Amat % ParallelInfo % Neighbourlist(2*i-1) % Neighbours(1) == Parenv % Mype ) THEN
+            j=j+1
+            v(j)=CMPLX(res(2*i-1),res(2*i))
+
+            IF( Amat % ParallelInfo % Neighbourlist(2*i) % Neighbours(1) /= Parenv % Mype ) THEN
+              CALL Fatal('RealToLongComplexShort','Inconsistent!')
+            END IF
+          END IF
+        END DO
+      ELSE
+        DO i=1,n/2
+          v(i) = CMPLX(res(2*i-1),res(2*i))
+        END DO
+      END IF
+
+    END SUBROUTINE RealLongToCmplxShort
+
+    
+    SUBROUTINE ExperimentalStuffZ(dx,res)
+      REAL(KIND=dp) :: dx(:), res(:)
       REAL(KIND=dp) :: rn, bnre, bnim
 
       IF( ListGetLogical( Params,'MG Smoother Normalize Guess',Found) )  THEN
 
-        CALL MatrixVectorMultiply( Amat, dx, r) 
+        CALL MatrixVectorMultiply( Amat, dx, r)
         rn = SUM( r(1:n)**2 )
-        bnre = SUM( r(1:n) * res(1:n) )          
+        bnre = SUM( r(1:n) * res(1:n) )
         bnim = SUM( r(1:n:2) * res(2:n:2) - r(2:n:2) * res(1:n:2) )
 
         IF( rn > TINY( rn ) ) THEN
           bnre = bnre / rn
-          bnim = bnim / rn
+          bnim = bnim / rn 
 #if 0
           ! This does not seem to help ...
           res(1:n) = dx(1:n)
           dx(1:n:2) = bnre * r(1:n:2) - bnim * r(2:n:2)
           dx(2:n:2) = bnim * r(1:n:2) + bnre * r(2:n:2)
-#else            
+#else
           dx(1:n) = dx(1:n) * bnre
 #endif
           WRITE( Message,'(A,2ES12.3)') 'Preconditioning Normalizing Factor: ',bnre,bnim
-          CALL Info('SlavePrecComplex',Message,Level=6) 
+          CALL Info('SlavePrecComplex',Message,Level=6)
         END IF
       END IF
 
     END SUBROUTINE ExperimentalStuffZ
+
+
+    ! This is just to test that the suggested search direction is a good one.
+    ! Ideally we need to multiply by "1" to get minimum norm.
+    SUBROUTINE TailoredSmoothZ(dx,res)
+      REAL(KIND=dp) :: dx(:), res(:)
+      LOGICAL :: DoMask
       
+      SmoothCnt = SmoothCnt + 1
+      
+      DoMask = .FALSE.
+      str = ListGetString(Params,'MG Smoother')
+      IF(len_TRIM(str) >= 6 ) THEN
+        DoMask = (str(1:6) == 'masked')
+      END IF
+      IF(.NOT. DoMask) THEN
+        DoMask = ListGetLogical(Params,'Linear System Skip Mask', Found )
+      END IF
+
+      r(1:n) = 0.0_dp
+      IF(DoMask) THEN
+        BLOCK
+          IF(.NOT. ASSOCIATED(Amat % SkipMask)) THEN
+            CALL Fatal('TailoredSmoothZ','SkipMask not associated but here we are!?')
+          END IF
+          RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, &
+              SmoothCnt, dofs, SkipMask = Amat % SkipMask )
+        END BLOCK
+      ELSE
+        RNorm = MGSmooth( Solver, Amat, Mesh, dx, res, r, SmoothCnt, dofs )
+      END IF
+
+      ! For jacobi this is not needed!
+#if 0
+      ! MGSmooth only updates dx at owned rows; broadcast the fresh value to
+      ! every partition holding a non-owned copy, or it stays frozen at
+      ! whatever it was before this sweep.
+      IF( ParEnv % PEs > 1 ) THEN
+        CALL ParallelVector( Amat, zshort, dx )
+        CALL PartitionVector( Amat, dx, zshort )
+        CALL ParallelSumVector( Amat, dx )
+      END IF
+#endif
+      
+    END SUBROUTINE TailoredSmoothZ
+
+    
+
 !-------------------------------------------------------------------------------
   END SUBROUTINE SlavePrecComplex
 !-------------------------------------------------------------------------------
 
-  
-  
+
+
 !> \}
 
 !> \}
+
+
+!------------------------------------------------------------------------------
+!> Set up (or refresh) the "direct" preconditioner: a direct factorization of a
+!> related matrix, used as preconditioner for a Krylov method on the full system.
+!>
+!> This makes sense when the preconditioning matrix differs from the system:
+!> - a real system with (re,im) pairs of unknowns (A % RealComplex, 'Linear System Real
+!>   Complex'), e.g. the exact Newton Jacobian of a time-harmonic problem with its conjugate
+!>   part. A complex method (zmumps, cmumps, zmumpslocal) factorizes the complex-linear part,
+!>   x = (A11+A22)/2, y = (A21-A12)/2 for each block [A11 A12; A21 A22]; the MUMPS interfaces
+!>   form it directly from the real matrix (MatrixComplexEntry in DirectSolve).
+!> - the same matrix in lower precision (smumps for real, cmumps for complex systems).
+!> - a factorization that is kept over several solves while the matrix changes slowly
+!>   ('Linear System Preconditioning Refactorize Interval / Tolerance').
+!>
+!> Keywords (solver section):
+!>   Linear System Preconditioning = "direct"
+!>   Linear System Direct Method = zmumps | cmumps | smumps | dmumps | mumps | mumpslocal |
+!>     zmumpslocal | umfpack ...
+!>   Linear System Preconditioning Refactorize Interval = Integer  (default 1: every solve)
+!>   Linear System Preconditioning Refactorize Tolerance = Real  (refactorize only while the
+!>     nonlinear change is at least this; the first nonlinear iteration always refactorizes)
+!>   Linear System Preconditioning Refactorize Growth = Real  (default 2: refactorize anyway when a
+!>     solve with a reused factorization needed more than this times the iterations of the last
+!>     solve with a fresh one)
+!>   Linear System Preconditioning Regularization = Real eps  (default 0). A real shift of the
+!>     diagonal of the factorized matrix only; the Krylov method still solves the system. For a
+!>     singular system, e.g. an ungauged A-formulation with nonconducting regions, the factorization
+!>     would otherwise put a huge gradient part into the correction. For (re,im) pairs, with the
+!>     complex coefficient x+iy of the diagonal 2x2 block (x: e.g. curl-curl, y: conductivity term),
+!>     the shift is eps*|x| where there is no conductivity term, and eps*min(|x|,|y|) where there is
+!>     one: the shift stays well below the conductivity term also where that is small (e.g. a weakly
+!>     conducting air), which then keeps fixing the gradient part. Otherwise the shift is eps*|a_ii|.
+!>     With a single precision method (smumps, cmumps) eps must be well above its precision
+!>     (e.g. 1e-5), otherwise the shift is lost in the rounding; a warning is given then.
+!> Keywords starting with "mumps" are passed on to the direct solver.
+!> In parallel a distributed method (mumps, zmumps, cmumps, smumps) factorizes the whole system,
+!> as in serial. A local one (mumpslocal, zmumpslocal, umfpack) factorizes only the block of the
+!> rows and columns owned by each partition: block Jacobi.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecCreate( A, Solver )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    TYPE(Matrix_t), TARGET :: A
+    TYPE(Solver_t) :: Solver
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t), POINTER :: P, Owner, S
+    TYPE(Solver_t), POINTER :: sv
+    TYPE(ValueList_t), POINTER :: Params
+    TYPE(Variable_t), POINTER :: iterV
+    CHARACTER(:), ALLOCATABLE :: Method
+    LOGICAL :: Found, PrecComplex, Alias, Refact, NewMatrix, LastFresh, Distributed
+    INTEGER :: Interval, Cnt, i, j, n, nnz, NonlinIter, Apps, FreshApps
+    INTEGER(KIND=8) :: Hash
+    REAL(KIND=dp) :: Tol, Growth, Regul
+    CHARACTER(*), PARAMETER :: Caller = 'DirectPrecCreate'
+!------------------------------------------------------------------------------
+    Params => Solver % Values
+
+    IF( A % FORMAT /= MATRIX_CRS ) THEN
+      CALL Fatal(Caller,'The "direct" preconditioner needs a CRS matrix!')
+    END IF
+
+    Method = ListGetString( Params,'Linear System Direct Method', Found )
+    IF(.NOT. Found ) Method = 'mumps'
+
+    ! In parallel the method decides what is factorized:
+    ! - a local method (mumpslocal, zmumpslocal, umfpack): each partition factorizes the block of
+    !   its own rows and columns, A here (see SParIterSolver). This is block Jacobi: the couplings
+    !   between the partitions are left to the Krylov method.
+    ! - a distributed method (mumps, dmumps, zmumps, cmumps, smumps): the whole system, i.e. the
+    !   same preconditioner as in serial. It is factorized from the full local matrix of the
+    !   partition (A % EMatrix, with its ParallelInfo), all partitions together.
+    Distributed = .FALSE.
+    S => A
+    IF( ParEnv % PEs > 1 ) THEN
+      SELECT CASE( Method )
+      CASE( 'mumps', 'dmumps', 'zmumps', 'cmumps', 'smumps' )
+        Distributed = .TRUE.
+        S => A % EMatrix
+        IF( .NOT. ASSOCIATED( S ) ) CALL Fatal(Caller,'Full local matrix not available!')
+        IF( .NOT. ASSOCIATED( S % ParallelInfo ) ) CALL Fatal(Caller,'Full local matrix without ParallelInfo!')
+      CASE( 'mumpslocal', 'zmumpslocal', 'umfpack', 'big umfpack' )
+        CONTINUE
+      CASE DEFAULT
+        CALL Fatal(Caller,'Method "'//TRIM(Method)//'" not available in parallel, use a distributed '//&
+            'one (e.g. "zmumps") or a local one for block Jacobi (e.g. "zmumpslocal")')
+      END SELECT
+      IF( S % FORMAT /= MATRIX_CRS ) CALL Fatal(Caller,'The "direct" preconditioner needs a CRS matrix!')
+    END IF
+
+    ! A real system with (re,im) pairs (S % RealComplex) factorized by a complex method: the
+    ! factorization takes the complex-linear part of each 2x2 block (see MatrixComplexEntry).
+    PrecComplex = S % COMPLEX
+    IF( S % RealComplex ) PrecComplex = ( Method == 'zmumps' .OR. Method == 'cmumps' .OR. &
+        Method == 'zmumpslocal' )
+
+    n = S % NumberOfRows
+    nnz = S % Rows(n+1) - 1
+
+    ! Fingerprint of the structure of A, to see whether it changed since the factorization
+    Hash = 0
+    DO i=1,n
+      DO j=S % Rows(i), S % Rows(i+1)-1
+        Hash = MOD( Hash * 31_8 + INT(S % Cols(j),8) * INT(i,8), 2305843009213693951_8 )
+      END DO
+    END DO
+
+    ! The preconditioner is kept with the solver's own matrix. If A is that matrix, the
+    ! preconditioning matrix shares its structure and values (the factorization is made from
+    ! the values at that time, MUMPS keeps its own copy). If A is a temporary one built for
+    ! each solve (e.g. with circuits or constraints added), the preconditioning matrix owns
+    ! copies, so that the factorization survives.
+    IF( ASSOCIATED( Solver % Matrix ) ) THEN
+      Owner => Solver % Matrix
+    ELSE
+      Owner => S
+    END IF
+    Alias = ASSOCIATED( Owner, S )
+
+    ! A regularized preconditioning matrix needs values of its own
+    Regul = ListGetCReal( Params,'Linear System Preconditioning Regularization', Found )
+    IF( Regul < 0.0_dp ) CALL Fatal(Caller,'Negative "Linear System Preconditioning Regularization"!')
+    IF( Regul > 0.0_dp ) Alias = .FALSE.
+
+    ! Do we need a new preconditioning matrix (first call or changed structure)?
+    P => Owner % PrecMatrix
+    NewMatrix = .NOT. ASSOCIATED( P )
+    IF( .NOT. NewMatrix ) THEN
+      NewMatrix = P % NumberOfRows /= n .OR. ( P % COMPLEX .NEQV. S % COMPLEX ) .OR. &
+          ( P % RealComplex .NEQV. S % RealComplex ) .OR. &
+          ( Alias .NEQV. ListGetLogical( P % Solver % Values,'Direct Prec Alias', Found ) )
+      IF( .NOT. NewMatrix .AND. Alias ) NewMatrix = .NOT. ASSOCIATED( P % Values, S % Values )
+      IF( .NOT. NewMatrix ) NewMatrix = ( ListGetInteger( P % Solver % Values,'Direct Prec Nnz', Found ) /= nnz )
+      IF( .NOT. NewMatrix ) NewMatrix = ( NINT( ListGetConstReal( P % Solver % Values,'Direct Prec Hash', Found ) ) &
+          /= INT( MOD( Hash, 1000000007_8 ) ) )
+      IF( .NOT. NewMatrix ) NewMatrix = ( Distributed .NEQV. &
+          ListGetLogical( P % Solver % Values,'Direct Prec Distributed', Found ) )
+    END IF
+    ! The factorization of a distributed matrix is collective: start over everywhere or nowhere
+    IF( Distributed ) NewMatrix = ( ParallelReduction( MERGE(1,0,NewMatrix), 2 ) > 0 )
+    IF( NewMatrix .AND. ASSOCIATED( P ) ) THEN
+      CALL Info(Caller,'Matrix structure changed, starting over',Level=6)
+      CALL DirectPrecFree( Owner )
+      P => NULL()
+    END IF
+
+    IF( NewMatrix ) THEN
+      P => AllocateMatrix()
+      P % FORMAT = MATRIX_CRS
+      P % NumberOfRows = n
+      IF( Alias ) THEN
+        P % Rows => S % Rows
+        P % Cols => S % Cols
+        P % Diag => S % Diag
+        P % Values => S % Values
+      ELSE
+        ALLOCATE( P % Rows(n+1), P % Cols(nnz), P % Diag(n), P % Values(nnz) )
+        P % Rows = S % Rows(1:n+1)
+        P % Cols = S % Cols(1:nnz)
+        P % Diag = S % Diag(1:n)
+      END IF
+      P % ExtraDOFs = S % ExtraDOFs
+      P % Comm = S % Comm
+      P % COMPLEX = S % COMPLEX
+      P % RealComplex = S % RealComplex
+      P % Symmetric = .FALSE.
+
+      ALLOCATE( sv )
+      CALL ListAddString( sv % Values,'Linear System Direct Method', Method )
+      CALL ListAddLogical( sv % Values,'Linear System Free Factorization', .FALSE. )
+      CALL ListCopyPrefixedKeywords( Params, sv % Values, 'linear system preconditioning direct' )
+      BLOCK
+        TYPE(ValueListEntry_t), POINTER :: ptr
+        ptr => Params % Head
+        DO WHILE( ASSOCIATED( ptr ) )
+          IF( ptr % NameLen > 5 ) THEN
+            IF( ptr % Name(1:5) == 'mumps' ) CALL ListCopyItem( ptr, sv % Values, ptr % Name(1:ptr % NameLen) )
+          END IF
+          ptr => ptr % Next
+        END DO
+      END BLOCK
+      P % Solver => sv
+      Owner % PrecMatrix => P
+      CALL ListAddInteger( sv % Values,'Direct Prec Nnz', nnz )
+      CALL ListAddLogical( sv % Values,'Direct Prec Alias', Alias )
+      CALL ListAddLogical( sv % Values,'Direct Prec Distributed', Distributed )
+      CALL ListAddConstReal( sv % Values,'Direct Prec Hash', REAL( MOD( Hash, 1000000007_8 ), dp ) )
+      Cnt = 0
+
+      IF( S % RealComplex .AND. PrecComplex .AND. .NOT. S % COMPLEX ) THEN
+        CALL Info(Caller,'Preconditioning with the complex-linear part, method: '//Method,Level=5)
+      ELSE
+        CALL Info(Caller,'Preconditioning with the system matrix, method: '//Method,Level=5)
+      END IF
+
+      ! A single precision factorization does not see a shift below its precision: the values are
+      ! rounded to single precision, and the shifted pivots would be dominated by roundoff anyway.
+      IF( Regul > 0.0_dp .AND. Regul < 10 * EPSILON(1.0) .AND. &
+          ( Method == 'smumps' .OR. Method == 'cmumps' ) ) THEN
+        WRITE( Message,'(A,ES9.2,A,ES9.2,A)') 'Regularization', Regul, ' is lost in single precision '//&
+            '"'//Method//'", use at least ~', 10 * EPSILON(1.0), ' (e.g. 1e-5)'
+        CALL Warn(Caller,Message)
+      END IF
+    ELSE
+      sv => P % Solver
+      Cnt = ListGetInteger( sv % Values,'Direct Prec Count', Found )
+    END IF
+
+    ! The parallel structures of the full local matrix are borrowed, not copied. They are
+    ! refreshed for every solve, since the matrix may be rebuilt for each one (e.g. the collection
+    ! matrix with circuits). The MUMPS interfaces read them only when factorizing; the solves
+    ! use what the factorization stored in P. DirectPrecFree does not release them.
+    IF( Distributed ) THEN
+      P % ParallelInfo => S % ParallelInfo
+      P % Perm => S % Perm
+      P % Comm = S % Comm
+    END IF
+
+    ! Applications (= Krylov iterations) of the previous solve
+    Apps = ListGetInteger( sv % Values,'Direct Prec Applications', Found )
+    FreshApps = ListGetInteger( sv % Values,'Direct Prec Fresh Applications', Found )
+    LastFresh = ListGetLogical( sv % Values,'Direct Prec Last Fresh', Found )
+    IF( LastFresh ) FreshApps = Apps
+    CALL ListAddInteger( sv % Values,'Direct Prec Fresh Applications', FreshApps )
+    CALL ListAddInteger( sv % Values,'Direct Prec Applications', 0 )
+
+    ! Refactorize now?
+    Refact = NewMatrix
+    IF( .NOT. Refact ) THEN
+      Interval = ListGetInteger( Params,'Linear System Preconditioning Refactorize Interval', Found )
+      IF( .NOT. Found .OR. Interval < 1 ) Interval = 1
+      Refact = ( MOD( Cnt, Interval ) == 0 )
+
+      Tol = ListGetCReal( Params,'Linear System Preconditioning Refactorize Tolerance', Found )
+      IF( Found .AND. Refact ) THEN
+        NonlinIter = 0
+        iterV => VariableGet( Solver % Mesh % Variables, 'nonlin iter' )
+        IF( ASSOCIATED( iterV ) ) NonlinIter = NINT( iterV % Values(1) )
+        IF( NonlinIter > 1 .AND. ASSOCIATED( Solver % Variable ) ) THEN
+          IF( Solver % Variable % NonlinChange < Tol ) Refact = .FALSE.
+        END IF
+      END IF
+
+      ! The reused factorization did not do well enough last time
+      IF( .NOT. Refact .AND. .NOT. LastFresh ) THEN
+        Growth = ListGetCReal( Params,'Linear System Preconditioning Refactorize Growth', Found )
+        IF( .NOT. Found ) Growth = 2.0_dp
+        IF( Apps > Growth * MAX( FreshApps, 5 ) ) THEN
+          CALL Info(Caller,'Iterations grew from '//I2S(FreshApps)//' to '//I2S(Apps)//&
+              ', refactorizing',Level=6)
+          Refact = .TRUE.
+        END IF
+      END IF
+    END IF
+    IF( Distributed ) Refact = ( ParallelReduction( MERGE(1,0,Refact), 2 ) > 0 )
+    CALL ListAddLogical( sv % Values,'Direct Prec Last Fresh', Refact )
+    Cnt = Cnt + 1
+    CALL ListAddInteger( sv % Values,'Direct Prec Count', Cnt )
+
+    IF( .NOT. Refact ) THEN
+      CALL Info(Caller,'Reusing the factorization',Level=6)
+      CALL ListAddLogical( sv % Values,'Linear System Refactorize', .FALSE. )
+      RETURN
+    END IF
+
+    IF( .NOT. Alias ) P % Values = S % Values(1:nnz)
+
+    ! Regularization, see the keywords above. In parallel the diagonal of a shared dof is a partial
+    ! sum in each partition, the shifts are summed alike by the distributed factorization.
+    IF( Regul > 0.0_dp ) THEN
+      IF( ( P % COMPLEX .OR. P % RealComplex ) .AND. MODULO(n,2) == 0 ) THEN
+        BLOCK
+          INTEGER :: k, j11, j12, j21, j22
+          REAL(KIND=dp) :: x, y, shift
+          DO k=1,n/2
+            j11 = PrecEntry( 2*k-1, 2*k-1 ); j12 = PrecEntry( 2*k-1, 2*k )
+            j21 = PrecEntry( 2*k, 2*k-1 );   j22 = PrecEntry( 2*k, 2*k )
+            IF( j11 == 0 .OR. j22 == 0 ) CYCLE
+            x = ( P % Values(j11) + P % Values(j22) ) / 2
+            y = 0.0_dp
+            IF( j12 > 0 .AND. j21 > 0 ) y = ( P % Values(j21) - P % Values(j12) ) / 2
+            IF( ABS(y) <= EPSILON(x) * ABS(x) ) THEN
+              shift = Regul * ABS(x)
+            ELSE
+              shift = Regul * MIN( ABS(x), ABS(y) )
+            END IF
+            shift = SIGN( shift, x )
+            P % Values(j11) = P % Values(j11) + shift
+            P % Values(j22) = P % Values(j22) + shift
+          END DO
+        END BLOCK
+      ELSE
+        DO i=1,n
+          j = PrecEntry( i, i )
+          IF( j > 0 ) P % Values(j) = P % Values(j) * ( 1.0_dp + Regul )
+        END DO
+      END IF
+      WRITE( Message,'(A,ES10.3)') 'Regularized the diagonal, factor: ', Regul
+      CALL Info(Caller,Message,Level=6)
+    END IF
+
+    CALL Info(Caller,'Factorization at next application',Level=6)
+    CALL ListAddLogical( sv % Values,'Linear System Refactorize', .TRUE. )
+
+  CONTAINS
+
+    !> Position of entry (row,col) of the preconditioning matrix, 0 if not in its structure
+    FUNCTION PrecEntry( row, col ) RESULT( pos )
+      INTEGER :: row, col, pos
+      INTEGER :: l
+      pos = 0
+      DO l=P % Rows(row), P % Rows(row+1)-1
+        IF( P % Cols(l) == col ) THEN
+          pos = l; RETURN
+        END IF
+      END DO
+    END FUNCTION PrecEntry
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecCreate
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Release the "direct" preconditioner of matrix A.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecFree( A )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    TYPE(Matrix_t) :: A
+    TYPE(Matrix_t), POINTER :: P
+    TYPE(Solver_t), POINTER :: sv
+    LOGICAL :: Found
+
+    P => A % PrecMatrix
+    IF( .NOT. ASSOCIATED( P ) ) RETURN
+    A % PrecMatrix => NULL()
+    ! borrowed from the full local matrix in parallel, see DirectPrecCreate
+    P % ParallelInfo => NULL(); P % Perm => NULL()
+    sv => P % Solver
+    IF( ASSOCIATED( sv ) ) THEN
+      IF( ListGetLogical( sv % Values,'Direct Prec Alias', Found ) ) THEN
+        ! structure and values belong to the system matrix
+        P % Rows => NULL(); P % Cols => NULL(); P % Diag => NULL(); P % Values => NULL()
+      END IF
+    END IF
+    CALL FreeMatrix( P )
+    IF( ASSOCIATED( sv ) ) DEALLOCATE( sv )
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecFree
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Apply the "direct" preconditioner, real system: u = P^-1 v.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrec( u, v, ipar )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    INTEGER :: ipar(*)
+    REAL(KIND=dp) :: u(*), v(*)
+!------------------------------------------------------------------------------
+    INTEGER :: n
+
+    n = ipar(3)
+    CALL DirectPrecSolve( u, v, n, 'DirectPrec' )
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrec
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Apply the "direct" preconditioner, complex system: u = P^-1 v.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecComplex( u, v, ipar )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    INTEGER :: ipar(*)
+    COMPLEX(KIND=dp) :: u(*), v(*)
+!------------------------------------------------------------------------------
+    REAL(KIND=dp), ALLOCATABLE :: ru(:), rv(:)
+    INTEGER :: i, n
+
+    n = ipar(3)
+    ALLOCATE( ru(2*n), rv(2*n) )
+    DO i=1,n
+      rv(2*i-1) = REAL( v(i) )
+      rv(2*i)   = AIMAG( v(i) )
+    END DO
+    CALL DirectPrecSolve( ru, rv, 2*n, 'DirectPrecComplex' )
+    DO i=1,n
+      u(i) = CMPLX( ru(2*i-1), ru(2*i), KIND=dp )
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecComplex
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> u = P^-1 v for the "direct" preconditioner, u and v real, of the n rows the Krylov method
+!> works with. In parallel these are the rows owned by this partition: for a distributed
+!> factorization they are placed in the full local vector, and MUMPS sums the r.h.s. of the
+!> partitions, so the other rows are zero. All partitions call this together.
+!------------------------------------------------------------------------------
+  SUBROUTINE DirectPrecSolve( u, v, n, Caller )
+!------------------------------------------------------------------------------
+    USE DefUtils
+    IMPLICIT NONE
+    INTEGER :: n
+    REAL(KIND=dp) :: u(*), v(*)
+    CHARACTER(*) :: Caller
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t), POINTER :: A, P
+    TYPE(Solver_t), POINTER :: sv
+    REAL(KIND=dp), ALLOCATABLE :: x(:), b(:)
+    LOGICAL :: Found
+    INTEGER :: i, j, m
+
+    A => GlobalMatrix
+    P => A % PrecMatrix
+    IF( .NOT. ASSOCIATED( P ) .AND. ASSOCIATED( CurrentModel % Solver % Matrix ) ) &
+        P => CurrentModel % Solver % Matrix % PrecMatrix
+    IF( .NOT. ASSOCIATED( P ) ) CALL Fatal(Caller,'Preconditioner not created!')
+    sv => P % Solver
+
+    IF( ListGetLogical( sv % Values,'Direct Prec Distributed', Found ) ) THEN
+      m = P % NumberOfRows
+      ALLOCATE( x(m), b(m) )
+      b = 0.0_dp
+      x = 0.0_dp
+      j = 0
+      DO i=1,m
+        IF( P % ParallelInfo % NeighbourList(i) % Neighbours(1) == ParEnv % MyPE ) THEN
+          j = j + 1
+          IF( j <= n ) b(i) = v(j)
+        END IF
+      END DO
+      IF( j /= n ) CALL Fatal(Caller,'Size mismatch: '//I2S(n)//' vs '//I2S(j)//' own rows')
+      CALL DirectSolver( P, x, b, sv )
+      j = 0
+      DO i=1,m
+        IF( P % ParallelInfo % NeighbourList(i) % Neighbours(1) == ParEnv % MyPE ) THEN
+          j = j + 1
+          u(j) = x(i)
+        END IF
+      END DO
+    ELSE
+      IF( n /= P % NumberOfRows ) CALL Fatal(Caller,'Size mismatch: '//I2S(n)//' vs '//I2S(P % NumberOfRows))
+      ! a partition without own rows has nothing to factorize (block Jacobi)
+      IF( n > 0 ) CALL DirectSolver( P, u(1:n), v(1:n), sv )
+    END IF
+
+    CALL ListAddInteger( sv % Values,'Direct Prec Applications', &
+        ListGetInteger( sv % Values,'Direct Prec Applications', Found ) + 1 )
+    ! factorized once, the following applications only solve
+    IF( ListGetLogical( sv % Values,'Linear System Refactorize', Found ) ) &
+        CALL ListAddLogical( sv % Values,'Linear System Refactorize', .FALSE. )
+!------------------------------------------------------------------------------
+  END SUBROUTINE DirectPrecSolve
+!------------------------------------------------------------------------------

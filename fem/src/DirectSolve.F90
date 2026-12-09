@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -28,20 +28,20 @@
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland 
+! *           02101 Espoo, Finland
 ! *
 ! *  Original Date: 08 Jun 1997
 ! *
 ! *****************************************************************************/
 
-!> \ingroup ElmerLib 
+!> \ingroup ElmerLib
 !> \{
 
 !------------------------------------------------------------------------------
 !>  Module containing the direct solvers for linear systems given in CRS format.
 !> Included are Lapack band matrix solver, multifrontal Umfpack, MUMPS, SuperLU,
 !> Pardiso, and NVIDIA's GPU-based cuDSS. Note that many of these are linked in with ElmerSolver only
-!> if they are made available at the compilation time. 
+!> if they are made available at the compilation time.
 !------------------------------------------------------------------------------
 
 #include "../config.h"
@@ -63,6 +63,68 @@ MODULE DirectSolve
 
 CONTAINS
 
+!------------------------------------------------------------------------------
+!> Complex coefficient of the 2x2 block at position j (odd column) of the odd row i of
+!> the real representation of a complex matrix. A truly complex matrix stores [x -y; y x],
+!> read from the odd row only. A real matrix with (re,im) pairs (A % RealComplex) has a
+!> general block [A11 A12; A21 A22]; its complex-linear part x = (A11+A22)/2,
+!> y = (A21-A12)/2 is returned, the conjugate part (A11-A22)/2, (A12+A21)/2 is dropped.
+!> This needs the same sparsity pattern in both rows of a pair, see CheckPairPattern.
+!------------------------------------------------------------------------------
+  FUNCTION MatrixComplexEntry( A, i, j ) RESULT( z )
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t) :: A
+    INTEGER :: i, j
+    COMPLEX(KIND=dp) :: z
+    INTEGER :: k
+
+    IF( A % RealComplex .AND. .NOT. A % COMPLEX ) THEN
+      k = A % Rows(i+1) + j - A % Rows(i)
+      z = CMPLX( 0.5_dp * ( A % Values(j) + A % Values(k+1) ), &
+                 0.5_dp * ( A % Values(k) - A % Values(j+1) ), KIND=dp )
+    ELSE
+      z = CMPLX( A % Values(j), -A % Values(j+1), KIND=dp )
+    END IF
+!------------------------------------------------------------------------------
+  END FUNCTION MatrixComplexEntry
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> A real matrix with (re,im) pairs can be factorized as a complex matrix only if
+!> both rows of each pair have the same columns, and the columns come in pairs.
+!------------------------------------------------------------------------------
+  SUBROUTINE CheckPairPattern( A, Caller )
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t) :: A
+    CHARACTER(*) :: Caller
+    INTEGER :: i, j, k, n
+    LOGICAL :: Ok
+
+    IF( .NOT. A % RealComplex .OR. A % COMPLEX ) RETURN
+    n = A % NumberOfRows
+    Ok = ( MOD(n,2) == 0 )
+    DO i=1,n-1,2
+      IF( .NOT. Ok ) EXIT
+      IF( A % Rows(i+1)-A % Rows(i) /= A % Rows(i+2)-A % Rows(i+1) .OR. &
+          MOD( A % Rows(i+1)-A % Rows(i), 2 ) /= 0 ) THEN
+        Ok = .FALSE.; EXIT
+      END IF
+      k = A % Rows(i+1)
+      DO j=A % Rows(i), A % Rows(i+1)-1, 2
+        IF( MOD( A % Cols(j), 2 ) /= 1 .OR. A % Cols(j+1) /= A % Cols(j)+1 .OR. &
+            A % Cols(k) /= A % Cols(j) .OR. A % Cols(k+1) /= A % Cols(j+1) ) THEN
+          Ok = .FALSE.; EXIT
+        END IF
+        k = k + 2
+      END DO
+    END DO
+    IF( .NOT. Ok ) CALL Fatal( Caller, 'Real matrix with (re,im) pairs has an incomplete '//&
+        '2x2 pair structure, cannot form its complex-linear part!' )
+!------------------------------------------------------------------------------
+  END SUBROUTINE CheckPairPattern
+!------------------------------------------------------------------------------
+
 
 !------------------------------------------------------------------------------
 !> Solver the complex linear system using direct band matrix solver from of Lapack.
@@ -75,7 +137,7 @@ CONTAINS
      REAL(KIND=dp) :: x(*),b(*)
 !------------------------------------------------------------------------------
 
-   
+
      INTEGER :: i,j,k,istat,Subband,N
      COMPLEX(KIND=dp), ALLOCATABLE :: BA(:,:)
 
@@ -178,7 +240,7 @@ CONTAINS
 
      END IF
 !------------------------------------------------------------------------------
-  END SUBROUTINE ComplexBandSolver 
+  END SUBROUTINE ComplexBandSolver
 !------------------------------------------------------------------------------
 
 
@@ -298,7 +360,7 @@ CONTAINS
      END IF
 
 !------------------------------------------------------------------------------
-  END SUBROUTINE BandSolver 
+  END SUBROUTINE BandSolver
 !------------------------------------------------------------------------------
 
 
@@ -422,7 +484,7 @@ CONTAINS
   INTEGER(KIND=UMFPACK_LONG_FORTRAN_TYPE), ALLOCATABLE :: LRows(:), LCols(:)
 
   SAVE iInfo, Control
- 
+
   LOGICAL :: Factorize, FreeFactorize, stat, BigMode
 
   IF ( PRESENT(Free_Fact) ) THEN
@@ -517,7 +579,7 @@ CONTAINS
     PRINT*, 'Error occurred in umf4sol: ', iinfo(1)
     ERROR STOP EXIT_ERROR
   END IF
- 
+
   FreeFactorize = ListGetLogical( Solver % Values, &
       'Linear System Free Factorization', stat )
   IF ( .NOT. stat ) FreeFactorize = .TRUE.
@@ -627,7 +689,7 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !> Solves a linear system using NVIDIA's GPU cuDSS (CUDA direct sparse solver).
-!> Single-GPU only, single MPI. Upper-triangle extraction only for SPD systems. 
+!> Single-GPU only, single MPI. Upper-triangle extraction only for SPD systems.
 !> Complex systems always use the general matrix type for factorization (LU).
 !> CUDSS_SolveSystem subroutine was written by D. Reeves.
 !------------------------------------------------------------------------------
@@ -690,21 +752,28 @@ CONTAINS
 
   IF ( PRESENT(Free_Fact) ) THEN
     IF ( Free_Fact ) THEN
-      IF ( A % Cudss/=0 ) THEN
-        CALL cudss_ffree(A % Cudss)
-        A % Cudss = 0
+      IF ( A % Cudss % Handle/=0 ) THEN
+        CALL cudss_ffree(A % Cudss % Handle)
+        A % Cudss % Handle = 0
       END IF
       RETURN
     END IF
   END IF
 
-  ! Single GPU, single MPI task. Nothing here looks at A % ParallelInfo or
-  ! builds a global numbering the way the Mumps paths do, so with more than one
-  ! task each would factorize its own local block and return an answer that is
-  ! wrong without saying so. Refuse instead of solving the wrong system.
   IF ( ParEnv % PEs > 1 ) THEN
+#ifdef HAVE_MPI
+    IF ( ASSOCIATED(A % ParallelInfo) ) THEN
+      IF ( A % Complex ) THEN
+        CALL CUDSS_DistSolveComplex( Solver, A, x, b, Free_Fact )
+      ELSE
+        CALL CUDSS_DistSolveReal( Solver, A, x, b, Free_Fact )
+      END IF
+      RETURN
+    END IF
+#endif
     CALL Fatal('CUDSS_SolveSystem', &
-        'cuDSS Elmer interface is single-GPU and serial only.')
+        'cuDSS parallel mode requires ParallelInfo (built by ParallelInitMatrix); '// &
+        'the no-ParallelInfo parallel case is not implemented.')
   END IF
 
   ! A complex system is stored by Elmer as a real one of twice the order,
@@ -717,14 +786,14 @@ CONTAINS
      'Linear System Refactorize', Found )
   IF ( .NOT. Found ) Factorize = .TRUE.
 
-  IF ( Factorize .OR. A % Cudss==0 ) THEN
-    IF ( A % Cudss/=0 ) THEN
-      CALL cudss_ffree(A % Cudss)
-      A % Cudss = 0
+  IF ( Factorize .OR. A % Cudss % Handle==0 ) THEN
+    IF ( A % Cudss % Handle/=0 ) THEN
+      CALL cudss_ffree(A % Cudss % Handle)
+      A % Cudss % Handle = 0
     END IF
 
     ! Linear System Matrix Type Positive Definite keyword (as Pardiso_SolveSystem),
-    ! mapped to cuDSS's own matrix types. cuDSS also supports Hermitian matrices, 
+    ! mapped to cuDSS's own matrix types. cuDSS also supports Hermitian matrices,
     ! HPD and Real Symmetric factorization, not implemented, check docs
     mat_type = ListGetString(Solver % Values,'Linear System Matrix Type',Found)
     IF ( Found ) THEN
@@ -788,18 +857,18 @@ CONTAINS
         DO j=A % Rows(i),A % Rows(i+1)-1,2
           k = k + 1
           ZCols(k) = A % Cols(j)/2 + 1
-          ZVals(k) = CMPLX( A % Values(j), -A % Values(j+1), KIND=dp )
+          ZVals(k) = MatrixComplexEntry( A, i, j )
         END DO
         ZRows(ip+1) = k + 1
       END DO
 
-      A % Cudss = cudss_zfactorize( n, nnz, ZRows, ZCols, ZVals, mtype )
+      A % Cudss % Handle = cudss_zfactorize( n, nnz, ZRows, ZCols, ZVals, mtype )
       DEALLOCATE( ZRows, ZCols, ZVals )
 
-      IF ( A % Cudss == 0 ) THEN
+      IF ( A % Cudss % Handle == 0 ) THEN
         CALL Fatal('CUDSS_SolveSystem','cuDSS analysis/factorization failed.')
       END IF
-    ! real general system, 
+    ! real general system,
     ELSE IF ( mtype == 0 ) THEN
       Rows => A % Rows
       Cols => A % Cols
@@ -834,11 +903,11 @@ CONTAINS
 
     IF ( .NOT. A % Complex ) THEN
       nnz = Rows(A % NumberOfRows+1)-1
-      A % Cudss = cudss_ffactorize( A % NumberOfRows, nnz, Rows, Cols, Vals, mtype )
+      A % Cudss % Handle = cudss_ffactorize( A % NumberOfRows, nnz, Rows, Cols, Vals, mtype )
 
       IF ( mtype /= 0 ) DEALLOCATE( TRows, TCols, TVals )
 
-      IF ( A % Cudss == 0 ) THEN
+      IF ( A % Cudss % Handle == 0 ) THEN
         CALL Fatal('CUDSS_SolveSystem','cuDSS analysis/factorization failed.')
       END IF
     END IF
@@ -855,7 +924,7 @@ CONTAINS
       zb(i/2+1) = CMPLX( b(i), b(i+1), KIND=dp )
     END DO
 
-    CALL cudss_zsolve( A % Cudss, n, zx, zb, SolveOk )
+    CALL cudss_zsolve( A % Cudss % Handle, n, zx, zb, SolveOk )
     IF ( SolveOk == 0 ) THEN
       DEALLOCATE( zb, zx )
       CALL Fatal('CUDSS_SolveSystem','cuDSS solve failed.')
@@ -868,7 +937,7 @@ CONTAINS
 
     DEALLOCATE( zb, zx )
   ELSE
-    CALL cudss_fsolve( A % Cudss, A % NumberOfRows, x, b, SolveOk )
+    CALL cudss_fsolve( A % Cudss % Handle, A % NumberOfRows, x, b, SolveOk )
     IF ( SolveOk == 0 ) CALL Fatal('CUDSS_SolveSystem','cuDSS solve failed.')
   END IF
 
@@ -877,14 +946,623 @@ CONTAINS
   IF ( .NOT. Found ) FreeFactorize = .TRUE.
 
   IF ( Factorize .AND. FreeFactorize ) THEN
-    CALL cudss_ffree(A % Cudss)
-    A % Cudss = 0
+    CALL cudss_ffree(A % Cudss % Handle)
+    A % Cudss % Handle = 0
   END IF
 #else
    CALL Fatal( 'CUDSS_SolveSystem', 'cuDSS Solver has not been installed.' )
 #endif
 !------------------------------------------------------------------------------
   END SUBROUTINE CUDSS_SolveSystem
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Distributed (MGMN) cuDSS solve for a general real system
+!> Ranks are assigned contiguous range of global indices with ContinuousNumbering 
+!> for the rows they own. Then cuDSS receives non-overlapping block-row partition.
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_DistSolveReal( Solver, A, x, b, Free_Fact )
+!------------------------------------------------------------------------------
+#ifdef HAVE_CUDSS
+#  if defined(ELMER_HAVE_MPI_MODULE)
+    USE mpi
+#  endif
+#endif
+    LOGICAL, OPTIONAL :: Free_Fact
+    LOGICAL :: FreeFactorize
+    TYPE(Solver_t) :: Solver
+    TYPE(Matrix_t) :: A
+    REAL(KIND=dp) :: x(*), b(*)
+
+#ifdef HAVE_CUDSS
+#  if defined(ELMER_HAVE_MPIF_HEADER)
+    INCLUDE 'mpif.h'
+#  endif
+    INTERFACE
+      ! cudss is in/out: 0 on the first factorization (a context is created),
+      ! the live context thereafter (reused handle, factors rebuilt), 0 on failure.
+      ! reuse_pivoting (0/1): on a value-only refactorization, run
+      ! CUDSS_PHASE_REFACTORIZATION (reuse the pivot pattern) instead of
+      ! CUDSS_PHASE_FACTORIZATION. Ignored on the first build / a rebuild.
+      SUBROUTINE cudss_dfactorize_par(cudss,nglob,nnz_glob,nloc,nnzloc,first_row,last_row, &
+          rows,cols,vals,mtype,reuse_pivoting,fcomm) BIND(c,NAME="cudss_dfactorize_par")
+        USE Types
+        INTEGER(KIND=AddrInt) :: cudss
+        INTEGER :: nglob,nnz_glob,nloc,nnzloc,first_row,last_row,mtype,reuse_pivoting,fcomm
+        INTEGER :: rows(*), cols(*)
+        REAL(KIND=dp) :: vals(*)
+      END SUBROUTINE cudss_dfactorize_par
+
+      SUBROUTINE cudss_fsolve(cudss, n, x, b, status) BIND(c,NAME="cudss_fsolve")
+        USE Types
+        REAL(KIND=dp) :: x(*), b(*)
+        INTEGER :: n, status
+        INTEGER(KIND=AddrInt) :: cudss
+      END SUBROUTINE cudss_fsolve
+    END INTERFACE
+
+    LOGICAL :: Factorize, Found
+    INTEGER :: n, i, nOwnLoc, gStartLoc, nGlob, nnzLoc, nnzGlob
+    INTEGER :: first_row, last_row, mtype, SolveOk, ierr, reuse_piv
+    INTEGER, ALLOCATABLE :: Owner(:), Rloc(:), Cloc(:)
+    REAL(KIND=dp), ALLOCATABLE :: Vloc(:), bsum(:), bloc(:), xloc(:)
+
+    ! Free-only entry (matches the serial path's Free_Fact handling).
+    IF ( PRESENT(Free_Fact) ) THEN
+      IF ( Free_Fact ) THEN
+        CALL CUDSS_FreeHandle( A )
+        RETURN
+      END IF
+    END IF
+
+    n = A % NumberOfRows
+
+    ! Global continuous numbering. Caching is checked in CUDSS_GRenumberAndCount 
+    CALL CUDSS_GRenumberAndCount( A )
+    nOwnLoc   = A % Cudss % nOwnLoc
+    gStartLoc = A % Cudss % gStartLoc
+    nGlob     = A % Cudss % nGlob
+
+    ALLOCATE( Owner(n) )
+    Owner = MERGE( 1, 0, A % Gorder > gStartLoc .AND. A % Gorder <= gStartLoc + nOwnLoc )
+
+    first_row = gStartLoc                 ! 0-based, inclusive
+    last_row  = gStartLoc + nOwnLoc - 1   ! empty rank: last_row = first_row-1
+
+    mtype = 0   ! real general only in this draft
+
+    Factorize = ListGetLogical( Solver % Values, 'Linear System Refactorize', Found )
+    IF ( .NOT. Found ) Factorize = .TRUE.
+
+    IF ( Factorize .OR. A % Cudss % Handle==0 ) THEN
+      ! No full free here: cudss_dfactorize_par reuses the live handle/comm layer
+      ! when A % Cudss % Handle is set and only rebuilds the factors, which avoids the
+      ! per-timestep comm-layer leak in the distributed path.
+
+      ! Reuse the pivot pattern on a value-only refactorization
+      ! when the user asks for it; the first build always full-factorizes.
+      reuse_piv = 0
+      IF ( ListGetLogical( Solver % Values, 'Linear System Reuse Pivoting', Found ) ) &
+          reuse_piv = 1
+
+      ! Assemble the owned rows into one fully summed CSR with global column
+      ! indices. This is where the shared interface rows are summed into their
+      ! owner -- the clean partition does not overlap, so cuDSS does not sum.
+      CALL CUDSS_AssembleOwnedRowsR( A, Owner, nOwnLoc, gStartLoc, &
+              Rloc, Cloc, Vloc, nnzLoc )
+      CALL MPI_ALLREDUCE( nnzLoc, nnzGlob, 1, MPI_INTEGER, MPI_SUM, A % Comm, ierr )
+
+      CALL cudss_dfactorize_par( A % Cudss % Handle, nGlob, nnzGlob, nOwnLoc, nnzLoc, &
+              first_row, last_row, Rloc, Cloc, Vloc, mtype, reuse_piv, A % Comm )
+      DEALLOCATE( Rloc, Cloc, Vloc )
+
+      IF ( A % Cudss % Handle == 0 ) &
+          CALL Fatal('CUDSS_SolveSystem','distributed cuDSS factorization failed.')
+    END IF
+
+    ! Right-hand side: ParallelSumVector makes every shared row hold the full,
+    ! summed value on all sharers; we then take the owned rows into the local
+    ! block. b itself is left untouched (work on a copy).
+    ALLOCATE( bsum(n), bloc(MAX(nOwnLoc,1)), xloc(MAX(nOwnLoc,1)) )
+    bsum(1:n) = b(1:n)
+    CALL ParallelSumVector( A, bsum )
+    DO i=1,n
+      IF ( Owner(i)==1 ) bloc(A % Gorder(i)-gStartLoc) = bsum(i)
+    END DO
+    DEALLOCATE( bsum )
+
+    CALL cudss_fsolve( A % Cudss % Handle, nOwnLoc, xloc, bloc, SolveOk )
+    IF ( SolveOk == 0 ) &
+        CALL Fatal('CUDSS_SolveSystem','distributed cuDSS solve failed.')
+
+    ! Scatter the owned solution onto our rows, then let the shared rows pick up
+    ! their owner's value (the non-owned rows are zero going into the sum, and
+    ! adding zero is exact), exactly as MumpsScatterSolutionR does.
+    x(1:n) = 0.0_dp
+    DO i=1,n
+      IF ( Owner(i)==1 ) x(i) = xloc(A % Gorder(i)-gStartLoc)
+    END DO
+    CALL ParallelSumVector( A, x(1:n) )
+
+    DEALLOCATE( bloc, xloc, Owner )
+
+    FreeFactorize = ListGetLogical( Solver % Values, &
+        'Linear System Free Factorization', Found )
+    IF( Found .and. FreeFactorize ) then
+      Call Warn('CUDSS_DistSolveReal','Freeing factorization of distributed cuDSS solver is not available.')
+    END IF
+#else
+    CALL Fatal( 'CUDSS_DistSolveReal', 'cuDSS Solver has not been installed.' )
+#endif
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_DistSolveReal
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Distributed (MGMN) cuDSS solve for a complex system.
+!> Renumbers/reassembles in real 2x2-block representation of complex system and then
+!> uses that to factorize in complex arithmetic (CUDSS_C_64F) in cuDSS. 
+!> If the renumbering/reassembling of consecutive rows is not unanimous across ranks,
+!> then falls back to real factorization of the original 2x2-block matrix.
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_DistSolveComplex( Solver, A, x, b, Free_Fact )
+!------------------------------------------------------------------------------
+#ifdef HAVE_CUDSS
+#  if defined(ELMER_HAVE_MPI_MODULE)
+    USE mpi
+#  endif
+#endif
+    LOGICAL, OPTIONAL :: Free_Fact
+    LOGICAL :: FreeFactorize
+    TYPE(Solver_t) :: Solver
+    TYPE(Matrix_t) :: A
+    REAL(KIND=dp) :: x(*), b(*)
+
+#ifdef HAVE_CUDSS
+#  if defined(ELMER_HAVE_MPIF_HEADER)
+    INCLUDE 'mpif.h'
+#  endif
+    INTERFACE
+      ! cudss is in/out: 0 on the first factorization (a context is created),
+      ! the live context thereafter (reused handle, factors rebuilt), 0 on failure.
+      ! reuse_pivoting (0/1): on a value-only refactorization, run
+      ! CUDSS_PHASE_REFACTORIZATION (reuse the pivot pattern) instead of
+      ! CUDSS_PHASE_FACTORIZATION. Ignored on the first build / a rebuild.
+      SUBROUTINE cudss_zdfactorize_par(cudss,nglob,nnz_glob,nloc,nnzloc,first_row,last_row, &
+          rows,cols,vals,mtype,reuse_pivoting,fcomm) BIND(c,NAME="cudss_zdfactorize_par")
+        USE Types
+        INTEGER(KIND=AddrInt) :: cudss
+        INTEGER :: nglob,nnz_glob,nloc,nnzloc,first_row,last_row,mtype,reuse_pivoting,fcomm
+        INTEGER :: rows(*), cols(*)
+        COMPLEX(KIND=dp) :: vals(*)
+      END SUBROUTINE cudss_zdfactorize_par
+
+      SUBROUTINE cudss_zsolve(cudss, n, x, b, status) BIND(c,NAME="cudss_zsolve")
+        USE Types
+        COMPLEX(KIND=dp) :: x(*), b(*)
+        INTEGER :: n, status
+        INTEGER(KIND=AddrInt) :: cudss
+      END SUBROUTINE cudss_zsolve
+    END INTERFACE
+
+    LOGICAL :: Factorize, Found
+    INTEGER :: n, i, lc, nOwnLoc, gStartLoc, nOwnC, gStartC, nGlob, nGlobC
+    INTEGER :: nnzLoc, nnzLocC, nnzGlobC, first_row, last_row, mtype, SolveOk, ierr
+    INTEGER :: evenLoc, evenAll, reuse_piv
+    INTEGER, ALLOCATABLE :: Owner(:), Rloc(:), Cloc(:), ZRloc(:), ZCloc(:)
+    REAL(KIND=dp), ALLOCATABLE :: Vloc(:), bsum(:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: ZVloc(:), zbloc(:), zxloc(:)
+
+    ! Free-only entry.
+    IF ( PRESENT(Free_Fact) ) THEN
+      IF ( Free_Fact ) THEN
+        CALL CUDSS_FreeHandle( A )
+        RETURN
+      END IF
+    END IF
+
+    n = A % NumberOfRows
+
+    ! Global continuous numbering. Caching is checked in CUDSS_GRenumberAndCount.
+    CALL CUDSS_GRenumberAndCount( A )
+    nOwnLoc   = A % Cudss % nOwnLoc
+    gStartLoc = A % Cudss % gStartLoc
+    nGlob     = A % Cudss % nGlob
+
+    ALLOCATE( Owner(n) )
+    Owner = MERGE( 1, 0, A % Gorder > gStartLoc .AND. A % Gorder <= gStartLoc + nOwnLoc )
+
+    ! Complex blocks need an even owned base and count on every rank; the choice
+    ! must be unanimous or the collective factorize would diverge. If it does not
+    ! hold everywhere, fall back to the real-ERF driver (which redoes the
+    ! numbering, harmlessly, since it is deterministic).
+    evenLoc = 0
+    IF ( MODULO(gStartLoc,2)==0 .AND. MODULO(nOwnLoc,2)==0 ) evenLoc = 1
+    CALL MPI_ALLREDUCE( evenLoc, evenAll, 1, MPI_INTEGER, MPI_MIN, A % Comm, ierr )
+    IF ( evenAll == 0 ) THEN
+      DEALLOCATE( Owner )
+      CALL Info('CUDSS_SolveSystem', &
+          'Complex blocks do not number cleanly; using the real 2x2-block form.', Level=6)
+      CALL CUDSS_DistSolveReal( Solver, A, x, b, Free_Fact )
+      RETURN
+    END IF
+
+    nOwnC   = nOwnLoc / 2
+    gStartC = gStartLoc / 2
+    nGlobC  = nGlob / 2
+
+    first_row = gStartC                 ! 0-based complex, inclusive
+    last_row  = gStartC + nOwnC - 1
+
+    mtype = 0   ! general (the complex systems Elmer sends here are not Hermitian)
+
+    Factorize = ListGetLogical( Solver % Values, 'Linear System Refactorize', Found )
+    IF ( .NOT. Found ) Factorize = .TRUE.
+
+    IF ( Factorize .OR. A % Cudss % Handle==0 ) THEN
+      ! No full free here: cudss_zdfactorize_par reuses the live handle/comm layer
+      ! when A % Cudss % Handle is set and only rebuilds the factors, which avoids the
+      ! per-timestep comm-layer leak in the distributed path.
+
+      ! Reuse the pivot pattern on a value-only refactorization
+      ! when the user asks for it; the first build always full-factorizes.
+      reuse_piv = 0
+      IF ( ListGetLogical( Solver % Values, 'Linear System Reuse Pivoting', Found ) ) &
+          reuse_piv = 1
+
+      ! Assemble the owned scalar rows (real, summed), then pack the 2x2 blocks
+      ! into a complex CSR of order nOwnC.
+      CALL CUDSS_AssembleOwnedRowsR( A, Owner, nOwnLoc, gStartLoc, &
+              Rloc, Cloc, Vloc, nnzLoc )
+      CALL CUDSS_PackOwnedComplex( Rloc, Cloc, Vloc, nOwnC, &
+              ZRloc, ZCloc, ZVloc, nnzLocC )
+      DEALLOCATE( Rloc, Cloc, Vloc )
+
+      CALL MPI_ALLREDUCE( nnzLocC, nnzGlobC, 1, MPI_INTEGER, MPI_SUM, A % Comm, ierr )
+
+      CALL cudss_zdfactorize_par( A % Cudss % Handle, nGlobC, nnzGlobC, nOwnC, nnzLocC, &
+              first_row, last_row, ZRloc, ZCloc, ZVloc, mtype, reuse_piv, A % Comm )
+      DEALLOCATE( ZRloc, ZCloc, ZVloc )
+
+      IF ( A % Cudss % Handle == 0 ) &
+          CALL Fatal('CUDSS_SolveSystem','distributed complex cuDSS factorization failed.')
+    END IF
+
+    ! Right-hand side: sum shared contributions in the real 2n vector, then pack
+    ! each owned block's (Re,Im) scalar pair into one complex entry.
+    ALLOCATE( bsum(n), zbloc(MAX(nOwnC,1)), zxloc(MAX(nOwnC,1)) )
+    bsum(1:n) = b(1:n)
+    CALL ParallelSumVector( A, bsum )
+    DO i=1,n,2                                  ! odd scalar rows = block first rows
+      IF ( Owner(i)==1 ) THEN
+        lc = (A % Gorder(i)+1)/2 - gStartC      ! local complex row
+        zbloc(lc) = CMPLX( bsum(i), bsum(i+1), KIND=dp )
+      END IF
+    END DO
+    DEALLOCATE( bsum )
+
+    CALL cudss_zsolve( A % Cudss % Handle, nOwnC, zxloc, zbloc, SolveOk )
+    IF ( SolveOk == 0 ) &
+        CALL Fatal('CUDSS_SolveSystem','distributed complex cuDSS solve failed.')
+
+    ! Scatter the owned solution back into the real 2n vector (Re,Im per block),
+    ! then let the shared rows pick up their owner's value.
+    x(1:n) = 0.0_dp
+    DO i=1,n,2
+      IF ( Owner(i)==1 ) THEN
+        lc = (A % Gorder(i)+1)/2 - gStartC
+        x(i)   = REAL( zxloc(lc), KIND=dp )
+        x(i+1) = AIMAG( zxloc(lc) )
+      END IF
+    END DO
+    CALL ParallelSumVector( A, x(1:n) )
+
+    DEALLOCATE( zbloc, zxloc, Owner )
+
+    FreeFactorize = ListGetLogical( Solver % Values, &
+        'Linear System Free Factorization', Found )
+    IF( Found .AND. FreeFactorize ) THEN
+      Call Warn('CUDSS_DistSolveComplex','Freeing factorization of distributed cuDSS solver is not available.')
+    END IF
+#else
+    CALL Fatal( 'CUDSS_DistSolveComplex', 'cuDSS Solver has not been installed.' )
+#endif
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_DistSolveComplex
+!------------------------------------------------------------------------------
+
+
+#ifdef HAVE_CUDSS
+!------------------------------------------------------------------------------
+!> Global contiguous renumbering of dofs with ContinuousNumbering and counting
+!> global dofs with MPI_ALLREDUCE for CUDSS MGMN. This rank is assigned to rows
+!> [gStartLoc+1, gStartLoc+nOwnLoc] in the global system.
+!> Cached numbering is used if A % cudss % nOwnLoc >= 0 and A % Gorder is associated.
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_GRenumberAndCount( A )
+!------------------------------------------------------------------------------
+#ifdef ELMER_HAVE_MPI_MODULE
+    USE mpi
+#endif
+    TYPE(Matrix_t) :: A
+#ifdef ELMER_HAVE_MPIF_HEADER
+    INCLUDE 'mpif.h'
+#endif
+    INTEGER, ALLOCATABLE :: Owner(:)
+    INTEGER :: n, ierr
+!------------------------------------------------------------------------------
+    n = A % NumberOfRows
+
+    ! Cache hit
+    IF ( A % Cudss % nOwnLoc >= 0 .AND. ASSOCIATED(A % Gorder) ) THEN
+      IF ( SIZE(A % Gorder) == n ) RETURN
+    END IF
+
+    IF ( ASSOCIATED(A % Gorder) ) DEALLOCATE(A % Gorder)
+    ALLOCATE( A % Gorder(n), Owner(n) )
+    CALL ContinuousNumbering( A % ParallelInfo, A % Perm, A % Gorder, Owner, &
+            nOwn=A % Cudss % nOwnLoc, gStart=A % Cudss % gStartLoc )
+    CALL MPI_ALLREDUCE( SUM(Owner), A % Cudss % nGlob, 1, MPI_INTEGER, MPI_SUM, &
+            A % Comm, ierr )
+    DEALLOCATE( Owner )
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_GRenumberAndCount
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Free the stored cuDSS factorization handle if one is held, then clear it.
+!> Shared by the distributed drivers for the free-only entry, the refactor
+!> teardown, and the post-solve free.
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_FreeHandle( A )
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t) :: A
+    INTERFACE
+      SUBROUTINE cudss_ffree(cudss) BIND(c,NAME="cudss_ffree")
+        USE Types
+        INTEGER(KIND=AddrInt) :: cudss
+      END SUBROUTINE cudss_ffree
+    END INTERFACE
+    IF ( A % Cudss % Handle /= 0 ) THEN
+      CALL cudss_ffree( A % Cudss % Handle )
+      A % Cudss % Handle = 0
+    END IF
+    ! Invalidate the cached MGMN renumbering; the next factorization recomputes
+    ! it. A % Gorder is left for FreeMatrix to release (it is shared storage).
+    A % Cudss % nOwnLoc = -1
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_FreeHandle
+!------------------------------------------------------------------------------
+#endif
+
+
+!------------------------------------------------------------------------------
+!> Pack an owned-block real 2x2 CSR (scalar-row space, as produced by
+!> CUDSS_AssembleOwnedRowsR) into a complex CSR of order nOwnC. 
+!> The complex CSR values are collected from the odd rows of the real 
+!> 2x2-block matrix.
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_PackOwnedComplex( Rloc, Cloc, Vloc, nOwnC, &
+             ZRloc, ZCloc, ZVloc, nnzLocC )
+!------------------------------------------------------------------------------
+    INTEGER :: Rloc(:), Cloc(:), nOwnC, nnzLocC
+    INTEGER, ALLOCATABLE :: ZRloc(:), ZCloc(:)
+    REAL(KIND=dp) :: Vloc(:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: ZVloc(:)
+    INTEGER :: kc, p, hi, q, nnzR
+!------------------------------------------------------------------------------
+    ! Complex nnz = half the real nnz of the odd rows. The odd scalar row of
+    ! block kc is local row 2*kc-1.
+    nnzR = 0
+    DO kc=1,nOwnC
+      nnzR = nnzR + ( Rloc(2*kc) - Rloc(2*kc-1) )
+    END DO
+    nnzLocC = nnzR / 2
+
+    ALLOCATE( ZRloc(nOwnC+1), ZCloc(MAX(nnzLocC,1)), ZVloc(MAX(nnzLocC,1)) )
+    ZRloc(1) = 1
+    q = 0
+    DO kc=1,nOwnC
+      p  = Rloc(2*kc-1)
+      hi = Rloc(2*kc) - 1
+      DO WHILE ( p < hi )
+        ! Expect the ERF pair: col 2m-1 (a) immediately followed by col 2m (-b).
+        IF ( Cloc(p+1) /= Cloc(p)+1 .OR. MODULO(Cloc(p),2)/=1 ) &
+            CALL Fatal('CUDSS_PackOwnedComplex', &
+                'Owned real block is not in 2x2 ERF pairing; cannot pack to complex.')
+        q = q + 1
+        ZCloc(q) = (Cloc(p)+1)/2                         ! global complex column (1-based)
+        ZVloc(q) = CMPLX( Vloc(p), -Vloc(p+1), KIND=dp ) ! a + b i
+        p = p + 2
+      END DO
+      ZRloc(kc+1) = q + 1
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_PackOwnedComplex
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Build the fully assembled CSR of this rank's owned rows for the distributed
+!> cuDSS solve. Every local row is sent to the rank that owns it (owned rows go
+!> to self), tagged with global row and column indices; the owner accumulates
+!> all contributions, summing the partial interface rows that several
+!> partitions hold. Duplicate columns within a row are merged so the result is
+!> a clean CSR (global 1-based column indices, owned rows in global order).
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_AssembleOwnedRowsR( A, Owner, nOwnLoc, gStartLoc, &
+             Rloc, Cloc, Vloc, nnzLoc )
+!------------------------------------------------------------------------------
+#  if defined(ELMER_HAVE_MPI_MODULE)
+    USE mpi
+#  endif
+    TYPE(Matrix_t) :: A
+    INTEGER :: Owner(:), nOwnLoc, gStartLoc, nnzLoc
+    INTEGER, ALLOCATABLE :: Rloc(:), Cloc(:)
+    REAL(KIND=dp), ALLOCATABLE :: Vloc(:)
+#  if defined(ELMER_HAVE_MPIF_HEADER)
+    INCLUDE 'mpif.h'
+#  endif
+    INTEGER, POINTER :: nb(:)
+    INTEGER :: PEs, me, n, i, j, k, tgt, ierr, nsend, nrecv, lr, p, q, lo, hi, col, ndist
+    INTEGER, ALLOCATABLE :: scnt(:), sdsp(:), rcnt(:), rdsp(:), pos(:)
+    INTEGER, ALLOCATABLE :: sGrow(:), sGcol(:), rGrow(:), rGcol(:)
+    REAL(KIND=dp), ALLOCATABLE :: sVal(:), rVal(:)
+    INTEGER, ALLOCATABLE :: cnt(:), stageRow(:), stageCol(:)
+    REAL(KIND=dp), ALLOCATABLE :: stageVal(:)
+    REAL(KIND=dp) :: v
+!------------------------------------------------------------------------------
+    n   = A % NumberOfRows
+    PEs = ParEnv % PEs
+    me  = ParEnv % MyPE
+
+    ALLOCATE( scnt(PEs), sdsp(PEs), rcnt(PEs), rdsp(PEs), pos(PEs) )
+
+    ! Count entries bound for each row's owner (owned rows -> self).
+    scnt = 0
+    DO i=1,n
+      IF ( Owner(i)==1 ) THEN
+        tgt = me
+      ELSE
+        nb => A % ParallelInfo % NeighbourList(i) % Neighbours
+        tgt = nb(1)
+      END IF
+      scnt(tgt+1) = scnt(tgt+1) + ( A % Rows(i+1) - A % Rows(i) )
+    END DO
+
+    sdsp(1) = 0
+    DO i=2,PEs
+      sdsp(i) = sdsp(i-1) + scnt(i-1)
+    END DO
+    nsend = sdsp(PEs) + scnt(PEs)
+    ALLOCATE( sGrow(MAX(nsend,1)), sGcol(MAX(nsend,1)), sVal(MAX(nsend,1)) )
+
+    ! Pack (global row, global column, value) grouped by target rank.
+    pos = sdsp
+    DO i=1,n
+      IF ( Owner(i)==1 ) THEN
+        tgt = me
+      ELSE
+        nb => A % ParallelInfo % NeighbourList(i) % Neighbours
+        tgt = nb(1)
+      END IF
+      DO j=A % Rows(i), A % Rows(i+1)-1
+        pos(tgt+1) = pos(tgt+1) + 1
+        sGrow(pos(tgt+1)) = A % Gorder(i)
+        sGcol(pos(tgt+1)) = A % Gorder(A % Cols(j))
+        sVal (pos(tgt+1)) = A % Values(j)
+      END DO
+    END DO
+
+    CALL MPI_ALLTOALL( scnt, 1, MPI_INTEGER, rcnt, 1, MPI_INTEGER, A % Comm, ierr )
+    rdsp(1) = 0
+    DO i=2,PEs
+      rdsp(i) = rdsp(i-1) + rcnt(i-1)
+    END DO
+    nrecv = rdsp(PEs) + rcnt(PEs)
+
+    ALLOCATE( rGrow(MAX(nrecv,1)), rGcol(MAX(nrecv,1)), rVal(MAX(nrecv,1)) )
+    CALL MPI_ALLTOALLV( sGrow, scnt, sdsp, MPI_INTEGER, &
+                        rGrow, rcnt, rdsp, MPI_INTEGER, A % Comm, ierr )
+    CALL MPI_ALLTOALLV( sGcol, scnt, sdsp, MPI_INTEGER, &
+                        rGcol, rcnt, rdsp, MPI_INTEGER, A % Comm, ierr )
+    CALL MPI_ALLTOALLV( sVal, scnt, sdsp, MPI_DOUBLE_PRECISION, &
+                        rVal, rcnt, rdsp, MPI_DOUBLE_PRECISION, A % Comm, ierr )
+    DEALLOCATE( sGrow, sGcol, sVal )
+
+    ! Bin received entries by owned local row (global row - gStartLoc).
+    ALLOCATE( cnt(MAX(nOwnLoc,1)) )
+    cnt = 0
+    DO k=1,nrecv
+      lr = rGrow(k) - gStartLoc
+      IF ( lr < 1 .OR. lr > nOwnLoc ) &
+          CALL Fatal('CUDSS_AssembleOwnedRowsR', &
+              'Received a row this rank does not own; numbering is inconsistent.')
+      cnt(lr) = cnt(lr) + 1
+    END DO
+
+    ALLOCATE( stageRow(nOwnLoc+1) )
+    stageRow(1) = 1
+    DO lr=1,nOwnLoc
+      stageRow(lr+1) = stageRow(lr) + cnt(lr)
+    END DO
+
+    ALLOCATE( stageCol(MAX(nrecv,1)), stageVal(MAX(nrecv,1)) )
+    cnt = stageRow(1:nOwnLoc)          ! running insertion position per row
+    DO k=1,nrecv
+      lr = rGrow(k) - gStartLoc
+      stageCol(cnt(lr)) = rGcol(k)
+      stageVal(cnt(lr)) = rVal(k)
+      cnt(lr) = cnt(lr) + 1
+    END DO
+    DEALLOCATE( rGrow, rGcol, rVal )
+
+    ! Sort each row segment by column and count the distinct columns, so the
+    ! merged CSR can be sized exactly. Segments are small (partitions/elements
+    ! touching the dof), so an insertion sort is fine.
+    ALLOCATE( Rloc(nOwnLoc+1) )
+    nnzLoc = 0
+    DO lr=1,nOwnLoc
+      lo = stageRow(lr); hi = stageRow(lr+1)-1
+      CALL CUDSS_SortRowSegment( stageCol, stageVal, lo, hi )
+      IF ( hi >= lo ) THEN
+        ndist = 1
+        DO p=lo+1,hi
+          IF ( stageCol(p) /= stageCol(p-1) ) ndist = ndist + 1
+        END DO
+        nnzLoc = nnzLoc + ndist
+      END IF
+    END DO
+
+    ! Emit the merged CSR, summing duplicate columns.
+    ALLOCATE( Cloc(MAX(nnzLoc,1)), Vloc(MAX(nnzLoc,1)) )
+    Rloc(1) = 1
+    q = 0
+    DO lr=1,nOwnLoc
+      lo = stageRow(lr); hi = stageRow(lr+1)-1
+      p = lo
+      DO WHILE ( p <= hi )
+        col = stageCol(p); v = stageVal(p); p = p + 1
+        DO WHILE ( p <= hi .AND. stageCol(p) == col )
+          v = v + stageVal(p); p = p + 1
+        END DO
+        q = q + 1
+        Cloc(q) = col      ! global 1-based column (C side rebases to 0)
+        Vloc(q) = v
+      END DO
+      Rloc(lr+1) = q + 1
+    END DO
+
+    DEALLOCATE( stageCol, stageVal, stageRow, cnt, scnt, sdsp, rcnt, rdsp, pos )
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_AssembleOwnedRowsR
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Insertion sort of one CSR row segment [lo,hi] ascending by column index,
+!> carrying the matching values. Used by CUDSS_AssembleOwnedRowsR to merge
+!> duplicate columns; row segments are short, so insertion sort suffices.
+!------------------------------------------------------------------------------
+  SUBROUTINE CUDSS_SortRowSegment( col, val, lo, hi )
+!------------------------------------------------------------------------------
+    INTEGER :: col(:), lo, hi
+    REAL(KIND=dp) :: val(:)
+    INTEGER :: p, q, ckey
+    REAL(KIND=dp) :: vkey
+!------------------------------------------------------------------------------
+    DO p=lo+1,hi
+      ckey = col(p); vkey = val(p); q = p - 1
+      DO WHILE ( q >= lo .AND. col(q) > ckey )
+        col(q+1) = col(q); val(q+1) = val(q); q = q - 1
+      END DO
+      col(q+1) = ckey; val(q+1) = vkey
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CUDSS_SortRowSegment
 !------------------------------------------------------------------------------
 
 
@@ -1968,7 +2646,7 @@ CONTAINS
           nzloc = nzloc + 1
           A % CMumpsID % irn(nzloc) = ip
           A % CMumpsID % jcn(nzloc) = A % Cols(j)/2 + 1
-          A % CMumpsID % A(nzloc)   = CMPLX( A % Values(j), -A % Values(j+1) )
+          A % CMumpsID % A(nzloc)   = MatrixComplexEntry( A, i, j )
         END DO
       END DO
 
@@ -1989,7 +2667,7 @@ CONTAINS
             nzloc = nzloc + 1
             A % CMumpsID % irn_loc(nzloc) = ip
             A % CMumpsID % jcn_loc(nzloc) = (A % Gorder(A % Cols(j))-1)/2+1
-            A % CMumpsID % a_loc(nzloc)   = CMPLX( A % Values(j), -A % Values(j+1) )
+            A % CMumpsID % a_loc(nzloc)   = MatrixComplexEntry( A, i, j )
           END DO
         END DO
       ELSE
@@ -2581,7 +3259,7 @@ CONTAINS
           nzloc = nzloc + 1
           A % ZMumpsID % irn(nzloc) = ip
           A % ZMumpsID % jcn(nzloc) = A % Cols(j)/2 + 1
-          A % ZMumpsID % A(nzloc)   = CMPLX( A % Values(j), -A % Values(j+1), KIND=dp)
+          A % ZMumpsID % A(nzloc)   = MatrixComplexEntry( A, i, j )
         END DO
       END DO
 
@@ -2602,7 +3280,7 @@ CONTAINS
             nzloc = nzloc + 1
             A % ZMumpsID % irn_loc(nzloc) = ip
             A % ZMumpsID % jcn_loc(nzloc) = (A % Gorder(A % Cols(j))-1)/2+1
-            A % ZMumpsID % a_loc(nzloc)   = CMPLX( A % Values(j), -A % Values(j+1), KIND=dp)
+            A % ZMumpsID % a_loc(nzloc)   = MatrixComplexEntry( A, i, j )
           END DO
         END DO
       ELSE
@@ -2622,7 +3300,7 @@ CONTAINS
             nzloc = nzloc + 1
             A % ZmumpsID % IRN_loc(nzloc) = (A % Gorder(i)-1)/2+1
             A % ZmumpsID % JCN_loc(nzloc) = (A % Gorder(A % Cols(j))-1)/2+1
-            A % ZmumpsID % A_loc(nzloc) = CMPLX( A % Values(j), -A % Values(j+1), KIND=dp)
+            A % ZmumpsID % A_loc(nzloc) = MatrixComplexEntry( A, i, j )
           END DO
         END DO
       END IF
@@ -2797,7 +3475,7 @@ CONTAINS
      IF (Factorize .OR. .NOT. ASSOCIATED(A % mumpsIDL)) THEN
        CALL MumpsLocal_Factorize(Solver, A)
      END IF
-       
+
      ! Set RHS
      A % mumpsIDL % NRHS = 1
      A % mumpsIDL % LRHS = A % mumpsIDL % n
@@ -3147,10 +3825,10 @@ CONTAINS
     ! Check if matrix is symmetric or spd
     matsym = ListGetLogical(Solver % Values, &
         'Linear System Symmetric', stat)
- 
+
     matspd = ListGetLogical(Solver % Values, &
         'Linear System Positive Definite', stat)
- 
+
     A % ZmumpsIDL % SYM = 0
 !   IF (matsym) THEN
 !     IF (matspd) THEN
@@ -3235,7 +3913,7 @@ CONTAINS
          DO j=A % Rows(i),A % Rows(i+1)-1,2
            nzloc = nzloc + 1
            A % ZmumpsIDL % JCN(nzloc) = A % Cols(j)/2+1
-           A % ZmumpsIDL % A(nzloc) = CMPLX(A % Values(j), -A % Values(j+1), KIND=dp )
+           A % ZmumpsIDL % A(nzloc) = MatrixComplexEntry( A, i, j )
          END DO
        END DO
     ELSE
@@ -3248,7 +3926,7 @@ CONTAINS
             nzloc = nzloc + 1
             A % ZmumpsIDL % IRN(nzloc) = i/2+1
             A % ZmumpsIDL % JCN(nzloc) = A % Cols(j)/2+1
-            A % ZmumpsIDL % A(nzloc) = CMPLX(A % Values(j), -A % Values(j+1),KIND=dp)
+            A % ZmumpsIDL % A(nzloc) = MatrixComplexEntry( A, i, j )
           END IF
         END DO
       END DO
@@ -3503,7 +4181,7 @@ CONTAINS
       x(1:n) = b(1:n)
       nnz = A % Rows(n+1)-1
 
-      nprocs = ListGetInteger( Solver % Values, & 
+      nprocs = ListGetInteger( Solver % Values, &
               'Linear System Number of Threads', stat )
       IF ( .NOT. stat ) nprocs = 1
 !
@@ -3524,7 +4202,7 @@ CONTAINS
         iopt = 1
         call Solve_SuperLU( iopt, nprocs, n, nnz, nrhs, A % Values, A % Cols, &
               A % Rows, x, n, A % SuperLU_Factors, iinfo )
- 
+
         if (iinfo .eq. 0) then
            write (*,*) 'Factorization succeeded'
         else
@@ -3555,7 +4233,7 @@ CONTAINS
                     A % Rows, x, n, A % SuperLU_Factors, iinfo )
         A % SuperLU_Factors = 0
       END IF
-#endif      
+#endif
 !------------------------------------------------------------------------------
   END SUBROUTINE SuperLU_SolveSystem
 !------------------------------------------------------------------------------
@@ -3599,7 +4277,7 @@ CONTAINS
   n_dof_partition = A % NumberOfRows
 
 !  INTERFACE
-!     FUNCTION Permon_InitSolve(n, gnum, nd, dinds, dvals, n_n, n_ranks) RESULT(handle) BIND(c,name='permon_initsolve') 
+!     FUNCTION Permon_InitSolve(n, gnum, nd, dinds, dvals, n_n, n_ranks) RESULT(handle) BIND(c,name='permon_initsolve')
 !        USE, INTRINSIC :: ISO_C_BINDING
 !        TYPE(C_PTR) :: handle
 !        INTEGER(C_INT), VALUE :: n, nd, n_n
@@ -3735,7 +4413,7 @@ CONTAINS
 
     ! Set matrix type for Pardiso
     mat_type = ListGetString(Solver % Values,'Linear System Matrix Type',Found)
-    
+
     IF (Found) THEN
       SELECT CASE(mat_type)
       CASE('positive definite')
@@ -3801,7 +4479,7 @@ CONTAINS
       DO i=1,n
         nzutd = nzutd + A % Rows(i+1)-A % Diag(i)
       END DO
-      
+
       ALLOCATE( values(nzutd), cols(nzutd), rows(n+1), STAT=allocstat)
       IF (allocstat /= 0) THEN
         CALL Fatal('Pardiso_SolveSystem', &
@@ -3819,7 +4497,7 @@ CONTAINS
           Values(Rows(i)+j)=A % Values(A%Diag(i)+j)
         END DO
       END DO
-      
+
     ELSE
       Cols => A % Cols
       Rows => A % Rows
@@ -3854,7 +4532,7 @@ CONTAINS
       iparm => A % PardisoParam
       iparm = 0
       A % PardisoId = 0
- 
+
       ! Set up scaling values for solver based on matrix type
       CALL pardisoinit(A % PardisoId, mtype, iparm)
 
@@ -4366,14 +5044,14 @@ CONTAINS
     lrow = 1      ! Next row to add
     rptr = 1      ! Pointer to next row to add, equals ia(lrow)
     lind = Order(1)-1 ! Row pointer for the first round
-    
-    ! Add rows of matrix 
+
+    ! Add rows of matrix
     DO i=1,n
       ! Add empty rows until the beginning of the row to add
       ! (first round adds nothing due to choice of lind)
       tind = Order(i)
       rsize = (tind-lind)-1
-      
+
       ! Put zeroes to the diagonal
       DO j=1,rsize
         ia(lrow+j)=rptr+j
@@ -4383,7 +5061,7 @@ CONTAINS
       ! Set up row pointers
       rptr = rptr + rsize
       lrow = lrow + rsize
-      
+
       ! Add next row
       rind = iperm(i)
       lind = A % rows(rind)
@@ -4406,10 +5084,10 @@ CONTAINS
           aa(rptr+(j-lind))=A % values(j)
         END DO
       END IF
-        
+
       ! Sort column indices
       CALL SortF(rsize, ja(rptr:rptr+rsize), aa(rptr:rptr+rsize))
-        
+
       ! Set up row pointers
       rptr = rptr + rsize
       lrow = lrow + 1
@@ -4449,7 +5127,7 @@ CONTAINS
       iparm(11)=0       ! Do not use scalings from symmetric weighted matching
       iparm(13)=0       ! Do not use permutations from symmetric weighted matching
     END IF
-    
+
     iparm(21)=1         ! Do not use Bunch Kaufman pivoting
     iparm(27)=0         ! Do not check sparse matrix representation
     iparm(28)=0         ! Use double precision
@@ -4583,8 +5261,8 @@ CONTAINS
 
     Method=ListGetString(Solver % Values,'Linear System Direct Method',GotIt)
     IF ( .NOT. GotIt ) Method = 'banded'
-    
-    
+
+
     CALL Info('DirectSolver','Using direct method: '//Method,Level=9)
 
 #if !defined (HAVE_UMFPACK) && defined (HAVE_MUMPS)
@@ -4593,6 +5271,21 @@ CONTAINS
       Method = 'mumpslocal'
     END IF
 #endif
+
+    ! A real matrix with (re,im) pairs, factorized as complex: only its complex-linear part is
+    ! taken, which makes sense as a preconditioner (see DirectPrecCreate), not as a solver.
+    IF( A % RealComplex .AND. .NOT. A % Complex ) THEN
+      IF( Method == 'cmumps' .OR. Method == 'zmumps' .OR. Method == 'zmumpslocal' ) THEN
+        ! Only the "direct" preconditioner may do this. As a solver the conjugate part would be
+        ! dropped silently and the nonlinear iteration would converge to a wrong solution.
+        IF( .NOT. ListCheckPresent( Solver % Values,'Direct Prec Alias' ) ) THEN
+          CALL Fatal('DirectSolver','Method "'//TRIM(Method)//'" cannot solve a real system with '//&
+              '(re,im) pairs ("Linear System Real Complex"), use e.g. "mumps" instead!')
+        END IF
+        CALL CheckPairPattern( A, 'DirectSolver' )
+        CALL Info('DirectSolver','Factorizing the complex-linear part of a real system',Level=10)
+      END IF
+    END IF
 
     SELECT CASE(Method)
       CASE( 'banded', 'symmetric banded' )
@@ -4612,26 +5305,26 @@ CONTAINS
         CALL SPQR_SolveSystem( Solver, A, x, b )
 
       CASE( 'smumps', 'cmumps' )
-        IF( A % Complex ) THEN
+        IF( A % Complex .OR. ( A % RealComplex .AND. Method == 'cmumps' ) ) THEN
           CALL CMumps_SolveSystem( Solver, A, x, b )
         ELSE
           CALL SMumps_SolveSystem( Solver, A, x, b )
         END IF
 
       CASE( 'mumps', 'dmumps', 'zmumps' )
-        IF( A % Complex ) THEN
+        IF( A % Complex .OR. ( A % RealComplex .AND. Method == 'zmumps' ) ) THEN
           CALL ZMumps_SolveSystem( Solver, A, x, b )
         ELSE
           CALL Mumps_SolveSystem( Solver, A, x, b )
         END IF
 
-      CASE( 'mumpslocal' )
-        IF( A % Complex ) THEN
+      CASE( 'mumpslocal', 'zmumpslocal' )
+        IF( A % Complex .OR. ( A % RealComplex .AND. Method == 'zmumpslocal' ) ) THEN
           CALL ZMumpsLocal_SolveSystem( Solver, A, x, b )
         ELSE
           CALL MumpsLocal_SolveSystem( Solver, A, x, b )
         END IF
-          
+
       CASE( 'superlu' )
         CALL SuperLU_SolveSystem( Solver, A, x, b )
 
@@ -4656,7 +5349,7 @@ CONTAINS
     IF( ASSOCIATED( Solver % Variable ) ) THEN
       Solver % Variable % LinConverged = 1
     END IF
-    
+
 !------------------------------------------------------------------------------
   END SUBROUTINE DirectSolver
 !------------------------------------------------------------------------------

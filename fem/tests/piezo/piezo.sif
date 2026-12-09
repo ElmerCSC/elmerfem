@@ -1,3 +1,5 @@
+! A test for piezoelectric force in electrostatics
+
 Header
   Mesh DB "." "beam"
 End

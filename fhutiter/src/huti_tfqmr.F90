@@ -481,6 +481,9 @@ contains
     integer :: iter_count
 
     double precision :: residual, upperb, rhsnorm, precrhsnorm
+    double precision :: estresidual
+    logical :: checktrue
+    double precision :: rescalib, upperbest
 
     !
     ! End of variable declarations
@@ -494,6 +497,10 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
+    rescalib = 1.0d0 / UPPERB_TOL_RATIO
+    upperbest = 0
 
     ! The following applies for all matrix operations in this solver
 
@@ -592,11 +599,27 @@ contains
        call pcondlsubr( R, TRV, ipar )
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call pcondrsubr( TRV, X, ipar )
-       call matvecsubr( TRV, R, ipar )
-       TRV = R - B
-       call pcondlsubr( R, TRV, ipar )
-       residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+       ! See huti_cg.F90 for the residual check interval logic.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         ! The QMR upper bound, calibrated by the latest true residual
+         upperbest = sqrt( 2.0d0 * iter_count ) * abs( tau ) / rhsnorm
+         estresidual = rescalib * upperbest
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call pcondrsubr( TRV, X, ipar )
+         call matvecsubr( TRV, R, ipar )
+         TRV = R - B
+         call pcondlsubr( R, TRV, ipar )
+         residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         if ( estresidual < huge( estresidual ) .and. upperbest > 0 ) &
+             rescalib = residual / upperbest
+       end if
     case (HUTI_PSEUDORESIDUAL)
        call matvecsubr( X, R, ipar )
        R = R - B
@@ -677,11 +700,27 @@ contains
        call pcondlsubr( R, TRV, ipar )
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call pcondrsubr( TRV, X, ipar )
-       call matvecsubr( TRV, R, ipar )
-       TRV = R - B
-       call pcondlsubr( R, TRV, ipar )
-       residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+       ! See huti_cg.F90 for the residual check interval logic.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         ! The QMR upper bound, calibrated by the latest true residual
+         upperbest = sqrt( 2.0d0 * iter_count ) * abs( tau ) / rhsnorm
+         estresidual = rescalib * upperbest
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call pcondrsubr( TRV, X, ipar )
+         call matvecsubr( TRV, R, ipar )
+         TRV = R - B
+         call pcondlsubr( R, TRV, ipar )
+         residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         if ( estresidual < huge( estresidual ) .and. upperbest > 0 ) &
+             rescalib = residual / upperbest
+       end if
     case (HUTI_PSEUDORESIDUAL)
        call matvecsubr( X, R, ipar )
        R = R - B
@@ -736,7 +775,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E17.7, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
           if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
              write (*, '(I8, 2E17.7)') iter_count, residual, upperb
           else
@@ -790,7 +836,11 @@ contains
        if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
           write (*, '(I8, 2E17.7)') iter_count, residual, upperb
        else
-          write (*, '(I8, E17.7)') iter_count, residual
+          if ( checktrue .and. estresidual < huge( estresidual ) ) then
+            write (*, '(I8, E17.7, A)') iter_count, residual, ' *'
+          else
+            write (*, '(I8, E17.7)') iter_count, residual
+          end if
        end if
     end if
     HUTI_ITERS = iter_count
@@ -1197,6 +1247,9 @@ contains
     integer :: iter_count
 
     double precision :: residual, upperb, rhsnorm, precrhsnorm
+    double precision :: estresidual
+    logical :: checktrue
+    double precision :: rescalib, upperbest
 
     !
     ! End of variable declarations
@@ -1210,6 +1263,10 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
+    rescalib = 1.0d0 / UPPERB_TOL_RATIO
+    upperbest = 0
 
     ! The following applies for all matrix operations in this solver
 
@@ -1308,11 +1365,27 @@ contains
        call pcondlsubr( R, TRV, ipar )
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call pcondrsubr( TRV, X, ipar )
-       call matvecsubr( TRV, R, ipar )
-       TRV = R - B
-       call pcondlsubr( R, TRV, ipar )
-       residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+       ! See huti_cg.F90 for the residual check interval logic.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         ! The QMR upper bound, calibrated by the latest true residual
+         upperbest = sqrt( 2.0d0 * iter_count ) * abs( tau ) / rhsnorm
+         estresidual = rescalib * upperbest
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call pcondrsubr( TRV, X, ipar )
+         call matvecsubr( TRV, R, ipar )
+         TRV = R - B
+         call pcondlsubr( R, TRV, ipar )
+         residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         if ( estresidual < huge( estresidual ) .and. upperbest > 0 ) &
+             rescalib = residual / upperbest
+       end if
     case (HUTI_PSEUDORESIDUAL)
        call matvecsubr( X, R, ipar )
        R = R - B
@@ -1393,11 +1466,27 @@ contains
        call pcondlsubr( R, TRV, ipar )
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call pcondrsubr( TRV, X, ipar )
-       call matvecsubr( TRV, R, ipar )
-       TRV = R - B
-       call pcondlsubr( R, TRV, ipar )
-       residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+       ! See huti_cg.F90 for the residual check interval logic.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         ! The QMR upper bound, calibrated by the latest true residual
+         upperbest = sqrt( 2.0d0 * iter_count ) * abs( tau ) / rhsnorm
+         estresidual = rescalib * upperbest
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call pcondrsubr( TRV, X, ipar )
+         call matvecsubr( TRV, R, ipar )
+         TRV = R - B
+         call pcondlsubr( R, TRV, ipar )
+         residual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         if ( estresidual < huge( estresidual ) .and. upperbest > 0 ) &
+             rescalib = residual / upperbest
+       end if
     case (HUTI_PSEUDORESIDUAL)
        call matvecsubr( X, R, ipar )
        R = R - B
@@ -1452,7 +1541,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E17.7, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
           if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
              write (*, '(I8, 2E17.7)') iter_count, residual, upperb
           else
@@ -1506,7 +1602,11 @@ contains
        if ( HUTI_STOPC .eq. HUTI_UPPERB_STOPC ) then
           write (*, '(I8, 2E17.7)') iter_count, residual, upperb
        else
-          write (*, '(I8, E17.7)') iter_count, residual
+          if ( checktrue .and. estresidual < huge( estresidual ) ) then
+            write (*, '(I8, E17.7, A)') iter_count, residual, ' *'
+          else
+            write (*, '(I8, E17.7)') iter_count, residual
+          end if
        end if
     end if
     HUTI_ITERS = iter_count

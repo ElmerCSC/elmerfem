@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! * This library is free software; you can redistribute it and/or
 ! * modify it under the terms of the GNU Lesser General Public
 ! * License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! * but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! * Lesser General Public License for more details.
-! * 
+! *
 ! * You should have received a copy of the GNU Lesser General Public
-! * License along with this library (in file ../LGPL-2.1); if not, write 
-! * to the Free Software Foundation, Inc., 51 Franklin Street, 
+! * License along with this library (in file ../LGPL-2.1); if not, write
+! * to the Free Software Foundation, Inc., 51 Franklin Street,
 ! * Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -28,7 +28,7 @@
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland 
+! *           02101 Espoo, Finland
 ! *
 ! *  Original Date: 01 Oct 1996
 ! *
@@ -61,9 +61,13 @@ MODULE StressLocal
 !> solvers declare exactly this set, so ElasticityStoreEigenmode can walk it
 !> without being told which of them are in play: one a solver did not declare is
 !> simply not on the mesh, and is skipped.
-  CHARACTER(LEN=16), PARAMETER :: STRESS_OUTPUT_FIELDS(7) = &
-      [ CHARACTER(LEN=16) :: 'Stress', 'vonMises', 'Principal Stress', 'Strain', &
-        'Principal Strain', 'Principal Angle', 'Tresca' ]
+!> The trailing " e" names are the elemental (-dg) counterparts that ElasticSolve
+!> writes under "Calculate Elemental Fields".
+  CHARACTER(LEN=20), PARAMETER :: STRESS_OUTPUT_FIELDS(14) = &
+      [ CHARACTER(LEN=20) :: 'Stress', 'vonMises', 'Principal Stress', 'Strain', &
+        'Principal Strain', 'Principal Angle', 'Tresca', &
+        'Stress e', 'vonMises e', 'Principal Stress e', 'Strain e', &
+        'Principal Strain e', 'Principal Angle e', 'Tresca e' ]
 
 !------------------------------------------------------------------------------
 !> Persistent state of a nodal projection. Stress and strain fields are recovered
@@ -145,11 +149,11 @@ MODULE StressLocal
      REAL(KIND=dp) :: RayleighAlpha(:), RayleighBeta(:)
      REAL(KIND=dp), DIMENSION(:) :: NodalPoisson, NodalDensity, NodalDamping
 
-     
+
      LOGICAL :: PlaneStress, Isotropic(2), StabilityAnalysis, GeometricStiffness
      LOGICAL :: RotateC, RayleighDamping
      LOGICAL  :: EvaluateAtIP(3),EvaluateLoadAtIp,NeedMass
- 
+
 
      TYPE(Nodes_t) :: Nodes
      TYPE(Element_t),POINTER :: Element
@@ -176,6 +180,8 @@ MODULE StressLocal
      ! and NeedPreStress was forced true immediately after, so the mechanism carried
      ! on with the lag stress alone.
      REAL(KIND=dp) :: VeLoad(6)
+     ! C : "Strain Load", which a Maxwell material relaxes with the stiffness.
+     REAL(KIND=dp) :: EigenStress(6), EigenTensor(3,3)
 
      INTEGER :: i,j,k,l,p,q,t,dim,NBasis
 
@@ -193,7 +199,7 @@ MODULE StressLocal
      TYPE(ValueHandle_t), SAVE :: BetaIP_h, EIP_h, nuIP_h, Load_h(4), Load_h_im(4)
 
      TYPE(ValueList_t), POINTER :: BF
-   
+
      REAL(KIND=dp) :: GPA_Coeff(n)
 
      TYPE(Mesh_t), POINTER :: Mesh
@@ -219,7 +225,7 @@ MODULE StressLocal
        IF(EvaluateLoadAtIP) THEN
          DO I=1,DIM
            WRITE(DimensionString,'(I1)') I
-           CALL ListInitElementKeyword( Load_h(I),'Body Force','Stress BodyForce '//TRIM(DimensionString))          
+           CALL ListInitElementKeyword( Load_h(I),'Body Force','Stress BodyForce '//TRIM(DimensionString))
            CALL ListInitElementKeyword( Load_h_im(I),'Body Force','Stress BodyForce '//TRIM(DimensionString)//' im')
          END DO
          CALL ListInitElementKeyword( Load_h(4),'Body Force','Stress Pressure')
@@ -250,7 +256,7 @@ MODULE StressLocal
      DAMP  = 0.0d0
 
      IF (NeedMass) &
-          NeedMass = ANY( NodalDensity(1:n) /= 0.0d0 )       
+          NeedMass = ANY( NodalDensity(1:n) /= 0.0d0 )
      NeedMass = NeedMass .OR. ANY( NodalDamping(1:n) /= 0.0d0 ) .OR. RayleighDamping
 
      NeedHeat = ANY( NodalTemperature(1:ntot) /= 0.0d0 )
@@ -275,7 +281,7 @@ MODULE StressLocal
 
 
      !      ! Integration stuff:
-     ! ------------------  
+     ! ------------------
      NBasis = ntot
      IntegStuff = GaussPoints( element, RelOrder = RelIntegOrder )
 
@@ -351,7 +357,7 @@ MODULE StressLocal
          Uy = (SOL(2,1:ntot) - PSOL(2,1:ntot))/dt
          Uz = (SOL(3,1:ntot) - PSOL(3,1:ntot))/dt
        CASE DEFAULT
-         CALL Fatal( 'StressCompose', 'Unkown coordinate system dimension' ) 
+         CALL Fatal( 'StressCompose', 'Unkown coordinate system dimension' )
        END SELECT
 
       END IF
@@ -381,9 +387,9 @@ MODULE StressLocal
 
        IF ( NeedHeat ) THEN
          ! Temperature at the integration point:
-         !-------------------------------------- 
+         !--------------------------------------
          Temperature = SUM( NodalTemperature(1:ntot)*Basis(1:ntot) )
- 
+
          ! Heat expansion tensor values at the integration point:
          !-------------------------------------------------------
          HeatExpansion = 0.0d0
@@ -409,9 +415,9 @@ MODULE StressLocal
            Poisson = SUM( Basis(1:n) * NodalPoisson(1:n) )
          END IF
        END IF
-       
+
        C = 0
-       IF ( .NOT. Isotropic(1) ) THEN 
+       IF ( .NOT. Isotropic(1) ) THEN
           DO i=1,SIZE(ElasticModulus,1)
             DO j=1,SIZE(ElasticModulus,2)
                C(i,j) = SUM( Basis(1:n) * ElasticModulus(i,j,1:n) )
@@ -478,6 +484,7 @@ MODULE StressLocal
        END IF
 
        StressLoad = 0.0d0
+       StrainLoad = 0.0d0
        VeLoad = 0.0d0
        IF( NeedPreStress ) THEN
          DO i=1,6
@@ -485,18 +492,18 @@ MODULE StressLocal
            PreStress(i) = SUM( NodalPreStress(i,1:n)*Basis(1:n) )
          END DO
          PreStress = PreStress - MATMUL( C, PreStrain  )
-         
+
          DO i=1,6
            StrainLoad(i) = SUM( NodalStrainLoad(i,1:n)*Basis(1:n) )
            StressLoad(i) = SUM( NodalStressLoad(i,1:n)*Basis(1:n) )
          END DO
          StressLoad = MATMUL( C, StrainLoad ) - StressLoad
-         
-         IF( .NOT. ActiveGeometricStiffness ) THEN 
+
+         IF( .NOT. ActiveGeometricStiffness ) THEN
            StressTensor = 0.0d0
-           StrainTensor = 0.0d0          
+           StrainTensor = 0.0d0
          END IF
-         
+
          SELECT CASE(dim)
          CASE(2)
            IF ( Csymmetry ) THEN
@@ -543,7 +550,15 @@ MODULE StressLocal
                 SOL, Basis, dBasisdx, Nodes, dim, n, ntot, .FALSE. )
          END IF
 
+         ! The elastic strain is eps - alpha*dT - "Strain Load": LocalStress takes
+         ! off the thermal part, the strain load is taken off here. Its stress is
+         ! then relaxed by xPhi in the load, like C : eps in the stiffness.
+         EigenStress = MATMUL( C, StrainLoad )
+         CALL Vector62Tensor( EigenStress, EigenTensor, dim, CSymmetry )
+         ElasticStress = ElasticStress - EigenTensor
+
          xPhi = ViscoElasticLoad( ve_stress, t, ElasticStress, VeLoad )
+         StressLoad = StressLoad - (1 - xPhi) * EigenStress
          NeedPreStress = .TRUE.
        ELSE
          xPhi = 1
@@ -586,7 +601,7 @@ MODULE StressLocal
                END DO
              END DO
            END IF
- 
+
            B = 0.0d0
            SELECT CASE(dim)
            CASE(2)
@@ -602,7 +617,7 @@ MODULE StressLocal
                  B(3,1) = dBasisdx(q,2)
                  B(3,2) = dBasisdx(q,1)
               END IF
- 
+
            CASE(3)
               B(1,1) = dBasisdx(q,1)
               B(2,2) = dBasisdx(q,2)
@@ -614,13 +629,13 @@ MODULE StressLocal
               B(6,1) = dBasisdx(q,3)
               B(6,3) = dBasisdx(q,1)
            END SELECT
- 
+
            A = 0._dp
            IF ( .NOT. Incompressible ) THEN
               A(1:3,1:3) = MATMUL( G, B ) * xPhi
            ELSE
-              DO i=1,dim 
-                DO j=1,dim 
+              DO i=1,dim
+                DO j=1,dim
                   A(i,i) = A(i,i) + Young/3 * dBasisdx(q,j) * dBasisdx(p,j)
                   A(i,j) = A(i,j) + Young/3 * dBasisdx(q,i) * dBasisdx(p,j)
                 END DO
@@ -630,7 +645,7 @@ MODULE StressLocal
                 A(ndim,i) = A(ndim,i) - dBasisdx(q,i) * Basis(p)
              END DO
            END IF
- 
+
            IF( GPA ) THEN
              DO i=1,dim
                A(i,dim) = A(i,dim) + GPA_ip*dBasisdx(q,i)*Basis(p)
@@ -658,7 +673,7 @@ MODULE StressLocal
                 END DO
               END DO
            END IF
-      
+
            IF ( ActiveGeometricStiffness ) THEN
              DO k = 1,dim
                InnerProd = 0.0d0
@@ -674,7 +689,7 @@ MODULE StressLocal
                      = MASS( ndim*(p-1)+k,ndim*(q-1)+k ) - s * InnerProd
                ELSE
                  STIFF( ndim*(p-1)+k,ndim*(q-1)+k ) &
-                    = STIFF( ndim*(p-1)+k,ndim*(q-1)+k ) + s * InnerProd 
+                    = STIFF( ndim*(p-1)+k,ndim*(q-1)+k ) + s * InnerProd
                END IF
              END DO
            END IF
@@ -706,10 +721,12 @@ MODULE StressLocal
            END DO
          END IF
 
+         ! Relaxed by xPhi like the stiffness: the elastic strain is eps - alpha*dT,
+         ! and ElasticStress above already subtracts alpha*dT for the lag stress.
          IF ( NeedHeat ) THEN
            DO i=1,dim
              DO j=1,MERGE(3, dim, CSymmetry)
-               LoadAtIp(i) = LoadAtIp(i) + G(i,j) * HeatExpansion(j,j) * Temperature
+               LoadAtIp(i) = LoadAtIp(i) + xPhi * G(i,j) * HeatExpansion(j,j) * Temperature
              END DO
            END DO
          END IF
@@ -841,9 +858,9 @@ CONTAINS
      FORCE_im = 0.0D0
 
      NeedHeat = ANY( NodalTemperature(1:ntot) /= 0.0d0 )
-     !    
+     !
      ! Integration stuff:
-     ! ------------------  
+     ! ------------------
      NBasis = ntot
      IntegStuff = GaussPoints( element, RelOrder = RelIntegOrder )
 
@@ -868,9 +885,9 @@ CONTAINS
 !------------------------------------------------------------------------------
        IF ( NeedHeat ) THEN
          ! Temperature at the integration point:
-         !-------------------------------------- 
+         !--------------------------------------
          Temperature = SUM( NodalTemperature(1:ntot)*Basis(1:ntot) )
- 
+
          ! Heat expansion tensor values at the integration point:
          !-------------------------------------------------------
          HeatExpansion = 0.0d0
@@ -888,7 +905,7 @@ CONTAINS
        IF ( Isotropic(1) ) Poisson = SUM( Basis(1:n) * NodalPoisson(1:n) )
 
        C = 0
-       IF ( .NOT. Isotropic(1) ) THEN 
+       IF ( .NOT. Isotropic(1) ) THEN
           DO i=1,SIZE(ElasticModulus,1)
             DO j=1,SIZE(ElasticModulus,2)
                C(i,j) = SUM( Basis(1:n) * ElasticModulus(i,j,1:n) )
@@ -1114,7 +1131,7 @@ CONTAINS
          Tangent(3) =  0.0_dp
          Tangent2   =  0.0_dp
        CASE(2)
-         CALL TangentDirections( Normal, Tangent, Tangent2 ) 
+         CALL TangentDirections( Normal, Tangent, Tangent2 )
        END SELECT
      END IF
 
@@ -1224,7 +1241,7 @@ CONTAINS
       argEvaluateAtIP, argEvaluateLoadAtIP, GaussPoint, argC, argYoung,&
       argPoisson)
 !------------------------------------------------------------------------------
-     LOGICAL :: Isotropic(2), CSymmetry, PlaneStress  
+     LOGICAL :: Isotropic(2), CSymmetry, PlaneStress
      LOGICAL, OPTIONAL :: ApplyPressure
      INTEGER :: n,nd,dim
      INTEGER, OPTIONAL :: nBasis, GaussPoint
@@ -1243,7 +1260,7 @@ CONTAINS
      TYPE(ValueHandle_t), SAVE :: BetaIP_h, EIP_h, nuIP_h, Load_h(4), Load_h_im(4)
      TYPE(Element_t), POINTER :: Element
      CHARACTER :: DimensionString
-     LOGICAL :: EvaluateAtIP(3), EvaluateLoadAtIP     
+     LOGICAL :: EvaluateAtIP(3), EvaluateLoadAtIP
 !------------------------------------------------------------------------------
 
      SAVE FirstTime
@@ -1259,7 +1276,7 @@ CONTAINS
      ELSE
        EvaluateLoadAtIp = .FALSE.
      END IF
-     
+
      Incompressible = GetLogical( GetSolverParams(), 'Incompressible', Found )
 
      Element => CurrentModel % CurrentElement
@@ -1277,7 +1294,7 @@ CONTAINS
          IF(EvaluateLoadAtIP) THEN
            DO I=1,DIM
              WRITE(DimensionString,'(I1)') I
-             CALL ListInitElementKeyword( Load_h(I),'Body Force','Stress BodyForce '//TRIM(DimensionString))          
+             CALL ListInitElementKeyword( Load_h(I),'Body Force','Stress BodyForce '//TRIM(DimensionString))
              CALL ListInitElementKeyword( Load_h_im(I),'Body Force','Stress BodyForce '//TRIM(DimensionString)//' im')
            END DO
            CALL ListInitElementKeyword( Load_h(4),'Body Force','Stress Pressure')
@@ -1286,7 +1303,7 @@ CONTAINS
        END IF
        FirstTime = .FALSE.
      END IF
-     
+
      Stress = 0.0d0
      Strain = 0.0d0
 
@@ -1405,7 +1422,7 @@ CONTAINS
      END DO
 
      !
-     ! Compute stresses: 
+     ! Compute stresses:
      ! -----------------
      IF (Incompressible) THEN
        Stress = 2 * Young * Strain / 3
@@ -1778,6 +1795,106 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
+!> The scalar and principal measures of a recovered stress field: von Mises, and
+!> optionally the principal stresses (descending), their directions and Tresca.
+!> Point by point over whatever Perm indexes -- a nodal field's permutation or a
+!> DG field's -- so the nodal and the elemental outputs share one definition.
+!> All the target fields are on the same permutation as S.
+!------------------------------------------------------------------------------
+   SUBROUTINE StressInvariantFields( Perm, ncomp, S, VonMises, DoPrincipal, DoAngle, &
+       Principal, Tresca, PAngle )
+!------------------------------------------------------------------------------
+     INTEGER, POINTER :: Perm(:)
+     INTEGER :: ncomp
+     REAL(KIND=dp), POINTER :: S(:), VonMises(:), Principal(:), Tresca(:), PAngle(:)
+     LOGICAL :: DoPrincipal, DoAngle
+!------------------------------------------------------------------------------
+     REAL(KIND=dp) :: T(3,3), Identity(3,3), W(3), Work(102), Tmp
+     INTEGER :: i, j, k, l, q, Info
+!------------------------------------------------------------------------------
+     Identity = 0.0_dp
+     DO i=1,3
+       Identity(i,i) = 1.0_dp
+     END DO
+
+     VonMises = 0.0_dp
+     DO i=1,SIZE( Perm )
+       IF ( Perm(i) <= 0 ) CYCLE
+       q = ncomp * (Perm(i)-1)
+       CALL OutputVector2Tensor( S(q+1:q+ncomp), ncomp, T )
+       T = T - TRACE(T,3) * Identity/3
+       DO j=1,3
+         DO k=1,3
+           VonMises(Perm(i)) = VonMises(Perm(i)) + T(j,k)**2
+         END DO
+       END DO
+     END DO
+     VonMises = SQRT( 3.0_dp * VonMises / 2.0_dp )
+
+     IF ( .NOT. DoPrincipal ) RETURN
+
+     DO i=1,SIZE( Perm )
+       IF ( Perm(i) <= 0 ) CYCLE
+       q = ncomp * (Perm(i)-1)
+       CALL OutputVector2Tensor( S(q+1:q+ncomp), ncomp, T )
+
+       CALL DSYEV( 'V', 'U', 3, T, 3, W, Work, 102, Info )
+       IF ( Info /= 0 ) CALL Fatal( 'StressInvariantFields', 'DSYEV cannot generate eigen basis' )
+
+       ! The eigenvalues are returned in ascending order:
+       DO l=1,3
+         Principal(3*(Perm(i)-1)+l) = W(4-l)
+       END DO
+
+       IF ( DoAngle ) THEN
+         DO k=1,3
+           PAngle(9*(Perm(i)-1) + 3*(k-1) + 1) = ACOS(T(1,4-k))
+           PAngle(9*(Perm(i)-1) + 3*(k-1) + 2) = ACOS(T(2,4-k))
+           PAngle(9*(Perm(i)-1) + 3*(k-1) + 3) = ACOS(T(3,4-k))
+         END DO
+       END IF
+
+       q = 3*(Perm(i)-1)
+       Tresca(Perm(i)) = ( Principal(q+1) - Principal(q+2) ) / 2
+       Tmp = ( Principal(q+2) - Principal(q+3) ) / 2
+       IF ( Tmp > Tresca(Perm(i)) ) Tresca(Perm(i)) = Tmp
+       Tmp = ( Principal(q+1) - Principal(q+3) ) / 2
+       IF ( Tmp > Tresca(Perm(i)) ) Tresca(Perm(i)) = Tmp
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE StressInvariantFields
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> The principal strains (descending) of a recovered strain field, point by point
+!> over Perm as in StressInvariantFields.
+!------------------------------------------------------------------------------
+   SUBROUTINE PrincipalStrainField( Perm, ncomp, E, Principal )
+!------------------------------------------------------------------------------
+     INTEGER, POINTER :: Perm(:)
+     INTEGER :: ncomp
+     REAL(KIND=dp), POINTER :: E(:), Principal(:)
+!------------------------------------------------------------------------------
+     REAL(KIND=dp) :: T(3,3), W(3), Work(102)
+     INTEGER :: i, l, q, Info
+!------------------------------------------------------------------------------
+     DO i=1,SIZE( Perm )
+       IF ( Perm(i) <= 0 ) CYCLE
+       q = ncomp * (Perm(i)-1)
+       CALL OutputVector2Tensor( E(q+1:q+ncomp), ncomp, T )
+       CALL DSYEV( 'N', 'U', 3, T, 3, W, Work, 102, Info )
+       IF ( Info /= 0 ) CALL Fatal( 'PrincipalStrainField', 'DSYEV cannot generate eigen basis' )
+       DO l=1,3
+         Principal(3*(Perm(i)-1)+l) = W(4-l)
+       END DO
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE PrincipalStrainField
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> Add one integration point's contribution to the local mass matrix of a nodal
 !> projection. Every component is fitted against this same Galerkin mass, which is
 !> why one matrix serves them all and they differ only in the right hand side.
@@ -2012,7 +2129,7 @@ CONTAINS
       IsScalar = .TRUE.
 
       CALL ListGetRealArray( Material, Name, Hwrk, n, NodeIndexes, stat )
-      IF( PRESENT( Found ) ) Found = Stat  
+      IF( PRESENT( Found ) ) Found = Stat
       IF ( .NOT. stat ) RETURN
 
       IsScalar = SIZE(HWrk,1) == 1 .AND. SIZE(HWrk,2) == 1
@@ -2608,7 +2725,10 @@ CONTAINS
        Force = 0.0_dp
        SForce = 0.0_dp
 
-       IP = GaussPoints( Element )
+       ! The rule of the primary solver: GetTensors may read values stored at its
+       ! integration points, as the UMAT stress is, which an "Element Integration
+       ! Points" of the solver makes differ from the default rule.
+       IP = GaussPointsAdapt( Element, Proj % Solver )
        DO t=1,IP % n
          stat = ElementInfo( Element, Nodes, IP % u(t), IP % v(t), IP % w(t), &
              detJ, Basis, dBasisdx )
@@ -2623,9 +2743,20 @@ CONTAINS
          T2 = 0.0_dp
          CALL GetTensors( Proj, Element, Nodes, n, nd, t, Basis, dBasisdx, T1, T2 )
 
-         CALL NodalProjectorMass( Mass, Basis, nd, Weight )
          CALL NodalProjectorTensor( Force, Basis, nd, ncomp, Weight, T1 )
          IF ( Two ) CALL NodalProjectorTensor( SForce, Basis, nd, ncomp, Weight, T2 )
+       END DO
+
+       ! The mass matrix over the element's own rule: a reduced rule of the
+       ! solver need not integrate it to full rank (8 points on a 20-node
+       ! brick give rank 8), and the fit would be singular.
+       IP = GaussPoints( Element )
+       DO t=1,IP % n
+         stat = ElementInfo( Element, Nodes, IP % u(t), IP % v(t), IP % w(t), &
+             detJ, Basis, dBasisdx )
+         Weight = IP % s(t) * detJ
+         IF ( CSymmetry ) Weight = Weight * SUM( Basis(1:n) * Nodes % x(1:n) )
+         CALL NodalProjectorMass( Mass, Basis, nd, Weight )
        END DO
 
        CALL DefaultUpdateEquations( Mass, Zero(1:nd) )
@@ -3028,7 +3159,7 @@ CONTAINS
            u = SUM( EdgeBasis(1:En) * EdgeNodes % x(1:En) )
            v = SUM( EdgeBasis(1:En) * EdgeNodes % y(1:En) )
            w = SUM( EdgeBasis(1:En) * EdgeNodes % z(1:En) )
-   
+
            CALL CoordinateSystemInfo( Metric, SqrtMetric, &
                        Symb, dSymb, u, v, w )
 
@@ -3357,7 +3488,7 @@ CONTAINS
      END DO
 
      dim = CoordinateSystemDimension()
-     DOFs = dim 
+     DOFs = dim
 
      CSymmetry = CurrentCoordinateSystem() == CylindricSymmetric .OR. &
                  CurrentCoordinateSystem() == AxisSymmetric
@@ -3554,7 +3685,7 @@ CONTAINS
      YoungsAverage = YoungsAverage / Area
      Fnorm = Energy
      Indicator = Area * ResidualNorm / YoungsAverage
- 
+
      DEALLOCATE( ElasticModulus, NodalDensity, NodalPoissonRatio,  &
          NodalDamping, NodalDisplacement, LocalHExp, vec, Stressi, &
          LocalTemp, Basis, dBasisdx, NodalForce, Veloc, Accel )

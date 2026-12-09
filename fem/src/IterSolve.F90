@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! * This library is free software; you can redistribute it and/or
 ! * modify it under the terms of the GNU Lesser General Public
 ! * License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! * but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! * Lesser General Public License for more details.
-! * 
+! *
 ! * You should have received a copy of the GNU Lesser General Public
-! * License along with this library (in file ../LGPL-2.1); if not, write 
-! * to the Free Software Foundation, Inc., 51 Franklin Street, 
+! * License along with this library (in file ../LGPL-2.1); if not, write
+! * to the Free Software Foundation, Inc., 51 Franklin Street,
 ! * Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -28,15 +28,16 @@
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland 
+! *           02101 Espoo, Finland
 ! *
 ! *  Original Date: 08 Jun 1997
 ! *
 ! ****************************************************************************/
 
 #include "huti_fdefs.h"
+#include "../config.h"
 
-!> \ingroup ElmerLib 
+!> \ingroup ElmerLib
 !> \{
 
 
@@ -85,12 +86,28 @@ MODULE IterSolve
    INTEGER, PARAMETER, PRIVATE :: PRECOND_Vanka     =           560
    INTEGER, PARAMETER, PRIVATE :: PRECOND_Circuit   =           570
    INTEGER, PARAMETER, PRIVATE :: PRECOND_Slave     =           580
+   INTEGER, PARAMETER, PRIVATE :: PRECOND_Direct    =           590
 
    INTEGER, PARAMETER :: stack_max=64
    INTEGER :: stack_pos=0
    LOGICAL :: FirstCall(stack_max)
 
    REAL(KIND=dp), POINTER :: fm_Diag(:), fm_G(:,:)
+
+   ! Hooks for the partitionwise (block-Jacobi) preconditioners of the parallel
+   ! path, set by SParIterSolve::SolveHutiter around its IterSolver call and
+   ! honoured only when IterSolver works on that very matrix, so that nested
+   ! solves are not affected.
+   !
+   ! ParHookPrecWrap: preconditioner that wraps the local one (two-level,
+   !   coarse correction). Which local one it wraps is in ParHookPrecBase:
+   !   0 = none, 1 = diagonal, 2 = ILU/IC solve. Set here, read there.
+   TYPE(Matrix_t), POINTER :: ParHookMatrix => NULL()
+   INTEGER(KIND=AddrInt) :: ParHookPrecWrap = 0
+   INTEGER :: ParHookPrecBase = -1
+   ! ParHookSkipFactor: the wrapper brings its own local factorization
+   !   (overlapping Schwarz), so the one of the owned rows is not needed.
+   LOGICAL :: ParHookSkipFactor = .FALSE.
 
 CONTAINS
 
@@ -157,7 +174,7 @@ CONTAINS
     INTEGER :: ipar(*)
     COMPLEX(KIND=dp) :: u(HUTI_NDIM), v(HUTI_NDIM)
 !------------------------------------------------------------------------------
-    u = v 
+    u = v
 !------------------------------------------------------------------------------
   END SUBROUTINE pcond_dummy_cmplx
 !------------------------------------------------------------------------------
@@ -208,7 +225,7 @@ CONTAINS
 !------------------------------------------------------------------------------
   END SUBROUTINE fm_MatVec
 !------------------------------------------------------------------------------
-  
+
 
 !> Computed masked dot product.
 !----------------------------------------------------------------------
@@ -254,12 +271,12 @@ FUNCTION MaskedDotProd( ndim, x, xind, y, yind ) RESULT(dres)
   INTEGER :: i
 
   LOGICAL, POINTER :: SkipMask(:) => NULL()
-  
+
   SkipMask => CurrentModel % Solver % Matrix % SkipMask
   IF(.NOT. ASSOCIATED(SkipMask)) THEN
     CALL Fatal('MaskedSDotProd','SkipMask not associated but here we are!?')
   END IF
-    
+
   BLOCK
     REAL(KIND=dp), ALLOCATABLE :: part(:)
     REAL(KIND=dp) :: s
@@ -317,7 +334,7 @@ FUNCTION MaskedNorm( ndim, x, xind ) RESULT(dres)
   ! Local variables
   INTEGER :: i
   LOGICAL, POINTER :: SkipMask(:) => NULL()
-  
+
   SkipMask => CurrentModel % Solver % Matrix % SkipMask
   IF(.NOT. ASSOCIATED(SkipMask)) THEN
     CALL Fatal('MaskedSDotProd','SkipMask not associated but here we are!?')
@@ -393,6 +410,8 @@ END FUNCTION MaskedNorm
 
     IF( nthr <= 1 ) THEN
       dres = 0
+      ! The masked and complex variants below do not vectorize as well, so they stay plain
+      ELMER_OMP_SIMD_CLAUSE((REDUCTION(+:dres)))
       DO i=1,ndim
         dres = dres + x(i) * y(i)
       END DO
@@ -545,14 +564,14 @@ END FUNCTION MaskedNorm
   END FUNCTION Otmp_zdotu
 !----------------------------------------------------------------------
 
-    
+
 !------------------------------------------------------------------------------
 !> The routine that decides which linear system solver to call, and calls it.
 !> There are two main sources of iterations within Elmer.
 !> 1) The old HUTiter library that includes the most classic iterative Krylov
 !>    methods.
 !> 2) The internal MODULE IterativeMethods that includes some classic iterative
-!>    methods and also some more recent Krylov methods. 
+!>    methods and also some more recent Krylov methods.
 !------------------------------------------------------------------------------
 !------------------------------------------------------------------------------
 !> May the scalar 2N values of a complex matrix be released for the duration of a
@@ -647,7 +666,9 @@ END FUNCTION MaskedNorm
     REAL(KIND=dp) :: dpar(HUTI_DPAR_DFLTSIZE),stopfun
 !   external stopfun
     REAL(KIND=dp), ALLOCATABLE :: work(:,:)
-    INTEGER :: i,j,k,N,ipar(HUTI_IPAR_DFLTSIZE),wsize,istat,IterType,PCondType,ILUn,Blocks
+    INTEGER :: i,j,k,N,ipar(HUTI_IPAR_DFLTSIZE),wsize,istat,IterType,PCondType,ILUn,Blocks,ResCheck
+    LOGICAL :: ResScaled
+    CHARACTER(:), ALLOCATABLE :: ResStr
     LOGICAL :: PoisonVals, FreeVals, ValsFreed
     INTEGER :: nScalarVals
     REAL(KIND=dp), ALLOCATABLE :: SaveVals(:)
@@ -656,7 +677,7 @@ END FUNCTION MaskedNorm
     LOGICAL :: Condition,GotIt, Refactorize,Found,GotDiagFactor,Robust
     LOGICAL :: ComplexSystem, PseudoComplexSystem, DoFatal, LeftOriented
     LOGICAL :: BlockCRS
-    
+
     REAL(KIND=dp) :: ILUT_TOL, DiagFactor
 
     TYPE(ValueList_t), POINTER :: Params
@@ -667,13 +688,13 @@ END FUNCTION MaskedNorm
     EXTERNAL NormwiseBackwardError, ComponentwiseBackwardError
     EXTERNAL NormwiseBackwardErrorGeneralized
     EXTERNAL NormwiseBackwardError_Z
-    
+
     INTEGER(KIND=Addrint) :: dotProc, normProc, pcondProc, &
         pconddProc, mvProc, iterProc, StopcProc
     INTEGER(KIND=Addrint) :: AddrFunc
     COMPLEX(KIND=dp), POINTER :: xC(:), bC(:)
     COMPLEX(KIND=dp), ALLOCATABLE :: workC(:,:)
-    EXTERNAL :: AddrFunc    
+    EXTERNAL :: AddrFunc
 
     INTERFACE
       SUBROUTINE VankaCreate(A,Solver)
@@ -681,7 +702,7 @@ END FUNCTION MaskedNorm
         TYPE(Matrix_t) :: A
         TYPE(Solver_t) :: Solver
       END SUBROUTINE VankaCreate
-      
+
       SUBROUTINE VankaPrec(u,v,ipar)
         USE Types
         INTEGER :: ipar(*)
@@ -706,16 +727,34 @@ END FUNCTION MaskedNorm
         REAL(KIND=dp) :: u(*),v(*)
       END SUBROUTINE SlavePrec
 
+      SUBROUTINE DirectPrecCreate(A,Solver)
+        USE Types
+        TYPE(Matrix_t), TARGET :: A
+        TYPE(Solver_t) :: Solver
+      END SUBROUTINE DirectPrecCreate
+
+      SUBROUTINE DirectPrec(u,v,ipar)
+        USE Types
+        INTEGER :: ipar(*)
+        REAL(KIND=dp) :: u(*),v(*)
+      END SUBROUTINE DirectPrec
+
+      SUBROUTINE DirectPrecComplex(u,v,ipar)
+        USE Types
+        INTEGER :: ipar(*)
+        COMPLEX(KIND=dp) :: u(*),v(*)
+      END SUBROUTINE DirectPrecComplex
+
       SUBROUTINE SlavePrecComplex(u,v,ipar)
         USE Types
         INTEGER :: ipar(*)
         COMPLEX(KIND=dp) :: u(*),v(*)
-      END SUBROUTINE SlavePrecComplex      
+      END SUBROUTINE SlavePrecComplex
     END INTERFACE
 !------------------------------------------------------------------------------
     N = A % NumberOfRows
     IF ( PRESENT(ndim) ) n=ndim
-    
+
     ipar = 0
     dpar = 0.0D0
     pconddProc = 0
@@ -724,31 +763,31 @@ END FUNCTION MaskedNorm
     str = ListGetString( Params,'Linear System Iterative Method',Found )
     IF( .NOT. Found ) THEN
       CALL Warn('IterSolver','> Linear System Iterative Method < not found, using BiCGstab')
-      str = 'bicgstab'      
+      str = 'bicgstab'
     ELSE
       CALL Info('IterSolver','Using iterative method: '//TRIM(str),Level=9)
     END IF
-    
+
     IF( ListGetLogical( Params,'Linear System Skip Complex',GotIt ) ) THEN
       CALL Info('IterSolver','This time skipping complex treatment',Level=20)
       A % COMPLEX = .FALSE.
       ComplexSystem = .FALSE.
     ELSE
-      ComplexSystem = ListGetLogical( Params,'Linear System Complex',Found ) 
-      IF( .NOT. Found ) ComplexSystem = A % COMPLEX 
+      ComplexSystem = ListGetLogical( Params,'Linear System Complex',Found )
+      IF( .NOT. Found ) ComplexSystem = A % COMPLEX
     END IF
-    
-    PseudoComplexSystem = ListGetLogical( Params,'Linear System Pseudo Complex',Found ) 
+
+    PseudoComplexSystem = ListGetLogical( Params,'Linear System Pseudo Complex',Found )
 
     IF( ComplexSystem ) THEN
       CALL Info('IterSolver','Matrix is complex valued',Level=10)
     ELSE IF( PseudoComplexSystem ) THEN
       CALL Info('IterSolver','Matrix is pseudo complex valued',Level=10)
-    ELSE    
+    ELSE
       CALL Info('IterSolver','Matrix is real valued',Level=12)
     END IF
 
-    
+
     SELECT CASE(str)
     CASE('bicgstab2')
       ! NOTE:
@@ -789,59 +828,59 @@ END FUNCTION MaskedNorm
     CASE('mprgp')
       IterType = ITER_MPRGP
     END SELECT
-    
+
 !------------------------------------------------------------------------------
 
     HUTI_WRKDIM = 0
     HUTI_PSEUDOCOMPLEX = 0
     IF( PseudoComplexSystem ) THEN
-      HUTI_PSEUDOCOMPLEX = 1     
+      HUTI_PSEUDOCOMPLEX = 1
       IF ( ListGetLogical( Params,'Block Split Complex',Found ) ) HUTI_PSEUDOCOMPLEX = 2
     END IF
     Internal = .FALSE.
-    
+
     SELECT CASE ( IterType )
-      
+
       ! Solvers from HUTiter
-      !-------------------------------------------------------       
+      !-------------------------------------------------------
     CASE (ITER_BiCGStab)
       HUTI_WRKDIM = HUTI_BICGSTAB_WORKSIZE
-      
+
     CASE (ITER_BiCGStab2)
       HUTI_WRKDIM = HUTI_BICGSTAB_2_WORKSIZE
-      
+
     CASE (ITER_TFQMR)
       HUTI_WRKDIM = HUTI_TFQMR_WORKSIZE
-      
+
     CASE (ITER_CG)
       HUTI_WRKDIM = HUTI_CG_WORKSIZE
-      
+
     CASE (ITER_CGS)
       HUTI_WRKDIM = HUTI_CGS_WORKSIZE
-      
+
     CASE (ITER_GMRES)
       HUTI_GMRES_RESTART = ListGetInteger( Params,&
-          'Linear System GMRES Restart',  GotIt ) 
+          'Linear System GMRES Restart',  GotIt )
       IF ( .NOT. GotIT ) HUTI_GMRES_RESTART = 10
       HUTI_WRKDIM = HUTI_GMRES_WORKSIZE + HUTI_GMRES_RESTART
-      
+
       ! Solvers from IterativeMethods.src
-      !-------------------------------------------------------       
+      !-------------------------------------------------------
     CASE (ITER_SGS)
       HUTI_WRKDIM = 1
       HUTI_SGSPARAM = ListGetConstReal( Params,'SGS Overrelaxation Factor',&
           GotIt,minv=0.0_dp,maxv=2.0_dp)
       IF(.NOT. GotIt) HUTI_SGSPARAM = 1.8_dp
       Internal = .TRUE.
-      
+
     CASE (ITER_Jacobi, ITER_Richardson)
       HUTI_WRKDIM = 1
       Internal = .TRUE.
-      
+
     CASE (ITER_GCR)
       HUTI_WRKDIM = 1
       HUTI_GCR_RESTART = ListGetInteger( Params, &
-          'Linear System GCR Restart',  GotIt ) 
+          'Linear System GCR Restart',  GotIt )
       IF ( .NOT. GotIt ) THEN
         i = ListGetInteger( Params,'Linear System Max Iterations', minv=1 )
         IF( i > 200 ) THEN
@@ -851,7 +890,7 @@ END FUNCTION MaskedNorm
         HUTI_GCR_RESTART = i
       END IF
       Internal = .TRUE.
-      
+
     CASE (ITER_BICGSTABL)
       HUTI_WRKDIM = 1
       HUTI_BICGSTABL_L = ListGetInteger( Params,'BiCGstabl polynomial degree',&
@@ -864,7 +903,7 @@ END FUNCTION MaskedNorm
       HUTI_IDRS_S = ListGetInteger( Params,'IDRS parameter',GotIt,minv=1)
       IF(.NOT. GotIt) HUTI_IDRS_S = 4
       Internal = .TRUE.
-    
+
     CASE (ITER_MPRGP)
       HUTI_WRKDIM = 1
       Internal = .TRUE.
@@ -873,19 +912,19 @@ END FUNCTION MaskedNorm
       HUTI_MPRGP_TOLFACTOR = ListGetConstReal( Params, 'Linear System MPRGP TolFactor', GotIt )
       IF(.NOT. GotIt) HUTI_MPRGP_TOLFACTOR = 5.0_dp
       !HUTI_MPRGP_BOUND = ListGetString( Params, 'Linear System MPRGP Bound Type', GotIt )
-      !IF(.NOT. GotIt) HUTI_MPRGP_BOUND = 'lower' ! TODO: should write error if no bounds      
+      !IF(.NOT. GotIt) HUTI_MPRGP_BOUND = 'lower' ! TODO: should write error if no bounds
       HUTI_MPRGP_ADAPT = 1
       IF( ListGetLogical( Params, 'Linear System MPRGP Adaptive', GotIt ) ) THEN
         HUTI_MPRGP_ADAPT = 1
       ELSE
         IF(GotIt) HUTI_MPRGP_ADAPT = 0
       END IF
-        
+
     END SELECT
 !------------------------------------------------------------------------------
-    
+
     wsize = HUTI_WRKDIM
-    
+
     StopcProc = 0
     IF (PRESENT(StopcF)) THEN
        StopcProc = StopcF
@@ -920,23 +959,28 @@ END FUNCTION MaskedNorm
              HUTI_STOPC = HUTI_USUPPLIED_STOPC
           ELSE
              HUTI_STOPC = HUTI_TRESID_SCALED_BYB
+             ! When to compute the true residual: 0/1 every iteration,
+             ! n>1 every n:th and to confirm convergence, -1 only to confirm.
+             ! In between the recursively updated residual is used.
+             HUTI_RESCHECK_INTERVAL = ListGetInteger( Params, &
+                 'Linear System Residual Check Interval', GotIt, DefValue = -1 )
           END IF
        END IF
     END IF
     HUTI_NDIM  = N
-    
+
     HUTI_DBUGLVL  = ListGetInteger( Params, &
         'Linear System Residual Output', GotIt )
     IF ( .NOT.Gotit ) HUTI_DBUGLVL = 1
-    
+
     IF ( Parenv % myPE /= 0 ) HUTI_DBUGLVL=0
-    
+
     HUTI_MAXIT = ListGetInteger( Params, &
         'Linear System Max Iterations', minv=1 )
-    
+
     HUTI_MINIT = ListGetInteger( Params, &
         'Linear System Min Iterations', GotIt )
-    
+
     IF( ComplexSystem ) THEN
       ALLOCATE(workC(N/2,wsize), stat=istat)
       IF ( istat /= 0 ) THEN
@@ -963,20 +1007,20 @@ END FUNCTION MaskedNorm
          IterType == ITER_BiCGStab ) .AND. ALL(x == 0.0) ) x = 1.0d-8
 
     HUTI_INITIALX = HUTI_USERSUPPLIEDX
-    
+
     HUTI_TOLERANCE = ListGetCReal( Params, &
         'Linear System Convergence Tolerance' )
-    
+
     HUTI_MAXTOLERANCE = ListGetCReal( Params, &
         'Linear System Divergence Limit', GotIt)
     IF(.NOT. GotIt) HUTI_MAXTOLERANCE = 1.0d20
-    
+
     IF( ListGetLogical( Params,'Linear System Robust',GotIt) ) THEN
       HUTI_ROBUST = 1
       HUTI_ROBUST_TOLERANCE = ListGetCReal( Params,'Linear System Robust Tolerance',GotIt)
       IF(.NOT. GotIt ) HUTI_ROBUST_TOLERANCE = HUTI_TOLERANCE**(2.0/3.0)
       HUTI_ROBUST_MAXTOLERANCE = ListGetCReal( Params,'Linear System Robust Limit',GotIt)
-      IF(.NOT. GotIt ) HUTI_ROBUST_MAXTOLERANCE = SQRT( HUTI_TOLERANCE )      
+      IF(.NOT. GotIt ) HUTI_ROBUST_MAXTOLERANCE = SQRT( HUTI_TOLERANCE )
       HUTI_ROBUST_STEPSIZE = ListGetCReal( Params,'Linear System Robust Margin',GotIt)
       IF(.NOT. GotIt ) HUTI_ROBUST_STEPSIZE = 1.1_dp
       HUTI_ROBUST_MAXBADIT = ListGetInteger( Params,'Linear System Robust Max Iterations',GotIt)
@@ -993,12 +1037,12 @@ END FUNCTION MaskedNorm
     ELSE
       HUTI_SMOOTHING = 0
     END IF
-      
-    
+
+
 !------------------------------------------------------------------------------
 
     ! By default the right-oriented preconditioning is applied, but BiCGStab2,
-    ! GMRES and TFQMR are called with the left-oriented preconditining since 
+    ! GMRES and TFQMR are called with the left-oriented preconditining since
     ! the right-oriented preconditioning does not work as expected. The methods
     ! from the module IterativeMethods use always the right-oriented preconditioning:
     !
@@ -1010,7 +1054,7 @@ END FUNCTION MaskedNorm
       IF (Internal) LeftOriented = .FALSE.
     END SELECT
 
-    
+
     ! Build the block view here rather than at the matvec selection further
     ! down: the preconditioner is set up in between, and the complex ILU reads
     ! the view when it is present. Refreshing it afterwards would have the
@@ -1051,9 +1095,9 @@ END FUNCTION MaskedNorm
     IF ( .NOT. PRESENT(PrecF) ) THEN
       str = ListGetString( Params, 'Linear System Preconditioning',gotit )
       IF ( .NOT.gotit ) str = 'none'
-      
+
       A % Cholesky = ListGetLogical( Params,'Linear System Symmetric ILU', Gotit )
-      
+
       ILUn = -1
       IF ( str == 'none' ) THEN
         PCondType = PRECOND_NONE
@@ -1091,29 +1135,39 @@ END FUNCTION MaskedNorm
 
       ELSE IF ( SEQL(str,'vanka') ) THEN
         PCondType = PRECOND_VANKA
-        
+
       ELSE IF ( str == 'auxiliary space solver' .OR. str == 'slave' ) THEN
         PCondType = PRECOND_SLAVE
-        
+
       ELSE IF ( str == 'circuit' ) THEN
         ILUn = ListGetInteger( Params, 'Linear System ILU Order', gotit )
         IF(.NOT.Gotit ) ILUn=-1
         PCondType = PRECOND_Circuit
+
+      ELSE IF ( str == 'direct' ) THEN
+        PCondType = PRECOND_Direct
 
       ELSE
         PCondType = PRECOND_NONE
         CALL Warn( 'IterSolve', 'Unknown preconditioner type: '//TRIM(str)//', feature disabled.' )
       END IF
 
-      IF ( .NOT. ListGetLogical( Params, 'No Precondition Recompute',GotIt ) ) THEN
+      ! The direct preconditioner decides itself when to refactorize.
+      IF ( PCondType == PRECOND_Direct ) THEN
+        CALL ResetTimer("Prec-"//TRIM(str))
+        CALL DirectPrecCreate( A, Solver )
+        CALL CheckTimer("Prec-"//TRIM(str),Level=8,Delete=.TRUE.)
+      ELSE IF ( ParHookSkipFactor .AND. ASSOCIATED( ParHookMatrix, A ) ) THEN
+        CALL Info('IterSolver','Local factorization done by the parallel wrapper',Level=8)
+      ELSE IF ( .NOT. ListGetLogical( Params, 'No Precondition Recompute',GotIt ) ) THEN
         CALL ResetTimer("Prec-"//TRIM(str))
 
         n = ListGetInteger( Params, 'Linear System Precondition Recompute', GotIt )
         IF ( n <= 0 ) n = 1
-        
+
         Refactorize = ListGetLogical( Params, 'Linear System Refactorize', Gotit )
         IF ( .NOT. Gotit ) Refactorize = .TRUE.
-        
+
         IF (.NOT.(ASSOCIATED(A % ILUValues).OR.ASSOCIATED(A % CILUValues)).OR. &
                   (Refactorize.AND.MOD(A % SolveCount, n)==0) ) THEN
 
@@ -1122,21 +1176,24 @@ END FUNCTION MaskedNorm
 
             ! Optionally one may emphasize the diagonal entries in the linear system
             ! to make the preconditioning more stable.
-            !-------------------------------------------------------------------------          
-            DiagFactor = ListGetCReal( Params,'Linear System ILU Factor',GotIt ) 
-            GotDiagFactor = ( DiagFactor > EPSILON( DiagFactor ) ) 
+            !-------------------------------------------------------------------------
+            DiagFactor = ListGetCReal( Params,'Linear System ILU Factor',GotIt )
+            GotDiagFactor = ( DiagFactor > EPSILON( DiagFactor ) )
             IF( GotDiagFactor ) THEN
               CALL Info('IterSolver','Applying diagonal relaxation for ILU', Level=8)
               DiagFactor = DiagFactor + 1.0_dp
-              A % Values( A % Diag ) = DiagFactor * A % Values( A % Diag )      
+              A % Values( A % Diag ) = DiagFactor * A % Values( A % Diag )
             END IF
 
             IF ( ComplexSystem ) THEN
               IF ( PCondType == PRECOND_ILUn .OR. (PCondType==PRECOND_Circuit.AND.ILUn>=0) ) THEN
-                NullEdges = ListGetLogical(Params, 'Edge Basis', GotIt)
                 CM => A % ConstraintMatrix
+                ! Optionally use the identity for preconditioning the whole FE block, so that only
+                ! the part corresponding to trailing extra DOFs (constraints, circuits) is
+                ! factorized (needed e.g. by the singular gauge-free curl-curl systems):
+                NullEdges = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', GotIt)
                 IF(NullEdges.OR.ASSOCIATED(CM)) THEN
-                  CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
+                  IF(NullEdges) CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
 
                   IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
@@ -1214,9 +1271,13 @@ END FUNCTION MaskedNorm
             ELSE IF (ILUn>=0 .OR. PCondType == PRECOND_ILUT) THEN  ! Not ComplexSystem
               SELECT CASE(PCondType)
               CASE(PRECOND_ILUn, PRECOND_Circuit)
-                NullEdges = ListGetLogical(Params, 'Edge Basis', GotIt)
                 CM => A % ConstraintMatrix
+                ! Optionally use the identity for preconditioning the whole FE block, so that only
+                ! the part corresponding to trailing extra DOFs (constraints, circuits) is
+                ! factorized (needed e.g. by the singular gauge-free curl-curl systems):
+                NullEdges = ListGetLogical(Params, 'Linear System ILU without Edge DOFs', GotIt)
                 IF(NullEdges.OR.ASSOCIATED(CM)) THEN
+                  IF(NullEdges) CALL Info('IterSolver','Omitting edge dofs from being target of ILUn',Level=20)
 
                   IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
@@ -1286,7 +1347,7 @@ END FUNCTION MaskedNorm
                     A % ILURows   => Adiag % ILURows
                     A % ILUCols   => Adiag % ILUCols
                     A % ILUValues => Adiag % ILUValues
-                    A % ILUDiag   => Adiag % ILUDiag                 
+                    A % ILUDiag   => Adiag % ILUDiag
                     IF (ILUn > 0) THEN
                       DEALLOCATE(Adiag % Rows,Adiag % Cols, Adiag % Diag, Adiag % Values)
                     END IF
@@ -1313,10 +1374,10 @@ END FUNCTION MaskedNorm
             END IF
           END IF
         END IF
-        CALL CheckTimer("Prec-"//TRIM(str),Level=8,Delete=.TRUE.)                  
+        CALL CheckTimer("Prec-"//TRIM(str),Level=8,Delete=.TRUE.)
       END IF
     END IF
-    
+
     A % SolveCount = A % SolveCount + 1
 !------------------------------------------------------------------------------
 
@@ -1338,20 +1399,20 @@ END FUNCTION MaskedNorm
         END IF
       END IF
     END IF
-    
+
     IF ( PRESENT(dotF) ) THEN
       dotProc = dotF
     ELSE
       dotProc = 0
     END IF
-    
+
     IF ( PRESENT(normF) ) THEN
       normProc = normF
     ELSE
       normProc = 0
     END IF
-    
-    
+
+
     IF ( PRESENT(PrecF) ) THEN
       pcondProc = PrecF
     ELSE
@@ -1362,14 +1423,14 @@ END FUNCTION MaskedNorm
         ELSE
           pcondProc = AddrFunc( pcond_dummy_cmplx  )
         END IF
-        
+
       CASE (PRECOND_DIAGONAL)
         IF ( .NOT. ComplexSystem ) THEN
           pcondProc = AddrFunc( CRS_DiagPrecondition )
         ELSE
           pcondProc = AddrFunc( CRS_ComplexDiagPrecondition )
         END IF
-        
+
       CASE (PRECOND_ILUn, PRECOND_ILUT, PRECOND_BILUn )
         IF ( .NOT. ComplexSystem ) THEN
           pcondProc = AddrFunc( CRS_LUPrecondition )
@@ -1379,38 +1440,134 @@ END FUNCTION MaskedNorm
 
       CASE (PRECOND_MG)
         pcondProc = AddrFunc( MultiGridPrec )
-        
+
       CASE (PRECOND_VANKA)
         pcondProc = AddrFunc( VankaPrec )
 
       CASE (PRECOND_Slave)
         IF(ListGetLogical( Solver % Values,'Linear System Refactorize First',Found ) ) THEN
           CALL LIstAddLogical( Solver % Values,'Linear System Refactorize',.TRUE.)
-        END IF        
+        END IF
         IF ( .NOT. ComplexSystem ) THEN
           pcondProc = AddrFunc( SlavePrec )
         ELSE
           pcondProc = AddrFunc( SlavePrecComplex )
         END IF
-        
+
       CASE (PRECOND_Circuit)
         IF ( .NOT. ComplexSystem ) THEN
           pcondProc = AddrFunc( CircuitPrec )
         ELSE
           pcondProc = AddrFunc( CircuitPrecComplex )
         END IF
-        
+
+      CASE (PRECOND_Direct)
+        IF ( .NOT. ComplexSystem ) THEN
+          pcondProc = AddrFunc( DirectPrec )
+        ELSE
+          pcondProc = AddrFunc( DirectPrecComplex )
+        END IF
+
       CASE DEFAULT
         pcondProc = 0
       END SELECT
+
+      ! Parallel two-level preconditioner: wrap the local one. The wrapper
+      ! matches the arithmetic of the system, see SParIterSolver.
+      IF( ParHookPrecWrap /= 0 ) THEN
+        IF( ASSOCIATED( ParHookMatrix, A ) .AND. ( ComplexSystem .NEQV. A % COMPLEX ) ) THEN
+          CALL Warn('IterSolver','Coarse correction set up for the other arithmetic '//&
+              '("Linear System Complex" overrides the matrix), ignoring it.')
+        ELSE IF( ASSOCIATED( ParHookMatrix, A ) ) THEN
+          SELECT CASE( PCondType )
+          CASE( PRECOND_NONE )
+            ParHookPrecBase = 0
+          CASE( PRECOND_DIAGONAL )
+            ParHookPrecBase = 1
+          CASE( PRECOND_ILUn, PRECOND_ILUT, PRECOND_BILUn )
+            ParHookPrecBase = 2
+          CASE DEFAULT
+            ParHookPrecBase = -1
+            CALL Warn('IterSolver','Coarse correction works only with none, '//&
+                'diagonal or ILU preconditioning, ignoring it.')
+          END SELECT
+          IF( ParHookPrecBase >= 0 ) THEN
+            CALL Info('IterSolver','Adding parallel coarse correction to the preconditioner',Level=8)
+            pcondProc = ParHookPrecWrap
+          END IF
+        END IF
+      END IF
     END IF
-    
+
+    !------------------------------------------------------------------------------
+    ! Say which residual the iteration lines show ('Linear System Residual Check
+    ! Interval') and what it measures. '*' marks a line with the residual
+    ! recomputed from x, followed by the iterated estimate it was checked against.
+    !------------------------------------------------------------------------------
+    IF( HUTI_DBUGLVL > 0 .AND. HUTI_STOPC == HUTI_TRESID_SCALED_BYB ) THEN
+      SELECT CASE( IterType )
+      CASE( ITER_BiCGStab, ITER_BiCGStab2, ITER_TFQMR, ITER_CG, ITER_CGS, &
+          ITER_GCR, ITER_BICGSTABL, ITER_IDRS )
+        ResCheck = HUTI_RESCHECK_INTERVAL
+        IF( ResCheck == 1 ) THEN
+          Message = 'recomputed every iteration'
+        ELSE IF( ResCheck == 0 ) THEN
+          SELECT CASE( IterType )
+          CASE( ITER_GCR, ITER_BICGSTABL, ITER_IDRS )
+            Message = 'iterated estimate only'
+          CASE DEFAULT
+            Message = 'recomputed every iteration'
+          END SELECT
+        ELSE IF( ResCheck > 1 ) THEN
+          IF( IterType == ITER_BICGSTABL ) THEN
+            WRITE( Message,'(A,I0,A)') 'iterated estimate, recomputed (*) every ', ResCheck, &
+                ' rounds and at convergence'
+          ELSE
+            WRITE( Message,'(A,I0,A)') 'iterated estimate, recomputed (*) every ', ResCheck, &
+                ' iterations and at convergence'
+          END IF
+        ELSE
+          Message = 'iterated estimate, recomputed (*) at convergence only'
+        END IF
+        CALL Info('IterSolver','Residual output: '//TRIM(Message), Level=5)
+
+        ! The norm is that of the system the solver sees. Mirrors the scaling
+        ! choice of SolveCore/ScaleLinearSystem; the rhs scaling by a scalar
+        ! cancels in the ratio, the diagonal one does not.
+        ResScaled = .NOT. ListGetLogical( Params,'Linear System Skip Scaling', GotIt )
+        IF( ResScaled ) THEN
+          ResScaled = ListGetLogical( Params,'Linear System Scaling', GotIt )
+          IF( .NOT. GotIt ) ResScaled = .TRUE.
+        END IF
+        Message = '||b-Ax||/||b||'
+        IF( ResScaled ) THEN
+          IF( ListGetLogical( Params,'Linear System Row Equilibration', GotIt ) ) THEN
+            ResStr = 'row equilibration'
+          ELSE
+            ResStr = ListGetString( Params,'Linear System Scaling Method', GotIt )
+            IF( .NOT. GotIt ) ResStr = 'diagonal'
+          END IF
+          SELECT CASE( ResStr )
+          CASE( 'diagonal' )
+            Message = '||D(b-Ax)||/||Db||, D=diag(1/sqrt|a_ii|)'
+          CASE( 'row equilibration', 'rowsum' )
+            Message = '||D(b-Ax)||/||Db||, D=diag(1/sum_j|a_ij|)'
+          END SELECT
+        END IF
+        ! Only these two apply the left preconditioner to the recomputed residual
+        IF( LeftOriented .AND. PCondType /= PRECOND_NONE .AND. &
+            ( IterType == ITER_BiCGStab2 .OR. IterType == ITER_TFQMR ) ) THEN
+          Message = '||M^-1 '//Message(3:)
+        END IF
+        CALL Info('IterSolver','Residual norm: '//TRIM(Message), Level=5)
+      END SELECT
+    END IF
 
     IF ( .NOT. ComplexSystem ) THEN
       SELECT CASE ( IterType )
 
-       ! Solvers from HUTiter library 
-       !-------------------------------------------------------       
+       ! Solvers from HUTiter library
+       !-------------------------------------------------------
       CASE (ITER_BiCGStab)
         iterProc = AddrFunc( HUTI_D_BICGSTAB )
       CASE (ITER_BiCGStab2)
@@ -1423,8 +1580,8 @@ END FUNCTION MaskedNorm
         iterProc = AddrFunc( HUTI_D_CGS )
       CASE (ITER_GMRES)
         iterProc = AddrFunc( HUTI_D_GMRES )
-        
-        ! Solvers from IterativeMethods.src 
+
+        ! Solvers from IterativeMethods.src
         !-------------------------------------------------------
       CASE (ITER_SGS)
         iterProc = AddrFunc( itermethod_sgs )
@@ -1432,7 +1589,7 @@ END FUNCTION MaskedNorm
         iterProc = AddrFunc( itermethod_jacobi )
       CASE (ITER_RICHARDSON)
         iterProc = AddrFunc( itermethod_richardson )
-      CASE (ITER_GCR)        
+      CASE (ITER_GCR)
         iterProc = AddrFunc( itermethod_gcr )
       CASE (ITER_BICGSTABL)
         iterProc = AddrFunc( itermethod_bicgstabl )
@@ -1440,16 +1597,16 @@ END FUNCTION MaskedNorm
         iterProc = AddrFunc( itermethod_idrs )
       CASE (ITER_MPRGP)
         iterProc = AddrFunc( itermethod_mprgp )
-        
+
       END SELECT
 
 
       IF( ListGetLogical( Params,'Linear System Skip Mask',Found ) ) THEN
         ! In parallel runs these are already set
         IF(dotProc==0) dotProc = AddrFunc(MaskedDotProd)
-        IF(normProc==0) normproc = AddrFunc(MaskedNorm)        
+        IF(normProc==0) normproc = AddrFunc(MaskedNorm)
       END IF
-      
+
       IF( Internal ) THEN
         IF( PseudoComplexSystem ) THEN
           IF( HUTI_PSEUDOCOMPLEX == 1 ) THEN
@@ -1457,23 +1614,23 @@ END FUNCTION MaskedNorm
             dotProc = AddrFunc( PseudoZDotProd )
           ELSE
             CALL Info('IterSolver','Setting dot product function to: PseudoZDotProd2',Level=15)
-            dotProc = AddrFunc( PseudoZDotProd2 )             
+            dotProc = AddrFunc( PseudoZDotProd2 )
           END IF
-        ELSE        
+        ELSE
 !         IF ( dotProc  == 0 ) dotProc = AddrFunc(ddot)
         END IF
         IF ( normProc == 0 ) normproc = AddrFunc(dnrm2)
-        IF( HUTI_DBUGLVL == 0) HUTI_DBUGLVL = HUGE( HUTI_DBUGLVL )        
+        IF( HUTI_DBUGLVL == 0) HUTI_DBUGLVL = HUGE( HUTI_DBUGLVL )
       END IF
 
       IF ( dotProc  == 0 ) dotProc = AddrFunc(Otmp_ddot)
-      
+
     ELSE
       HUTI_NDIM = HUTI_NDIM / 2
       SELECT CASE ( IterType )
 
-        ! Solvers from HUTiter library 
-        !-------------------------------------------------------       
+        ! Solvers from HUTiter library
+        !-------------------------------------------------------
       CASE (ITER_BiCGStab)
         iterProc = AddrFunc( HUTI_Z_BICGSTAB )
       CASE (ITER_BiCGStab2)
@@ -1486,8 +1643,8 @@ END FUNCTION MaskedNorm
         iterProc = AddrFunc( HUTI_Z_CGS )
       CASE (ITER_GMRES)
         iterProc = AddrFunc( HUTI_Z_GMRES )
-        
-        ! Solvers from IterativeMethods.src 
+
+        ! Solvers from IterativeMethods.src
         !-------------------------------------------------------
       CASE (ITER_GCR)
         iterProc = AddrFunc( itermethod_z_gcr )
@@ -1498,7 +1655,7 @@ END FUNCTION MaskedNorm
       CASE DEFAULT
         CALL Fatal('IterSolver', 'Complex arithmetic version of the given linear solver is not available')
       END SELECT
-      
+
       IF( Internal ) THEN
 !       IF ( dotProc  == 0 ) dotProc = AddrFunc(zdotc)
         IF ( normProc == 0 ) normproc = AddrFunc(dznrm2)
@@ -1523,7 +1680,7 @@ END FUNCTION MaskedNorm
       END IF
 
     END IF
-    
+
 !------------------------------------------------------------------------------
 
     stack_pos = stack_pos+1
@@ -1536,7 +1693,7 @@ END FUNCTION MaskedNorm
 
     SaveGlobalM => GlobalMatrix
     GlobalMatrix => A
-    
+
     IF ( ComplexSystem ) THEN
       ! x and b already hold the complex vectors as consecutive (Re,Im) pairs,
       ! so alias them instead of copying into complex temporaries. The solution
@@ -1627,7 +1784,7 @@ END FUNCTION MaskedNorm
 
       IF (LeftOriented) THEN
         CALL IterCall( iterProc, x, b, ipar, dpar, work, &
-            mvProc, pcondProc, pconddProc, dotProc, normProc, stopcProc )          
+            mvProc, pcondProc, pconddProc, dotProc, normProc, stopcProc )
       ELSE
         CALL IterCall( iterProc, x, b, ipar, dpar, work, &
             mvProc, pconddProc, pcondProc, dotProc, normProc, stopcProc )
@@ -1635,9 +1792,9 @@ END FUNCTION MaskedNorm
     ENDIF
 
     GlobalMatrix => SaveGlobalM
-    
+
     stack_pos=stack_pos-1
-    
+
     IF ( ComplexSystem ) HUTI_NDIM = HUTI_NDIM * 2
 
     !------------------------------------------------------------------------------
@@ -1648,8 +1805,14 @@ END FUNCTION MaskedNorm
     ELSE
       CALL Info('IterSolve','Returned return code: '//I2S(HUTI_INFO),Level=15)
       IF( HUTI_INFO == HUTI_DIVERGENCE ) THEN
-        CALL NumericalError( 'IterSolve', 'System diverged over maximum tolerance.')
-      ELSE IF( HUTI_INFO == HUTI_MAXITER ) THEN                
+        DoFatal = ListGetLogical( Params,'Linear System Abort Not Converged',Found )
+        IF(.NOT. Found ) DoFatal = .TRUE.
+        IF( DoFatal ) THEN
+          CALL NumericalError( 'IterSolve', 'System diverged over maximum tolerance.')
+        ELSE
+          CALL Info('IterSolve','Iterator failed to converge.',Level=6)
+        END IF
+      ELSE IF( HUTI_INFO == HUTI_MAXITER ) THEN
         DoFatal = ListGetLogical( Params,'Linear System Abort Not Converged',Found )
         IF(.NOT. Found ) DoFatal = .TRUE.
         IF( DoFatal ) THEN
@@ -1661,7 +1824,12 @@ END FUNCTION MaskedNorm
         CALL Warn('IterSolve','Iteration halted due to problem in algorithm, trying to continue')
       END IF
       IF( ASSOCIATED( Solver % Variable ) ) THEN
-        Solver % Variable % LinConverged = 0
+        ! 2 = diverged: the solution is not usable, see ComputeChange.
+        IF( HUTI_INFO == HUTI_DIVERGENCE ) THEN
+          Solver % Variable % LinConverged = 2
+        ELSE
+          Solver % Variable % LinConverged = 0
+        END IF
       END IF
     END IF
 !------------------------------------------------------------------------------
@@ -1671,7 +1839,6 @@ END FUNCTION MaskedNorm
       DEALLOCATE( work )
     END IF
 
-!------------------------------------------------------------------------------
   END SUBROUTINE IterSolver
 !------------------------------------------------------------------------------
 

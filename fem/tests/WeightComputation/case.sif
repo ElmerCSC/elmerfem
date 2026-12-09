@@ -1,3 +1,5 @@
+! Test for weight computation
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "angle"

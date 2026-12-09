@@ -1,3 +1,5 @@
+! Computes Tresca-stress for a simple 2d geometry
+
 Header
   Mesh DB "." "verkko.gid"
 End

@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -32,13 +32,13 @@
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland 
+! *           02101 Espoo, Finland
 ! *
 ! *  Original Date: 28 Sep 1998
 ! *
 ! *****************************************************************************/
 
-!> Basic utilities used by individual solvers. 
+!> Basic utilities used by individual solvers.
 !------------------------------------------------------------------------------
 
 !> \ingroup ElmerLib
@@ -55,8 +55,7 @@ MODULE SolverBasics
    USE ElementUtils
    USE IpFieldInterface
    USE PElementVisual
-   USE LumpingUtils, ONLY : ComponentStokesTheorem, ComponentCoilEnergy, BoundaryWaveFlux, &
-       UpdateDependentComponents, ComponentNodalForceReduction
+   USE LumpingUtils, ONLY : UpdateDependentComponents
    USE TimeIntegrate
    USE ModelDescription
    USE ParallelUtils, ONLY : ParallelVector, ParallelInitSolve,  ParallelNorm, &
@@ -70,7 +69,7 @@ MODULE SolverBasics
    ! Additional subroutines made visible but not used here:
    USE MatrixAssembly, ONLY: ZeroRow, MoveRow, SetMatrixElement
    USE MatrixScaling, ONLY : ScaleLinearSystemVectors
-   
+
    IMPLICIT NONE
    ! Not re-exported: the external procedure itself USEs modules that would
    ! then import its own name (see module IpFieldInterface).
@@ -98,7 +97,7 @@ MODULE SolverBasics
      INTEGER :: Sample = 20               !< elements sampled per family
      INTEGER :: Top = 2                   !< relative steps above the element's own rule
      INTEGER :: Down = 8                  !< and below it; see IntegRuleProbeStart
-     REAL(KIND=dp) :: Tol = 1.0e-12_dp
+     REAL(KIND=dp) :: Tol = 1.0d-12
      ! Per family, indexed by ElementCode/100.
      INTEGER :: Seen(8) = 0, Np(8) = 0, DefNp(8) = 0, RelOff(8) = 0
      LOGICAL :: Failed(8) = .FALSE., IsRel(8) = .FALSE.
@@ -225,7 +224,7 @@ CONTAINS
      CASE( MATRIX_CRS )
        CALL CRS_TransposeMatrixVectorMultiply( A,u,v )
 
-     CASE DEFAULT 
+     CASE DEFAULT
        CALL Fatal('TransposeMatrixVectorMultiply','Not implemented for other than CRS type')
 
      END SELECT
@@ -268,6 +267,7 @@ CONTAINS
 !------------------------------------------------------------------------------
      INTEGER :: PredCorrOrder       !< Order of predictor-corrector scheme
 
+     Solver % TimeIntegrated = .TRUE.  ! for the error estimate of adaptive timestepping
      IF ( PRESENT(UElement) ) THEN
        Element => UElement
      ELSE
@@ -287,7 +287,7 @@ CONTAINS
          END DO
          t = t + MassMatrix(i,i)
        END DO
-  
+
        DO i=1,n
          DO j=1,DOFs
            K = DOFs * (i-1) + j
@@ -316,7 +316,7 @@ CONTAINS
 #endif
      END IF
 !------------------------------------------------------------------------------
-     Order = MIN(Solver % DoneTime, Solver % Order)
+     Order = MIN(Solver % TimeLevels, Solver % Order)
 
      DO i=1,n
        DO j=1,DOFs
@@ -328,7 +328,7 @@ CONTAINS
          CurSol(K) = Solver % Variable % Values(L)
        END DO
      END DO
-     
+
      LForce(1:n*DOFs) = Force(1:n*DOFs)
      CALL UpdateGlobalForce( Solver % Matrix % Force(:,1), LForce, &
          n, DOFs, NodeIndexes, UElement=Element )
@@ -356,7 +356,7 @@ CONTAINS
      END IF
 
      SELECT CASE( Method )
-     CASE( 'fs' ) 
+     CASE( 'fs' )
        CALL FractionalStep( n*DOFs, dt, MassMatrix, StiffMatrix, Force, &
            PrevSol(:,1), Solver % Beta, Solver )
 
@@ -370,42 +370,42 @@ CONTAINS
            IF(ABS(Dts(i)-Dts(1)) > 1.0d-6 * Dts(1)) ConstantDt = .FALSE.
          END DO
        END IF
-       
+
        IF(ConstantDt) THEN
          CALL BDFLocal( n*DOFs, dt, MassMatrix, StiffMatrix, Force, PrevSol, &
              Order )
-       ELSE     
+       ELSE
          CALL VBDFLocal( n*DOFs, dts, MassMatrix, StiffMatrix, Force, PrevSol, &
              Order )
        END IF
-       
+
      CASE('runge-kutta')
        CALL RungeKutta( n*DOFs, dt, MassMatrix, StiffMatrix, Force, &
            PrevSol(:,1), CurSol )
-       
+
      CASE('adams-bashforth')
        zeta = ListGetConstReal( Solver % Values, 'Adams Zeta', GotIt )
        IF ( .NOT. Gotit) zeta = 1.0_dp
        PredCorrOrder = ListGetInteger( Solver % Values, &
            'Predictor-Corrector Scheme Order', GotIt)
        IF (.NOT. GotIt) PredCorrOrder = 2
-       PredCorrOrder = MIN(PredCorrOrder, Solver % DoneTime /2)       
+       PredCorrOrder = MIN(PredCorrOrder, Solver % TimeLevels /2)
        CALL AdamsBashforth( n*DOFs, dt, MassMatrix, StiffMatrix, Force, &
            PrevSol(:,1), zeta, PredCorrOrder)
-       
+
      CASE('adams-moulton')
        PredCorrOrder = ListGetInteger( Solver % Values, &
            'Predictor-Corrector Scheme Order', GotIt)
        IF (.NOT. GotIt) PredCorrOrder = 2
-       PredCorrOrder = MIN(PredCorrOrder, Solver % DoneTime /2)
+       PredCorrOrder = MIN(PredCorrOrder, Solver % TimeLevels /2)
        CALL AdamsMoulton( n*DOFs, dt, MassMatrix, StiffMatrix, Force, &
-           PrevSol, PredCorrOrder )      
-       
+           PrevSol, PredCorrOrder )
+
      CASE DEFAULT
        CALL NewmarkBeta( n*DOFs, dt, MassMatrix, StiffMatrix, Force, &
            PrevSol(:,1), Solver % Beta )
      END SELECT
-     
+
 !------------------------------------------------------------------------------
    END SUBROUTINE Add1stOrderTime
 !------------------------------------------------------------------------------
@@ -432,22 +432,23 @@ CONTAINS
      CHARACTER(:), ALLOCATABLE :: Method
 !------------------------------------------------------------------------------
 
+     Solver % TimeIntegrated = .TRUE.  ! for the error estimate of adaptive timestepping
      CALL Info('Add1stOrderTime_CRS','Adding time discretization to CRS matrix',Level=20)
 
 !------------------------------------------------------------------------------
-     Order = MIN(Solver % DoneTime, Solver % Order)
+     Order = MIN(Solver % TimeLevels, Solver % Order)
      IF(Order == 0 ) THEN
        CALL Info('Add1stOrderTime_CRS','Zeroth order, nothing to do!',Level=20)
        RETURN
      END IF
-     
+
      Method = ListGetString( Solver % Values, 'Timestepping Method', GotIt )
      CurrSol => Solver % Variable % Values
      PrevSol => Solver % Variable % PrevValues
-     
+
      SELECT CASE( Method )
-       
-     CASE( 'fs' ) 
+
+     CASE( 'fs' )
        CALL FractionalStep_CRS( dt, Matrix, Force, PrevSol(:,1), Solver )
 
      CASE('bdf')
@@ -463,7 +464,7 @@ CONTAINS
 
        IF(ConstantDt) THEN
          CALL BDF_CRS( dt, Matrix, Force, PrevSol, Order )
-       ELSE     
+       ELSE
          CALL VBDF_CRS( dts, Matrix, Force, PrevSol, Order )
        END IF
 
@@ -472,16 +473,16 @@ CONTAINS
 
      CASE('adams-bashforth')
        CALL Fatal('Add1stOrderTime_CRS','Not implemented for method: '//TRIM(Method))
-       
+
      CASE('adams-moulton')
        CALL Fatal('Add1stOrderTime_CRS','Not implemented for method: '//TRIM(Method))
-       
+
      CASE DEFAULT
        CALL NewmarkBeta_CRS( dt, Matrix, Force, PrevSol(:,1), &
              Solver % Beta )
 
      END SELECT
-     
+
 !------------------------------------------------------------------------------
    END SUBROUTINE Add1stOrderTime_CRS
 !------------------------------------------------------------------------------
@@ -512,6 +513,7 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 
+     Solver % TimeIntegrated = .TRUE.  ! for the error estimate of adaptive timestepping
      IF ( Solver % Matrix % Lumped ) THEN
 !------------------------------------------------------------------------------
 #ifndef OLD_LUMPING
@@ -617,7 +619,7 @@ CONTAINS
    END SUBROUTINE Add2ndOrderTime
 !------------------------------------------------------------------------------
 
-   
+
    SUBROUTINE Add2ndOrderTime_CRS( Matrix, Force, &
        dt, PrevValues, Solver )
 !------------------------------------------------------------------------------
@@ -626,19 +628,20 @@ CONTAINS
      REAL(KIND=dp) :: dt                !< Simulation timestep size
      REAL(KIND=dp), POINTER :: PrevValues(:,:)
      TYPE(Solver_t) :: Solver
-     
+
+     Solver % TimeIntegrated = .TRUE.  ! for the error estimate of adaptive timestepping
      IF( Matrix % Lumped ) THEN
        CALL Fatal('Add2ndOrderTime_CRS','Implement matrix lumping for this!')
      END IF
 
      CALL Time2ndOrder_CRS(dt, Matrix, Force, Solver % Alpha, Solver % Beta, PrevValues )
-     
-   END SUBROUTINE Add2ndOrderTime_CRS
-     
 
-   
+   END SUBROUTINE Add2ndOrderTime_CRS
+
+
+
 !------------------------------------------------------------------------------
-!> Update the right-hand-side of the global equation by adding the local entry. 
+!> Update the right-hand-side of the global equation by adding the local entry.
 !------------------------------------------------------------------------------
    SUBROUTINE UpdateTimeForce( StiffMatrix, &
            ForceVector, LocalForce, n, NDOFs, NodeIndexes )
@@ -712,7 +715,7 @@ CONTAINS
      IF ( Rotate ) THEN
        NormalIndexes = 0
        k = 0
-       
+
        np = mGetElementDOFs(pIndexes,Element)
        np = MIN(np, n)
        DO i=1,np
@@ -722,7 +725,7 @@ CONTAINS
            k = k+1
          END IF
        END DO
-       
+
        IF(k>0) CALL RotateMatrix( LocalStiffMatrix, LocalForce, n, dim, NDOFs, &
            NormalIndexes, NT % BoundaryNormals, NT % BoundaryTangent1, NT % BoundaryTangent2 )
      END IF
@@ -771,7 +774,7 @@ CONTAINS
      INTEGER CONTIG :: DofIndexes(:)               !< Element node to global node numbering mapping.
      LOGICAL, OPTIONAL :: RotateNT           !< Should the global equation be done in local normal-tangential coordinates.
      TYPE(Element_t), OPTIONAL, TARGET :: UElement !< Element to be updated
-     LOGICAL, OPTIONAL :: MCAssembly   !< Assembly process is multicoloured and guaranteed race condition free 
+     LOGICAL, OPTIONAL :: MCAssembly   !< Assembly process is multicoloured and guaranteed race condition free
 
      ! Local variables
      INTEGER :: dim, i,j,k,np
@@ -783,17 +786,17 @@ CONTAINS
      LOGICAL :: Rotate
      LOGICAL :: ColouredAssembly, NeedMasking
      TYPE(NormalTangential_t), POINTER :: NT
-     
+
      IF (PRESENT(UElement)) THEN
        Element => UElement
      ELSE
        Element => CurrentModel % CurrentElement
      END IF
-     
+
      IF ( CheckPassiveElement(Element) )  RETURN
      Rotate = .TRUE.
      IF ( PRESENT(RotateNT) ) Rotate = RotateNT
-     
+
      ColouredAssembly = .FALSE.
      IF ( PRESENT(MCAssembly) ) ColouredAssembly = MCAssembly
 
@@ -818,7 +821,7 @@ CONTAINS
            NormalIndexes(i) = NT % BoundaryReorder(j)
          END IF
        END DO
-       
+
        ! TODO: See that RotateMatrix is vectorized
        CALL RotateMatrix( Lmtr, Lvec, n, dim, NDOFs, NormalIndexes, NT % BoundaryNormals, &
                     NT % BoundaryTangent1, NT % BoundaryTangent2 )
@@ -835,7 +838,7 @@ CONTAINS
          EXIT
        END IF
      END DO
-     
+
      IF ( ASSOCIATED( Gmtr ) ) THEN
        SELECT CASE( Gmtr % FORMAT )
        CASE( MATRIX_CRS )
@@ -844,12 +847,12 @@ CONTAINS
          CALL Fatal('UpdateGlobalEquationsVec','Not implemented for given matrix type')
        END SELECT
      END IF
-     
+
      ! Check for multicolored assembly
      IF (ColouredAssembly) THEN
        IF (NeedMasking) THEN
          ! Vector masking needed, no ATOMIC needed
-         !_ELMER_OMP_SIMD PRIVATE(j,k)
+         ELMER_OMP_SIMD_CLAUSE((PRIVATE(j,k)))
          DO i=1,n
            IF (DofIndexes(i)>0) THEN
              DO j=1,NDOFs
@@ -861,7 +864,7 @@ CONTAINS
        ELSE
          ! No vector masking needed, no ATOMIC needed
          IF (NDOFS>1) THEN
-           !_ELMER_OMP_SIMD PRIVATE(j,k)
+           ELMER_OMP_SIMD_CLAUSE((PRIVATE(j,k)))
            DO i=1,n
              DO j=1,NDOFs
                k = NDOFs*(DofIndexes(i)-1) + j
@@ -869,7 +872,7 @@ CONTAINS
              END DO
            END DO
          ELSE
-           !_ELMER_OMP_SIMD
+           ELMER_OMP_SIMD
            DO i=1,n
              Gvec(DofIndexes(i)) = Gvec(DofIndexes(i)) + Lvec(i)
            END DO
@@ -911,7 +914,7 @@ CONTAINS
      REAL(KIND=dp) :: LocalForce(:)          !< Element local force vector.
      REAL(KIND=dp) :: ForceVector(:)         !< The global RHS vector.
      INTEGER :: n                            !< Number of nodes.
-     INTEGER :: NDOFs                        !< Number of element nodes. 
+     INTEGER :: NDOFs                        !< Number of element nodes.
      INTEGER :: DofIndexes(:)                !< Element node/edge/face to global node/edge/face numbering mapping.
      LOGICAL, OPTIONAL :: RotateNT           !< Should the global equation be done in local normal-tangential coordinates.
      TYPE(Element_t), OPTIONAL, TARGET :: UElement !< Element to be updated
@@ -938,7 +941,7 @@ CONTAINS
        NT => CurrentModel % Solver % NormalTangential
        Rotate = ( NT % NormalTangentialNOFNodes > 0 )
      END IF
-            
+
      IF ( Rotate ) THEN
        dim = CoordinateSystemDimension()
 
@@ -1034,9 +1037,9 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-! Get normal vector for solver using precomputed data.  
+! Get normal vector for solver using precomputed data.
 !------------------------------------------------------------------------------
-   FUNCTION ConsistentNormalVector( Solver, NrmVar, Element, Found, Basis, node ) RESULT ( Normal ) 
+   FUNCTION ConsistentNormalVector( Solver, NrmVar, Element, Found, Basis, node ) RESULT ( Normal )
 
      TYPE(Solver_t), POINTER :: Solver
      TYPE(Variable_t), POINTER :: NrmVar
@@ -1045,33 +1048,33 @@ CONTAINS
      REAL(KIND=dp), OPTIONAL :: Basis(:)
      INTEGER, OPTIONAL :: node
      REAL(KIND=dp) :: Normal(3)
-     
+
      TYPE(Solver_t), POINTER :: PrevSolver => NULL()
      TYPE(NormalTangential_t), POINTER :: NT => NULL()
      INTEGER :: NrmPerm(27),dofs,dim,i,j,m,n
      LOGICAL :: GotIt, uFound
      REAL(KIND=dp) :: NrmLen, NormalTest(3)
-     
+
      SAVE PrevSolver, NT, dofs, dim
-     
+
      uFound = .FALSE.
      Normal = 0.0_dp
-     
+
      IF(.NOT. ASSOCIATED(Solver,PrevSolver) ) THEN
        dofs = 0
-       
+
        !IF( .NOT. ASSOCIATED(NT) ) THEN
        !str = ListGetString( Solver % Values,'Normal Vector Name',GotIt )
-       !IF(.NOT. GotIt) str = 'Normal Vector'         
-       !NrmVar => VariableGet( Solver % Mesh % Variables, str, ThisOnly=.TRUE. ) 
+       !IF(.NOT. GotIt) str = 'Normal Vector'
+       !NrmVar => VariableGet( Solver % Mesh % Variables, str, ThisOnly=.TRUE. )
 
        IF( ASSOCIATED(NrmVar) ) THEN
          ! If we have given Normal variable use that!
          dofs = NrmVar % Dofs
-       END IF       
+       END IF
 
        ! If we have precomputed normal-tangential vector use that!
-       NULLIFY(NT)       
+       NULLIFY(NT)
        IF( ASSOCIATED(NT) ) THEN
          IF( NT % NormalTangentialNOFNodes == 0 ) NULLIFY(NT)
        END IF
@@ -1081,35 +1084,35 @@ CONTAINS
      END IF
 
      ! Note that we need to have full hit, otherwise return .FALSE.
-     ! and use elemental normal vector in the code. 
+     ! and use elemental normal vector in the code.
      uFound = .FALSE.
      IF(dofs > 0) THEN
        IF(PRESENT( Node ) ) THEN
          j = NrmVar % Perm(node)
          IF( j>0 ) THEN
-           Normal(1:dim) = NrmVar % Values(dofs*(j-1)+1:dofs*(j-1)+dim) 
+           Normal(1:dim) = NrmVar % Values(dofs*(j-1)+1:dofs*(j-1)+dim)
            ! Some legacy ways to compute normal vector do not compute the vector even though
            ! the permutation is positive. This tries to deal with that kind of issue.
            NrmLen = SQRT(SUM(Normal(1:dim)**2))
            uFound = (NrmLen > 0.5_dp)
-         END IF         
+         END IF
        ELSE IF( PRESENT( Basis ) ) THEN
          n = Element % TYPE % NumberOfNodes
          m = 0
          DO i=1,n
            j = NrmVar % Perm(Element % NodeIndexes(i))
            IF(j>0) THEN
-             NormalTest(1:dim) = NrmVar % Values(dofs*(j-1)+1:dofs*(j-1)+dim) 
+             NormalTest(1:dim) = NrmVar % Values(dofs*(j-1)+1:dofs*(j-1)+dim)
              NrmLen = SQRT(SUM(NormalTest(1:dim)**2))
              IF( NrmLen > 0.5_dp ) m = m+1
            END IF
          END DO
          IF( m == n ) THEN
            NrmPerm(1:n) = NrmVar % Perm( Element % NodeIndexes) - 1
-           Normal(1) = SUM( Basis(1:n) * NrmVar % Values(dofs*NrmPerm(1:n)+1) ) 
+           Normal(1) = SUM( Basis(1:n) * NrmVar % Values(dofs*NrmPerm(1:n)+1) )
            Normal(2) = SUM( Basis(1:n) * NrmVar % Values(dofs*NrmPerm(1:n)+2) )
            IF( dim == 3 ) THEN
-             Normal(3) = SUM( Basis(1:n) * NrmVar % Values(dofs*NrmPerm(1:n)+3) ) 
+             Normal(3) = SUM( Basis(1:n) * NrmVar % Values(dofs*NrmPerm(1:n)+3) )
            END IF
            uFound = .TRUE.
          END IF
@@ -1117,7 +1120,7 @@ CONTAINS
          CALL Fatal('ConsistentNormalvector','Either Basis of Node is required!')
        END IF
      END IF
-       
+
      ! We can also try to use the existing NT coordinate system associated normals.
      IF(.NOT. uFound .AND. ASSOCIATED(NT) ) THEN
        IF(PRESENT( Node ) ) THEN
@@ -1127,7 +1130,7 @@ CONTAINS
            uFound = .TRUE.
          END IF
        ELSE IF( PRESENT( Basis ) ) THEN
-         n = Element % TYPE % NumberOfNodes       
+         n = Element % TYPE % NumberOfNodes
          m = COUNT( NT % BoundaryReorder(Element % NodeIndexes) > 0 )
          IF( m == n ) THEN
            DO i=1,n
@@ -1138,12 +1141,12 @@ CONTAINS
          END IF
        ELSE
          CALL Fatal('ConsistentNormalvector','Either Basis of Node is required!')
-       END IF         
+       END IF
      END IF
 
      IF( uFound ) THEN
        NrmLen = SQRT(SUM(Normal**2))
-       IF( ABS(1.0_dp-NrmLen) > 0.5_dp ) THEN         
+       IF( ABS(1.0_dp-NrmLen) > 0.5_dp ) THEN
          PRINT *,'NormalVector:',dofs,Element % ElementIndex, Element % NodeIndexes, Normal(1:dim)
          PRINT *,'Called by solver:',Solver % SolverId, ASSOCIATED(NT), ASSOCIATED(NrmVar), &
              PRESENT(Node), PRESENT(Basis)
@@ -1151,15 +1154,15 @@ CONTAINS
            PRINT *,'Node:',Solver % Mesh % Nodes % x(node), Solver % Mesh % Nodes % y(node),&
                Solver % Mesh % Nodes % z(node), Node, nrmVar % Perm(node)
            PRINT *,'nrmVar:',SIZE(NrmVar % Values), Solver % Mesh % NumberOfNodes, &
-               COUNT(NrmVar % Perm > 0)           
+               COUNT(NrmVar % Perm > 0)
          END IF
          CALL Warn('ConsistentNormalVector','NormalVector should have a norm close to one!')
        END IF
-     END IF       
-     
+     END IF
+
      IF(PRESENT(Found)) Found = uFound
 
-     
+
    END FUNCTION ConsistentNormalVector
 
 
@@ -1171,70 +1174,70 @@ CONTAINS
      TYPE(Solver_t) :: Solver
 !-----------------------------------------------------------------------------
      TYPE(Model_t), POINTER :: Model
-     TYPE(Mesh_t), POINTER :: Mesh    
-     TYPE(variable_t), POINTER :: Var 
+     TYPE(Mesh_t), POINTER :: Mesh
+     TYPE(variable_t), POINTER :: Var
      TYPE(Element_t), POINTER :: Element
      INTEGER :: i,j,k,n,t,ind,dofs,dof, bf, bc, Upper, ElemFirst, ElemLast, totsize
      REAL(KIND=dp), POINTER :: FieldValues(:), ElemLimit(:)
-     REAL(KIND=dp) :: val, bigval 
+     REAL(KIND=dp) :: val, bigval
      INTEGER, POINTER :: FieldPerm(:), NodeIndexes(:)
-     LOGICAL :: Found,AnyLimitBC, AnyLimitBF 
+     LOGICAL :: Found,AnyLimitBC, AnyLimitBF
      TYPE(ValueList_t), POINTER :: Entity
      REAL(KIND=dp), POINTER :: LimitValues(:)
      CHARACTER(:), ALLOCATABLE :: Name, LimitName
      CHARACTER(*), PARAMETER :: Caller = 'PopulateLimiterValues'
-     
+
      Model => CurrentModel
      Var => Solver % Variable
      Mesh => Solver % Mesh
-     
+
      FieldValues => Var % Values
      FieldPerm => Var % Perm
      totsize = SIZE( FieldValues )
      dofs = Var % dofs
-     
+
      n = Mesh % MaxElementNodes
      ALLOCATE( ElemLimit(n) )
 
      bigval = 1.0_dp / EPSILON(bigval)
-     
-     ! Loop through upper and lower limits     
+
+     ! Loop through upper and lower limits
      !------------------------------------------------------------------------
-     DO Upper=0,1      
-       
+     DO Upper=0,1
+
        ! Go through the components of the field, if many
        !-------------------------------------------------
        DO DOF = 1,dofs
-         
+
          Name = TRIM(Var % name)
          IF ( Var % DOFs > 1 ) name = ComponentName(name,DOF)
-         
+
          ! The keywords for the correct lower or upper limit of the variable
          !------------------------------------------------------------------
          IF( Upper == 0 ) THEN
-           LimitName = TRIM(name)//' Lower Limit'           
+           LimitName = TRIM(name)//' Lower Limit'
          ELSE
-           LimitName = TRIM(name)//' Upper Limit' 
+           LimitName = TRIM(name)//' Upper Limit'
          END IF
-         
+
          AnyLimitBC = ListCheckPresentAnyBC( Model, LimitName )
          AnyLimitBF = ListCheckPresentAnyBodyForce( Model, LimitName )
 
          ! If there is no active keyword then there really is nothing to do
          !----------------------------------------------------------------
          IF( .NOT. ( AnyLimitBC .OR. AnyLimitBF ) ) CYCLE
-         
+
          CALL Info(Caller,'Populating limit: '//TRIM(LimitName),Level=10)
-         
+
          ! Define the range of elements for which the limiters are active
          !---------------------------------------------------------------
-         ElemFirst = Mesh % NumberOfBulkElements + 1           
-         ElemLast = Mesh % NumberOfBulkElements 
-         
+         ElemFirst = Mesh % NumberOfBulkElements + 1
+         ElemLast = Mesh % NumberOfBulkElements
+
          IF( AnyLimitBF ) ElemFirst = 1
          IF( AnyLimitBC ) ElemLast = Mesh % NumberOfBulkElements + &
-             Mesh % NumberOfBoundaryElements 
-         
+             Mesh % NumberOfBoundaryElements
+
          ! Check that active set vectors for limiters exist, otherwise allocate
          !---------------------------------------------------------------------
          IF( Upper == 0 ) THEN
@@ -1262,17 +1265,17 @@ CONTAINS
            END IF
            LimitValues => Var % UpperLimit
          END IF
- 
-         ! In the first time set the initial set 
+
+         ! In the first time set the initial set
          !----------------------------------------------------------------------
          DO t = ElemFirst, ElemLast
-           
+
            Element => Model % Elements(t)
            Model % CurrentElement => Element
 
            n = Element % TYPE % NumberOfNodes
            NodeIndexes => Element % NodeIndexes
-           
+
            Found = .FALSE.
            IF( t > Mesh % NumberOfBulkElements ) THEN
              DO bc = 1,Model % NumberOfBCs
@@ -1287,19 +1290,19 @@ CONTAINS
              IF(Element % BodyId == 0) CYCLE
              bf = ListGetInteger( Model % Bodies(Element % bodyid) % Values, &
                  'Body Force', Found)
-             IF(.NOT. Found ) CYCLE               
-             Entity => Model % BodyForces(bf) % Values               
+             IF(.NOT. Found ) CYCLE
+             Entity => Model % BodyForces(bf) % Values
            END IF
-           
+
            ElemLimit(1:n) = ListGetReal( Entity, &
-               LimitName, n, NodeIndexes, Found)             
+               LimitName, n, NodeIndexes, Found)
            IF(.NOT. Found) CYCLE
-           
+
            DO i=1,n
              j = FieldPerm( NodeIndexes(i) )
              IF( j == 0 ) CYCLE
              ind = Dofs * ( j - 1) + Dof
-             
+
              IF(Upper==0) THEN
                LimitValues(ind) = MAX( LimitValues(ind), ElemLimit(i))
              ELSE
@@ -1309,14 +1312,14 @@ CONTAINS
          END DO
        END DO
      END DO
-     
-     DEALLOCATE( ElemLimit ) 
-     CALL Info(Caller,'All done',Level=12)
-          
-   END SUBROUTINE PopulateLimiterValues
-     
 
-   
+     DEALLOCATE( ElemLimit )
+     CALL Info(Caller,'All done',Level=12)
+
+   END SUBROUTINE PopulateLimiterValues
+
+
+
 !------------------------------------------------------------------------------
 !> Determine soft limiters set. This is called after the solution.
 !> and can therefore be active only on the 2nd nonlinear iteration round.
@@ -1332,22 +1335,22 @@ CONTAINS
      LOGICAL, OPTIONAL :: SetUnfound
      CHARACTER(:), ALLOCATABLE :: Name
 !------------------------------------------------------------------------------
-     LOGICAL :: Found     
+     LOGICAL :: Found
      Name = ListGetString( Solver % Values,'Lagrange Multiplier Name', Found )
      IF(.NOT. Found ) THEN
        Name = 'Lagrange Multiplier '//TRIM(ListGetString(Solver % Values,'equation'))
        IF(PRESENT(SetUnfound)) THEN
-         IF(SetUnfound ) THEN 
+         IF(SetUnfound ) THEN
            CALL Info('LagrangeMultiplierName','Defaulting name to: '//TRIM(Name))
-           CALL ListAddString( Solver % Values,'Lagrange Multiplier Name', TRIM(Name) ) 
+           CALL ListAddString( Solver % Values,'Lagrange Multiplier Name', TRIM(Name) )
          END IF
        END IF
      END IF
-     
+
    END FUNCTION LagrangeMultiplierName
 !------------------------------------------------------------------------------
 
-   
+
 !------------------------------------------------------------------------------
 
 
@@ -1358,18 +1361,18 @@ CONTAINS
 !> Show range of vector values mainly for debugging purposes.
 !------------------------------------------------------------------------------
   SUBROUTINE VectorValuesRange(x,n,str,AlwaysSerial)
-!------------------------------------------------------------------------------    
+!------------------------------------------------------------------------------
     REAL(KIND=dp) :: x(:)
     INTEGER :: n
     CHARACTER(LEN=*) :: str
     LOGICAL, OPTIONAL :: AlwaysSerial
-    
+
     INTEGER :: np
     REAL(KIND=dp) :: s(3)
     LOGICAL :: Parallel, Found
 
     Parallel = ( ParEnv % PEs > 1)
-    IF( Parallel ) Parallel = .NOT. CurrentModel % Mesh % SingleMesh 
+    IF( Parallel ) Parallel = .NOT. CurrentModel % Mesh % SingleMesh
     IF( Parallel ) THEN
       IF( PRESENT( AlwaysSerial ) ) THEN
         IF( AlwaysSerial ) Parallel = .FALSE.
@@ -1382,36 +1385,36 @@ CONTAINS
     END IF
 
     np = n
-      
+
     IF( np == 0 ) THEN
       s(1) = HUGE(s(1))
       s(2) = -HUGE(s(2))
-      s(3) = 0.0_dp        
-    ELSE          
-      s(1) = MINVAL( x(1:np) ) 
-      s(2) = MAXVAL( x(1:np) ) 
-      s(3) = SUM( x(1:np) ) 
+      s(3) = 0.0_dp
+    ELSE
+      s(1) = MINVAL( x(1:np) )
+      s(2) = MAXVAL( x(1:np) )
+      s(3) = SUM( x(1:np) )
     END IF
-      
+
     IF( Parallel ) THEN
       np = ParallelReduction( np )
       IF( np > 0 ) THEN
-        s(1) = ParallelReduction( s(1),1 ) 
-        s(2) = ParallelReduction( s(2),2 ) 
+        s(1) = ParallelReduction( s(1),1 )
+        s(2) = ParallelReduction( s(2),2 )
         s(3) = ParallelReduction( s(3) )
       END IF
     END IF
 
     IF( np == 0 ) THEN
       WRITE(Message,*) 'Size of vector is zero: '//TRIM(str)
-      CALL Info('VectorValuesRange',Message)              
+      CALL Info('VectorValuesRange',Message)
     ELSE
       !s(3) = s(3) / np
       !WRITE(Message,*) '[min,max,ave] for '//TRIM(str)//':', s
       WRITE(Message,*) '[size,min,max,sum] for '//TRIM(str)//': '//I2S(np)//' ', s
       CALL Info('VectorValuesRange',Message)
     END IF
-        
+
   END SUBROUTINE VectorValuesRange
 !------------------------------------------------------------------------------
 
@@ -1422,10 +1425,10 @@ CONTAINS
     TYPE(Variable_t), POINTER :: pVar
     CHARACTER(LEN=*) :: str
     LOGICAL, OPTIONAL :: AlwaysSerial
-    
+
     REAL(KIND=dp), POINTER :: pVals(:)
     INTEGER :: n
-    
+
     IF( ASSOCIATED(pVar) ) THEN
       pVals => pVar % Values
       n = SIZE( pVals )
@@ -1434,11 +1437,11 @@ CONTAINS
       n = 0
     END IF
     CALL VectorValuesRange(pVals,n,str,AlwaysSerial)
-    
+
   END SUBROUTINE VariableValuesRange
 
 
-  
+
   SUBROUTINE FindClosestNode(Mesh,Coord,MinDist,MinNode,Parallel,Eps,Perm)
     TYPE(Mesh_t) :: Mesh
     REAL(KIND=dp) :: Coord(:)
@@ -1447,61 +1450,61 @@ CONTAINS
     LOGICAL :: Parallel
     REAL(KIND=dp), OPTIONAL :: Eps
     INTEGER, OPTIONAL :: Perm(:)
-    
+
     INTEGER :: i,j,k,n,dim
     REAL(KIND=dp) :: Dist
     INTEGER, POINTER :: neigh(:)
-    
+
     CALL Info('FindClosestNode','Trying to find the closest node',Level=20)
-    
+
     dim = SIZE( Coord )
     MinDist = HUGE(MinDist)
     MinNode = 0
-    
+
     DO i=1,Mesh % NumberOfNodes
       IF( PRESENT( Perm ) ) THEN
         IF( Perm(i) == 0) CYCLE
       END IF
-      Dist = (Mesh % Nodes % x(i) - Coord(1))**2 
+      Dist = (Mesh % Nodes % x(i) - Coord(1))**2
       IF(dim >= 2) Dist = Dist + (Mesh % Nodes % y(i) - Coord(2))**2
       IF(dim == 3) Dist = Dist + (Mesh % Nodes % z(i) - Coord(3))**2
-      
+
       IF( PRESENT( Eps ) ) THEN
         IF( Dist > Eps ) CYCLE
       END IF
-      
+
       IF(Dist < MinDist ) THEN
         MinDist = Dist
         MinNode = i
       END IF
     END DO
-    
+
     ! We found minimum square
-    MinDist = SQRT(MinDist)    
-    
+    MinDist = SQRT(MinDist)
+
     !PRINT *,'MinNode serial:',ParEnv % MyPe, MinDist, MinNode, &
     !    Mesh % Nodes % x(MinNode), Mesh % Nodes % y(MinNode)
-    
-    ! In parallel case eliminate all except the nearest node. 
-    ! This relies on the fact that for each node partition the 
-    ! distance to nearest node is computed accurately. 
+
+    ! In parallel case eliminate all except the nearest node.
+    ! This relies on the fact that for each node partition the
+    ! distance to nearest node is computed accurately.
     IF( Parallel ) THEN
 
       ! In parallel apply load only on the owner partition:
-      ! On shared nodes penalize the non-owner candidate. 
+      ! On shared nodes penalize the non-owner candidate.
       ! ---------------------------------------------------
       IF(MinNode>0) THEN
         neigh => Mesh % ParallelInfo % NeighbourList(MinNode) % Neighbours
         ! Find the 1st index active for this model
         n = SIZE(neigh)
-        IF(n>1) THEN         
+        IF(n>1) THEN
           ! Of the sharing partitions who owns this
           DO i=1,n
             IF(ParEnv % Active(neigh(i)+1)) EXIT
           END DO
           ! And if it is not in this partition then skip it
           IF(i<n) THEN
-            IF(neigh(i) /= ParEnv % MyPE) THEN          
+            IF(neigh(i) /= ParEnv % MyPE) THEN
               MinDist = HUGE(MinDist)
             END IF
           END IF
@@ -1510,20 +1513,20 @@ CONTAINS
 
       ! These should be legit candidates.
       ! Let's choose the one with shortest distance
-      Dist = MinDist 
+      Dist = MinDist
       MinDist = ParallelReduction( Dist, 1 )
       IF( ABS( MinDist - Dist ) > EPSILON(Dist) ) THEN
         MinNode = 0
-      END IF          
+      END IF
     END IF
 
     !PRINT *,'MinNode:',MinNode, ParEnv % MyPe
-    
+
     CALL Info('FindClosestNode','Closest node found to be: '//I2S(MinNode),Level=20)
-    
+
     WRITE(Message,'(A,ES12.5)') 'Closest node distance: ',MinDist
     CALL Info('FindClosestNode',Message,Level=20)
-    
+
   END SUBROUTINE FindClosestNode
 
 
@@ -1532,19 +1535,19 @@ CONTAINS
     TYPE(ValueList_t), POINTER :: ValueList
     LOGICAL :: Success
     INTEGER, OPTIONAL :: Perm(:)
-    
-    LOGICAL :: Found, Parallel  
+
+    LOGICAL :: Found, Parallel
     REAL(KIND=dp), POINTER :: CoordNodes(:,:)
     REAL(KIND=dp) :: Eps, MinDist
     INTEGER :: i,j,NoNodes, NoDims, NofNodesFound
     INTEGER, POINTER :: IndNodes(:)
-    
-    
+
+
     Success = .FALSE.
 
     Parallel = ( ParEnv % PEs > 1 )
     IF(Mesh % SingleMesh) Parallel = .FALSE.
-    
+
     CoordNodes => ListGetConstRealArray(ValueList,'Target Coordinates',Found)
     IF(.NOT. Found) RETURN
 
@@ -1555,16 +1558,16 @@ CONTAINS
       ! We are looking at square of distance
       Eps = Eps**2
     END IF
-    
+
     NoNodes = SIZE(CoordNodes,1)
-    NoDims = SIZE(CoordNodes,2)    
+    NoDims = SIZE(CoordNodes,2)
     IF(NoNodes == 0 ) RETURN
-    
+
     ALLOCATE( IndNodes(NoNodes) )
     IndNodes = -1
-            
+
     NofNodesFound = 0
-    DO j=1,NoNodes           
+    DO j=1,NoNodes
       CALL FindClosestNode(Mesh,CoordNodes(j,:),MinDist,i,&
           Parallel,Eps,Perm)
       IF(i>0) THEN
@@ -1572,24 +1575,24 @@ CONTAINS
         IndNodes(NofNodesFound) = i
       END IF
     END DO
-    
-    ! If no nodes found, add still an empty list and make sure the 
-    ! zero is not treated later on. Otherwise this search would be 
-    ! retreated each time. 
+
+    ! If no nodes found, add still an empty list and make sure the
+    ! zero is not treated later on. Otherwise this search would be
+    ! retreated each time.
     NofNodesFound = MAX(1,NofNodesFound)
-    
+
     CALL ListAddIntegerArray( ValueList,'Target Nodes', &
-        NOFNodesFound, IndNodes) 
-    
+        NOFNodesFound, IndNodes)
+
     ! Finally deallocate the temporal vectors
     DEALLOCATE( IndNodes )
     Success = .TRUE.
-    
+
   END SUBROUTINE TargetCoordinatesToTargetNodes
 
-  
 
-  
+
+
 !------------------------------------------------------------------------------
 !> Set distributed loads to vector b.
 !------------------------------------------------------------------------------
@@ -1611,16 +1614,16 @@ CONTAINS
     LOGICAL, ALLOCATABLE :: ActiveBC(:), ActiveBF(:)
     TYPE(ValueList_t), POINTER :: ValueList
     INTEGER, POINTER :: Indexes(:)
-    CHARACTER(*), PARAMETER :: Caller = 'SetNodalSources'    
+    CHARACTER(*), PARAMETER :: Caller = 'SetNodalSources'
     LOGICAL :: Parallel
-    
+
     nlen = LEN_TRIM(SourceName)
-       
+
     CALL Info(Caller,'Checking for generalized source terms: '&
         //SourceName(1:nlen),Level=15)
 
     ALLOCATE( ActiveBC(Model % NumberOfBCs), ActiveBF(Model % NumberOfBodyForces) )
-    
+
     ! First make a quick test going through the short boundary condition and
     ! body force lists.
     ActiveBC = .FALSE.
@@ -1631,23 +1634,23 @@ CONTAINS
 
     ActiveBF = .FALSE.
     DO bf=1,Model % NumberOFBodyForces
-      ActiveBF(bf) = ListCheckPrefix( Model % BodyForces(bf) % Values, SourceName(1:nlen) ) 
+      ActiveBF(bf) = ListCheckPrefix( Model % BodyForces(bf) % Values, SourceName(1:nlen) )
     END DO
 
     AnyBC = ANY(ActiveBC)
-    AnyBF = ANY(ActiveBF)    
-    
+    AnyBF = ANY(ActiveBF)
+
     GotSrc = (AnyBC .OR. AnyBF)
     IF(.NOT. GotSrc ) RETURN
 
     CALL Info(Caller,'Assembling generalized source terms: '&
         //SourceName(1:nlen),Level=10)
 
-    
+
     AxiSymmetric = ( CurrentCoordinateSystem() /= Cartesian )
 
-    Parallel = ( ParEnv % PEs > 1 ) .AND. ( .NOT. Mesh % SingleMesh ) 
-    
+    Parallel = ( ParEnv % PEs > 1 ) .AND. ( .NOT. Mesh % SingleMesh )
+
     ! Only loop over BCs and BFs if needed. Here determine the loop.
     FirstElem = HUGE( FirstElem )
     LastElem = 0
@@ -1663,9 +1666,9 @@ CONTAINS
     n = Mesh % MaxElementNodes
     ALLOCATE( FORCE(dofs,n) )
     FORCE = 0.0_dp
-    
-    ! Here do the actual assembly loop. 
-    DO t=FirstElem, LastElem 
+
+    ! Here do the actual assembly loop.
+    DO t=FirstElem, LastElem
       Element => Mesh % Elements(t)
       Indexes => Element % NodeIndexes
       n = Element % Type % NumberOfNodes
@@ -1681,14 +1684,14 @@ CONTAINS
         END DO
         IF(.NOT. Found) CYCLE
         ValueList => Model % BCs(BC) % Values
-      ELSE                
-        bf = ListGetInteger( Model % Bodies(Element % BodyId) % Values,'Body Force',Found)        
+      ELSE
+        bf = ListGetInteger( Model % Bodies(Element % BodyId) % Values,'Body Force',Found)
         IF(.NOT. Found) CYCLE
         IF(.NOT. ActiveBF(bf) ) CYCLE
         ValueList => Model % BodyForces(bf) % Values
       END IF
 
-      ! In parallel we may have halos etc. By default scaling is one.       
+      ! In parallel we may have halos etc. By default scaling is one.
       Coeff = ParallelScalingFactor()
       IF(ABS(Coeff) < TINY(Coeff)) CYCLE
 
@@ -1698,19 +1701,19 @@ CONTAINS
         SrcVec(dofs*(Perm(Indexes)-1)+i) = SrcVec(dofs*(Perm(Indexes)-1)+i) + FORCE(i,1:n)
       END DO
     END DO
-      
-  
+
+
   CONTAINS
 
 !------------------------------------------------------------------------------
-    FUNCTION ParallelScalingFactor() RESULT ( Coeff ) 
+    FUNCTION ParallelScalingFactor() RESULT ( Coeff )
 !------------------------------------------------------------------------------
       REAL(KIND=dp) :: Coeff
       TYPE(Element_t), POINTER :: P1, P2
-      
+
       ! Default weight
       Coeff = 1.0_dp
-      
+
       IF ( Parallel ) THEN
         IF ( ASSOCIATED(Element % BoundaryInfo) ) THEN
           P1 => Element % BoundaryInfo % Left
@@ -1718,7 +1721,7 @@ CONTAINS
           IF ( ASSOCIATED(P1) .AND. ASSOCIATED(P2) ) THEN
             IF ( P1 % PartIndex /= ParEnv % myPE .AND. &
                 P2 % PartIndex /= ParEnv % myPE ) THEN
-              Coeff = 0.0_dp            
+              Coeff = 0.0_dp
             ELSE IF ( P1 % PartIndex /= ParEnv % myPE .OR. &
                 P2 % PartIndex /= ParEnv % myPE ) THEN
               Coeff = 0.5_dp
@@ -1736,7 +1739,7 @@ CONTAINS
     END FUNCTION ParallelScalingFactor
 !------------------------------------------------------------------------------
 
-    
+
 !------------------------------------------------------------------------------
     SUBROUTINE LocalSourceAssembly(Element, dofs, FORCE)
 !------------------------------------------------------------------------------
@@ -1760,7 +1763,7 @@ CONTAINS
     IF (.NOT. ALLOCATED(Basis)) THEN
       m = Mesh % MaxElementNodes
       ALLOCATE(ElemSource(dofs,m), Basis(m), Nodes % x(m), &
-          Nodes % y(m), Nodes % z(m), STAT=allocstat)      
+          Nodes % y(m), Nodes % z(m), STAT=allocstat)
       IF (allocstat /= 0) THEN
         CALL Fatal(Caller,'Local storage allocation failed in LocalMatrix')
       END IF
@@ -1773,7 +1776,7 @@ CONTAINS
     Nodes % x(1:n) = Mesh % Nodes % x(Indexes)
     Nodes % y(1:n) = Mesh % Nodes % y(Indexes)
     Nodes % z(1:n) = Mesh % Nodes % z(Indexes)
-      
+
     FORCE = 0._dp
 
     IF( dofs == 1 ) THEN
@@ -1787,7 +1790,7 @@ CONTAINS
       END DO
       IF( j == 0 ) CALL Fatal(Caller,'Could not find for any component: '//SourceName(1:nlen) )
     END IF
-    
+
     DO t=1,IP % n
       ! Basis function at the integration point:
       !-----------------------------------------
@@ -1803,21 +1806,21 @@ CONTAINS
         SourceAtIP = SUM( ElemSource(i,1:n) * Basis(1:n) )
         FORCE(i,1:n) = FORCE(i,1:n) + &
             Weight * Basis(1:n) * SourceAtIp
-      END DO     
+      END DO
     END DO
-    
+
   END SUBROUTINE LocalSourceAssembly
-  
+
 !------------------------------------------------------------------------------
 END SUBROUTINE SetNodalSources
 !------------------------------------------------------------------------------
 
-  
+
 
 !------------------------------------------------------------------------------
-!> Sets nodal loads directly to the matrix structure. 
+!> Sets nodal loads directly to the matrix structure.
 !> The intended use for this is, for example, in multiphysics coupling where
-!> the nodal loads may have been computed by another solver. 
+!> the nodal loads may have been computed by another solver.
 !------------------------------------------------------------------------------
    SUBROUTINE SetNodalLoads( Model, A, b, Name, DOF, NDOFs, Perm )
 !------------------------------------------------------------------------------
@@ -1852,13 +1855,13 @@ END SUBROUTINE SetNodalSources
     TYPE(Mesh_t), POINTER :: Mesh
     CHARACTER(*), PARAMETER :: Caller = 'SetNodalLoads'
 
-    
+
     LoadName = TRIM(Name) // ' Load'
     nlen = LEN_TRIM(LoadName)
-    
+
     CALL Info(Caller,'Checking for nodal loads for variable: '//TRIM(Name),Level=20)
 
-    n = MAX(Model % NumberOfBCs, Model % NumberOFBodyForces) 
+    n = MAX(Model % NumberOfBCs, Model % NumberOFBodyForces)
     ALLOCATE( ActivePart(n), ActivePartAll(n) )
 
     ALLOCATE( Indexes(Model % Solver % Mesh % MaxElementDOFs) )
@@ -1867,11 +1870,11 @@ END SUBROUTINE SetNodalSources
 !------------------------------------------------------------------------------
 
     Mesh => Model % Mesh
-    
+
     ActivePart = .FALSE.
     ActivePartAll = .FALSE.
     DO BC=1,Model % NumberOfBCs
-      ValueList => Model % BCs(BC) % Values    
+      ValueList => Model % BCs(BC) % Values
       IF (ListCheckPresent(ValueList,'Target Nodes') .OR. &
           ListCheckPresent(ValueList,'Target Coordinates')) CYCLE
 
@@ -1896,7 +1899,7 @@ END SUBROUTINE SetNodalSources
 
           Element => Mesh % Elements(t)
           IF ( Element % BoundaryInfo % Constraint /= Model % BCs(BC) % Tag ) CYCLE
-          
+
           Model % CurrentElement => Element
           IF ( ActivePart(BC) ) THEN
             n = Element % TYPE % NumberOfNodes
@@ -1918,20 +1921,20 @@ END SUBROUTINE SetNodalSources
     ActivePart = .FALSE.
     ActivePartAll = .FALSE.
     DO bf_id=1,Model % NumberOFBodyForces
-      ActivePart(bf_id) = ListCheckPresent( Model % BodyForces(bf_id) % Values, LoadName ) 
+      ActivePart(bf_id) = ListCheckPresent( Model % BodyForces(bf_id) % Values, LoadName )
       ActivePartAll(bf_id) = ListCheckPresent( &
-            Model % BodyForces(bf_id) % Values, LoadName(1:nlen) // ' DOFs' ) 
+            Model % BodyForces(bf_id) % Values, LoadName(1:nlen) // ' DOFs' )
     END DO
 
     IF ( ANY( ActivePart ) .OR. ANY(ActivePartAll) ) THEN
       CALL Info(Caller,'Setting nodal loads on body force: '//TRIM(LoadName),Level=9)
-      IF(.NOT. ALLOCATED(DoneLoad)) ALLOCATE(DoneLoad( SIZE(b)/NDOFs) )      
+      IF(.NOT. ALLOCATED(DoneLoad)) ALLOCATE(DoneLoad( SIZE(b)/NDOFs) )
       DoneLoad = .FALSE.
 
-      DO t = 1, Mesh % NumberOfBulkElements 
+      DO t = 1, Mesh % NumberOfBulkElements
         Element => Mesh % Elements(t)
         bf_id = ListGetInteger( Model % Bodies(Element % BodyId) % Values,'Body Force', GotIt)
-        
+
         IF(.NOT. GotIt) CYCLE
         IF(.NOT. ActivePart(bf_id) .AND. .NOT. ActivePartAll(bf_id) ) CYCLE
 
@@ -1947,7 +1950,7 @@ END SUBROUTINE SetNodalSources
         CALL SetElementLoads( n )
       END DO
     END IF
-   
+
     DEALLOCATE(ActivePart)
     IF(ALLOCATED(DoneLoad)) DEALLOCATE(DoneLoad)
 
@@ -1968,8 +1971,8 @@ END SUBROUTINE SetNodalSources
           CALL TargetCoordinatesToTargetNodes( Model % Mesh, ValueList, NodesFound )
         END IF
       END IF
-      
-      IF(NodesFound) THEN           
+
+      IF(NodesFound) THEN
         CALL Info(Caller,'Setting nodal loads on target nodes: '//TRIM(Name),Level=9)
         NodeIndexes => ListGetIntegerArray( ValueList,'Target Nodes')
         n = SIZE(NodeIndexes)
@@ -1991,9 +1994,9 @@ CONTAINS
      SUBROUTINE SetElementLoads(n)
        INTEGER :: n
        REAL(KIND=dp) :: Work(n)
-       
+
        NodeIndexes => Element % NodeIndexes(1:n)
-       
+
        IF ( DOF > 0 ) THEN
          Work(1:n) = ListGetReal( ValueList, LoadName, n, Indexes, gotIt )
          IF ( .NOT. Gotit ) THEN
@@ -2007,7 +2010,7 @@ CONTAINS
 
          DO j=1,n
            k = Perm(Indexes(j))
-           
+
            IF ( k > 0 ) THEN
              IF ( DoneLoad(k) ) CYCLE
              DoneLoad(k) = .TRUE.
@@ -2017,20 +2020,20 @@ CONTAINS
                IF( ParEnv % Pes > 1 ) THEN
                   IF(  A % ParallelInfo % NeighbourList(k) % Neighbours(1) /= ParEnv % MyPe ) CYCLE
                END IF
-               b(k) = b(k) + Work(j) 
+               b(k) = b(k) + Work(j)
              ELSE
                DO l=1,MIN( NDOFs, SIZE(Worka,1) )
                  k1 = NDOFs * (k-1) + l
-                 b(k1) = b(k1) + WorkA(l,1,j) 
+                 b(k1) = b(k1) + WorkA(l,1,j)
                END DO
              END IF
            END IF
          END DO
        END IF
-       
+
      END SUBROUTINE SetElementLoads
-     
-     
+
+
      SUBROUTINE SetPointLoads(n)
        INTEGER :: n
        REAL(KIND=dp) :: Work(n)
@@ -2044,27 +2047,27 @@ CONTAINS
        ELSE
          CALL ListGetRealArray( ValueList, LoadName, WorkA, n, NodeIndexes, gotIt )
        END IF
-       
+
        IF ( GotIt ) THEN
          DO j=1,n
            IF ( NodeIndexes(j) > SIZE(Perm) ) THEN
              CALL Warn('SetPointLoads','Node number too large!')
              CYCLE
            END IF
-           IF( NodeIndexes(j) == 0 ) THEN             
+           IF( NodeIndexes(j) == 0 ) THEN
              CALL Warn('SetPointLoads','Node number is zero')
              CYCLE
            END IF
-         
+
            k = Perm(NodeIndexes(j))
            IF ( k > 0 ) THEN
              IF ( DOF>0 ) THEN
                k = NDOFs * (k-1) + DOF
-               b(k) = b(k) + Work(j) 
+               b(k) = b(k) + Work(j)
              ELSE
                DO l=1,MIN( NDOFs, SIZE(WorkA,1) )
                  k1 = NDOFs * (k-1) + l
-                 b(k1) = b(k1) + WorkA(l,1,j) 
+                 b(k1) = b(k1) + WorkA(l,1,j)
                END DO
              END IF
            END IF
@@ -2077,27 +2080,27 @@ CONTAINS
          ELSE
            CALL ListGetRealArray(ValueList, LoadName(1:nlen) // ' im', WorkA, n, NodeIndexes, gotIt)
          END IF
-         
+
          IF (GotIt) THEN
            DO j=1,n
              IF ( NodeIndexes(j) > SIZE(Perm) ) THEN
                CALL Warn('SetPointLoads','Node number too large!')
                CYCLE
-             END IF             
-             IF( NodeIndexes(j) == 0 ) THEN             
+             END IF
+             IF( NodeIndexes(j) == 0 ) THEN
                CALL Warn('SetPointLoads','Node number is zero')
                CYCLE
              END IF
-         
+
              k = Perm(NodeIndexes(j))
              IF ( k > 0 ) THEN
                IF (DOF > 0) THEN
                  k = NDOFs * (k-1) + DOF
-                 A % RHS_im(k) = A % RHS_im(k) + Work(j) 
+                 A % RHS_im(k) = A % RHS_im(k) + Work(j)
                ELSE
                  DO l=1,MIN( NDOFs, SIZE(WorkA,1) )
                    k1 = NDOFs * (k-1) + l
-                   A % RHS_im(k1) = A % RHS_im(k1) + WorkA(l,1,j) 
+                   A % RHS_im(k1) = A % RHS_im(k1) + WorkA(l,1,j)
                  END DO
                END IF
              END IF
@@ -2106,7 +2109,7 @@ CONTAINS
        END IF
 
      END SUBROUTINE SetPointLoads
-     
+
 !------------------------------------------------------------------------------
    END SUBROUTINE SetNodalLoads
 !------------------------------------------------------------------------------
@@ -2114,11 +2117,11 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !> This subroutine seeks for nodes which are adjacent to the given target node
-!> and then creates a couple which corresponds to a given torque. If the 
-!> optional definition of the director vector d is given, the torque arm should 
-!> ideally be parallel to d and the couple created does not have a d-component. 
+!> and then creates a couple which corresponds to a given torque. If the
+!> optional definition of the director vector d is given, the torque arm should
+!> ideally be parallel to d and the couple created does not have a d-component.
 !> This version may be more convenient when the torque comes from a dimensionally
-!> reduced model over a thin body. Without specifying the director, this 
+!> reduced model over a thin body. Without specifying the director, this
 !> subroutine expects a 3-D geometry.
 !
 ! TO DO: - The target nodes can now be defined only by their indices
@@ -2138,19 +2141,19 @@ CONTAINS
 
      LOGICAL :: WithDirector
      LOGICAL :: Found, NoUpperNode, NoLowerNode
-     
-     INTEGER, ALLOCATABLE :: NearNodes(:) 
+
+     INTEGER, ALLOCATABLE :: NearNodes(:)
      INTEGER, POINTER :: NodeIndexes(:)
      INTEGER, POINTER :: Cols(:), Rows(:), Diag(:)
      INTEGER :: Row, TargetNode, TargetInd, BC, TargetCount
      INTEGER :: i, j, k, l, n, p
-     INTEGER :: jx, lx, jy, ly, jz, lz 
+     INTEGER :: jx, lx, jy, ly, jz, lz
      INTEGER :: intarray(1)
 
      REAL(KIND=dp), ALLOCATABLE :: NearCoordinates(:,:), AllDirectors(:,:), Work(:,:)
      REAL(KIND=dp) :: E(3,3)
      REAL(KIND=dp) :: Torque(3)  ! The torque vector with respect to the global frame
-     REAL(KIND=dp) :: d(3)       ! Director at a solid-shell/plate interface    
+     REAL(KIND=dp) :: d(3)       ! Director at a solid-shell/plate interface
      REAL(KIND=dp) :: ex(3), ey(3), ez(3)
      REAL(KIND=dp) :: e1(3), e2(3), e3(3)
      REAL(KIND=dp) :: T(3), Force(3), v(3)
@@ -2200,7 +2203,7 @@ CONTAINS
        !
        ! Check whether the torque arm is given by the director vector. This option
        ! is not finalized yet. Here the director definition is sought from the BC
-       ! definition, while the director might already be available from the specification 
+       ! definition, while the director might already be available from the specification
        ! of a shell model.
        !
        IF (.NOT.ListCheckPresent(ValueList, 'Director 1') .AND. &
@@ -2251,7 +2254,7 @@ CONTAINS
            !
            d = AllDirectors(:,p)
            e3 = d/SQRT(DOT_PRODUCT(d,d))
-           v(1:3) = ABS([DOT_PRODUCT(ex,e3), DOT_PRODUCT(ey,e3), DOT_PRODUCT(ez,e3)]) 
+           v(1:3) = ABS([DOT_PRODUCT(ex,e3), DOT_PRODUCT(ey,e3), DOT_PRODUCT(ez,e3)])
            intarray = MINLOC(v)
            k = intarray(1)
            v(1:3) = E(1:3,k)
@@ -2327,7 +2330,7 @@ CONTAINS
              CALL Warn('SetCoupleLoads', 'A couple BC would need two nodes on opposite sides')
            ELSE
              !
-             ! The torque generated from point loads as M1 * e1 + M2 * e2 = (r e3) x (f1 * e1 - f2 * e2) = 
+             ! The torque generated from point loads as M1 * e1 + M2 * e2 = (r e3) x (f1 * e1 - f2 * e2) =
              ! (r*f2)* e1 + (r*f1)* e2
              !
              F2 = M1/(rupper + rlower)
@@ -2335,7 +2338,7 @@ CONTAINS
              Force = F1 * e1 - F2 * e2
              !
              ! Finally compute the components of force with respect to the global frame and
-             ! add to the RHS: 
+             ! add to the RHS:
              !
              F1 = DOT_PRODUCT(Force,ex)
              F2 = DOT_PRODUCT(Force,ey)
@@ -2354,7 +2357,7 @@ CONTAINS
          ELSE
            !------------------------------------------------------------------------------
            ! Seek torque arms which are closest to be parallel to the global coordinate
-           ! axes: 
+           ! axes:
            !------------------------------------------------------------------------------
            maxres_x = 0.0d0
            minres_x = 0.0d0
@@ -2461,7 +2464,7 @@ CONTAINS
              END IF
 
              !------------------------------------------------------------------------------
-             ! Finally, create a couple which tends to cause rotation about the X-axis 
+             ! Finally, create a couple which tends to cause rotation about the X-axis
              ! provided nodes on both sides have been identified
              !------------------------------------------------------------------------------
              IF (NoUpperNode .OR. NoLowerNode) THEN
@@ -2633,9 +2636,10 @@ END FUNCTION SearchNodeL
      TYPE(Solver_t), POINTER :: pSolver
      REAL(KIND=dp) :: eFact
      REAL(KIND=dp), ALLOCATABLE :: NewVals(:)
-     
+
 !------------------------------------------------------------------------------
      Solver % DoneTime = Solver % DoneTime + 1
+     Solver % TimeLevels = Solver % TimeLevels + 1
 !------------------------------------------------------------------------------
 
      IF ( .NOT. ASSOCIATED( Solver % Matrix ) .OR. &
@@ -2647,7 +2651,7 @@ END FUNCTION SearchNodeL
 
      Method = ListGetString( Solver % Values, 'Timestepping Method', GotIt )
      IF ( Method == 'none' ) RETURN
-    
+
      IF ( .NOT.GotIt ) THEN
        Solver % Beta = ListGetConstReal( Solver % Values, 'Newmark Beta', GotIt )
        IF ( .NOT. GotIt ) THEN
@@ -2710,7 +2714,7 @@ END FUNCTION SearchNodeL
 
          CASE('generalized-alpha','bossak')
 
-         CASE DEFAULT 
+         CASE DEFAULT
            WRITE( Message, * ) 'Unknown timestepping method: ',Method
            CALL Fatal( 'InitializeTimestep', Message )
        END SELECT
@@ -2729,7 +2733,7 @@ END FUNCTION SearchNodeL
      END IF
 
      IF ( Solver % TimeOrder>1 .OR. method/='bdf') THEN
-       IF( Solver % TimeOrder == 2 ) THEN         
+       IF( Solver % TimeOrder == 2 ) THEN
          Solver % Beta = -1 ! use this to select method later (for now)
          SELECT CASE(Method)
          CASE('generalized-alpha')
@@ -2752,26 +2756,26 @@ END FUNCTION SearchNodeL
            IF(.NOT.GotIt) Solver % Alpha = -0.05_dp
          END SELECT
        ELSE
-         IF (Solver % DoneTime==1 .AND.Solver % Beta/= 0.0_dp) Solver % Beta = 1.0_dp
+         IF (Solver % TimeLevels==1 .AND.Solver % Beta/= 0.0_dp) Solver % Beta = 1.0_dp
        END IF
-       
+
        SELECT CASE( Solver % TimeOrder )
        CASE(1)
-         Order = MIN(Solver % DoneTime, Solver % Order)
+         Order = MIN(Solver % TimeLevels, Solver % Order)
          DO i=Order, 2, -1
            Var % PrevValues(:,i) = Var % PrevValues(:,i-1)
          END DO
 
          IF( ExtrapolateInTime ) THEN
            NewVals = (1+eFact)*Var % Values-eFact*Var % PrevValues(:,1)
-           Var % PrevValues(:,1) = Var % Values 
+           Var % PrevValues(:,1) = Var % Values
            Var % Values = NewVals
          ELSE
            Var % PrevValues(:,1) = Var % Values
          END IF
-           
+
          Solver % Matrix % Force(:,2) = Solver % Matrix % Force(:,1)
-         
+
        CASE(2)
          Var % PrevValues(:,3) = Var % Values
          Var % PrevValues(:,4) = Var % PrevValues(:,1)
@@ -2779,14 +2783,14 @@ END FUNCTION SearchNodeL
          Var % PrevValues(:,7) = Var % PrevValues(:,6)
        END SELECT
      ELSE
-       Order = MIN(Solver % DoneTime, Solver % Order)
+       Order = MIN(Solver % TimeLevels, Solver % Order)
        DO i=Order, 2, -1
          Var % PrevValues(:,i) = Var % PrevValues(:,i-1)
        END DO
 
        IF( ExtrapolateInTime ) THEN
          NewVals = (1+eFact)*Var % Values-eFact*Var % PrevValues(:,1)
-         Var % PrevValues(:,1) = Var % Values 
+         Var % PrevValues(:,1) = Var % Values
          Var % Values = NewVals
        ELSE
          Var % PrevValues(:,1) = Var % Values
@@ -2794,17 +2798,17 @@ END FUNCTION SearchNodeL
      END IF
 
      IF( ListGetLogical( Solver % Values,'Nonlinear Timestepping', GotIt ) ) THEN
-       IF( Solver % DoneTime > 1 ) THEN
+       IF( Solver % TimeLevels > 1 ) THEN
          A => Solver % Matrix
          CALL Info('InitializeTimestep','Saving previous linear system for timestepping',Level=12)
          IF( .NOT. ASSOCIATED( A % BulkValues ) ) THEN
            CALL Fatal('InitializeTimestep','BulkValues should be associated!')
          END IF
-         
+
          IF( .NOT. ASSOCIATED( A % BulkResidual ) ) THEN
            ALLOCATE( A % BulkResidual( SIZE( A % BulkRhs ) ) )
          END IF
-         
+
          SaveValues => A % Values
          A % Values => A % BulkValues
          CALL MatrixVectorMultiply( A, Var % Values, A % BulkResidual )
@@ -2815,22 +2819,22 @@ END FUNCTION SearchNodeL
 
 
      ! Advance also the exported variables if they happen to be time-dependent
-     ! They only have normal prevvalues, when writing this always 2. 
+     ! They only have normal prevvalues, when writing this always 2.
      BLOCK
        INTEGER :: VarNo,n
        LOGICAL :: Found
        CHARACTER(LEN=MAX_NAME_LEN) :: str, var_name
-       
-       VarNo =0      
+
+       VarNo =0
        DO WHILE( .TRUE. )
-         VarNo = VarNo + 1         
-         str = ComponentName( 'exported variable', VarNo )    
-         
-         var_name = ListGetString( Solver % Values, str, Found )    
+         VarNo = VarNo + 1
+         str = ComponentName( 'exported variable', VarNo )
+
+         var_name = ListGetString( Solver % Values, str, Found )
          IF(.NOT. Found) EXIT
-         
-         CALL VariableNameParser( var_name ) 
-         
+
+         CALL VariableNameParser( var_name )
+
          Var => VariableGet( Solver % Mesh % Variables, Var_name )
          IF( .NOT. ASSOCIATED(Var)) CYCLE
          IF( .NOT. ASSOCIATED(Var % PrevValues) ) CYCLE
@@ -2845,11 +2849,11 @@ END FUNCTION SearchNodeL
 
      ! This is after the timestep initialization since then we can recommunicate the cyclic
      ! solution for PrevValues in time-parallel simulation.
-     IF( ListGetLogical( Solver % Values,'Store Cyclic System',GotIt ) ) THEN      
+     IF( ListGetLogical( Solver % Values,'Store Cyclic System',GotIt ) ) THEN
        pSolver => Solver
        CALL StoreCyclicSolution(pSolver)
-     END IF     
-     
+     END IF
+
 !------------------------------------------------------------------------------
   END SUBROUTINE InitializeTimestep
 !------------------------------------------------------------------------------
@@ -2875,7 +2879,7 @@ END FUNCTION SearchNodeL
     Simulation = ListGetString( CurrentModel % Simulation, 'Simulation Type' )
     IF ( Simulation == 'transient' ) THEN
       Method = ListGetString( Solver % Values, 'Timestepping Method' )
-      Order = MIN(Solver % DoneTime, Solver % Order)
+      Order = MIN(Solver % TimeLevels, Solver % Order)
 
       IF ( Order <= 0 .OR. Solver % TimeOrder /= 1 .OR. Method=='bdf' ) RETURN
 
@@ -2928,11 +2932,11 @@ END FUNCTION SearchNodeL
         END IF
       END IF
       Mesh => Mesh % Next
-    END DO 
+    END DO
 
     ! Tell that values have changed in the primary mesh.
     ! Interpolation can then be activated if we request the same variable in the
-    ! other meshes. 
+    ! other meshes.
     PrimVar % ValuesChanged = .TRUE.
     IF ( PrimVar % DOFs > 1 ) THEN
       DO i=1,PrimVar % DOFs
@@ -2960,14 +2964,14 @@ END FUNCTION SearchNodeL
 !------------------------------------------------------------------------------
 
      NT => CurrentModel % Solver % NormalTangential
-     
+
      IF ( NT % NormalTangentialNOFNodes <= 0 ) RETURN
-     
+
      IF( NodeNumber > SIZE( NT % BoundaryReorder ) ) THEN
        CALL Fatal('RotateNTSystem',&
            'Index '//I2S(NodeNumber)//' beyond BoundaryReorder size '//I2S(SIZE(NT % BoundaryReorder)))
      END IF
-     
+
      k = NT % BoundaryReorder(NodeNumber)
      IF ( k <= 0 ) RETURN
 
@@ -3011,10 +3015,10 @@ END FUNCTION SearchNodeL
 
     IF ( NT % NormalTangentialNOFNodes <= 0 ) RETURN
 
-    dim = CoordinateSystemDimension()    
+    dim = CoordinateSystemDimension()
     IF( ndofs < dim ) RETURN
 
-    
+
     DO i=1,SIZE(NT % BoundaryReorder)
        k = NT % BoundaryReorder(i)
        IF ( k <= 0 ) CYCLE
@@ -3032,7 +3036,7 @@ END FUNCTION SearchNodeL
           Bu = Solution(NDOFs*(j-1)+1)
           Bv = Solution(NDOFs*(j-1)+2)
           Bw = Solution(NDOFs*(j-1)+3)
- 
+
           RM(:,1) = NT % BoundaryNormals(k,:)
           RM(:,2) = NT % BoundaryTangent1(k,:)
           RM(:,3) = NT % BoundaryTangent2(k,:)
@@ -3069,12 +3073,12 @@ END FUNCTION SearchNodeL
      IF(ListGetLogical(CurrentModel % Solver % Values,'Apply Conforming BCs',Found)) THEN
        PeriodicPerm => CurrentModel % Mesh % PeriodicPerm
      END IF
-          
+
      dim = CoordinateSystemDimension()
      IF ( ndofs < dim ) RETURN
-     
+
      CALL Info('BackRotateNTSystem','Rotating n-t solution back to cartesian coordinates',Level=12)
-     
+
      DO i=1,SIZE(NT % BoundaryReorder)
        k = NT % BoundaryReorder(i)
        IF ( k <= 0 ) CYCLE
@@ -3084,7 +3088,7 @@ END FUNCTION SearchNodeL
        IF(ASSOCIATED(PeriodicPerm)) THEN
          IF(PeriodicPerm(i) > 0) CYCLE
        END IF
-       
+
        IF ( dim < 3 ) THEN
          Bu = Solution(NDOFs*(j-1)+1)
          Bv = Solution(NDOFs*(j-1)+2)
@@ -3107,7 +3111,7 @@ END FUNCTION SearchNodeL
          Solution(NDOFs*(j-1)+2) = RM(1,2)*Bu + RM(2,2)*Bv + RM(3,2)*Bw
          Solution(NDOFs*(j-1)+3) = RM(1,3)*Bu + RM(2,3)*Bv + RM(3,3)*Bw
        END IF
-     END DO 
+     END DO
 !------------------------------------------------------------------------------
   END SUBROUTINE BackRotateNTSystem
 !------------------------------------------------------------------------------
@@ -3125,14 +3129,14 @@ END FUNCTION SearchNodeL
 !------------------------------------------------------------------------------
 
     A = 0._dp
-    k = 0 
+    k = 0
 
     NT => CurrentModel % Solver % NormalTangential
-    
+
     IF (NT % NormalTangentialNOFNodes > 0) THEN
       k = NT % BoundaryReorder(n)
     END IF
-      
+
     IF (k > 0) THEN
       Rotated = .TRUE.
       dim = CoordinateSystemDimension()
@@ -3151,7 +3155,7 @@ END FUNCTION SearchNodeL
       Rotated = .FALSE.
       A(1,1)=1._dp
       A(2,2)=1._dp
-      A(3,3)=1._dp            
+      A(3,3)=1._dp
     END IF
 !------------------------------------------------------------------------------
   END FUNCTION GetSolutionRotation
@@ -3167,19 +3171,19 @@ END FUNCTION SearchNodeL
     TYPE(Solver_t), TARGET :: Solver
     INTEGER :: nin
     REAL(KIND=dp), TARGET, OPTIONAL :: values(:)
-    
-    INTEGER :: NormDim, NormDofs, Dofs,i,j,k,n,nn,totn,PermStart
+
+    INTEGER :: NormDim, NormDofs, Dofs,i,j,k,n,nn,totn,PermStart,MaxRow
     INTEGER, POINTER :: NormComponents(:)
     INTEGER, ALLOCATABLE :: iPerm(:), RowOf(:)
     REAL(KIND=dp) :: Norm, nscale, val
-    LOGICAL :: Stat, ComponentsAllocated, ConsistentNorm
+    LOGICAL :: Stat, ComponentsAllocated, ConsistentNorm, OwnersOk
     REAL(KIND=dp), POINTER :: x(:)
     REAL(KIND=dp), ALLOCATABLE, TARGET :: y(:)
     LOGICAL :: Parallel
     LOGICAL, ALLOCATABLE :: PassiveDof(:)
     INTEGER, POINTER :: Perm(:)
     TYPE(NeighbourList_t),POINTER  :: NeighbourList(:) => NULL()
-    
+
     CALL Info('ComputeNorm','Computing norm of solution',Level=10)
 
     IF(PRESENT(values)) THEN
@@ -3187,9 +3191,9 @@ END FUNCTION SearchNodeL
     ELSE
       x => Solver % Variable % Values
     END IF
-    
+
     Parallel = Solver % Parallel
-    
+
     NormDim = ListGetInteger(Solver % Values,'Nonlinear System Norm Degree',Stat)
     IF(.NOT. Stat) NormDim = 2
 
@@ -3199,7 +3203,7 @@ END FUNCTION SearchNodeL
     NormComponents => ListGetIntegerArray(Solver % Values,&
         'Nonlinear System Norm Components',Stat)
     IF(Stat) THEN
-      NormDofs = SIZE( NormComponents )       
+      NormDofs = SIZE( NormComponents )
     ELSE
       NormDofs = ListGetInteger(Solver % Values,'Nonlinear System Norm Dofs',Stat)
       IF(Stat) THEN
@@ -3209,7 +3213,7 @@ END FUNCTION SearchNodeL
           NormComponents(i) = i
         END DO
       ELSE
-        NormDofs = Dofs        
+        NormDofs = Dofs
       END IF
     END IF
 
@@ -3217,16 +3221,16 @@ END FUNCTION SearchNodeL
     IF( NormDofs < Dofs ) THEN
       PassiveDof = .TRUE.
       DO i=1,NormDofs
-        PassiveDof(NormComponents(i)-1) = .FALSE.        
+        PassiveDof(NormComponents(i)-1) = .FALSE.
       END DO
     ELSE
       PassiveDof = .FALSE.
     END IF
-          
-    
+
+
     n = nin
     totn = 0
-    
+
     IF( Parallel ) THEN
       ConsistentNorm = ListGetLogical(Solver % Values,'Nonlinear System Consistent Norm',Stat)
       IF (ConsistentNorm) CALL Info('ComputeNorm','Using consistent norm in parallel',Level=10)
@@ -3235,7 +3239,7 @@ END FUNCTION SearchNodeL
     END IF
 
     Perm => Solver % Variable % Perm
-    
+
     PermStart = ListGetInteger(Solver % Values,'Norm Permutation',Stat)
     IF ( Stat .AND. PermStart > 1 ) THEN
       ALLOCATE(iPerm(SIZE(Perm))); iPerm=0
@@ -3246,7 +3250,7 @@ END FUNCTION SearchNodeL
           iPerm(n) = Perm(i)
         END IF
       END DO
-      
+
       ALLOCATE(y(n))
       y = x(iPerm(1:n))
       x => y
@@ -3262,29 +3266,50 @@ END FUNCTION SearchNodeL
       j = MINVAL(Perm(nn+1:SIZE(Perm)))
       IF(j==0) THEN
         CONTINUE
-      ELSE IF(j>i) THEN      
+      ELSE IF(j>i) THEN
         n = Dofs * i
         CALL Info('ComputeNorm','Considering only the nodal entries in norm computation!',Level=7)
       ELSE
         CALL Warn('ComputeNorm','Nodal norm is only available if all the p-dofs follow the last nodal dof!')
       END IF
     END IF
-    
+
+
+    IF( ConsistentNorm ) THEN
+      ! The owners of the dofs: usually available in the parallel matrix. When there is no
+      ! matrix, and hence no associated communication, we have to use the communication
+      ! structure of the mesh. Note that this is currently limited to scalar fields!
+      NULLIFY( NeighbourList )
+      IF( ASSOCIATED(Solver % Matrix) ) THEN
+        IF( ASSOCIATED(Solver % Matrix % ParallelInfo) ) &
+            NeighbourList => Solver % Matrix % ParallelInfo % NeighbourList
+      ELSE IF( ASSOCIATED(Solver % Mesh % ParallelInfo % NeighbourList) ) THEN
+        NeighbourList => Solver % Mesh % ParallelInfo % NeighbourList
+      END IF
+
+      ! Without owners for all the values (e.g. a matrix free solver with values that are not
+      ! nodal, as the circuit variables) the keyword is ignored. Decided alike in all
+      ! partitions, the two ways of computing the norm communicate differently.
+      MaxRow = n
+      IF( ALLOCATED(iPerm) .AND. n > 0 ) MaxRow = MAXVAL(iPerm(1:n))
+      OwnersOk = ASSOCIATED( NeighbourList )
+      IF( OwnersOk ) OwnersOk = ( SIZE(NeighbourList) >= MaxRow )
+      IF( ParallelReduction( MERGE(0,1,OwnersOk), 2 ) > 0 ) THEN
+        IF( ASSOCIATED( NeighbourList ) ) THEN
+          CALL Info('ComputeNorm','No owners for all '//I2S(MaxRow)//' values ('//&
+              I2S(SIZE(NeighbourList))//' known), ignoring > Nonlinear System Consistent Norm <',Level=6)
+        ELSE
+          CALL Info('ComputeNorm','No owners for the values, ignoring > Nonlinear System Consistent Norm <',&
+              Level=6)
+        END IF
+        ConsistentNorm = .FALSE.
+      END IF
+    END IF
 
     IF( ConsistentNorm ) THEN
       ! In consistent norm we have to skip the dofs not owned by the partition in order
-      ! to count each dof only once. 
+      ! to count each dof only once.
       Norm = 0.0_dp
-
-      IF( ASSOCIATED(Solver % Matrix) ) THEN
-        ! Usually the neighbours are available in the parallel matrix.
-        NeighbourList => Solver % Matrix % ParallelInfo % NeighbourList
-      ELSE
-        ! There are some exceptions when no matrix, and hence no associated
-        ! communication has been created and we have to use the communication structure
-        ! of the mesh. Note that this is currently limited to scalar fields!
-        NeighbourList => Solver % Mesh % ParallelInfo % NeighbourList
-      END IF
 
       ! When "Norm Permutation" compacted x above, j below indexes that
       ! compacted array, but NeighbourList is still indexed by the original
@@ -3340,12 +3365,12 @@ END FUNCTION SearchNodeL
         END DO
       END SELECT
       DEALLOCATE(RowOf)
-      
-      totn = ParallelReduction(totn) 
+
+      totn = ParallelReduction(totn)
       IF(totn == 0) GOTO 10
 
       nscale = 1.0_dp * totn
-      
+
       SELECT CASE(NormDim)
       CASE(0)
         Norm = ParallelReduction(Norm,2)
@@ -3356,10 +3381,10 @@ END FUNCTION SearchNodeL
       CASE DEFAULT
         Norm = (ParallelReduction(Norm)/nscale)**(1.0d0/NormDim)
       END SELECT
-    
+
     ELSE IF( NormDofs < Dofs ) THEN
       Norm = 0.0_dp
-      totn = ParallelReduction(n) 
+      totn = ParallelReduction(n)
       IF(totn == 0) GOTO 10
 
       nscale = NormDOFs*totn/(1._dp*DOFs)
@@ -3404,14 +3429,14 @@ END FUNCTION SearchNodeL
           Norm = (Norm/nscale)**(1.0d0/NormDim)
         END IF
       END SELECT
-            
+
     ELSE IF( Parallel ) THEN
       totn = ParallelReduction(n)
       IF (totn == 0) THEN
         CALL Warn('ComputeNorm','Requested norm of a variable with no Dofs')
         Norm = 0.0_dp
       ELSE
-        nscale = 1.0_dp * totn        
+        nscale = 1.0_dp * totn
         val = 0.0_dp
         SELECT CASE(NormDim)
         CASE(0)
@@ -3431,8 +3456,8 @@ END FUNCTION SearchNodeL
 
     ELSE
       Norm = 0.0_dp
-      IF(n==0) GOTO 10 
-      
+      IF(n==0) GOTO 10
+
       SELECT CASE(NormDim)
       CASE(0)
         Norm = MAXVAL(ABS(x(1:n)))
@@ -3444,9 +3469,9 @@ END FUNCTION SearchNodeL
         Norm = (SUM((x(1:n)**NormDim)/n))**(1.0_dp/NormDim)
       END SELECT
     END IF
-    
+
 10  IF( ComponentsAllocated ) THEN
-      DEALLOCATE( NormComponents ) 
+      DEALLOCATE( NormComponents )
     END IF
 !------------------------------------------------------------------------------
   END FUNCTION ComputeNorm
@@ -3466,24 +3491,24 @@ END FUNCTION SearchNodeL
     INTEGER, POINTER :: UpdateComponents(:)
     INTEGER :: k
     CHARACTER(*), PARAMETER :: Caller = 'UpdateDependentObjects'
-  
+
     SolverParams => Solver % Values
-    
+
     IF( SteadyState ) THEN
       CALL Info(Caller,'Updating objects depending on primary field in steady state',Level=20)
     ELSE
       CALL Info(Caller,'Updating objects depending on primary field in nonlinear system',Level=20)
     END IF
-    
-    
+
+
     ! The update of exported variables on nonlinear or steady state level.
     ! In nonlinear level the nonlinear iteration may depend on the updated values.
     ! Steady-state level is often sufficient if the dependence is on some other solver.
-    !-----------------------------------------------------------------------------------------    
+    !-----------------------------------------------------------------------------------------
     IF( SteadyState ) THEN
       DoIt = ListGetLogical( SolverParams,&
           'Update Exported Variables', Found )
-    ELSE        
+    ELSE
       DoIt = ListGetLogical( SolverParams,&
           'Nonlinear Update Exported Variables',Found )
     END IF
@@ -3492,9 +3517,9 @@ END FUNCTION SearchNodeL
       CALL UpdateExportedVariables( Solver )
     END IF
 
-    
+
     ! Update components that depende on the solution of the solver.
-    ! Nonlinear level allows some nonlinear couplings within the solver. 
+    ! Nonlinear level allows some nonlinear couplings within the solver.
     !-----------------------------------------------------------------------------------------
     IF( SteadyState ) THEN
       UpdateComponents => ListGetIntegerArray( SolverParams, &
@@ -3508,7 +3533,7 @@ END FUNCTION SearchNodeL
       CALL UpdateDependentComponents( UpdateComponents )
     END IF
 
-    ! Compute derivative of solution with time i.e. velocity 
+    ! Compute derivative of solution with time i.e. velocity
     ! For 2nd order schemes there is direct pointer to the velocity component
     ! Thus only 1st order schemes need to be computed.
     !-----------------------------------------------------------------------------------------
@@ -3525,33 +3550,33 @@ END FUNCTION SearchNodeL
         DoIt = (NINT(dtVar % Values(1)) > 1 )
       END IF
     END IF
-    
+
     IF( DoIt ) THEN
       IF( .NOT. ASSOCIATED( Solver % Variable % PrevValues ) ) THEN
         CALL Warn(Caller,'Cannot calculate velocity without previous values!')
       ELSE IF( Solver % TimeOrder == 1) THEN
         dtVar => VariableGet( Solver % Mesh % Variables, 'timestep size' )
         dt = dtVar % Values(1)
-        
-        pVar => Solver % Variable 
+
+        pVar => Solver % Variable
         k = INDEX(pVar % Name,'[')-1
         IF( k > 0 ) THEN
           str = pVar % Name(1:k)//' Velocity'
         ELSE
           str = TRIM(pVar % Name)//' Velocity'
-        END IF       
+        END IF
         CALL Info(Caller,'Updating variable velocity: '//TRIM(str))
         VeloVar => VariableGet( Solver % Mesh % Variables, str )        
         VeloVar % Values = (pVar % Values - pVar % PrevValues(:,1)) / dt
       END IF
     END IF
-    
+
     ! Finally compute potentially velocities related to exported variables.
     ! Do this on nonlinear level only when 'Nonlinear Calculate Velocity' is set true.
     !-----------------------------------------------------------------------------------------
-    IF( SteadyState .OR. DoIt ) THEN          
-      CALL DerivateExportedVariables( Solver )  
-    END IF       
+    IF( SteadyState .OR. DoIt ) THEN
+      CALL DerivateExportedVariables( Solver )
+    END IF
 
     IF( SteadyState ) THEN
       CALL Info(Caller,'Finished updating steady state objects!',Level=32)
@@ -3562,10 +3587,10 @@ END FUNCTION SearchNodeL
   END SUBROUTINE UpdateDependentObjects
 
 
-  
+
 !------------------------------------------------------------------------------
 !> When a new field has been computed compare it to the previous one.
-!> Different convergence measures may be used. 
+!> Different convergence measures may be used.
 !> Also performs relaxation if a non-unity relaxation factor is given.
 !------------------------------------------------------------------------------
   SUBROUTINE ComputeChange(Solver,SteadyState,nsize,values,values0,Matrix,RHS)
@@ -3586,7 +3611,7 @@ END FUNCTION SearchNodeL
     INTEGER, POINTER :: Indexes(:)
     TYPE(Variable_t), POINTER :: iterVar, VeloVar, dtVar, WeightVar
     CHARACTER(:), ALLOCATABLE :: str,SolverName,ConvergenceType
-    
+
     LOGICAL :: Stat, ConvergenceAbsolute, Relax, RelaxBefore, DoIt, Skip, &
         SkipConstraints, ResidualMode, RelativeP, NodalNorm, DoAitkenRelax
     TYPE(Matrix_t), POINTER :: MMatrix
@@ -3597,40 +3622,40 @@ END FUNCTION SearchNodeL
     CHARACTER(*), PARAMETER :: Caller = 'ComputeChange'
     LOGICAL :: Parallel, SingleMesh, x0Allocated, LimitRelax
     LOGICAL, ALLOCATABLE :: LimitMask(:)
-    
+
     SolverParams => Solver % Values
     RelativeP = .FALSE.
     SingleMesh = Solver % Mesh % SingleMesh
     LimitRelax = .FALSE.
     DoAitkenRelax = .FALSE.
-    
+
     IF(.NOT. ASSOCIATED(Solver % Variable) ) THEN
       CALL Info(Caller,'Solver variable not found for: '&
            //TRIM(ListGetString(SolverParams,'equation')),Level=10)
       RETURN
     END IF
-    
+
     Parallel = Solver % Parallel
-      
+
     IF(PRESENT(Matrix)) THEN
       A => Matrix
     ELSE
       A => Solver % Matrix
     END IF
-            
+
     IF(SteadyState) THEN
       Skip = ListGetLogical( SolverParams,'Skip Compute Steady State Change',Stat)
       IF( Skip ) THEN
         CALL Info(Caller,'Skipping the computation of steady state change',Level=15)
         RETURN
       END IF
-        
+
       ! No residual mode for steady state analysis
       ResidualMode = .FALSE.
 
       ConvergenceType = ListGetString(SolverParams,&
           'Steady State Convergence Measure',Stat)
-      IF(.NOT. Stat) ConvergenceType = 'norm' 
+      IF(.NOT. Stat) ConvergenceType = 'norm'
 
       ConvergenceAbsolute = &
           ListGetLogical(SolverParams,'Steady State Convergence Absolute',Stat)
@@ -3646,26 +3671,26 @@ END FUNCTION SearchNodeL
 
       DoAitkenRelax = ListGetLogical( SolverParams,'Steady State Aitken Relaxation',Stat)
       IF( DoAitkenRelax ) Relax = .TRUE.
-        
+
       IF( Relax ) THEN
         RelaxAfter = ListGetInteger(SolverParams,'Steady State Relaxation After',Stat)
         IF( Stat .AND. RelaxAfter >= IterNo ) Relax = .FALSE.
       END IF
-      
+
       NodalNorm = ListGetLogical(SolverParams,'Steady State Nodal Norm',Stat)
-      
+
       RelaxBefore = .TRUE.
       IF(Relax) THEN
         RelaxBefore = ListGetLogical( SolverParams, &
-            'Steady State Relaxation Before', Stat )      
+            'Steady State Relaxation Before', Stat )
         IF (.NOT. Stat ) RelaxBefore = .TRUE.
         LimitRelax = ASSOCIATED(Solver % Variable % LowerLimitActive) .OR. &
             ASSOCIATED(Solver % Variable % UpperLimitActive)
       END IF
-     
+
       ! Steady state system has never any constraints
       SkipConstraints = .FALSE.
-      
+
     ELSE
       IterNo = 0
       iterVar => VariableGet( Solver % Mesh % Variables, 'nonlin iter' )
@@ -3674,52 +3699,52 @@ END FUNCTION SearchNodeL
         Solver % Variable % NonlinIter = IterNo
 
         Skip = ListGetLogical( SolverParams,'Skip Advance Nonlinear iter',Stat)
-        IF( .NOT. Skip )  iterVar % Values(1) = IterNo + 1 
+        IF( .NOT. Skip )  iterVar % Values(1) = IterNo + 1
 
         IF( .NOT. Solver % NewtonActive ) THEN
           i = ListGetInteger( SolverParams, 'Nonlinear System Newton After Iterations',Stat )
           IF( Stat .AND. i <= IterNo ) Solver % NewtonActive = .TRUE.
         END IF
       END IF
-        
+
       Skip = ListGetLogical( SolverParams,'Skip Compute Nonlinear Change',Stat)
 
       IF(Skip) THEN
         CALL Info(Caller,'Skipping the computation of nonlinear change',Level=15)
         RETURN
       END IF
-        
+
       ResidualMode = ListGetLogical( SolverParams,'Linear System Residual Mode',Stat)
-      
+
       ConvergenceType = ListGetString(SolverParams,&
           'Nonlinear System Convergence Measure',Stat)
-      IF(.NOT. stat) ConvergenceType = 'norm' 
+      IF(.NOT. stat) ConvergenceType = 'norm'
 
       ConvergenceAbsolute = &
           ListGetLogical(SolverParams,'Nonlinear System Convergence Absolute',Stat)
       IF(.NOT. Stat) ConvergenceAbsolute = &
           ListGetLogical(SolverParams,'Use Absolute Norm for Convergence',Stat)
-              
+
       Relaxation = ListGetCReal( SolverParams,'Nonlinear System Relaxation Factor', Stat )
       IF(.NOT. Stat) Relaxation = 1.0_dp
       Relax = ( ABS(Relaxation-1.0_dp) > EPSILON(Relaxation) )
 
       DoAitkenRelax = ListGetLogical( SolverParams,'Nonlinear System Aitken Relaxation',Stat)
       IF( DoAitkenRelax ) Relax = .TRUE.
-      
+
       IF( Relax ) THEN
         RelaxAfter = ListGetInteger(SolverParams,'Nonlinear System Relaxation After',Stat)
         IF( Stat .AND. RelaxAfter >= Solver % Variable % NonlinIter ) Relax = .FALSE.
 
-        RelativeP = ListGetLogical( SolverParams,'Relative Pressure Relaxation',Stat) 
+        RelativeP = ListGetLogical( SolverParams,'Relative Pressure Relaxation',Stat)
         IF( RelativeP) CALL Info(Caller,'Using relative pressure relaxation',Level=10)
       END IF
-      
+
       SkipConstraints = ListGetLogical( SolverParams,&
-          'Nonlinear System Convergence Without Constraints',Stat) 
+          'Nonlinear System Convergence Without Constraints',Stat)
 
       NodalNorm = ListGetLogical(SolverParams,'Nonlinear System Nodal Norm',Stat)
-      
+
       RelaxBefore = .TRUE.
       IF(Relax) THEN
         RelaxBefore = ListGetLogical( SolverParams, &
@@ -3728,15 +3753,15 @@ END FUNCTION SearchNodeL
       END IF
     END IF
 
-    
+
     IF(PRESENT(values)) THEN
       x => values
     ELSE
-      x => Solver % Variable % Values      
+      x => Solver % Variable % Values
     END IF
-    
+
     IF ( .NOT. ASSOCIATED(x) ) THEN
-      Solver % Variable % Norm = 0.0d0 
+      Solver % Variable % Norm = 0.0d0
       IF(SteadyState) THEN
         Solver % Variable % SteadyChange = 0.0d0
       ELSE
@@ -3744,24 +3769,24 @@ END FUNCTION SearchNodeL
       END IF
       RETURN
     END IF
-    
+
     IF(PRESENT(nsize)) THEN
-      n = nsize 
-    ELSE 
+      n = nsize
+    ELSE
       n = SIZE( x )
     END IF
-    
+
     IF( SkipConstraints ) THEN
       n = MIN( n, A % NumberOfRows )
     END IF
-      
-    ! If requested (for p-elements) only use the dofs associated to nodes. 
-    ! One should not optimize bandwidth if this is desired. 
+
+    ! If requested (for p-elements) only use the dofs associated to nodes.
+    ! One should not optimize bandwidth if this is desired.
     IF( NodalNorm ) THEN
       i = MAXVAL( Solver % Variable % Perm(1:Solver % Mesh % NumberOfNodes ) )
       n = MIN(n,i*Solver % Variable % Dofs)
     END IF
-    
+
     Stat = .FALSE.
     x0 => NULL()
     IF(PRESENT(values0)) THEN
@@ -3772,7 +3797,7 @@ END FUNCTION SearchNodeL
         x0 => Solver % Variable % SteadyValues
         Stat = .TRUE.
       END IF
-    ELSE 
+    ELSE
       IF( ASSOCIATED(Solver % Variable % NonlinValues)) THEN
         x0 => Solver % Variable % NonlinValues
         Stat = .TRUE.
@@ -3784,7 +3809,7 @@ END FUNCTION SearchNodeL
 
     IF( DoAitkenRelax ) THEN
       ! We need to store the suggested change before relaxation because Aitken
-      ! relaxated needs the suggested change, not the relaxed one. 
+      ! relaxated needs the suggested change, not the relaxed one.
       IF(ASSOCIATED(Solver % Variable % DeltaValues) ) THEN
         IF(SIZE(Solver % Variable % DeltaValues) /= n) THEN
           DEALLOCATE(Solver % Variable % DeltaValues)
@@ -3799,9 +3824,9 @@ END FUNCTION SearchNodeL
 
       ! Save current 'dx' and relaxation for the next round estimate.
       Solver % AitkenRelax = Relaxation
-      dx = x - x0 
+      dx = x - x0
     END IF
-    
+
     x0allocated = .FALSE.
     IF(Stat .AND. .NOT. SkipConstraints ) THEN
       IF (SIZE(x0) /= SIZE(x)) THEN
@@ -3828,28 +3853,28 @@ END FUNCTION SearchNodeL
     IF( RelativeP ) THEN
       dofs = Solver % Variable % Dofs
 
-      dpsum = SUM(x(dofs:n:dofs)) - SUM(x0(dofs:n:dofs)) 
+      dpsum = SUM(x(dofs:n:dofs)) - SUM(x0(dofs:n:dofs))
       nsum = 1.0_dp * n / dofs
 
-      dpsum = ParallelReduction( dpsum ) 
+      dpsum = ParallelReduction( dpsum )
       nsum = ParallelReduction( nsum )
 
       Poffset = (1-Relaxation) * dpsum / nsum
     END IF
 
-    
+
     IF(LimitRelax) THEN
       ! If we do steady-state relaxation then the soft limiters might not be honored.
       ! This is a trial to fix this but still not quite there. Better to do relaxation
-      ! on nonlinear system level when having soft limiters. 
+      ! on nonlinear system level when having soft limiters.
       ALLOCATE(LimitMask(n))
       LimitMask = .FALSE.
       IF(ASSOCIATED(Solver % Variable % LowerLimitActive)) &
-          LimitMask = Solver % Variable % LowerLimitActive 
+          LimitMask = Solver % Variable % LowerLimitActive
       IF(ASSOCIATED(Solver % Variable % UpperLimitActive)) &
-          LimitMask = LimitMask .OR. Solver % Variable % UpperLimitActive 
+          LimitMask = LimitMask .OR. Solver % Variable % UpperLimitActive
     END IF
-    
+
     IF( ResidualMode ) THEN
       IF(LimitRelax) THEN
         CALL Fatal(Caller,'Residual mode and limited relaxation cannot be combined!')
@@ -3863,7 +3888,7 @@ END FUNCTION SearchNodeL
       IF(LimitRelax) THEN
         WHERE(.NOT. LimitMask)
           x(1:n) = (1-Relaxation)*x0(1:n) + Relaxation*x(1:n)
-        END WHERE          
+        END WHERE
       ELSE
         x(1:n) = (1-Relaxation)*x0(1:n) + Relaxation*x(1:n)
       END IF
@@ -3876,10 +3901,10 @@ END FUNCTION SearchNodeL
       PrevNorm = Solver % Variable % Norm
     END IF
 
-    
+
     Norm = ComputeNorm(Solver, n, x)
     Solver % Variable % Norm = Norm
-    
+
     !--------------------------------------------------------------------------
     ! The norm should be bounded in order to reach convergence
     !--------------------------------------------------------------------------
@@ -3896,7 +3921,7 @@ END FUNCTION SearchNodeL
     ELSE
       MaxNorm = ListGetCReal( SolverParams, &
           'Nonlinear System Max Norm', Stat )
-    END IF    
+    END IF
 
     IF( Stat .AND. Norm > MaxNorm ) THEN
       WRITE( Message, '(a,g15.8,g15.8)') &
@@ -3904,9 +3929,9 @@ END FUNCTION SearchNodeL
       CALL Info(Caller,Message)
       CALL NumericalError(Caller,'Norm of solution exceeded given bounds')
     END IF
-      
+
     SELECT CASE( ConvergenceType )
-        
+
     CASE('residual')
       !--------------------------------------------------------------------------
       ! x is solution of A(x0)x=b(x0) thus residual should really be r=b(x)-A(x)x
@@ -3917,7 +3942,7 @@ END FUNCTION SearchNodeL
       ELSE
         b => A % rhs
       END IF
-      
+
       ALLOCATE(r(n))
       r=0._dp
 
@@ -3956,14 +3981,14 @@ END FUNCTION SearchNodeL
         END IF
       END IF
       DEALLOCATE(r)
-      
+
     CASE('linear system residual')
       !--------------------------------------------------------------------------
       ! Here the true linear system residual r=b(x0)-A(x0)x is computed.
-      ! This option is useful for certain special solvers.  
+      ! This option is useful for certain special solvers.
       !--------------------------------------------------------------------------
-      b => A % rhs     
-      
+      b => A % rhs
+
       IF (Parallel) THEN
 
         ALLOCATE( TmpRHSVec(n), TmpXVec(n), TmpRVec(n) )
@@ -3972,9 +3997,9 @@ END FUNCTION SearchNodeL
         TmpRVec(1:n) = 0.0d0
 
         CALL ParallelVector(A, TmpRHSVec)
-        CALL ParallelVector(A, TmpXVec)       
+        CALL ParallelVector(A, TmpXVec)
         CALL SParMatrixVector( TmpXVec, TmpRVec, ipar )
- 
+
         nn = A % ParMatrix % SplittedMatrix % InsideMatrix % NumberOfRows
 
         DO i=1, nn
@@ -3991,7 +4016,7 @@ END FUNCTION SearchNodeL
         END IF
         DEALLOCATE( TmpRHSVec, TmpXVec, TmpRVec )
       ELSE
-        ALLOCATE(r(n)) 
+        ALLOCATE(r(n))
         CALL MatrixVectorMultiply( A, x, r)
         DO i=1,n
           r(i) = r(i) - b(i)
@@ -4005,8 +4030,8 @@ END FUNCTION SearchNodeL
         END IF
         DEALLOCATE(r)
       END IF
-      
-    CASE('solution')      
+
+    CASE('solution')
 
       ALLOCATE(r(n))
       r = x(1:n)-x0(1:n)
@@ -4016,7 +4041,7 @@ END FUNCTION SearchNodeL
           Change = Change * 2.0_dp/ (Norm+PrevNorm)
         END IF
       END IF
-      DEALLOCATE(r)      
+      DEALLOCATE(r)
 
     CASE('norm')
 
@@ -4024,16 +4049,16 @@ END FUNCTION SearchNodeL
       IF( .NOT. ConvergenceAbsolute .AND. Norm + PrevNorm > 0.0) THEN
         Change = Change * 2.0_dp/ (Norm+PrevNorm)
       END IF
-      
+
     CASE DEFAULT
-      CALL Warn(Caller,'Unknown convergence measure: '//TRIM(ConvergenceType))    
-      
+      CALL Warn(Caller,'Unknown convergence measure: '//TRIM(ConvergenceType))
+
     END SELECT
 
 
     ! This could be a multislice case, for example. We don't want each slice to have
     ! different iteration count so we need to check the max norm of the partitions
-    ! even for multislice case. 
+    ! even for multislice case.
     IF( SingleMesh ) THEN
       IF( ListGetInteger( CurrentModel % Simulation,'Number of Slices', Stat ) > 1 ) THEN
         CALL Info(Caller,'Communicating maximum norm in single mesh operation',Level=10)
@@ -4041,7 +4066,7 @@ END FUNCTION SearchNodeL
       END IF
     END IF
 
-    
+
     !--------------------------------------------------------------------------
     ! Check for convergence: 0/1
     !--------------------------------------------------------------------------
@@ -4054,9 +4079,9 @@ END FUNCTION SearchNodeL
           Solver % Variable % SteadyConverged = 1
         ELSE
           Solver % Variable % SteadyConverged = 0
-        END IF          
+        END IF
       END IF
-      
+
       Tolerance = ListGetCReal( SolverParams,'Steady State Divergence Limit',Stat)
       IF( Stat .AND. Change > Tolerance ) THEN
         IF( IterNo > 1 .AND. Change > PrevChange ) THEN
@@ -4064,7 +4089,7 @@ END FUNCTION SearchNodeL
           Solver % Variable % SteadyConverged = 2
         END IF
       END IF
-      
+
       Tolerance = ListGetCReal( SolverParams,'Steady State Exit Condition',Stat)
       IF( Stat .AND. Tolerance > 0.0 ) THEN
         CALL Info(Caller,'Nonlinear iteration condition enforced by exit condition',Level=6)
@@ -4072,12 +4097,12 @@ END FUNCTION SearchNodeL
       END IF
 
     ELSE
-      PrevChange = Solver % Variable % NonlinChange 
+      PrevChange = Solver % Variable % NonlinChange
       Solver % Variable % NonlinChange = Change
       Solver % Variable % NonlinConverged = 0
 
-      MaxIter = ListGetInteger( SolverParams,'Nonlinear System Max Iterations',Stat)            
-      
+      MaxIter = ListGetInteger( SolverParams,'Nonlinear System Max Iterations',Stat)
+
       Tolerance = ListGetCReal( SolverParams,'Nonlinear System Convergence Tolerance',Stat)
       IF( Stat ) THEN
         IF( Change <= Tolerance ) THEN
@@ -4087,13 +4112,13 @@ END FUNCTION SearchNodeL
             CALL Fatal(Caller,'Nonlinear iteration did not converge to tolerance')
           ELSE
             CALL Info(Caller,'Nonlinear iteration did not converge to tolerance',Level=6)
-            ! Solver % Variable % NonlinConverged = 2            
+            ! Solver % Variable % NonlinConverged = 2
           END IF
         END IF
       END IF
 
       Tolerance = ListGetCReal( SolverParams,'Nonlinear System Divergence Limit',Stat)
-      IF( Stat .AND. Change > Tolerance ) THEN        
+      IF( Stat .AND. Change > Tolerance ) THEN
         IF( ( IterNo > 1 .AND. Change > PrevChange ) .OR. ( IterNo >= MaxIter ) ) THEN
           IF( ListGetLogical( SolverParams,'Nonlinear System Abort Diverged',Stat ) ) THEN
             CALL Fatal(Caller,'Nonlinear iteration diverged over limit')
@@ -4109,7 +4134,7 @@ END FUNCTION SearchNodeL
         CALL Info(Caller,'Nonlinear iteration condition enforced by exit condition',Level=6)
         Solver % Variable % NonlinConverged = 3
       END IF
-      
+
       IF( Solver % Variable % NonlinConverged > 1 ) THEN
         MinIter = ListGetInteger( SolverParams,'Nonlinear System Min Iterations',Stat)
         IF( Stat .AND. IterNo < MinIter ) THEN
@@ -4117,32 +4142,41 @@ END FUNCTION SearchNodeL
           Solver % Variable % NonlinConverged = 0
         END IF
       END IF
-      
+
+      ! The linear solver diverged ("Linear System Abort Not Converged = False"):
+      ! the solution is garbage, so iterating further is pointless. Report the
+      ! nonlinear iteration as diverged, which ends it and lets adaptive
+      ! timestepping or "Convergence Control" reduce the step.
+      IF( Solver % Variable % LinConverged == 2 ) THEN
+        CALL Warn(Caller,'Linear system solver diverged: nonlinear iteration diverged')
+        Solver % Variable % NonlinConverged = 2
+      END IF
+
       IF( .NOT. Solver % NewtonActive ) THEN
         Tolerance = ListGetCReal( SolverParams, 'Nonlinear System Newton After Tolerance',Stat )
         IF( Stat .AND. Change < Tolerance ) Solver % NewtonActive = .TRUE.
-      END IF     
+      END IF
     END IF
 
-    
+
     IF(Relax .AND. .NOT. RelaxBefore) THEN
       IF(LimitRelax) THEN
         WHERE(.NOT. LimitMask)
           x(1:n) = (1-Relaxation)*x0(1:n) + Relaxation*x(1:n)
-        END WHERE          
-      ELSE        
+        END WHERE
+      ELSE
         x(1:n) = (1-Relaxation)*x0(1:n) + Relaxation*x(1:n)
       END IF
       IF( RelativeP ) x(dofs:n:dofs) = x(dofs:n:dofs) + Poffset
       Solver % Variable % Norm = ComputeNorm(Solver,n,x)
     END IF
     IF(LimitRelax) DEALLOCATE(LimitMask)
-    
+
     ! Steady state output is done in MainUtils
     SolverName = ListGetString( SolverParams, 'Equation',Stat)
     IF(.NOT. Stat) SolverName = TRIM(Solver % Variable % Name)
- 
-    IF(SteadyState) THEN        
+
+    IF(SteadyState) THEN
       WRITE( Message, '(a,g15.8,g15.8,a)') &
          'SS (ITER='//i2s(IterNo)//') (NRM,RELC): (',Norm, Change,&
           ' ) :: '// TRIM(SolverName)
@@ -4155,21 +4189,21 @@ END FUNCTION SearchNodeL
 
     ! This provides a way to directly save the convergence data into an external
     ! file making it easier to follow the progress of Elmer simulation in other software.
-    !------------------------------------------------------------------------------------    
+    !------------------------------------------------------------------------------------
     IF( ListGetLogical( CurrentModel % Simulation,'Convergence Monitor',Stat ) ) THEN
-      CALL WriteConvergenceInfo()  
+      CALL WriteConvergenceInfo()
     END IF
-    
+
     ! Optional a posteriori scaling for the computed fields
-    ! May be useful for some floating systems where one want to impose some integral 
+    ! May be useful for some floating systems where one want to impose some integral
     ! constraints without actually using them. Then first use just one Dirichlet point
-    ! and then fix the level a posteriori using this condition. 
+    ! and then fix the level a posteriori using this condition.
     !----------------------------------------------------------------------------------
     DoIt = .FALSE.
-    IF( SteadyState ) THEN 
+    IF( SteadyState ) THEN
       DoIt = ListGetLogical( SolverParams,&
           'Nonlinear System Set Average Solution',Stat)
-    ELSE 
+    ELSE
       DoIt = ListGetLogical( SolverParams,&
           'Linear System Set Average Solution',Stat)
     END IF
@@ -4177,7 +4211,7 @@ END FUNCTION SearchNodeL
       IF( Parallel ) THEN
         CALL Fatal(Caller,'Setting average value not implemented in parallel!')
       END IF
-      Ctarget = ListGetCReal( SolverParams,'Average Solution Value',Stat)      
+      Ctarget = ListGetCReal( SolverParams,'Average Solution Value',Stat)
       str = ListGetString( SolverParams,'Average Solution Weight Variable',Stat)
       IF( Stat ) THEN
         WeightVar => VariableGet( Solver % Mesh % Variables, str )
@@ -4185,7 +4219,7 @@ END FUNCTION SearchNodeL
           CALL Fatal(Caller,'> Average Solution Weight < missing: '//TRIM(str))
         END IF
         IF( SIZE(x) /= SIZE(WeightVar % Values ) ) THEN
-          CALL Fatal(Caller,'Field and weight size mismatch: '//TRIM(str))          
+          CALL Fatal(Caller,'Field and weight size mismatch: '//TRIM(str))
         END IF
         Ctarget = Ctarget - SUM( WeightVar % Values * x ) / SUM( WeightVar % Values )
       ELSE
@@ -4211,7 +4245,7 @@ END FUNCTION SearchNodeL
         iterVar => VariableGet( Solver % Mesh % Variables, 'nonlin iter',UnfoundFatal=.TRUE.)
         IterNo = NINT( iterVar % Values(1) )
       END IF
-      
+
       Eps = 1.0_dp
       IF( IterNo > 1 ) THEN
         dtVar => VariableGet( Solver % Mesh % Variables, 'derivative eps' )
@@ -4226,7 +4260,7 @@ END FUNCTION SearchNodeL
           CALL Info(Caller,'Derivative Eps not given, using one',Level=7)
         END IF
       END IF
-      
+
       str = GetVarname(Solver % Variable) // ' Derivative'
       VeloVar => VariableGet( Solver % Mesh % Variables, str )
       IF( ASSOCIATED( VeloVar ) ) THEN
@@ -4237,9 +4271,9 @@ END FUNCTION SearchNodeL
       END IF
 
     END IF
-    
-    IF(.NOT. SteadyState ) THEN    
-      CALL UpdateDependentObjects( Solver, .FALSE. )        
+
+    IF(.NOT. SteadyState ) THEN
+      CALL UpdateDependentObjects( Solver, .FALSE. )
     END IF
 
     IF(x0allocated) DEALLOCATE(x0)
@@ -4269,7 +4303,7 @@ END FUNCTION SearchNodeL
       ConvInds = 0
       ConvInds(1) = Solver % SolverId
 
-      IF( SteadyState ) ConvInds(2) = 1 
+      IF( SteadyState ) ConvInds(2) = 1
 
       iterVar => VariableGet( Solver % Mesh % Variables, 'timestep' )
       ConvInds(3) = NINT( iterVar % Values(1) )
@@ -4282,11 +4316,11 @@ END FUNCTION SearchNodeL
 
       WRITE(ConvUnit,'(5I8,2G16.8)') ConvInds,Norm,Change
       CLOSE(ConvUnit)
-      
+
     END SUBROUTINE WriteConvergenceInfo
 
 
-    SUBROUTINE CalculateAitkenRelaxation(iter,r,r0,A,x0,x1,dx) 
+    SUBROUTINE CalculateAitkenRelaxation(iter,r,r0,A,x0,x1,dx)
       INTEGER :: iter
       TYPE(Matrix_t) :: A
       REAL(KIND=dp) :: r,r0,r1,x0(:),x1(:),dx(:)
@@ -4296,15 +4330,15 @@ END FUNCTION SearchNodeL
       INTEGER, ALLOCATABLE :: OwnedPerm(:)
 
       IF(iter <= 1 ) RETURN
-            
+
       citer = ListGetInteger( Solver % Values,'Aitken Relaxation Factor After Iterations', Stat )
       citer = MAX(1,citer)
-      
+
       n = A % NumberOfRows
 
       k = 0
       dofs = Solver % Variable % dofs
-      IF(dofs>1) k = ListGetInteger( Solver % Values,'Aitken Relaxation Component', Stat ) 
+      IF(dofs>1) k = ListGetInteger( Solver % Values,'Aitken Relaxation Component', Stat )
 
       ! In parallel a dof may be shared by several partitions and must be
       ! accounted for only once. Loop over the dofs owned by this partition and
@@ -4336,11 +4370,11 @@ END FUNCTION SearchNodeL
             'Vanishing denominator, keeping the previous relaxation factor',Level=8)
         RETURN
       END IF
-      
-      r1 = - r0 * aa / dd 
+
+      r1 = - r0 * aa / dd
 
       WRITE(Message,'(A,ES12.3)') 'Aitken relaxation factor suggested: ',r1
-      CALL Info('CalculateAitkenRelaxation', Message, Level=10) 
+      CALL Info('CalculateAitkenRelaxation', Message, Level=10)
 
       IF(iter > citer ) THEN
         s = ListGetCReal( Solver % Values,'Aitken Relaxation Factor Relaxation', Stat )
@@ -4349,34 +4383,34 @@ END FUNCTION SearchNodeL
         s = ListGetCReal( Solver % Values,'Aitken Relaxation Factor Minimum', Stat )
         IF(Stat) r1 = MAX(s,r1)
 
-        s = ListGetCReal( Solver % Values,'Aitken Relaxation Factor Maximum', Stat ) 
+        s = ListGetCReal( Solver % Values,'Aitken Relaxation Factor Maximum', Stat )
         IF(Stat) r1 = MIN(s,r1)
 
         s = ListGetCReal( Solver % Values,'Aitken Relaxation Factor Increase', Stat )
         IF( Stat ) THEN
           ! Don't allow for too large increase
-          IF( ABS(r1) > s * ABS(r0) ) r1 = SIGN(s*r0,r1) 
+          IF( ABS(r1) > s * ABS(r0) ) r1 = SIGN(s*r0,r1)
         END IF
 
         s = ListGetCReal( Solver % Values,'Aitken Relaxation Factor Decrease', Stat )
         IF( Stat ) THEN
           ! Don't allow for too large reduction
-          IF( ABS(r1) < s * ABS(r0) ) r1 = SIGN(s*r0,r1) 
+          IF( ABS(r1) < s * ABS(r0) ) r1 = SIGN(s*r0,r1)
         END IF
-        
+
         WRITE(Message,'(A,ES12.3)') 'Aitken relaxation factor regulated: ',r1
-        CALL Info('CalculateAitkenRelaxation', Message, Level=5) 
-       
+        CALL Info('CalculateAitkenRelaxation', Message, Level=5)
+
         r = r1
       END IF
-      
+
     END SUBROUTINE CalculateAitkenRelaxation
-      
-    
+
+
 !------------------------------------------------------------------------------
   END SUBROUTINE ComputeChange
 !------------------------------------------------------------------------------
-    
+
 
 
 
@@ -4518,13 +4552,126 @@ END FUNCTION SearchNodeL
 !------------------------------------------------------------------------------
 
 
+  
+  ! This routine takes an element, and splits it at the levelset into several triangles.
+  ! The gaussian integration points of these triangles are combined thus giving an exact
+  ! integration rule for discontinuities at the zero levelset.
+  !-------------------------------------------------------------------------------------
+  SUBROUTINE DiscontGaussRule(Element,ElemPhi,IntegStuff,Found)
+    
+    TYPE(Element_t) :: Element
+    REAL(KIND=dp) :: ElemPhi(:)
+    TYPE( GaussIntegrationPoints_t ) :: IntegStuff
+    LOGICAL :: Found
+    
 
+    TYPE(Solver_t), POINTER :: pSolver
+    TYPE(Nodes_t) :: ElemNodes
+    LOGICAL :: IsCut, IsMore, stat
+    LOGICAL :: ElemCut(8)
+    INTEGER :: SgnNode, CutCnt, LocalInds(4), m, n, t, i
+    TYPE(Element_t), POINTER :: pElement
+    REAL(KIND=dp) :: Ssum0, Ssum, u, v, w, x, y, z, Basis(4), detJ
+    REAL(KIND=dp), ALLOCATABLE, SAVE :: IPtmp(:,:)
+    TYPE( GaussIntegrationPoints_t ) :: IP
+    TYPE(Element_t), TARGET, SAVE :: PieceElement
+    TYPE( Nodes_t ), SAVE :: PieceNodes
+
+    Found = .FALSE.
+    pSolver => CurrentModel % Solver       
+    n = Element % Type % NumberOfNodes
+
+    IF(.NOT. ASSOCIATED(ElemNodes % x)) THEN
+      ALLOCATE(ElemNodes % x(2*n),ElemNodes % y(2*n), ElemNodes % z(2*n))
+    END IF
+    ElemNodes % x = 0.0_dp
+    ElemNodes % y = 0.0_dp
+    ElemNodes % z = 0.0_dp
+    ElemNodes % x(1:n) = pSolver % Mesh % Nodes % x(Element % NodeIndexes(1:n) )
+    ElemNodes % y(1:n) = pSolver % Mesh % Nodes % y(Element % NodeIndexes(1:n) )
+    ElemNodes % z(1:n) = pSolver % Mesh % Nodes % z(Element % NodeIndexes(1:n) )
+    
+    ElemCut = .FALSE.
+    CALL CutSingleElement(Element, ElemNodes, ElemPhi, ElemCut )
+
+    IF(COUNT(ElemCut(1:2*n)) > 1) THEN
+      
+      IF(.NOT. ASSOCIATED(PieceElement % NodeIndexes)) THEN
+        ALLOCATE(PieceElement % NodeIndexes(4),IpTmp(4,20), &
+            PieceNodes % x(4), PieceNodes % y(4), PieceNodes % z(n) )
+      END IF
+      
+      IntegStuff = GaussPoints( Element, PReferenceElement = .FALSE. )
+      Ssum0 = SUM(IntegStuff % s(1:IntegStuff % n))
+
+      i = 0
+      DO CutCnt=1,10
+        CALL SplitSingleElement(Element, ElemCut, ElemNodes, CutCnt, &
+            IsCut, IsMore, LocalInds, SgnNode )
+        IF(.NOT. IsCut) THEN
+          PRINT *,'ElemCut: ',ElemCut(1:n),ElemPhi(1:n),CutCnt,IsCut,IsMore
+          CALL Warn('GaussPointsAdapt','This should be cut?')
+          RETURN
+        END IF
+
+        m = COUNT(LocalInds > 0)
+        IF(m<3 .OR. m>4) CALL Fatal('GaussPointsAdapt','This is neither triangle or quad?')
+
+        ! Create a local temporal element
+        PieceElement % TYPE => GetElementType( 101*m )   
+        IP = GaussPoints( PieceElement, PReferenceElement = .FALSE. )
+
+        ! Nodes for the temporal element. 
+        PieceNodes % x(1:m) = ElemNodes % x(LocalInds(1:m))
+        PieceNodes % y(1:m) = ElemNodes % y(LocalInds(1:m))
+        PieceNodes % z(1:m) = ElemNodes % z(LocalInds(1:m))
+
+        DO t=1,IP % n
+          i = i+1
+          stat = ElementInfo( PieceElement, PieceNodes, &
+              IP % u(t), IP % v(t), IP % w(t), detJ, Basis )
+
+          ! Global coordinates of the temporal element
+          x = SUM(Basis(1:m)*PieceNodes % x(1:m))
+          y = SUM(Basis(1:m)*PieceNodes % y(1:m))
+          z = SUM(Basis(1:m)*PieceNodes % z(1:m))
+          pElement => PieceElement
+
+          ! Find the corresponding local coordinates of the real element.
+          CALL GlobalToLocal( u, v, w, x, y, z, pElement, ElemNodes ) 
+
+          ! We need temporal space since IP and IntegStuff refer to the same arrays!
+          IpTmp(1,i) = u
+          IpTmp(2,i) = v
+          IpTmp(3,i) = w
+          IpTmp(4,i) = detJ * IP % s(t)
+        END DO
+
+        ! No more element needed to split the reference element.
+        IF(.NOT. IsMore) EXIT
+      END DO
+
+      ! Copy the IP points from the temporal arrays
+      IntegStuff % n = i
+      ssum = SUM(IPtmp(4,1:i))
+
+      IntegStuff % u(1:i) = IPtmp(1,1:i) 
+      IntegStuff % v(1:i) = IPtmp(2,1:i) 
+      IntegStuff % w(1:i) = IPtmp(3,1:i) 
+      IntegStuff % s(1:i) = IPtmp(4,1:i) * (ssum0 / ssum )
+
+      Found = .TRUE.
+    END IF
+
+  END SUBROUTINE DiscontGaussRule
+
+  
 
 !------------------------------------------------------------------------------
 !> Adaptive version for getting gaussian integration points.
 !> Also saves some time in initializations.
 !> Note: the routine uses the pointer to Solver to check whether definitions
-!> need to be remade. 
+!> need to be remade.
 !----------------------------------------------------------------------------------------------
 
   FUNCTION GaussPointsAdapt( Element, Solver, PReferenceElement, EdgeBasis ) RESULT(IntegStuff)
@@ -4592,10 +4739,10 @@ END FUNCTION SearchNodeL
     ELSE
       pSolver => CurrentModel % Solver
     END IF
-       
+
     ! Initialize again when we go from not bulk to bulk, or vice verse
     IsBC = ASSOCIATED( Element % BoundaryInfo )
-   
+
     InitDone = ASSOCIATED( pSolver, prevSolver ) .AND. &
         ( prevVisited == pSolver % TimesVisited ) .AND. (.NOT. (IsBC .NEQV. PrevIsBC) )
 
@@ -4632,7 +4779,7 @@ END FUNCTION SearchNodeL
       PrevIsBC = IsBC
 
       IF(IsBC ) THEN
-        UseNameSpace = ListCheckPrefix( pSolver % Values,'bc gauss:')         
+        UseNameSpace = ListCheckPrefix( pSolver % Values,'bc gauss:')
         IF( UseNameSpace) THEN
           CALL Info('GaussPointsAdapt','Using namespace "bc gauss:" for integration rules!',Level=10)
           ! The pushed namespace has to be spelt as the keywords are. This read
@@ -4643,13 +4790,13 @@ END FUNCTION SearchNodeL
           CALL ListPushNamespace('bc gauss:')
         END IF
       ELSE
-        UseNameSpace = ListCheckPrefix( pSolver % Values,'bulk gauss:')         
+        UseNameSpace = ListCheckPrefix( pSolver % Values,'bulk gauss:')
         IF( UseNameSpace) THEN
           CALL Info('GaussPointsAdapt','Using namespace "bulk gauss:" for integration rules!',Level=10)
           CALL ListPushNamespace('bulk gauss:')
         END IF
       END IF
-                    
+
       ElementalRelRule = .FALSE.
       ElementalRelOrder = 0
       RelStated = .FALSE.
@@ -4710,7 +4857,7 @@ END FUNCTION SearchNodeL
       IF( ElementalRule ) THEN
         CALL ElementalGaussRules( GaussDef )
       END IF
-      
+
       VarName = ListGetString( pSolver % Values,'Adaptive Integration Variable',UseAdapt )
       IF( UseAdapt ) THEN
         CALL Info('GaussPointsAdapt','Using adaptive gaussian integration rules',Level=10)
@@ -4722,10 +4869,12 @@ END FUNCTION SearchNodeL
           CALL Fatal('GaussPointsAdapt','Wrong type of integration variable!')
         END IF
         AdaptSplit = ListGetLogical( pSolver % Values,'Adaptive Integration Split',Found )          
-        IF(AdaptSplit .AND. Element % TYPE % ElementCode > 500 ) THEN
-          CALL Warn('GaussPointsAdapt','Adaptive Integration Split only implemented in 2D!')
+        IF(AdaptSplit ) THEN
+          IF( Element % TYPE % ElementCode > 500 ) THEN
+            CALL Warn('GaussPointsAdapt','Adaptive Integration Split only implemented in 2D!')
+          END IF
         END IF
-        
+
         IF( AdaptSplit ) THEN
           MinLim = ListGetCReal( pSolver % Values,'Adaptive Integration Split Limit', Found )
           MaxLim = MinLim
@@ -4735,7 +4884,7 @@ END FUNCTION SearchNodeL
         END IF
         AdaptNp = ListGetInteger( pSolver % Values,'Adaptive Integration Points',Found )
         IF(.NOT. Found ) THEN
-          AdaptOrder = ListGetInteger( pSolver % Values,'Adaptive Integration Order',Found )        
+          AdaptOrder = ListGetInteger( pSolver % Values,'Adaptive Integration Order',Found )
         END IF
         IF(.NOT. Found ) AdaptOrder = 1
         !PRINT *,'Adaptive Integration Strategy:',MinLim,MaxLim,AdaptOrder,AdaptSplit,AdaptNp
@@ -4748,8 +4897,8 @@ END FUNCTION SearchNodeL
           CALL ListPopNamespace('bulk gauss:')
         END IF
       END IF
-      
-      
+
+
       pRef = .FALSE.
 
       EdgeBasisDegree = 0
@@ -4763,7 +4912,7 @@ END FUNCTION SearchNodeL
           EdgePRef = pRef
 
           ! If elemental rule has not been given then use special edge basis rules
-          ! to overrule any other rule for the gauss points. 
+          ! to overrule any other rule for the gauss points.
           IF(.NOT. ElementalRule ) THEN
             ! We can alter between the two explicit rules of edge basis using relative integration order.
             IF( BaseRelOrder /= 0 ) THEN
@@ -4840,16 +4989,16 @@ END FUNCTION SearchNodeL
       RelOrder = 0
       Np = 0
 
-      ! Count number of corner nodes only 
+      ! Count number of corner nodes only
       n = Element % TYPE % ElementCode / 100
       IF(n > 4 .AND. n < 8) n = n-1
-      
+
       BLOCK
         INTEGER :: nn,j1,j2
         REAL(KIND=dp) :: r
 
         ElemPhi(1:n) = 0.0_dp
-        
+
         DO i=1,n
           j = Element % NodeIndexes(i)
           IF ( j>0 .AND. j<=SIZE(IntegVar % Perm) ) THEN
@@ -4857,25 +5006,25 @@ END FUNCTION SearchNodeL
             IF ( j>0 ) THEN
               ElemPhi(i) = IntegVar % Values(j)
             END IF
-          ELSE IF( ASSOCIATED( Solver % CutInterp ) ) THEN
+          ELSE IF( ASSOCIATED( CurrentModel % CutInterp ) ) THEN
             nn = SIZE(IntegVar % Perm)
             j1 = IntegVar % Perm(Solver % Mesh % Edges(j-nn) % NodeIndexes(1))
             j2 = IntegVar % Perm(Solver % Mesh % Edges(j-nn) % NodeIndexes(2))
             IF(j1 > 0 .AND. j2 > 0) THEN
-              r = Solver % CutInterp(j-nn)
+              r = CurrentModel % CutInterp(j-nn)
               ElemPhi(i) = r*IntegVar % Values(j1) + (1-r)*IntegVar % Values(j2)
             END IF
           END IF
         END DO
-        
-        MinV = MINVAL(ElemPhi(1:n))           
+
+        MinV = MINVAL(ElemPhi(1:n))
         MaxV = MAXVAL(ElemPhi(1:n))
       END BLOCK
 
-        
+
       IF( .NOT. ( MaxV < MinLim .OR. MinV > MaxLim ) ) THEN
 
-        IF( AdaptSplit ) THEN
+        IF( AdaptSplit ) THEN         
           ! THREADING: this adaptive-split branch is SERIAL-ONLY. ElemNodes
           ! (below) and the PieceElement/IPtmp/PieceNodes SAVEd scratch in the
           ! inner BLOCK are shared across calls, so calling this from an OMP
@@ -4884,96 +5033,9 @@ END FUNCTION SearchNodeL
           ! this scratch to per-call locals before using adaptive-split with a
           ! threaded (*Vec-style) solver. See the NOTE at the SAVE statement.
           ElemPhi(1:n) = ElemPhi(1:n) - MinLim
-          IF(.NOT. ASSOCIATED(ElemNodes % x)) THEN
-            ALLOCATE(ElemNodes % x(2*n),ElemNodes % y(2*n), ElemNodes % z(2*n))
-          END IF
-          ElemNodes % x(1:n) = pSolver % Mesh % Nodes % x(Element % NodeIndexes(1:n) )
-          ElemNodes % y(1:n) = pSolver % Mesh % Nodes % y(Element % NodeIndexes(1:n) )
-          ElemNodes % z(1:n) = pSolver % Mesh % Nodes % z(Element % NodeIndexes(1:n) )
-            
-          ElemCut = .FALSE.
-          CALL CutSingleElement(Element, ElemNodes, ElemPhi, ElemCut )
 
-          IF(COUNT(ElemCut(1:2*n)) > 1) THEN
-            BLOCK
-              LOGICAL :: IsCut, IsMore, stat
-              INTEGER :: SgnNode, CutCnt, LocalInds(4), m, t
-              TYPE(Element_t), TARGET, SAVE :: PieceElement
-              TYPE(Element_t), POINTER :: pElement
-              REAL(KIND=dp) :: Ssum0, Ssum, u, v, w, x, y, z, Basis(4), detJ
-              REAL(KIND=dp), ALLOCATABLE, SAVE :: IPtmp(:,:)
-              TYPE( GaussIntegrationPoints_t ) :: IP
-              TYPE( Nodes_t ), SAVE :: PieceNodes
-              
-              IF(.NOT. ASSOCIATED(PieceElement % NodeIndexes)) THEN
-                ALLOCATE(PieceElement % NodeIndexes(4),IpTmp(4,20), &
-                    PieceNodes % x(4), PieceNodes % y(4), PieceNodes % z(n) )
-              END IF
-              
-              IntegStuff = GaussPoints( Element, PReferenceElement = .FALSE. )
-              Ssum0 = SUM(IntegStuff % s(1:IntegStuff % n))
-
-              i = 0
-              DO CutCnt=1,10           
-                CALL SplitSingleElement(Element, ElemCut, ElemNodes, CutCnt, &
-                    IsCut, IsMore, LocalInds, SgnNode )
-                IF(.NOT. IsCut) THEN
-                  PRINT *,'ElemCut: ',ElemCut(1:n),CutCnt,IsCut,IsMore
-                  CALL Warn('GaussPointsAdapt','This should be cut?')
-                  RETURN
-                END IF
-                  
-                m = COUNT(LocalInds > 0)
-                IF(m<3 .OR. m>4) CALL Fatal('GaussPointsAdapt','This is neither triangle or quad?')
-                
-                PieceElement % TYPE => GetElementType( 101*m )   
-                IP = GaussPoints( PieceElement, PReferenceElement = .FALSE. )
-
-                PieceNodes % x(1:m) = ElemNodes % x(LocalInds(1:m))
-                PieceNodes % y(1:m) = ElemNodes % y(LocalInds(1:m))
-                PieceNodes % z(1:m) = ElemNodes % z(LocalInds(1:m))
-                
-                DO t=1,IP % n        
-                  i = i+1
-                  stat = ElementInfo( PieceElement, PieceNodes, &
-                      IP % u(t), IP % v(t), IP % w(t), detJ, Basis )
-                  
-                  x = SUM(Basis(1:m)*PieceNodes % x(1:m))
-                  y = SUM(Basis(1:m)*PieceNodes % y(1:m))
-                  z = SUM(Basis(1:m)*PieceNodes % z(1:m))
-
-                  pElement => PieceElement
-                  CALL GlobalToLocal( u, v, w, x, y, z, pElement, ElemNodes ) 
-
-                  ! We need temporal space since IP and IntegStuff refer to the same arrays!
-                  IpTmp(1,i) = u
-                  IpTmp(2,i) = v
-                  IpTmp(3,i) = w
-                  IpTmp(4,i) = detJ * IP % s(t)
-                END DO
-
-                ! No more element needed to split the reference element.
-                IF(.NOT. IsMore) EXIT                                
-              END DO
-
-              IntegStuff % n = i
-              ssum = SUM(IPtmp(4,1:i))
-
-              IntegStuff % u(1:i) = IPtmp(1,1:i) 
-              IntegStuff % v(1:i) = IPtmp(2,1:i) 
-              IntegStuff % w(1:i) = IPtmp(3,1:i) 
-              IntegStuff % s(1:i) = IPtmp(4,1:i) * (ssum0 / ssum )
-              
-              IF(i>0) THEN
-                !PRINT *,'detJ orig:',CutCnt,i,ssum0,ssum,IP % n
-              END IF
-              !PRINT *,'AdaptiveElement:',Element % ElementIndex, MinV, MaxV, AdaptSplit, IntegStuff % n
-
-              RETURN
-              
-            END BLOCK
-
-          END IF
+          CALL DiscontGaussRule(Element,ElemPhi,IntegStuff,Found)
+          IF(Found) RETURN
         ELSE
           RelOrder = AdaptOrder
           Np = AdaptNp
@@ -4982,12 +5044,12 @@ END FUNCTION SearchNodeL
     END IF
 
     !IF( Debug ) PRINT *,'Adapt',UseAdapt,Element % ElementIndex, n,MaxV,MinV,MaxLim,MinLim,Np,RelOrder
-    
+
     IF( Np > 0 ) THEN
       IntegStuff = GaussPoints( Element, Np = Np, PReferenceElement = pRef )
     ELSE IF( RelOrder /= 0 ) THEN
       IntegStuff = GaussPoints( Element, RelOrder = RelOrder, PReferenceElement = pRef )
-    ELSE      
+    ELSE
       IntegStuff = GaussPoints( Element, PReferenceElement = pRef )
     END IF
 
@@ -5004,9 +5066,159 @@ END FUNCTION SearchNodeL
 !------------------------------------------------------------------------------
     END SUBROUTINE ElementalGaussRules
 !------------------------------------------------------------------------------
-        
+
   END FUNCTION GaussPointsAdapt
 
+
+
+  ! This routine takes an element that split by an levelset and creates
+  ! an L2 projection for the step function caused by the levelset.
+  ! This way the the field can be integrated by the standard integration
+  ! rule and the resulting fields do not have hidden kinks that cannot
+  ! be presented by the basis functions. 
+  !-----------------------------------------------------------------------
+  SUBROUTINE StepToNodalProjection( Element, NodalCoeff, Found )
+
+    TYPE(Element_t), POINTER :: Element
+    REAL(KIND=dp) :: NodalCoeff(:)
+    LOGICAL :: Found
+
+
+    TYPE(GaussIntegrationPoints_t) :: IP
+    LOGICAL :: Stat, SomeSplit 
+    TYPE(Solver_t), POINTER :: pSolver
+    TYPE(Nodes_t), SAVE :: ElemNodes
+    TYPE(Variable_t), POINTER, SAVE :: IntegVar => NULL()
+    INTEGER :: n,m,t,p,q,nn,i,j,j1,j2,sgn
+    REAL(KIND=dp) :: weight, Phi, detJ, LSLim, minv, maxv, r, a, b
+    REAL(KIND=dp), POINTER, SAVE :: ElemPhi(:)
+    REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), FORCE(:), Basis(:)
+    CHARACTER(LEN=MAX_NAME_LEN) :: VarName
+    
+    n = Element % Type % NumberOfNodes
+    pSolver => CurrentModel % Solver    
+    VarName = ListGetString( pSolver % Values,'Step Integration Variable', Found )   
+
+    IF(.NOT. Found ) THEN      
+      NodalCoeff(1:n) = 1.0_dp
+      RETURN
+    END IF
+
+    a = ListGetConstReal( pSolver % Values,'Step positive value', Found )
+    IF(.NOT. Found) a = 1.0_dp
+    b = ListGetConstReal( pSolver % Values,'Step negative value', Found )
+    IF(.NOT. Found) b = 0.0_dp
+    
+    IF(.NOT. ASSOCIATED(IntegVar) ) THEN    
+      IntegVar => VariableGet( pSolver % Mesh % Variables, VarName, ThisOnly = .TRUE. )
+      IF( .NOT. ASSOCIATED( IntegVar ) ) THEN
+        CALL Fatal('StepToNodalProjection','Variable "'//TRIM(VarName)//'" does not exist!')
+      END IF
+    END IF
+      
+    IF( IntegVar % TYPE /= Variable_on_nodes ) THEN
+      CALL Fatal('StepToNodalProjection','Wrong type of integration variable!')
+    END IF
+    IF( Element % TYPE % ElementCode > 500 ) THEN
+      CALL Warn('StepToNodalProjection','Integration Split only implemented in 2D!')
+    END IF
+    
+    IF(.NOT. ASSOCIATED(ElemNodes % x) ) THEN
+      m = 10 ! just big enough
+      ALLOCATE(ElemNodes % x(m), ElemNodes % y(m), ElemNodes % z(m), ElemPhi(m))
+    END IF
+    
+    nn = pSolver % Mesh % NumberOfNodes    
+    SomeSplit = .FALSE.
+    DO i=1,n
+      j = Element % NodeIndexes(i)
+      IF ( j<= nn ) THEN
+        j = IntegVar % Perm(j)
+        IF ( j>0 ) THEN
+          ElemPhi(i) = IntegVar % Values(j)
+        END IF
+      ELSE IF( ASSOCIATED( CurrentModel % CutInterp ) ) THEN
+        SomeSplit = .TRUE.
+        j1 = IntegVar % Perm(pSolver % Mesh % Edges(j-nn) % NodeIndexes(1))
+        j2 = IntegVar % Perm(pSolver % Mesh % Edges(j-nn) % NodeIndexes(2))
+        IF(j1 > 0 .AND. j2 > 0) THEN
+          r = CurrentModel % CutInterp(j-nn)
+          ElemPhi(i) = r*IntegVar % Values(j1) + (1-r)*IntegVar % Values(j2)
+        END IF
+      END IF
+    END DO
+    
+    LSLim = ListGetCReal( pSolver % Values,'Step Integration Split Limit', Stat )
+    IF(Stat) ElemPhi(1:n) = ElemPhi(1:n) - LSlim
+
+    MinV = MINVAL(ElemPhi(1:n)) 
+    MaxV = MAXVAL(ElemPhi(1:n)) 
+
+    IF( MaxV <= 0.0_dp ) THEN
+      ! all levelset values are negative
+      NodalCoeff(1:n) = b
+    ELSE IF( MinV >= 0.0_dp ) THEN
+      ! all levelset values are positive
+      NodalCoeff(1:n) = a
+    ELSE      
+      CALL DiscontGaussRule(Element,ElemPhi,IP,Found)
+      
+      IF( IP % n == 0) THEN
+        ! We thought we would have split elements but not.
+        ! Now use the maximum absolute value to set the value in all nodes.  
+        IF( MaxV < -MinV ) THEN
+          ! negative values dominate
+          NodalCoeff(1:n) = b
+        ELSE
+          NodalCoeff(1:n) = a
+        END IF
+      ELSE        
+        ElemNodes % x(1:n) = pSolver % Mesh % Nodes % x(Element % NodeIndexes(1:n) )
+        ElemNodes % y(1:n) = pSolver % Mesh % Nodes % y(Element % NodeIndexes(1:n) )
+        ElemNodes % z(1:n) = pSolver % Mesh % Nodes % z(Element % NodeIndexes(1:n) )
+
+        ALLOCATE(STIFF(n,n), FORCE(n), Basis(n) )
+        STIFF = 0.0_dp
+        FORCE = 0.0_dp
+
+        DO t=1,IP % n
+          stat = ElementInfo( Element, ElemNodes, IP % U(t), IP % V(t), IP % W(t), detJ, Basis )                
+          Weight = IP % s(t) * DetJ
+
+#if 1
+          DO p=1,n
+            DO q=1,n
+              STIFF(p,q) = STIFF(p,q) + Weight * Basis(q) * Basis(p)
+            END DO
+          END DO
+#else
+          ! Mass lumping, avoids extreme fit with outliers
+          DO p=1,n
+            DO q=1,n
+              STIFF(p,p) = STIFF(p,p) + Weight * Basis(q) * Basis(p)
+            END DO
+          END DO
+#endif
+
+          Phi = SUM(ElemPhi(1:n) * Basis(1:n)) 
+          ! We get a contribution to the r.h.s. only inside the levelset
+          IF( Phi < 0.0_dp ) THEN
+            FORCE(1:n) = FORCE(1:n) + b * Weight * Basis(1:n)
+          ELSE
+            FORCE(1:n) = FORCE(1:n) + a * Weight * Basis(1:n)
+          END IF
+        END DO
+
+        CALL SymmetricSolveLinSys(STIFF,FORCE,n)
+        NodalCoeff(1:n) = FORCE(1:n)
+      END IF
+             
+    END IF
+    
+  END SUBROUTINE StepToNodalProjection
+    
+
+  
 
 !------------------------------------------------------------------------------
 !> Report the integration rule each element family is actually being integrated
@@ -5168,7 +5380,7 @@ END FUNCTION SearchNodeL
     IF( .NOT. Probe % Active ) RETURN
 
     Probe % Tol = ListGetCReal( Params,'Integration Rule Probe Tolerance', Found )
-    IF( .NOT. Found ) Probe % Tol = 1.0e-12_dp
+    IF( .NOT. Found ) Probe % Tol = 1.0d-12
 
     Probe % Sample = ListGetInteger( Params,'Integration Rule Probe Elements', Found )
     IF( .NOT. Found ) Probe % Sample = 20
@@ -5180,7 +5392,7 @@ END FUNCTION SearchNodeL
     ! worth turning down. The probe hands the solver rules the solver was never
     ! given, and a coarse one is not always survivable: on a mesh with flattened
     ! elements -- FixTangentVelo maps a structured mesh down to a minimum height
-    ! of 2e-16 -- a one point rule on a degenerate prism leaves a Jacobian that
+    ! of 2d-16 -- a one point rule on a degenerate prism leaves a Jacobian that
     ! InvertMatrix ends the run over. The default reaches as deep as GaussPoints
     ! allows, because that is where the large reductions are; lower it when a
     ! probe run dies in the assembly rather than reporting.
@@ -5635,7 +5847,7 @@ END FUNCTION SearchNodeL
             ' points, still moving at ',Probe % Np(fam),', closest relative change ', &
             Probe % Resid(fam)
         CALL Info( Caller, Message, Level=3 )
-        IF( Probe % Resid(fam) > 1.0e-6_dp ) THEN
+        IF( Probe % Resid(fam) > 1.0d-6 ) THEN
           AnyFail = .TRUE.
         ELSE
           CALL Info( Caller,'      -- that is small; an integrand that is not '// &
@@ -5692,7 +5904,7 @@ END FUNCTION SearchNodeL
         'given. Under-integration does not announce itself in the answer, so '// &
         'that is the finding worth acting on here.',Level=3)
     IF( AnyFail ) CALL Info( Caller,'Some families are still moving at the top of '// &
-        'the ladder by more than 1e-6. Either they want more points, or their '// &
+        'the ladder by more than 1d-6. Either they want more points, or their '// &
         'integrand is not polynomial and never will converge -- check whether '// &
         'the residual above is large enough to matter.',Level=3)
     IF( .NOT. ( AnyUp .OR. AnyFail ) .AND. LEN_TRIM(Line) == 0 .AND. &
@@ -5703,14 +5915,14 @@ END FUNCTION SearchNodeL
 !------------------------------------------------------------------------------
 
 
-  
+
 
 !------------------------------------------------------------------------------
 !> Checks stepsize of a linear system so that the error has decreased.
 !> Various indicatators and search algorithms have been implemented,
 !------------------------------------------------------------------------------
   FUNCTION CheckStepSize(Solver,FirstIter,&
-      nsize,values,values0) RESULT ( ReduceStep ) 
+      nsize,values,values0) RESULT ( ReduceStep )
 !------------------------------------------------------------------------------
     TYPE(Solver_t) :: Solver
     LOGICAL :: FirstIter
@@ -5740,19 +5952,19 @@ END FUNCTION SearchNodeL
         ConvergenceType, Norm, PrevNorm, iter, FileName, SaveToFile
 
     Debug = .FALSE.
-    
+
     SolverParams => Solver % Values
     Var => Solver % Variable
     Dofs = Var % Dofs
- 
+
     IF(PRESENT(values)) THEN
       x => values
-    ELSE 
-      x => Var % Values      
+    ELSE
+      x => Var % Values
     END IF
 
 
-    ! Assembly the vectors, if needed, and 
+    ! Assembly the vectors, if needed, and
     ! also at first time get the line search parameters.
     !----------------------------------------------------
     IF( FirstIter ) THEN
@@ -5763,19 +5975,19 @@ END FUNCTION SearchNodeL
       ELSE
         n = SIZE(x)
       END IF
-      
+
       IF( ASSOCIATED( x0 ) ) THEN
         IF( SIZE(x0) /= n ) DEALLOCATE( x0 )
       END IF
-      
+
       IF( PRESENT( values0 ) ) THEN
-        x0 => values0 
+        x0 => values0
       ELSE
         IF( .NOT. ASSOCIATED( x0 ) ) THEN
           ALLOCATE( x0(n) )
         END IF
       END IF
-      
+
       IF( ASSOCIATED( x1 ) ) THEN
         IF( SIZE(x1) /= n ) DEALLOCATE( x1 )
       END IF
@@ -5786,28 +5998,28 @@ END FUNCTION SearchNodeL
       Norm = 0.0_dp
       Var % NonlinConverged = 0
       Var % NonlinChange = 1.0_dp
-      
-      ! 1 - Residual norm : |Ax-b| 
+
+      ! 1 - Residual norm : |Ax-b|
       ! 2 - Quadratic functional : x^T(Ax-2b)/2
       ! 3 - Weighted residual : x^T(Ax-b)
       ! 4 - Lumped force : SUM(r_i)
       !------------------------------------------------------------
       CostMode = ListGetInteger( SolverParams,'Nonlinear System Linesearch Cost Mode',Stat)
       IF(.NOT. Stat) CostMode = 1
-      
-      ! 1 - Armijo-Goldstein criterion & successive relaxation 
+
+      ! 1 - Armijo-Goldstein criterion & successive relaxation
       ! 2 - Minimize cost by bisection
       ! 3 - Find the zero cost by bisection
       !------------------------------------------------------------
       SearchMode = ListGetInteger( SolverParams,'Nonlinear System Linesearch Search Mode',Stat)
       IF(.NOT. Stat) SearchMode = 1
 
-      ! Should the search direction be orthogonalized 
+      ! Should the search direction be orthogonalized
       !-----------------------------------------------------------
       Ortho = ListGetLogical( SolverParams,'Nonlinear System Linesearch Orthogonal',Stat)
 
-      ! Is the outer ieration performed by Newton i.e. the search 
-      ! should always be differential. 
+      ! Is the outer ieration performed by Newton i.e. the search
+      ! should always be differential.
       !-----------------------------------------------------------
       Newton = ListGetLogical( SolverParams,'Nonlinear System Linesearch Newton',Stat)
 
@@ -5850,7 +6062,7 @@ END FUNCTION SearchNodeL
 
       FileName = ListGetString( SolverParams, &
           'Nonlinear System Linesearch Filename', SaveToFile )
-      
+
       ! Computation of nonlinear change is now done with this routine
       ! so skip computing the change in the standard slot.
       !---------------------------------------------------------------
@@ -5884,14 +6096,14 @@ END FUNCTION SearchNodeL
       Residual = ComputeNorm(Solver, n, r)
     END IF
 
-    ! Currently we compute all the costs to make it easier to study the 
+    ! Currently we compute all the costs to make it easier to study the
     ! behavior of different measures when doing linesearch.
     IF( .TRUE. ) THEN
       Cost(1) = Residual
       Cost(2) = SUM( 0.5_dp * x(1:n) * ( r(1:n) - b(1:n) ) )
       Cost(3) = SUM( x(1:n) * r(1:n) )
       Cost(4) = SUM( r(ForceDof::Dofs) )
-    ELSE      
+    ELSE
       IF( CostMode == 1 ) THEN
         Cost(1) = Residual
       ELSE IF( CostMode == 2 ) THEN
@@ -5909,7 +6121,7 @@ END FUNCTION SearchNodeL
     WRITE( Message,'(A,4ES15.7)') 'Cost: ',Cost
     CALL Info('CheckStepSize',Message,Level=8)
 
-    ! At first iteration we cannot really do anything but go further 
+    ! At first iteration we cannot really do anything but go further
     ! and save the reference residual for comparison.
     !-----------------------------------------------------------------------------
     IF( FirstIter ) THEN
@@ -5952,22 +6164,22 @@ END FUNCTION SearchNodeL
         iter = iter + 1
 
         PRINT *,'Iter: ',iter
-        NULLIFY( x2 ) 
-        ALLOCATE( x2(n/2) ) 
+        NULLIFY( x2 )
+        ALLOCATE( x2(n/2) )
         x2 = x(1::2)
         CALL VariableAdd( Solver % Mesh % Variables, Solver % Mesh, Solver, &
-            'xiter '//I2S(iter),1,x2,Solver % Variable % Perm ) 
+            'xiter '//I2S(iter),1,x2,Solver % Variable % Perm )
         PRINT *,'Xiter range:',MINVAL(x2),MAXVAL(x2)
         NULLIFY(x2)
-        
-!        NULLIFY( x2 ) 
-!        ALLOCATE( x2(n/2) ) 
+
+!        NULLIFY( x2 )
+!        ALLOCATE( x2(n/2) )
 !        x2 = x(2::2)
 !        CALL VariableAdd( Solver % Mesh % Variables, Solver % Mesh, Solver, &
-!            'yiter '//I2S(iter),1,x2,Solver % Variable % Perm ) 
+!            'yiter '//I2S(iter),1,x2,Solver % Variable % Perm )
 !        NULLIFY(x2)
       END IF
-      
+
       IF( Debug ) THEN
         PRINT *,'b1 range: ',MINVAL(b),MAXVAL(b)
         PRINT *,'x1 range: ',MINVAL(x1),MAXVAL(x1)
@@ -5984,9 +6196,9 @@ END FUNCTION SearchNodeL
           x1 = x1 - OrthoCoeff * x0
         END IF
       ELSE
-        ! This basically checks whether the new and old solution is so 
+        ! This basically checks whether the new and old solution is so
         ! close that there is no point of finding better solution.
-        x1 = x1 - x0 
+        x1 = x1 - x0
         x1norm = ComputeNorm(Solver, n, x1)
         IF( x1norm < LinTol * x0norm ) THEN
           ReduceStep = .FALSE.
@@ -6004,9 +6216,9 @@ END FUNCTION SearchNodeL
     IF( SearchMode == 1 ) THEN
       ReduceStep = ArmijoGoldsteinSearch(Tests, Alpha )
     ELSE IF( SearchMode == 2 ) THEN
-      ReduceStep = BisectMinimumSearch(Tests, Alpha) 
+      ReduceStep = BisectMinimumSearch(Tests, Alpha)
     ELSE IF( SearchMode == 3 ) THEN
-      ReduceStep = BisectZeroSearch(Tests, Alpha)       
+      ReduceStep = BisectZeroSearch(Tests, Alpha)
     ELSE
       CALL Fatal('CheckStepSize','Unknown SearchMode: '//I2S(SearchMode))
     END IF
@@ -6033,8 +6245,8 @@ END FUNCTION SearchNodeL
         CALL Fatal('CheckStepSize','Maximum number of linesearch steps taken without success!')
         ReduceStep = .FALSE.
       END IF
-      
-      ! New candidate 
+
+      ! New candidate
       x(1:n) = x0(1:n) + Alpha * x1(1:n)
 
       WRITE(Message,'(A,I0,A,g15.6)') 'Step ',Tests,' rejected, trying new extent: ',Alpha
@@ -6042,7 +6254,7 @@ END FUNCTION SearchNodeL
     ELSE ! accept step
       WRITE(Message,'(A,I0,A,g15.6)') 'Step ',Tests,' accepted with extent: ',Alpha
       CALL Info( 'CheckStepSize',Message,Level=6 )
-      
+
       ! Chosen candidate
       x(1:n) = x0(1:n) + Alpha * x1(1:n)
 
@@ -6061,23 +6273,23 @@ END FUNCTION SearchNodeL
 
       Solver % Variable % NonlinChange = Change
       Solver % Variable % Norm = Norm
-     
+
       IF( Solver % Variable % NonlinChange <  NonlinTol ) THEN
         Solver % Variable % NonlinConverged = 1
       END IF
-      
+
       SolverName = ListGetString( SolverParams, 'Equation',Stat)
       IF(.NOT. Stat) SolverName = TRIM(Solver % Variable % Name)
-            
+
       IterVar => VariableGet( Solver % Mesh % Variables, 'nonlin iter',UnfoundFatal=.TRUE.)
       m = NINT(IterVar % Values(1))
-      
+
       ! This replaces the standard error output usually written by the ComputeChange
       WRITE( Message, '(a,g15.8,g15.8,a)') &
           'NS (ITER='//i2s(m)//') (NRM,RELC): (',Norm, Change, &
           ' ) :: '// TRIM(SolverName)
-      CALL Info( 'CheckStepSize', Message, Level=3 )       
-      
+      CALL Info( 'CheckStepSize', Message, Level=3 )
+
       WRITE(Message,'(A,I0,A,g15.6)') 'Step accepted after ',tests,' trials: ',Alpha
       CALL Info( 'CheckStepSize',Message,Level=5 )
       WRITE(Message,'(A,g15.6)') 'Previous cost:',Cost0(CostMode)
@@ -6086,7 +6298,7 @@ END FUNCTION SearchNodeL
       CALL Info( 'CheckStepSize',Message,Level=6 )
       WRITE(Message,'(A,g15.6)') 'Final cost:   ',Cost(CostMode)
       CALL Info( 'CheckStepSize',Message,Level=6 )
-      
+
       Tests = 0
       x0 = x
 
@@ -6107,7 +6319,7 @@ END FUNCTION SearchNodeL
 !-----------------------------------------------------------------
     FUNCTION ArmijoGoldsteinSearch(Tests,Alpha) RESULT ( ReduceStep )
 
-      INTEGER :: Tests 
+      INTEGER :: Tests
       REAL(KIND=dp) :: Alpha
       LOGICAL :: ReduceStep
 
@@ -6126,19 +6338,19 @@ END FUNCTION SearchNodeL
 !> Choose next parameter set from 1D bisection search
 !-------------------------------------------------------------------------------
 
-    FUNCTION BisectMinimumSearch(Tests, Alpha) RESULT ( ReduceStep ) 
+    FUNCTION BisectMinimumSearch(Tests, Alpha) RESULT ( ReduceStep )
 
-      INTEGER :: Tests 
+      INTEGER :: Tests
       REAL(KIND=dp) :: Alpha
       LOGICAL :: ReduceStep
-      
+
       INTEGER :: i,j,k
-      REAL(KIND=dp) :: step, p(3),c(3),r(3),raid,beta 
-      
+      REAL(KIND=dp) :: step, p(3),c(3),r(3),raid,beta
+
       SAVE step, p, c, r
 
       ReduceStep = .TRUE.
-      
+
       IF(Tests == 1) THEN
         p(1) = 0.0_dp
         c(1) = Cost0(CostMode)
@@ -6147,19 +6359,19 @@ END FUNCTION SearchNodeL
         p(2) = 1.0_dp
         c(2) = Cost(CostMode)
         r(2) = Residual
-        
+
         step = 0.25_dp
         Alpha = 0.5_dp
         RETURN
-      ELSE 
+      ELSE
         p(3) = Alpha
-        c(3) = Cost(CostMode) 
+        c(3) = Cost(CostMode)
         r(3) = Residual
       END IF
 
-      
+
      ! Order the previous points so that p1 < p2 < p3
-      DO k=1,2 
+      DO k=1,2
         DO i=k+1,3
           IF(p(i) < p(k)) THEN
             raid = p(k)
@@ -6176,7 +6388,7 @@ END FUNCTION SearchNodeL
           END IF
         END DO
       END DO
-      
+
       IF( Debug ) THEN
         PRINT *,'Bisect p:',p
         PRINT *,'Bisect c:',c
@@ -6227,7 +6439,7 @@ END FUNCTION SearchNodeL
         ELSE
           Alpha = p(1) + SIGN(step,p(1)-p(3))
         END IF
-      ELSE IF(c(2) < c(1) .OR. c(2) < c(3)) THEN 
+      ELSE IF(c(2) < c(1) .OR. c(2) < c(3)) THEN
         IF(c(3) < c(1)) THEN
           c(1) = c(3)
           p(1) = p(3)
@@ -6235,7 +6447,7 @@ END FUNCTION SearchNodeL
         END IF
         step = (p(2)-p(1))/2.0d0
         Alpha = p(1) + SIGN(step,p(2)-p(1))
-      ELSE  
+      ELSE
         IF( Debug ) THEN
           PRINT *,'p:',p
           PRINT *,'c:',c,Cost0
@@ -6251,13 +6463,13 @@ END FUNCTION SearchNodeL
           Alpha = p(i)
           Cost0(CostMode) = c(i)
           Residual0 = r(i)
-         
+
           CALL Warn('BisectSearch','Bisection method improved but faced local maximum')
           ReduceStep = .FALSE.
-        ELSE 
+        ELSE
           IF( MINVAL ( r ) < Residual0 ) THEN
             CALL Warn('BisectSearch','Bisection method improved but faced local maximum')
-          ELSE 
+          ELSE
             CALL Warn('BisectSearch','Bisection method cannot handle local maxima')
           END IF
 
@@ -6267,7 +6479,7 @@ END FUNCTION SearchNodeL
           END DO
           Alpha = p(i)
           Cost0(CostMode) = c(i)
-          Residual0 = r(i)         
+          Residual0 = r(i)
         END IF
 
         ReduceStep = .FALSE.
@@ -6296,10 +6508,10 @@ END FUNCTION SearchNodeL
             k = 2
           ELSE
             Alpha = 1.0_dp
-            k = 3 
+            k = 3
           END IF
         END IF
-        
+
 !        IF( ABS( beta-alpha) > TINY(alpha)) PRINT *,'Extent change',Beta,Alpha
       END IF
 
@@ -6309,39 +6521,39 @@ END FUNCTION SearchNodeL
 !-------------------------------------------------------------------------------
 !> Choose next parameter set from 1D bisection search
 !-------------------------------------------------------------------------------
-    FUNCTION BisectZeroSearch(Tests, Alpha) RESULT ( ReduceStep ) 
+    FUNCTION BisectZeroSearch(Tests, Alpha) RESULT ( ReduceStep )
 
-      INTEGER :: Tests 
+      INTEGER :: Tests
       REAL(KIND=dp) :: Alpha
       LOGICAL :: ReduceStep
-      
+
       INTEGER :: i,j,k
-      REAL(KIND=dp) :: step, p(3),c(3),paid,caid,beta 
-      
+      REAL(KIND=dp) :: step, p(3),c(3),paid,caid,beta
+
       SAVE step, p, c
 
       ReduceStep = .TRUE.
-      
+
       IF(Tests == 1) THEN
         p(1) = 0.0_dp
         c(1) = Cost0(CostMode)
-        
+
         p(2) = 1.0_dp
         c(2) = Cost1(CostMode)
-        
+
         IF( Cost0(CostMode) * Cost1(CostMode) > 0.0_dp ) THEN
           CALL Warn('CostSearch','Lumped forces should have different sign!')
         END IF
 
         Alpha = 0.5_dp
         RETURN
-      ELSE 
+      ELSE
         p(3) = Alpha
-        c(3) = Cost(CostMode) 
+        c(3) = Cost(CostMode)
       END IF
-      
+
      ! Order the previous points so that p1 < p2 < p3
-      DO k=1,2 
+      DO k=1,2
         DO i=k+1,3
           IF(p(i) < p(k)) THEN
             paid = p(k)
@@ -6370,13 +6582,13 @@ END FUNCTION SearchNodeL
       ELSE IF ( c(2)*c(3) < 0.0_dp ) THEN
         Alpha = (p(2)+p(3))/2.0_dp
 
-        ! We don't need 1st values, but we do need 3rd 
+        ! We don't need 1st values, but we do need 3rd
         p(1) = p(3)
         c(1) = c(3)
       ELSE
         CALL Fatal('ForceSearch','Lumped forces should have different sign!')
       END IF
-      
+
     END FUNCTION BisectZeroSearch
 
 !------------------------------------------------------------------------------
@@ -6386,7 +6598,7 @@ END FUNCTION SearchNodeL
 
 !------------------------------------------------------------------------------
 !> Apply Anderson acceleration to the solution of nonlinear system.
-!> Also may apply acceleration to the linear system. 
+!> Also may apply acceleration to the linear system.
 !------------------------------------------------------------------------------
 !------------------------------------------------------------------------------
 
@@ -6413,11 +6625,11 @@ END FUNCTION SearchNodeL
     IF(PRESENT(Global)) Global = .FALSE.
     IF(PRESENT(Dofs)) Dofs = 0
     IF(PRESENT(IpVariable)) IpVariable = .FALSE.
-    IF(PRESENT(DgVariable)) DgVariable = .FALSE.      
-    IF(PRESENT(ElemVariable)) ElemVariable = .FALSE.      
-    IF(PRESENT(NodalVariable)) NodalVariable = .FALSE.      
-    
-    
+    IF(PRESENT(DgVariable)) DgVariable = .FALSE.
+    IF(PRESENT(ElemVariable)) ElemVariable = .FALSE.
+    IF(PRESENT(NodalVariable)) NodalVariable = .FALSE.
+
+
     DO WHILE( var_name(1:1) == '-' )
 
       m = 0
@@ -6430,19 +6642,19 @@ END FUNCTION SearchNodeL
         m = 8
 
       ELSE IF ( SEQL(var_name, '-ip ') ) THEN
-        IF(PRESENT(IpVariable)) IpVariable = .TRUE.      
+        IF(PRESENT(IpVariable)) IpVariable = .TRUE.
         m = 4
 
       ELSE IF ( SEQL(var_name, '-dg ') ) THEN
-        IF(PRESENT(DgVariable)) DgVariable = .TRUE.      
+        IF(PRESENT(DgVariable)) DgVariable = .TRUE.
         m = 4
 
       ELSE IF ( SEQL(var_name, '-elem ') ) THEN
-        IF(PRESENT(ElemVariable)) ElemVariable = .TRUE.      
+        IF(PRESENT(ElemVariable)) ElemVariable = .TRUE.
         m = 6
 
       ELSE IF ( SEQL(var_name, '-nodal ') ) THEN
-        IF(PRESENT(NodalVariable)) NodalVariable = .TRUE.      
+        IF(PRESENT(NodalVariable)) NodalVariable = .TRUE.
         m = 7
       END IF
 
@@ -6451,7 +6663,7 @@ END FUNCTION SearchNodeL
       END IF
 
       IF ( SEQL(var_name, '-dofs ') ) THEN
-        IF(PRESENT(DOFs)) READ( var_name(7:), * ) DOFs     
+        IF(PRESENT(DOFs)) READ( var_name(7:), * ) DOFs
         j = LEN_TRIM( var_name )
         k = 7
         DO WHILE( var_name(k:k) /= ' '  )
@@ -6467,21 +6679,21 @@ END FUNCTION SearchNodeL
 
   !> Create permutation for fields on integration points, optionally with mask.
   !> The non-masked version is saved to Solver structure for reuse while the
-  !> masked version may be unique to every variable. 
+  !> masked version may be unique to every variable.
   !-----------------------------------------------------------------------------------
   SUBROUTINE CreateIpPerm( Solver, MaskPerm, MaskName, SecName, UpdateOnly )
 
     TYPE(Solver_t) :: Solver
     INTEGER, POINTER, OPTIONAL :: MaskPerm(:)
     LOGICAL, OPTIONAL :: UpdateOnly
-    CHARACTER(*), OPTIONAL :: MaskName, SecName      
+    CHARACTER(*), OPTIONAL :: MaskName, SecName
 
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Element_t), POINTER :: Element
     INTEGER :: t, n, IpCount , RelOrder, nIp
     LOGICAL :: Found, ActiveElem, ActiveElem2
-    INTEGER, POINTER :: IpOffset(:) 
+    INTEGER, POINTER :: IpOffset(:)
     TYPE(ValueList_t), POINTER :: BF
     LOGICAL :: UpdatePerm
     CHARACTER(:), ALLOCATABLE :: EquationName
@@ -6501,10 +6713,10 @@ END FUNCTION SearchNodeL
     IF( PRESENT( UpdateOnly ) ) UpdatePerm = UpdateOnly
 
     IF( UpdatePerm ) THEN
-      CALL Info('CreateIpPerm','Updating IP permutation table',Level=8)       
+      CALL Info('CreateIpPerm','Updating IP permutation table',Level=8)
     ELSE IF( PRESENT( MaskPerm ) ) THEN
       CALL Info('CreateIpPerm','Creating masked permutation for integration points',Level=8)
-    ELSE       
+    ELSE
       IF( ASSOCIATED( Solver % IpTable ) ) THEN
         CALL Info('CreateIpPerm','IpTable already allocated, returning',Level=8)
       END IF
@@ -6517,7 +6729,7 @@ END FUNCTION SearchNodeL
     END IF
 
     Mesh => Solver % Mesh
-    NULLIFY( IpOffset ) 
+    NULLIFY( IpOffset )
 
     n = Mesh % NumberOfBulkElements + Mesh % NumberOFBoundaryElements
 
@@ -6526,13 +6738,13 @@ END FUNCTION SearchNodeL
       ActiveElem = (IpOffset(2)-IpOffset(1) > 0 )
       IF( n >= 2 ) ActiveElem2 = (IpOffset(3)-IpOffset(2) > 0 )
     ELSE
-      ALLOCATE( IpOffset( n + 1) )     
+      ALLOCATE( IpOffset( n + 1) )
       IpOffset = 0
       IF( PRESENT( MaskPerm ) ) MaskPerm => IpOffset
     END IF
     IpCount = 0
 
-    nIp = ListGetInteger( Solver % Values,'Gauss Points on Ip Variables', Found ) 
+    nIp = ListGetInteger( Solver % Values,'Gauss Points on Ip Variables', Found )
 
     DO t=1,Mesh % NumberOfBulkElements + Mesh % NumberOFBoundaryElements
       Element => Mesh % Elements(t)
@@ -6540,7 +6752,7 @@ END FUNCTION SearchNodeL
       IF( .NOT. UpdatePerm ) THEN
         ActiveElem = .FALSE.
         IF( Element % PartIndex == ParEnv % myPE ) THEN
-          IF ( CheckElementEquation( CurrentModel, Element, EquationName ) ) THEN             
+          IF ( CheckElementEquation( CurrentModel, Element, EquationName ) ) THEN
             IF( PRESENT( MaskName ) ) THEN
               BF => ListGetSection( Element, SecName )
               ActiveElem = ListGetLogicalGen( BF, MaskName )
@@ -6555,12 +6767,15 @@ END FUNCTION SearchNodeL
         IF( nIp > 0 ) THEN
           IpCount = IpCount + nIp
         ELSE
-          IP = GaussPointsAdapt( Element )
+          ! The rule of this solver, which need not be the current one when the
+          ! variables are created: a solver stating "Element Integration Points"
+          ! got its -ip variables sized for the rule of another.
+          IP = GaussPointsAdapt( Element, Solver )
           IpCount = IpCount + Ip % n
         END IF
       END IF
 
-      ! We are reusing the permutation table hence we must be one step ahead 
+      ! We are reusing the permutation table hence we must be one step ahead
       IF( UpdatePerm .AND. n >= t+1) THEN
         ActiveElem = ActiveElem2
         ActiveElem2 = (IpOffset(t+2)-IpOffset(t+1) > 0 )
@@ -6570,15 +6785,15 @@ END FUNCTION SearchNodeL
     END DO
 
     IF( .NOT. PRESENT( MaskPerm ) ) THEN
-      ALLOCATE( Solver % IpTable ) 
+      ALLOCATE( Solver % IpTable )
       Solver % IpTable % IpOffset => IpOffset
       Solver % IpTable % IpCount = IpCount
     END IF
 
     IF( UpdatePerm ) THEN
-      CALL Info('CreateIpPerm','Updated permutation for IP points: '//I2S(IpCount),Level=8)  
-    ELSE       
-      CALL Info('CreateIpPerm','Created permutation for IP points: '//I2S(IpCount),Level=8)  
+      CALL Info('CreateIpPerm','Updated permutation for IP points: '//I2S(IpCount),Level=8)
+    ELSE
+      CALL Info('CreateIpPerm','Created permutation for IP points: '//I2S(IpCount),Level=8)
     END IF
 
   END SUBROUTINE CreateIpPerm
@@ -6599,7 +6814,7 @@ END FUNCTION SearchNodeL
 !> Updates values for exported variables which are typically auxiliary variables derived
 !> from the solution.
 !------------------------------------------------------------------------------
-  SUBROUTINE UpdateExportedVariables( Solver )  
+  SUBROUTINE UpdateExportedVariables( Solver )
 !------------------------------------------------------------------------------
     TYPE(Solver_t), TARGET :: Solver
 
@@ -6610,7 +6825,7 @@ END FUNCTION SearchNodeL
     LOGICAL, POINTER :: ActivePart(:),ActiveCond(:),ActivePartBC(:),ActiveCondBC(:)
     TYPE(Variable_t), POINTER :: ExpVariable
     TYPE(ValueList_t), POINTER :: ValueList
-    TYPE(Element_t),POINTER :: Element  
+    TYPE(Element_t),POINTER :: Element
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
     REAL(KIND=dp), ALLOCATABLE :: Basis(:)
@@ -6634,14 +6849,14 @@ END FUNCTION SearchNodeL
     DO WHILE( .TRUE. )
       l = l + 1
 
-      str = ComponentName( 'exported variable', l )    
+      str = ComponentName( 'exported variable', l )
 
-      var_name = ListGetString( Solver % Values, str, GotIt )    
+      var_name = ListGetString( Solver % Values, str, GotIt )
       IF(.NOT. GotIt) EXIT
 
       CALL Info(Caller,'Trying to set values for variable: '//TRIM(Var_name),Level=20)
 
-      CALL VariableNameParser( var_name ) 
+      CALL VariableNameParser( var_name )
 
       ExpVariable => VariableGet( Mesh % Variables, Var_name )
       IF( .NOT. ASSOCIATED(ExpVariable)) CYCLE
@@ -6669,7 +6884,7 @@ END FUNCTION SearchNodeL
       Perm => ExpVariable % Perm
       n = LEN_TRIM( var_name )
 
-      StateVariable = ( SIZE( Values ) == DOFs ) .OR. ( ExpVariable % Type == Variable_Global ) 
+      StateVariable = ( SIZE( Values ) == DOFs ) .OR. ( ExpVariable % Type == Variable_Global )
       IF( StateVariable ) THEN
         CALL Info(Caller,'Updating state variable',Level=20)
         IF( Dofs > 1 ) THEN
@@ -6679,7 +6894,7 @@ END FUNCTION SearchNodeL
           tmpname = var_name(1:n)
           Solution => Values
         END IF
- 
+
         DO bf_id=1,CurrentModel % NumberOFBodyForces
           IF( ListCheckPresent( &
               CurrentModel % BodyForces(bf_id) % Values,TmpName ) ) THEN
@@ -6694,22 +6909,22 @@ END FUNCTION SearchNodeL
 
       CALL Info(Caller,'Updating field variable with dofs: '//I2S(DOFs),Level=12)
 
-      
+
       DO j=1,DOFs
 
 100     Values => ExpVariable % Values
         IF( Dofs > 1 ) THEN
           tmpname = ComponentName( var_name(1:n), j )
-          Solution => Values( j:: DOFs ) 
+          Solution => Values( j:: DOFs )
         ELSE
           tmpname = var_name(1:n)
           Solution => Values
         END IF
-        condname = TRIM(tmpname) //' Condition' 
-      
+        condname = TRIM(tmpname) //' Condition'
+
         !------------------------------------------------------------------------------
         ! Go through the Dirichlet conditions in the body force lists
-        !------------------------------------------------------------------------------      
+        !------------------------------------------------------------------------------
         ActivePart = .FALSE.
         ActiveCond = .FALSE.
         ActivePartBC = .FALSE.
@@ -6717,35 +6932,35 @@ END FUNCTION SearchNodeL
 
         DO bf_id=1,CurrentModel % NumberOFBodyForces
           ActivePart(bf_id) = ListCheckPresent( &
-              CurrentModel % BodyForces(bf_id) % Values,TmpName ) 
+              CurrentModel % BodyForces(bf_id) % Values,TmpName )
           ActiveCond(bf_id) = ListCheckPresent( &
-              CurrentModel % BodyForces(bf_id) % Values,CondName )      
+              CurrentModel % BodyForces(bf_id) % Values,CondName )
         END DO
         DO bf_id=1,CurrentModel % NumberOFBCs
           ActivePartBC(bf_id) = ListCheckPresent( &
-              CurrentModel % BCs(bf_id) % Values,TmpName ) 
+              CurrentModel % BCs(bf_id) % Values,TmpName )
           ActiveCondBC(bf_id) = ListCheckPresent( &
-              CurrentModel % BCs(bf_id) % Values,CondName )      
+              CurrentModel % BCs(bf_id) % Values,CondName )
         END DO
 
         m = COUNT(ActivePart) + COUNT(ActivePartBC)
         IF (m == 0) CYCLE
         CALL Info(Caller,'Exported Variable '//I2S(l)//' defined in '//I2S(m)//' sections',Level=8)
 
-        IF( ExpVariable % TYPE == Variable_on_gauss_points ) THEN 
+        IF( ExpVariable % TYPE == Variable_on_gauss_points ) THEN
           ! Initialize handle when doing values on Gauss points!
           CALL ListInitElementKeyword( LocalSol_h,'Body Force',TmpName )
         END IF
 
         DO t = 1, Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
 
-          Element => Mesh % Elements(t) 
+          Element => Mesh % Elements(t)
 
           DoIt = .FALSE.
           IF( Element % BodyId > 0 ) THEN
             bf_id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values,'Body Force',GotIt)
             IF( bf_id > 0 ) THEN
-              ValueList => CurrentModel % BodyForces(bf_id) % Values          
+              ValueList => CurrentModel % BodyForces(bf_id) % Values
               DoIt = ActivePart(bf_id)
               IF(DoIt) Conditional = ActiveCond(bf_id)
             END IF
@@ -6756,8 +6971,8 @@ END FUNCTION SearchNodeL
               DO bf_id=1,CurrentModel % NumberOfBCs
                 IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bf_id) % Tag ) EXIT
               END DO
-              IF ( bf_id <= CurrentModel % NumberOfBCs ) THEN            
-                ValueList => CurrentModel % BCs(bf_id) % Values                         
+              IF ( bf_id <= CurrentModel % NumberOfBCs ) THEN
+                ValueList => CurrentModel % BCs(bf_id) % Values
                 DoIt = ActivePartBC(bf_id)
                 IF(DoIt) Conditional = ActiveCondBC(bf_id)
               END IF
@@ -6765,12 +6980,12 @@ END FUNCTION SearchNodeL
           END IF
 
           IF(.NOT. DoIt) CYCLE
-          
+
           CurrentModel % CurrentElement => Element
           m = Element % TYPE % NumberOfNodes
           Indexes => Element % NodeIndexes
 
-          IF( ExpVariable % TYPE == Variable_on_gauss_points ) THEN 
+          IF( ExpVariable % TYPE == Variable_on_gauss_points ) THEN
 
             i1 = Perm( Element % ElementIndex )
             i2 = Perm( Element % ElementIndex + 1 )
@@ -6797,7 +7012,7 @@ END FUNCTION SearchNodeL
                 ALLOCATE( ExpVariable % Values( nsize * ExpVariable % Dofs ) )
               END IF
               ExpVariable % Values = 0.0_dp
-              GOTO 100 
+              GOTO 100
             END IF
 
             Nodes % x(1:m) = Mesh % Nodes % x(Indexes)
@@ -6811,7 +7026,7 @@ END FUNCTION SearchNodeL
             DO k=1,IP % n
               stat = ElementInfo( Element, Nodes, IP % U(k), IP % V(k), &
                   IP % W(k), detJ, Basis )
-              Solution(i1+k) = ListGetElementReal( LocalSol_h,Basis,Element,Found,GaussPoint=k) 
+              Solution(i1+k) = ListGetElementReal( LocalSol_h,Basis,Element,Found,GaussPoint=k)
             END DO
 
           ELSE IF( ExpVariable % TYPE == Variable_on_elements ) THEN
@@ -6819,7 +7034,7 @@ END FUNCTION SearchNodeL
               CALL Warn(Caller,'Elemental variables not conditional!')
             END IF
             LocalSol(1:m) = ListGetReal(ValueList, TmpName, m, Indexes(1:m) )
-            i = Perm( Element % ElementIndex ) 
+            i = Perm( Element % ElementIndex )
             IF( i > 0 ) Solution(i) = SUM( LocalSol(1:m) ) / m
 
           ELSE
@@ -6856,13 +7071,13 @@ END FUNCTION SearchNodeL
     l = 0
     DO WHILE( .TRUE. )
       l = l + 1
-      str = ComponentName( 'project variable', l )    
+      str = ComponentName( 'project variable', l )
 
-      var_name = ListGetString( Solver % Values, str, GotIt )    
+      var_name = ListGetString( Solver % Values, str, GotIt )
       IF(.NOT. GotIt) EXIT
       CALL Info(Caller,'Variable requested for projection: '//TRIM(var_name),Level=20)
-      
-      CALL VariableNameParser( var_name )     
+
+      CALL VariableNameParser( var_name )
       ExpVariable => VariableGet( Mesh % Variables, Var_name )
       IF( .NOT. ASSOCIATED(ExpVariable)) THEN
         CALL Warn(Caller,'Could not find variable for projection: '//TRIM(Var_name))
@@ -6876,7 +7091,7 @@ END FUNCTION SearchNodeL
       k = Variable_on_nodes
 
       str = ComponentName( 'project type', l )
-      tmpname = ListGetString( Solver % Values, str, GotIt )    
+      tmpname = ListGetString( Solver % Values, str, GotIt )
 
       k = Variable_on_nodes
       IF( GotIt ) THEN
@@ -6898,7 +7113,7 @@ END FUNCTION SearchNodeL
       DEALLOCATE(ActivePart, ActiveCond, ActivePartBC, ActiveCondBC, &
           LocalSol, LocalCond, Basis, Nodes % x, Nodes % y, Nodes % z )
     END IF
-      
+
   END SUBROUTINE UpdateExportedVariables
 
 
@@ -6906,7 +7121,7 @@ END FUNCTION SearchNodeL
 !> Derivates values for exported variables to come up with velocity and
 !> acceleration fields.
 !------------------------------------------------------------------------------
-  SUBROUTINE DerivateExportedVariables( Solver )  
+  SUBROUTINE DerivateExportedVariables( Solver )
 !------------------------------------------------------------------------------
   TYPE(Solver_t), TARGET :: Solver
 
@@ -6917,8 +7132,8 @@ END FUNCTION SearchNodeL
   LOGICAL :: Found, DoIt
   REAL(KIND=dp) :: dt
   CHARACTER(LEN=MAX_NAME_LEN) :: str, var_name
-  
-  
+
+
   CALL Info('DerivateExportedVariables','Derivating variables, if any!',Level=20)
 
   Mesh => Solver % Mesh
@@ -6926,53 +7141,53 @@ END FUNCTION SearchNodeL
 
   VarNo = 0
   Cnt = 0
-  
+
   DO WHILE( .TRUE. )
     VarNo = VarNo + 1
 
-    str = ComponentName( 'exported variable', VarNo )    
-    
-    var_name = ListGetString( Solver % Values, str, Found )    
+    str = ComponentName( 'exported variable', VarNo )
+
+    var_name = ListGetString( Solver % Values, str, Found )
     IF(.NOT. Found) EXIT
-    
-    CALL VariableNameParser( var_name ) 
+
+    CALL VariableNameParser( var_name )
 
     Var => VariableGet( Mesh % Variables, Var_name )
     IF( .NOT. ASSOCIATED(Var)) CYCLE
     IF( .NOT. ASSOCIATED(Var % PrevValues) ) CYCLE
-    
+
     str = TRIM( ComponentName(Var_name) )//' Calculate Velocity'
-    DoIt = ListGetLogical( Params, str, Found )        
+    DoIt = ListGetLogical( Params, str, Found )
     IF( DoIt ) THEN
       str = TRIM( ComponentName(var_name) ) // ' Velocity'
-      DerVar => VariableGet( Solver % Mesh % Variables, str )        
+      DerVar => VariableGet( Solver % Mesh % Variables, str )
       IF(.NOT. ASSOCIATED(DerVar)) THEN
         CALL Warn('DerivateExportedVariables','Variable does not exist:'//TRIM(str))
         CYCLE
       END IF
 
       dtVar => VariableGet( Solver % Mesh % Variables, 'timestep size' )
-      dt = dtVar % Values(1) 
-      
-      CALL Info('DerivateExportedVariables','Computing numerical derivative for:'//TRIM(str),Level=8)     
+      dt = dtVar % Values(1)
+
+      CALL Info('DerivateExportedVariables','Computing numerical derivative for:'//TRIM(str),Level=8)
       DerVar % Values = (Var % Values(:) - Var % PrevValues(:,1)) / dt
       Cnt = Cnt + 1
     END IF
 
     str = TRIM( ComponentName(Var_name) )//' Calculate Acceleration'
-    DoIt = ListGetLogical( Params, str, Found )        
+    DoIt = ListGetLogical( Params, str, Found )
     IF( DoIt ) THEN
       str = TRIM( ComponentName(var_name) ) // ' Acceleration'
-      DerVar => VariableGet( Solver % Mesh % Variables, str )        
+      DerVar => VariableGet( Solver % Mesh % Variables, str )
       IF(.NOT. ASSOCIATED(DerVar)) THEN
         CALL Warn('DerivateExportedVariables','Variable does not exist:'//TRIM(str))
         CYCLE
       END IF
 
       dtVar => VariableGet( Solver % Mesh % Variables, 'timestep size' )
-      dt = dtVar % Values(1) 
+      dt = dtVar % Values(1)
 
-      CALL Info('DerivateExportedVariables','Computing numerical derivative for:'//TRIM(str),Level=8)     
+      CALL Info('DerivateExportedVariables','Computing numerical derivative for:'//TRIM(str),Level=8)
       DerVar % Values = (Var % Values(:) - 2*Var % PrevValues(:,1) - Var % PrevValues(:,2)) / dt**2
       Cnt = Cnt + 1
     END IF
@@ -6989,16 +7204,16 @@ END SUBROUTINE DerivateExportedVariables
 !> Solves a harmonic system.
 !------------------------------------------------------------------------------
 
-  
+
 
 !------------------------------------------------------------------------------
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
-!> Assemble Laplace matrix related to a solver and permutation vector. 
+!> Assemble Laplace matrix related to a solver and permutation vector.
 !------------------------------------------------------------------------------
   SUBROUTINE LaplaceMatrixAssembly( Solver, Perm, A )
-    
+
     TYPE(Solver_t) :: Solver
     INTEGER, POINTER :: Perm(:)
     TYPE(Matrix_t), POINTER :: A
@@ -7015,18 +7230,18 @@ END SUBROUTINE DerivateExportedVariables
     REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:), rhs(:)
     REAL(KIND=dp) :: detJ, val
     LOGICAL :: Stat
-    
-    
+
+
     Mesh => Solver % Mesh
-        
-    N = Mesh % MaxElementNodes 
+
+    N = Mesh % MaxElementNodes
     ALLOCATE( Basis(n), dBasisdx(n, 3), FORCE(N), STIFF(N,N), &
         Nodes % x(n), Nodes % y(n), Nodes % z(n), &
         STAT=istat)
 
     ALLOCATE( rhs(A % NumberOfRows) )
     rhs = 0.0_dp
-    
+
     IF(.FALSE.) THEN
       N = Mesh % NumberOfNodes
       ALLOCATE( BoundaryPerm(n) )
@@ -7050,7 +7265,7 @@ END SUBROUTINE DerivateExportedVariables
 
       STIFF = 0.0d0
       FORCE = 0.0d0
-      
+
       ! Numerical integration:
       !----------------------
       IP = GaussPoints( Element )
@@ -7059,13 +7274,13 @@ END SUBROUTINE DerivateExportedVariables
         !--------------------------------------------------------------
         stat = ElementInfo( Element, Nodes, IP % U(k), IP % V(k), &
             IP % W(k),  detJ, Basis, dBasisdx )
-        
+
         ! Finally, the elemental matrix & vector:
         !----------------------------------------
         DO i=1,n
-          val = IP % s(k) * DetJ 
-          
-          ! This condition removes the natural boundary condition that would 
+          val = IP % s(k) * DetJ
+
+          ! This condition removes the natural boundary condition that would
           ! try to fix the normal gradient of the field to zero.
           !--------------------------------------------------------------------
           IF(.FALSE.) THEN
@@ -7074,26 +7289,26 @@ END SUBROUTINE DerivateExportedVariables
 
           DO j=1,n
             STIFF(i,j) = STIFF(i,j) + val * &
-                SUM( dBasisdx(i,:) * dBasisdx(j,:) ) 
+                SUM( dBasisdx(i,:) * dBasisdx(j,:) )
           END DO
         END DO
       END DO
-      
+
       CALL UpdateGlobalEquations( A,STIFF,rhs,FORCE,n,1,Perm(Indexes(1:n)) )
     END DO
-    
-    DEALLOCATE( Basis, dBasisdx, FORCE, STIFF, & 
+
+    DEALLOCATE( Basis, dBasisdx, FORCE, STIFF, &
         Nodes % x, Nodes % y, Nodes % z)
-    DEALLOCATE( rhs ) 
+    DEALLOCATE( rhs )
 
   END SUBROUTINE LaplaceMatrixAssembly
 
-  
+
 !------------------------------------------------------------------------------
-!> Assemble mass matrix related to a solver and permutation vector. 
+!> Assemble mass matrix related to a solver and permutation vector.
 !------------------------------------------------------------------------------
   SUBROUTINE MassMatrixAssembly( Solver, Perm, A )
-    
+
     TYPE(Solver_t) :: Solver
     INTEGER, POINTER :: Perm(:)
     TYPE(Matrix_t), POINTER :: A
@@ -7109,10 +7324,10 @@ END SUBROUTINE DerivateExportedVariables
     REAL(KIND=dp), POINTER :: Basis(:),rhs(:)
     REAL(KIND=dp) :: detJ, val
     LOGICAL :: Stat
-    
+
     Mesh => Solver % Mesh
-        
-    N = Mesh % MaxElementNodes 
+
+    N = Mesh % MaxElementNodes
     ALLOCATE( Basis(n), FORCE(N), STIFF(N,N), &
         Nodes % x(n), Nodes % y(n), Nodes % z(n), &
         STAT=istat)
@@ -7132,7 +7347,7 @@ END SUBROUTINE DerivateExportedVariables
 
       STIFF = 0.0d0
       FORCE = 0.0d0
-      
+
       ! Numerical integration:
       !----------------------
       IP = GaussPoints( Element )
@@ -7143,11 +7358,11 @@ END SUBROUTINE DerivateExportedVariables
         !--------------------------------------------------------------
         stat = ElementInfo( Element, Nodes, IP % U(k), IP % V(k), &
             IP % W(k),  detJ, Basis )
-        
+
         ! Finally, the elemental matrix & vector:
         !----------------------------------------
         DO i=1,n
-          val = IP % s(k) * DetJ 
+          val = IP % s(k) * DetJ
           DO j=1,n
             STIFF(i,j) = STIFF(i,j) + val * Basis(i) * Basis(j)
           END DO
@@ -7157,7 +7372,7 @@ END SUBROUTINE DerivateExportedVariables
       CALL UpdateGlobalEquations( A,STIFF,rhs,FORCE,n,1,Perm(Indexes(1:n)) )
     END DO
 
-    DEALLOCATE( Basis, FORCE, STIFF, & 
+    DEALLOCATE( Basis, FORCE, STIFF, &
         Nodes % x, Nodes % y, Nodes % z)
     DEALLOCATE( rhs )
 
@@ -7165,7 +7380,7 @@ END SUBROUTINE DerivateExportedVariables
     IF ( Parenv  % PEs > 1 ) THEN
       ! CALL ParallelInitMatrix( Solver, A )
     END IF
-    
+
   END SUBROUTINE MassMatrixAssembly
 
 
@@ -7174,7 +7389,7 @@ END SUBROUTINE DerivateExportedVariables
 !> Assemble a right-hand-side related to adjoint problem using library functioality.
 !-----------------------------------------------------------------------------------
   SUBROUTINE AssembleAdjointRhs( Solver, AdjointRhsName )
-    
+
     TYPE(Solver_t) :: Solver
     CHARACTER(*) :: AdjointRhsName
     !------------------------------------------------------------------------------
@@ -7195,14 +7410,14 @@ END SUBROUTINE DerivateExportedVariables
 
     IF(.NOT. ( ListCheckPrefixAnyBC( CurrentModel, AdjointRhsName ) .OR. &
         ListCheckPrefixAnyBodyForce( CurrentModel, AdjointRhsName ) ) ) THEN
-      CALL Fatal('AssembleAdjointRhs','Could not find any source with name: '//TRIM(AdjointRhsName))      
+      CALL Fatal('AssembleAdjointRhs','Could not find any source with name: '//TRIM(AdjointRhsName))
     END IF
-        
-    
+
+
     Mesh => Solver % Mesh
 
-    dofs = Solver % Variable % Dofs 
-    N = Mesh % MaxElementNodes 
+    dofs = Solver % Variable % Dofs
+    N = Mesh % MaxElementNodes
     ALLOCATE( Basis(n), FORCE(dofs*N), Load(dofs*N), &
         Nodes % x(n), Nodes % y(n), Nodes % z(n), &
         STAT=istat)
@@ -7212,8 +7427,8 @@ END SUBROUTINE DerivateExportedVariables
       CALL Fatal('AssembleAdjointRhs','RhsAdjoint not allocated!')
     END IF
     rhs = 0.0_dp
-        
-    DO t=1,Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements 
+
+    DO t=1,Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
       Element => Mesh % Elements(t)
       CurrentModel % CurrentElement => Element
       n = Element % TYPE % NumberOfNodes
@@ -7227,7 +7442,7 @@ END SUBROUTINE DerivateExportedVariables
           vList => CurrentModel % BodyForces(bf_id) % Values
         END IF
       END IF
-      
+
       IF(.NOT. ASSOCIATED(vList) ) THEN
         IF( t > Mesh % NumberOfBulkElements + 1 ) THEN
           DO bc_id=1,CurrentModel % NumberOfBCs
@@ -7239,46 +7454,46 @@ END SUBROUTINE DerivateExportedVariables
         END IF
         IF(.NOT. ASSOCIATED(vList)) CYCLE
       END IF
-      
+
       Indexes => Element % NodeIndexes
       Nodes % x(1:n) = Mesh % Nodes % x(Indexes)
       Nodes % y(1:n) = Mesh % Nodes % y(Indexes)
       Nodes % z(1:n) = Mesh % Nodes % z(Indexes)
-      
+
       Load = 0.0_dp
       FORCE = 0.0_dp
-      
+
       IF(dofs==1) THEN
-        Load(1:n) = ListGetReal( vList, AdjointRhsName, n, Indexes, Found ) 
+        Load(1:n) = ListGetReal( vList, AdjointRhsName, n, Indexes, Found )
       ELSE
         Found = .FALSE.
         DO i=1,dofs
           Load(i:dofs*n:dofs) = ListGetReal( vList, TRIM(AdjointRhsName)//' '//I2S(i), &
               n, Indexes, Stat )
-          Found = Found .OR. Stat          
-        END DO        
+          Found = Found .OR. Stat
+        END DO
       END IF
       IF(.NOT. Found) CYCLE
-                          
+
       IP = GaussPoints( Element )
 
       DO k=1,IP % n
         stat = ElementInfo( Element, Nodes, IP % U(k), IP % V(k), &
-            IP % W(k),  detJ, Basis )        
-        s = IP % s(k) * DetJ 
+            IP % W(k),  detJ, Basis )
+        s = IP % s(k) * DetJ
 
         DO i=1,dofs
           val = SUM(Basis(1:n) * Load(i:dofs*n:dofs))
-          FORCE(i:dofs*n:dofs) = FORCE(i:dofs*n:dofs) + val * s * Basis(1:n) 
+          FORCE(i:dofs*n:dofs) = FORCE(i:dofs*n:dofs) + val * s * Basis(1:n)
         END DO
       END DO
-      
+
       CALL UpdateGlobalForce( Solver % Matrix % RhsAdjoint, &
           Force, n, dofs, Solver % Variable % Perm(Indexes) )
     END DO
 
     DEALLOCATE( Basis, FORCE, Nodes % x, Nodes % y, Nodes % z)
-    
+
   END SUBROUTINE AssembleAdjointRhs
 
 
@@ -7288,7 +7503,7 @@ END SUBROUTINE DerivateExportedVariables
 !> and multiplying with a constant.
 !------------------------------------------------------------------------------
   SUBROUTINE DiagonalMatrixSumming( Solver, P, A )
-    
+
     TYPE(Solver_t) :: Solver
     TYPE(Matrix_t), POINTER :: P, A
     !------------------------------------------------------------------------------
@@ -7300,28 +7515,28 @@ END SUBROUTINE DerivateExportedVariables
     IF(.NOT. ASSOCIATED(P) ) CALL Fatal('DiagonalMatrixSumming','Matrix P not associated!')
     IF(.NOT. ASSOCIATED(A) ) CALL Fatal('DiagonalMatrixSumming','Matrix A not associated!')
 
-    
-    n = P % NumberOfRows 
+
+    n = P % NumberOfRows
     CALL Info('DiagonalMatrixSumming','Number of rows in matrix: '//I2S(n),Level=10)
 
     A % FORMAT = MATRIX_CRS
-    
+
     A % NumberOfRows = n
     ALLOCATE( A % Cols(n), A % Rows(n+1), A % Values(n) )
 
     A % Cols = 0
     A % Rows = 0
     A % Values = 0.0_dp
-    
+
     minsum = HUGE(minsum)
     maxsum = 0.0_dp
     sumsum = 0.0_dp
-    
+
     DO i = 1, n
       rowsum = 0.0_dp
       DO j=P % Rows(i),P % Rows(i+1)-1
         k = P % Cols(j)
-        val = P % Values(j) 
+        val = P % Values(j)
         rowsum = rowsum + ABS( val )
       END DO
 
@@ -7336,7 +7551,7 @@ END SUBROUTINE DerivateExportedVariables
     A % Rows(n+1) = n+1
 
     PRINT *,'diagonal sums:',minsum,maxsum,sumsum/n
-    
+
   END SUBROUTINE DiagonalMatrixSumming
 
 
@@ -7346,7 +7561,7 @@ END SUBROUTINE DerivateExportedVariables
 !------------------------------------------------------------------------------
   SUBROUTINE FsiCouplingAssembly( Solver, FVar, SVar, A_f, A_s, A_fs, A_sf, &
       IsPlate, IsShell, IsNS )
-    
+
     TYPE(Solver_t) :: Solver          ! leading solver
     TYPE(Variable_t), POINTER :: FVar ! fluid variable
     TYPE(Variable_t), POINTER :: SVar ! structure variable
@@ -7375,26 +7590,26 @@ END SUBROUTINE DerivateExportedVariables
     REAL(KIND=dp), POINTER :: A_fs_values(:), A_sf_values(:)
     TYPE(Variable_t), POINTER :: dtVar
     CHARACTER(*), PARAMETER :: Caller = 'FsiCouplingAssembly'
-    
-    
+
+
     CALL Info(Caller,'Creating coupling matrix for FSI',Level=6)
 
-    
+
     IF( A_fs % FORMAT /= MATRIX_LIST ) THEN
       A_fs % Values = 0.0_dp
-      A_sf % Values = 0.0_dp      
+      A_sf % Values = 0.0_dp
     END IF
-      
-    
+
+
     Mesh => Solver % Mesh
     FPerm => FVar % Perm
     SPerm => SVar % Perm
-    
+
     fdofs = FVar % Dofs
     sdofs = SVar % Dofs
 
 
-    n = COUNT( FPerm>0 .AND. SPerm>0 ) 
+    n = COUNT( FPerm>0 .AND. SPerm>0 )
     IF( n == 0 ) THEN
       CALL List_toCRSMatrix(A_fs)
       CALL List_toCRSMatrix(A_sf)
@@ -7402,40 +7617,40 @@ END SUBROUTINE DerivateExportedVariables
       RETURN
     END IF
 
-    
+
     IF( IsPlate ) THEN
       CALL Info(Caller,'Assuming structure to be plate',Level=8)
     ELSE IF( IsShell ) THEN
       CALL Info(Caller,'Assuming structure to be shell',Level=8)
     ELSE
-      CALL Info(Caller,'Assuming structure to be solid',Level=8)      
+      CALL Info(Caller,'Assuming structure to be solid',Level=8)
     END IF
-      
+
     IF( IsNS ) THEN
       CALL Info(Caller,'Assuming fluid to have velocities',Level=8)
     ELSE
       CALL Info(Caller,'Assuming fluid to have pressure',Level=8)
     END IF
-      
+
 
     UseDensity = .FALSE.
     DO i=1,CurrentModel % NumberOfSolvers
-      PSolver => CurrentModel % Solvers(i)      
+      PSolver => CurrentModel % Solvers(i)
       IF( ASSOCIATED( PSolver % Variable, FVar ) ) THEN
-        UseDensity = ListGetLogical( PSolver % Values,'Use Density',Found ) 
+        UseDensity = ListGetLogical( PSolver % Values,'Use Density',Found )
         EXIT
       END IF
     END DO
     IF( UseDensity ) THEN
       CALL Info(Caller,'The Helmholtz equation is multiplied by density',Level=10)
     END IF
-    
+
     DoMass = .FALSE.
     DoDamp = .FALSE.
-    
+
     ConstrainedF => A_f % ConstrainedDof
     ConstrainedS => A_s % ConstrainedDof
-    
+
     ! Here we assume harmonic coupling if there are more then 3 structure dofs
     dim = 3
     IsHarmonic = .FALSE.
@@ -7467,15 +7682,15 @@ END SUBROUTINE DerivateExportedVariables
     ELSE
       CALL Info(Caller,'Assuming real valued coupling matrix',Level=10)
       IsTransient = ( ListGetString( CurrentModel % Simulation,&
-          'Simulation Type' ) == 'transient' ) 
+          'Simulation Type' ) == 'transient' )
       IF( IsTransient ) THEN
         CALL Info(Caller,'Assuming transient coupling matrix',Level=10)
       ELSE
-        CALL Info(Caller,'Assuming steady-state coupling matrix',Level=10)       
-      END IF      
+        CALL Info(Caller,'Assuming steady-state coupling matrix',Level=10)
+      END IF
     END IF
 
-    
+
     ! The fluid system must be consistent with elasticity system
     IF( IsNS ) THEN
       IF( IsHarmonic ) THEN
@@ -7507,9 +7722,9 @@ END SUBROUTINE DerivateExportedVariables
 
     dt = 0.0_dp
     Omega = 0.0_dp
-    
+
     IF( IsHarmonic ) THEN
-      Omega = 2 * PI * ListGetCReal( CurrentModel % Simulation,'Frequency',Stat ) 
+      Omega = 2 * PI * ListGetCReal( CurrentModel % Simulation,'Frequency',Stat )
       IF( .NOT. Stat) THEN
         CALL Fatal(Caller,'Frequency in Simulation list not found!')
       END IF
@@ -7517,57 +7732,57 @@ END SUBROUTINE DerivateExportedVariables
       dtVar => VariableGet( Solver % Mesh % Variables,'timestep size')
       dt = dtVar % Values(1)
     END IF
-    
-    i = SIZE( FVar % Values ) 
-    j = SIZE( SVar % Values ) 
-    
+
+    i = SIZE( FVar % Values )
+    j = SIZE( SVar % Values )
+
     CALL Info(Caller,'Fluid dofs '//I2S(i)//&
         ' with '//I2S(fdofs)//' components',Level=10)
     CALL Info(Caller,'Structure dofs '//I2S(j)//&
-        ' with '//I2S(sdofs)//' components',Level=10)   
+        ' with '//I2S(sdofs)//' components',Level=10)
     CALL Info(Caller,'Assuming '//I2S(dim)//&
-        ' active dimensions',Level=10)   
+        ' active dimensions',Level=10)
 
-    ! Add the lasrgest entry that allocates the whole list matrix structure
+    ! Add the largest entry that allocates the whole list matrix structure
     CALL AddToMatrixElement(A_fs,i,j,0.0_dp)
     CALL AddToMatrixElement(A_sf,j,i,0.0_dp)
-    
-    N = Mesh % MaxElementNodes 
+
+    N = Mesh % MaxElementNodes
     ALLOCATE( Basis(n), MASS(N,N), Nodes % x(n), Nodes % y(n), Nodes % z(n), &
         STAT=istat)
 
     tcount = 0
     area = 0.0_dp
-    
+
     MultFS = ListGetCReal( Solver % Values,'FS multiplier',Found)
     IF( .NOT. Found ) MultFS = 1.0_dp
 
     MultSF = ListGetCReal( Solver % Values,'SF multiplier',Found)
     IF( .NOT. Found ) MultSF = 1.0_dp
-    
+
     FreeS = .TRUE.; FreeSim = .TRUE.
-    FreeF = .TRUE.; FreeFim = .TRUE.    
-    
-    
+    FreeF = .TRUE.; FreeFim = .TRUE.
+
+
 100 DO t=Mesh % NumberOfBulkElements+1, &
         Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
-      
+
       Element => Mesh % Elements(t)
       n = Element % TYPE % NumberOfNodes
       Indexes => Element % NodeIndexes
-      
+
       IF( ANY( FPerm(Indexes) == 0 ) ) CYCLE
       IF( ANY( SPerm(Indexes) == 0 ) ) CYCLE
       IF( .NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-      
+
       Nodes % x(1:n) = Mesh % Nodes % x(Indexes)
       Nodes % y(1:n) = Mesh % Nodes % y(Indexes)
       Nodes % z(1:n) = Mesh % Nodes % z(Indexes)
-      
+
       Normal = NormalVector( Element, Nodes )
 
-    
-      ! The following is done in order to check that the normal points to the fluid      
+
+      ! The following is done in order to check that the normal points to the fluid
       Parent => Element % BoundaryInfo % Left
       IF( ASSOCIATED( Parent ) ) THEN
         IF( ANY( FPerm(Parent % NodeIndexes) == 0 ) ) Parent => NULL()
@@ -7579,32 +7794,32 @@ END SUBROUTINE DerivateExportedVariables
           IF( ANY( FPerm(Parent % NodeIndexes) == 0 ) ) Parent => NULL()
         END IF
       END IF
-                
-      ! Could not find a proper fluid element to define the normal 
+
+      ! Could not find a proper fluid element to define the normal
       IF(.NOT. ASSOCIATED( Parent ) ) CYCLE
 
       tcount = tcount + 1
 
-      
+
       pn = Parent % TYPE % NumberOfNodes
       pIndexes => Parent % NodeIndexes
-      
+
       c(1) =  SUM( Nodes % x(1:n) ) / n
       c(2) =  SUM( Nodes % y(1:n) ) / n
       c(3) =  SUM( Nodes % z(1:n) ) / n
-      
+
       pc(1) =  SUM( Mesh % Nodes % x(pIndexes) ) / pn
       pc(2) =  SUM( Mesh % Nodes % y(pIndexes) ) / pn
       pc(3) =  SUM( Mesh % Nodes % z(pIndexes) ) / pn
-      
+
       ! The normal vector has negative projection to the vector drawn from center of
-      ! boundary element to the center of bulk element. 
+      ! boundary element to the center of bulk element.
       IF( SUM( (pc-c) * Normal ) < 0.0_dp ) THEN
         Normal = -Normal
       END IF
-      
+
       MASS(1:n,1:n) = 0.0_dp
-      
+
       mat_id = ListGetInteger( CurrentModel % Bodies(Parent % BodyId) % Values,'Material' )
       rho = ListGetConstReal( CurrentModel % Materials(mat_id) % Values,'Density',Stat)
       IF(.NOT. Stat) rho = ListGetConstReal( CurrentModel % Materials(mat_id) % Values, &
@@ -7613,26 +7828,26 @@ END SUBROUTINE DerivateExportedVariables
       IF( .NOT. Stat) THEN
         CALL Fatal(Caller,'Fluid density not found in material :'//I2S(mat_id))
       END IF
-      
+
       ! The sign depends on the convection of the normal direction
       ! If density is divided out already in the Helmholtz equation the multiplier will
-      ! be different. 
+      ! be different.
       IF( UseDensity ) THEN
         coeff = omega**2
       ELSE
         coeff = rho * omega**2
       END IF
-      
+
       ! Numerical integration:
       !----------------------
       IP = GaussPoints( Element )
-      
-      DO k=1,IP % n        
+
+      DO k=1,IP % n
         ! Basis function values & derivatives at the integration point:
         !--------------------------------------------------------------
         stat = ElementInfo( Element, Nodes, IP % U(k), IP % V(k), &
             IP % W(k),  detJ, Basis )
-        
+
         ! The mass matrix of the boundary element
         !----------------------------------------
         val = IP % s(k) * detJ
@@ -7645,10 +7860,10 @@ END SUBROUTINE DerivateExportedVariables
       END DO
 
       ! A: fs
-      ! Effect of structure on fluid           
+      ! Effect of structure on fluid
       IF( IsNs ) THEN
         ! For the N-S equation the condition applies directly on the velocity components
-        
+
         DO i=1,n
           ii = Indexes(i)
           j = i
@@ -7657,16 +7872,16 @@ END SUBROUTINE DerivateExportedVariables
 
           IF( NodeDone( Fperm(ii) ) ) CYCLE
           NodeDone( FPerm(ii) ) = .TRUE.
-          
-          
+
+
           DO k=1,dim
-            
+
             ! The velocity component of the fluid
             IF( IsHarmonic ) THEN
               ifluid = fdofs*(FPerm(ii)-1)+2*(k-1)+1
               !IF( ASSOCIATED( ConstrainedF ) ) THEN
               !  FreeF = .NOT. ConstrainedF(ifluid)
-              !  FreeFim = .NOT. ConstrainedF(ifluid+1)            
+              !  FreeFim = .NOT. ConstrainedF(ifluid+1)
               !END IF
             ELSE
               ifluid = fdofs*(FPerm(ii)-1)+k
@@ -7674,47 +7889,47 @@ END SUBROUTINE DerivateExportedVariables
               !  FreeF = .NOT. ConstrainedF(ifluid)
               !END IF
             END IF
-                          
+
             ! Shell and 3D elasticity are both treated with the same routine
             IF( .NOT. IsPlate ) THEN
 
               val = 1.0_dp
               IF( IsHarmonic ) THEN
                 val = omega
-                jstruct = sdofs*(SPerm(jj)-1)+2*(k-1)+1  
+                jstruct = sdofs*(SPerm(jj)-1)+2*(k-1)+1
               ELSE IF( IsTransient ) THEN
                 val = 1.0/dt
-                jstruct = sdofs*(SPerm(jj)-1)+k 
-                CALL Fatal(Caller,'NS coupling only done for harmonic elasticity!')               
+                jstruct = sdofs*(SPerm(jj)-1)+k
+                CALL Fatal(Caller,'NS coupling only done for harmonic elasticity!')
               END IF
 
-                
+
             ELSE ! If IsPlate
-              IF( IsHarmonic ) THEN              
+              IF( IsHarmonic ) THEN
                 val = omega * Normal(k)
-                
+
                 ! By default the plate should be oriented so that normal points to z
                 ! If there is a plate then fluid is always 3D
                 IF( Normal(3) < 0 ) val = -val
                 jstruct = sdofs*(SPerm(jj)-1)+1
               ELSE
-                CALL Fatal(Caller,'NS coupling only done for harmonic plates!')               
+                CALL Fatal(Caller,'NS coupling only done for harmonic plates!')
               END IF
             END IF
 
-            IF( IsHarmonic ) THEN                                             
+            IF( IsHarmonic ) THEN
               ! Structure load on the fluid: v = i*omega*u
               fdiag = A_f % Values( A_f % diag(ifluid) )
               IF( FreeF ) THEN
-                CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,MultFS*val*fdiag)     ! Re 
+                CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,MultFS*val*fdiag)     ! Re
               ELSE
                 CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,0.0_dp)
               END IF
-              
+
               fdiag = A_f % Values( A_f % diag(ifluid+1) )
               IF( FreeFim ) THEN
                 CALL AddToMatrixElement(A_fs,ifluid+1,jstruct,-MultFS*val*fdiag)      ! Im
-              ELSE                
+              ELSE
                 CALL AddToMatrixElement(A_fs,ifluid+1,jstruct,0.0_dp )
               END IF
 
@@ -7723,15 +7938,15 @@ END SUBROUTINE DerivateExportedVariables
               CALL AddToMatrixElement(A_fs,ifluid,jstruct,0.0_dp)
               CALL AddToMatrixElement(A_fs,ifluid+1,jstruct+1,0.0_dp)
             ELSE IF( IsTransient ) THEN
-              ! Structure load on the fluid: v = (u-u_prev)/dt              
+              ! Structure load on the fluid: v = (u-u_prev)/dt
               fdiag = A_f % Values( A_f % diag(ifluid) )
               IF( FreeF ) THEN
-                CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,MultFS*val*fdiag) 
+                CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,MultFS*val*fdiag)
                 A_f % rhs(ifluid) = A_f % rhs(ifluid) + MultFS*val*fdiag * &
                     SVar % PrevValues(jstruct,1)
               ELSE
                 CALL AddToMatrixElement(A_fs,ifluid,jstruct,0.0_dp)
-              END IF                            
+              END IF
               CALL Fatal(Caller,'NS coupling only done for harmonic system!')
             END IF
           END DO
@@ -7739,7 +7954,7 @@ END SUBROUTINE DerivateExportedVariables
 
       ELSE ! .NOT. IsNS
         ! For pressure equations (Helmholtz) the structure applies a Neumann condition
-        
+
         DO i=1,n
           ii = Indexes(i)
 
@@ -7748,7 +7963,7 @@ END SUBROUTINE DerivateExportedVariables
             ifluid = fdofs*(FPerm(ii)-1)+2*(pcomp-1)+1
             IF( ASSOCIATED( ConstrainedF ) ) THEN
               FreeF = .NOT. ConstrainedF(ifluid)
-              FreeFim = .NOT. ConstrainedF(ifluid+1)            
+              FreeFim = .NOT. ConstrainedF(ifluid+1)
             END IF
           ELSE
             ifluid = fdofs*(FPerm(ii)-1)+pcomp
@@ -7769,37 +7984,37 @@ END SUBROUTINE DerivateExportedVariables
                 val = MASS(i,j) * Normal(k)
 
                 IF( IsHarmonic ) THEN
-                  jstruct = sdofs*(SPerm(jj)-1)+2*(k-1)+1  
+                  jstruct = sdofs*(SPerm(jj)-1)+2*(k-1)+1
 
                   ! Structure load on the fluid: This assembles
                   !
-                  !    -1/rho <dp/dn,v> = -omega^2 <u.n,v> = omega^2 <u.m,v> 
+                  !    -1/rho <dp/dn,v> = -omega^2 <u.n,v> = omega^2 <u.m,v>
                   !
-                  ! with the normal vectors satisfying m = -n. Note that the density (rho) 
+                  ! with the normal vectors satisfying m = -n. Note that the density (rho)
                   ! must be defined for Helmholtz solver to make it assemble a system
                   ! consistent with the boundary integral -1/rho <dp/dn,v>.
                   IF( FreeF ) THEN
-                    CALL AddToMatrixElement(A_fs,ifluid,jstruct,MultFS*val*coeff)     ! Re 
+                    CALL AddToMatrixElement(A_fs,ifluid,jstruct,MultFS*val*coeff)     ! Re
                   ELSE
                     CALL AddToMatrixElement(A_fs,ifluid,jstruct,0.0_dp)
                   END IF
 
                   IF( FreeFim ) THEN
                     CALL AddToMatrixElement(A_fs,ifluid+1,jstruct+1,MultFS*val*coeff) ! Im
-                  ELSE                
+                  ELSE
                     CALL AddToMatrixElement(A_fs,ifluid+1,jstruct+1,0.0_dp )
                   END IF
 
                   ! These must be created for completeness because the matrix topology of complex
                   ! matrices must be the same for all components.
-                  CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,0.0_dp)     
+                  CALL AddToMatrixElement(A_fs,ifluid,jstruct+1,0.0_dp)
                   CALL AddToMatrixElement(A_fs,ifluid+1,jstruct,0.0_dp)
                 ELSE
                   jstruct = sdofs*(SPerm(jj)-1)+k
 
-                  ! Structure load on the fluid: dp/dn = -u. (This seems strange???)                  
+                  ! Structure load on the fluid: dp/dn = -u. (This seems strange???)
                   IF( FreeF ) THEN
-                    IF( IsTransient ) THEN                    
+                    IF( IsTransient ) THEN
                       CALL AddToMatrixElement(A_fs,ifluid,jstruct,-MultFS*val)
                     ELSE
                       IF( DoMass ) THEN
@@ -7807,18 +8022,18 @@ END SUBROUTINE DerivateExportedVariables
                         !PRINT *,'fs:',ifluid,jstruct,MultFS,val
                       ELSE
                         ! Ensure correct matrix structure
-                        CALL AddToMatrixElement(A_fs,ifluid,jstruct,-MultFS*val*0.001)
+                        CALL AddToMatrixElement(A_fs,ifluid,jstruct,-MultFS*val*0.001d0)
                       END IF
                     END IF
                   ELSE
-                    CALL AddToMatrixElement(A_fs,ifluid,jstruct,0.0_dp)                  
+                    CALL AddToMatrixElement(A_fs,ifluid,jstruct,0.0_dp)
                   END IF
                 END IF
               END DO
 
             ELSE ! If IsPlate
 
-              val = MASS(i,j) 
+              val = MASS(i,j)
 
               ! By default the plate should be oriented so that normal points to z
               ! If there is a plate then fluid is always 3D
@@ -7829,14 +8044,14 @@ END SUBROUTINE DerivateExportedVariables
 
                 ! Structure load on the fluid: -1/rho dp/dn = -omega^2 u.n = omega^2 u.m
                 IF( FreeF ) THEN
-                  CALL AddToMatrixElement(A_fs,ifluid,jstruct,MultFS*val*coeff)     ! Re 
+                  CALL AddToMatrixElement(A_fs,ifluid,jstruct,MultFS*val*coeff)     ! Re
                 ELSE
                   CALL AddToMatrixElement(A_fs,ifluid,jstruct,0.0_dp)
                 END IF
 
                 IF( FreeFim ) THEN
                   CALL AddToMatrixElement(A_fs,ifluid+1,jstruct+1,MultFS*val*coeff) ! Im
-                ELSE                
+                ELSE
                   CALL AddToMatrixElement(A_fs,ifluid+1,jstruct+1,0.0_dp )
                 END IF
 
@@ -7849,7 +8064,7 @@ END SUBROUTINE DerivateExportedVariables
 
                 ! Structure load on the fluid: dp/dn = -u. (This seems strange???)
                 IF( FreeF ) THEN
-                  CALL AddToMatrixElement(A_fs,ifluid,jstruct,-MultFS*val)           
+                  CALL AddToMatrixElement(A_fs,ifluid,jstruct,-MultFS*val)
                 END IF
               END IF
 
@@ -7859,13 +8074,13 @@ END SUBROUTINE DerivateExportedVariables
         END DO
       END IF
 
-      
+
       IF( DoMass ) CYCLE
 
       ! A_sf:
       ! Effect of fluid (pressure) on structure.
       ! Each component get the normal component of the pressure as a r.h.s. term.
-      ! The plate equation just gets the full load and is treated separately. 
+      ! The plate equation just gets the full load and is treated separately.
       !----------------------------------------------------------------------------
       DO i=1,n
         ii = Indexes(i)
@@ -7879,17 +8094,17 @@ END SUBROUTINE DerivateExportedVariables
 
         DO j=1,n
           jj = Indexes(j)
-          
+
           ! Shell and 3D elasticity are both treated with the same routine
           IF( .NOT. IsPlate ) THEN
 
             DO k=1,dim
-              
+
               val = MASS(i,j) * Normal(k)
-              
+
               IF( IsHarmonic ) THEN
-                jstruct = sdofs*(SPerm(jj)-1)+2*(k-1)+1  
-                
+                jstruct = sdofs*(SPerm(jj)-1)+2*(k-1)+1
+
                 IF( ASSOCIATED( ConstrainedS ) ) THEN
                   FreeS = .NOT. ConstrainedS(jstruct)
                   FreeSim = .NOT. ConstrainedS(jstruct+1)
@@ -7901,7 +8116,7 @@ END SUBROUTINE DerivateExportedVariables
                 ELSE
                   CALL AddToMatrixElement(A_sf,jstruct,ifluid,0.0_dp)
                 END IF
-                
+
                 IF( FreeSim ) THEN
                   CALL AddToMatrixElement(A_sf,jstruct+1,ifluid+1,MultSF*val)       ! Im
                 ELSE
@@ -7914,35 +8129,35 @@ END SUBROUTINE DerivateExportedVariables
                 CALL AddToMatrixElement(A_sf,jstruct+1,ifluid,0.0_dp)
               ELSE
                 jstruct = sdofs*(SPerm(jj)-1)+k
-                
+
                 IF( ASSOCIATED( ConstrainedS ) ) THEN
                   FreeS = .NOT. ConstrainedS(jstruct)
                 END IF
 
                 ! Fluid load on the structure: tau \cdot n = p * n
                 IF( FreeS ) THEN
-                  CALL AddToMatrixElement(A_sf,jstruct,ifluid,MultSF*val)           
+                  CALL AddToMatrixElement(A_sf,jstruct,ifluid,MultSF*val)
                 END IF
-                
+
               END IF
             END DO
-            
+
           ELSE ! If IsPlate
-            
-            val = MASS(i,j) 
-            
+
+            val = MASS(i,j)
+
             ! By default the plate should be oriented so that normal points to z
             ! If there is a plate then fluid is always 3D
             IF( Normal(3) < 0 ) val = -val
-            
+
             IF( IsHarmonic ) THEN
               jstruct = sdofs*(SPerm(jj)-1)+1
-              
+
               IF( ASSOCIATED( ConstrainedS ) ) THEN
                 FreeS = .NOT. ConstrainedS(jstruct)
                 FreeSim = .NOT. ConstrainedS(jstruct+1)
               END IF
-              
+
               ! Fluid load on the structure: tau \cdot n = p * n
               IF( FreeS ) THEN
                 CALL AddToMatrixElement(A_sf,jstruct,ifluid,MultSF*val)           ! Re terms coupling
@@ -7966,20 +8181,20 @@ END SUBROUTINE DerivateExportedVariables
               IF( ASSOCIATED( ConstrainedS ) ) THEN
                 FreeS = .NOT. ConstrainedS(jstruct)
               END IF
-              
+
               ! Fluid load on the structure: tau \cdot n = p * n
               IF( FreeS ) THEN
-                CALL AddToMatrixElement(A_sf,jstruct,ifluid,MultSF*val)           
+                CALL AddToMatrixElement(A_sf,jstruct,ifluid,MultSF*val)
               END IF
             END IF
-            
+
           END IF
 
         END DO
       END DO
 
     END DO ! Loop over boundary elements
-          
+
     IF( A_fs % FORMAT == MATRIX_LIST ) THEN
       CALL List_toCRSMatrix(A_fs)
       CALL List_toCRSMatrix(A_sf)
@@ -7987,15 +8202,15 @@ END SUBROUTINE DerivateExportedVariables
 
     ! The list matrix type only includes one field. Hence when we want to also assembly
     ! mass values we create a CRS, allocate the mass values and do another round.
-    ! Alternatively we could have two list matrices being worked at the same time. 
+    ! Alternatively we could have two list matrices being worked at the same time.
     !------------------------------------------------------------------------------------
     IF(.NOT. DoMass ) THEN
-      DoMass = .NOT. ( IsHarmonic .OR. IsTransient) .AND. ASSOCIATED( A_s % MassValues ) 
-                 
+      DoMass = .NOT. ( IsHarmonic .OR. IsTransient) .AND. ASSOCIATED( A_s % MassValues )
+
       IF( DoMass ) THEN
-        !PRINT *,'Damp:',ASSOCIATED(A_s % DampValues), ASSOCIATED(A_f % DampValues ) 
-        !PRINT *,'Mass:',ASSOCIATED(A_s % MassValues), ASSOCIATED(A_f % MassValues ) 
-        
+        !PRINT *,'Damp:',ASSOCIATED(A_s % DampValues), ASSOCIATED(A_f % DampValues )
+        !PRINT *,'Mass:',ASSOCIATED(A_s % MassValues), ASSOCIATED(A_f % MassValues )
+
         IF( .NOT. ASSOCIATED( A_f % MassValues ) ) THEN
           CALL Warn(Caller,'Both models should have MassValues if one has!')
         END IF
@@ -8008,29 +8223,29 @@ END SUBROUTINE DerivateExportedVariables
           !PRINT *,'s damp sum:',SUM(A_s % DampValues), SUM( ABS( A_s % DampValues ) )
           PRINT *,'s mass sum:',SUM(A_s % MassValues), SUM( ABS( A_s % MassValues ) )
         END IF
-          
+
       ALLOCATE( A_fs % MassValues( SIZE( A_fs % Values ) ) )
         A_fs % MassValues = 0.0_dp
         A_fs_values => A_fs % Values
         A_fs % Values => A_fs % MassValues
         ALLOCATE( A_sf % MassValues( SIZE( A_sf % Values ) ) )
-        A_sf % MassValues = 0.0_dp           
+        A_sf % MassValues = 0.0_dp
         A_sf_values => A_sf % Values
         A_sf % Values => A_sf % MassValues
-        CALL Info(Caller,'Looping again over the FSI boundary, now for mass values!',Level=10)      
-        GOTO 100 
+        CALL Info(Caller,'Looping again over the FSI boundary, now for mass values!',Level=10)
+        GOTO 100
       END IF
-    ELSE 
+    ELSE
       ! We repointed the values in order to use the AddToMatrixElement subroutine.
-      ! Now let's revert to the original vectors. 
+      ! Now let's revert to the original vectors.
       CALL Info(Caller,'Mass values assembled for the coupling matrices!',Level=10)
       A_fs % Values => A_fs_values
-      A_sf % Values => A_sf_values     
+      A_sf % Values => A_sf_values
     END IF
 
     DEALLOCATE( Basis, MASS, Nodes % x, Nodes % y, Nodes % z)
-    
-    IF( InfoActive(20) ) THEN        
+
+    IF( InfoActive(20) ) THEN
       PRINT *,'interface area:',area
       PRINT *,'interface fs sum:',SUM(A_fs % Values), SUM( ABS( A_fs % Values ) )
       PRINT *,'interface sf sum:',SUM(A_sf % Values), SUM( ABS( A_sf % Values ) )
@@ -8041,24 +8256,24 @@ END SUBROUTINE DerivateExportedVariables
         PRINT *,'interface fs mass sum:',SUM(A_sf % MassValues), SUM( ABS( A_sf % MassValues ) )
       END IF
     END IF
-      
+
     CALL Info(Caller,'Number of elements on interface: '&
-        //I2S(tcount),Level=10)    
+        //I2S(tcount),Level=10)
     CALL Info(Caller,'Number of entries in fluid-structure matrix: '&
         //I2S(SIZE(A_fs % Values)),Level=10)
     CALL Info(Caller,'Number of entries in structure-fluid matrix: '&
         //I2S(SIZE(A_sf % Values)),Level=10)
-    
+
     CALL Info(Caller,'All done',Level=20)
 
-    
+
   END SUBROUTINE FsiCouplingAssembly
 
 
 
 
 
-  
+
   ! The following function is a copy from ShellSolver.F90.
   ! The suffix Int is added for unique naming.
   !-------------------------------------------------------------------------------
@@ -8077,58 +8292,58 @@ END SUBROUTINE DerivateExportedVariables
     REAL(KIND=dp), POINTER :: NodalNormals(:)
     REAL(KIND=dp), POINTER :: DirectorAtNode(:)
     REAL(KIND=dp), POINTER :: PropertyValues(:)
-    INTEGER :: n    
+    INTEGER :: n
 
     SAVE Visited, UseElementProperty, NodalNormals, DirectorAtNode, Nodes
     !-------------------------------------------------------------------------------
-        
+
     IF (.NOT. Visited) THEN
       DirectorValues => GetElementPropertyInt('director', Element)
-      UseElementProperty = ASSOCIATED( DirectorValues ) 
+      UseElementProperty = ASSOCIATED( DirectorValues )
 
       IF (.NOT. UseElementProperty) THEN
         n = CurrentModel % MaxElementNodes
-        ALLOCATE( NodalNormals(3*n), Nodes % x(n), Nodes % y(n), Nodes % z(n) ) 
+        ALLOCATE( NodalNormals(3*n), Nodes % x(n), Nodes % y(n), Nodes % z(n) )
       END IF
       ALLOCATE( DirectorAtNode(3) )
       Visited = .TRUE.
     END IF
 
-    IF ( UseElementProperty ) THEN    
+    IF ( UseElementProperty ) THEN
       PropertyValues => GetElementPropertyInt('director', Element)
-      IF( PRESENT( node ) ) THEN        
+      IF( PRESENT( node ) ) THEN
         DirectorAtNode(1:3) = PropertyValues(3*(node-1)+1:3*node)
         DirectorValues => DirectorAtNode
       ELSE
         DirectorValues => PropertyValues
       END IF
-      
+
     ELSE
       IF( PRESENT( ElementNodes ) ) THEN
-        Normal = NormalVector( Element, ElementNodes, Check = .TRUE. ) 
+        Normal = NormalVector( Element, ElementNodes, Check = .TRUE. )
       ELSE
         n = Element % Type % NumberOfNodes
         Nodes % x(1:n) = Mesh % Nodes % x(Element % NodeIndexes)
         Nodes % y(1:n) = Mesh % Nodes % y(Element % NodeIndexes)
         Nodes % z(1:n) = Mesh % Nodes % z(Element % NodeIndexes)
-        Normal = NormalVector( Element, Nodes, Check = .TRUE. ) 
+        Normal = NormalVector( Element, Nodes, Check = .TRUE. )
       END IF
 
       IF( PRESENT( node ) ) THEN
         !PRINT *,'Normal:',Normal
         DirectorAtNode(1:3) = Normal(1:3)
         DirectorValues => DirectorAtNode
-      ELSE              
+      ELSE
         n = Element % TYPE % NumberOfNodes
         NodalNormals(1:3*n:3) = Normal(1)
         NodalNormals(2:3*n:3) = Normal(2)
-        NodalNormals(3:3*n:3) = Normal(3)      
+        NodalNormals(3:3*n:3) = Normal(3)
         DirectorValues => NodalNormals
       END IF
     END IF
 
   CONTAINS
-        
+
     FUNCTION GetElementPropertyInt( Name, Element ) RESULT(Values)
       CHARACTER(LEN=*) :: Name
       TYPE(Element_t) :: Element
@@ -8147,23 +8362,23 @@ END SUBROUTINE DerivateExportedVariables
         p => p % Next
       END DO
     END FUNCTION GetElementPropertyInt
-    
-  !-------------------------------------------------------------------------------    
+
+  !-------------------------------------------------------------------------------
   END FUNCTION GetElementalDirectorInt
   !-------------------------------------------------------------------------------
 
 
-  
+
 !------------------------------------------------------------------------------
 !> Assemble coupling matrices related to structure-structure interaction.
-!> A possible scenario is that the diagonal blocks are the matrices of the 
+!> A possible scenario is that the diagonal blocks are the matrices of the
 !> solvers listed using the keyword "Block Solvers". The (1,1)-block is then
-!> tied up with the value of the first entry in the "Block Solvers" array. 
+!> tied up with the value of the first entry in the "Block Solvers" array.
 !------------------------------------------------------------------------------
   SUBROUTINE StructureCouplingAssembly(Solver, FVar, SVar, A_f, A_s, A_fs, A_sf, &
       IsSolid, IsPlate, IsShell, IsBeam, DrillingDOFs)
-!------------------------------------------------------------------------------    
-    TYPE(Solver_t) :: Solver          !< The leading solver defining block structure 
+!------------------------------------------------------------------------------
+    TYPE(Solver_t) :: Solver          !< The leading solver defining block structure
     TYPE(Variable_t), POINTER :: FVar !< "Slave" structure variable
     TYPE(Variable_t), POINTER :: SVar !< "Master" structure variable
     TYPE(Matrix_t), POINTER :: A_f    !< (2,2)-block for the "slave" variable
@@ -8175,7 +8390,7 @@ END SUBROUTINE DerivateExportedVariables
    !------------------------------------------------------------------------------
     TYPE(Mesh_t), POINTER :: Mesh
     LOGICAL, POINTER :: ConstrainedF(:), ConstrainedS(:)
-    LOGICAL :: Found, DoDamp, DoMass, DoLumping 
+    LOGICAL :: Found, DoDamp, DoMass, DoLumping
     INTEGER, POINTER :: FPerm(:), SPerm(:)
     INTEGER :: FDofs, SDofs
     INTEGER :: i,j,k,n,jf,js,kf,ks,nf,ns,dim,ncount
@@ -8185,14 +8400,14 @@ END SUBROUTINE DerivateExportedVariables
    !------------------------------------------------------------------------------
 
     CALL Info(Caller,'Creating coupling matrix for structures',Level=6)
-    
+
     Mesh => Solver % Mesh
     dim = Mesh % MeshDim
 
     ! S refers to the first and F to the second block (was fluid):
     FPerm => FVar % Perm
     SPerm => SVar % Perm
-    
+
     fdofs = FVar % Dofs
     sdofs = SVar % Dofs
 
@@ -8200,28 +8415,28 @@ END SUBROUTINE DerivateExportedVariables
     IF( IsBeam )  CALL Info(Caller,'Assuming coupling with beam solver',Level=8)
     IF( IsPlate ) CALL Info(Caller,'Assuming coupling with plate solver',Level=8)
     IF( IsShell ) CALL Info(Caller,'Assuming coupling with shell solver',Level=8)
-    
+
     ConstrainedF => A_f % ConstrainedDof
     ConstrainedS => A_s % ConstrainedDof
-                  
-    nf = SIZE( FVar % Values ) 
-    ns = SIZE( SVar % Values ) 
-    
+
+    nf = SIZE( FVar % Values )
+    ns = SIZE( SVar % Values )
+
     CALL Info(Caller,'Slave structure dofs '//I2S(nf)//&
         ' with '//I2S(fdofs)//' components',Level=10)
     CALL Info(Caller,'Master structure dofs '//I2S(ns)//&
-        ' with '//I2S(sdofs)//' components',Level=10)   
+        ' with '//I2S(sdofs)//' components',Level=10)
     CALL Info(Caller,'Assuming '//I2S(dim)//&
-        ' active mesh dimensions',Level=10)   
+        ' active mesh dimensions',Level=10)
 
-    n = COUNT( FPerm>0 .AND. SPerm>0 ) 
+    n = COUNT( FPerm>0 .AND. SPerm>0 )
     IF( n == 0 ) THEN
       CALL List_toCRSMatrix(A_fs)
       CALL List_toCRSMatrix(A_sf)
       CALL Info(Caller,'No shared nodes between two structures! Nothing to do!',Level=6)
       RETURN
     END IF
-    
+
     IF( A_fs % FORMAT == MATRIX_LIST ) THEN
       ! Add the outmost entry that allocates the whole list matrix structure
       CALL AddToMatrixElement(A_fs,nf,ns,0.0_dp)
@@ -8229,13 +8444,13 @@ END SUBROUTINE DerivateExportedVariables
     ELSE
       ! If we are revisiting then initialize the CRS matrices to zero
       A_fs % Values = 0.0_dp
-      A_sf % Values = 0.0_dp      
+      A_sf % Values = 0.0_dp
     END IF
 
     DoMass = .FALSE.
     IF( ASSOCIATED( A_f % MassValues ) ) THEN
       IF( ASSOCIATED( A_s % MassValues ) ) THEN
-        DoMass = .TRUE.        
+        DoMass = .TRUE.
       ELSE
         CALL Warn(Caller,'Both models should have MassValues if one has!')
       END IF
@@ -8250,7 +8465,7 @@ END SUBROUTINE DerivateExportedVariables
     IF(.NOT. Found) DoLumping = .TRUE.
 
     EnsureTrans = ListGetLogical( CurrentModel % Solver % Values,'Block System Topo Symmetric',Found )
-    
+
     ! This is still under development and not used for anything
     ! Probably this will not be needed at all but rather we need the director.
     ! IF( IsShell ) CALL DetermineCouplingNormals()
@@ -8261,7 +8476,7 @@ END SUBROUTINE DerivateExportedVariables
     IF (IsShell) THEN
       !
       ! In this block, the directional derivative DOFs of the shell model are set to follow
-      ! the displacement of the solid. The interaction conditions for the corresponding forces are 
+      ! the displacement of the solid. The interaction conditions for the corresponding forces are
       ! also created.
       !
       BLOCK
@@ -8277,7 +8492,7 @@ END SUBROUTINE DerivateExportedVariables
         REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:)
         REAL(KIND=dp), ALLOCATABLE :: A_f0(:), rhs0(:), Mass0(:)
         REAL(KIND=dp) :: u,v,w,weight,weight0,detJ,val
-        REAL(KIND=dp) :: x, y, z 
+        REAL(KIND=dp) :: x, y, z
         REAL(KIND=dp) :: d(3)
         REAL(KIND=dp), ALLOCATABLE :: TestArray(:)
         TYPE(Element_t), POINTER :: Element, ShellElement, Edge
@@ -8285,7 +8500,7 @@ END SUBROUTINE DerivateExportedVariables
         LOGICAL :: Stat
         LOGICAL :: Reject_Imperfect, CheckWeights
 
-        ! 
+        !
         ! Tag the nodes which are shared by a solid and a shell
         !
         n = Mesh % NumberOfNodes
@@ -8294,7 +8509,7 @@ END SUBROUTINE DerivateExportedVariables
         InterfacePerm = 0
         InterfaceN = 0
         DO i=1,Mesh % NumberOfNodes
-          jf = FPerm(i)      
+          jf = FPerm(i)
           js = SPerm(i)
           IF( jf == 0 .OR. js == 0 ) CYCLE
 
@@ -8310,9 +8525,9 @@ END SUBROUTINE DerivateExportedVariables
           !
           ! We need to create mesh edges to simplify many things
           !
-          CALL FindMeshEdges( Mesh, FindFaces=.FALSE. ) 
+          CALL FindMeshEdges( Mesh, FindFaces=.FALSE. )
           !
-          ! We now assume that an edgewise construction of the coupling interface is made, 
+          ! We now assume that an edgewise construction of the coupling interface is made,
           ! so that the array EdgePerm will be the primary way to check whether we are on
           ! the coupling interface. Therefore, sharing an isolated node is not enough for
           ! activating the coupling.
@@ -8341,7 +8556,7 @@ END SUBROUTINE DerivateExportedVariables
           IF (InterfaceN > 0) DEALLOCATE(EdgePerm)
           RETURN
         END IF
-        
+
         ! Find the shell elements that have an edge on the solid-shell interface.
         ! Count how many times an interface edge is associated with such shell element.
 
@@ -8350,37 +8565,37 @@ END SUBROUTINE DerivateExportedVariables
         NodeHits = 0
 
         !
-        ! If the user does not prevent, we shall pre-examine interface edges to find whether a limitation of 
-        ! implementation is met. Creating imperfect constraints can then be avoided by neglecting 
+        ! If the user does not prevent, we shall pre-examine interface edges to find whether a limitation of
+        ! implementation is met. Creating imperfect constraints can then be avoided by neglecting
         ! problematic edges
         !
         Reject_Imperfect = ListGetLogical(CurrentModel % Solver % Values, &
             'Reject Imperfect Couplings', Found)
-        IF (.NOT. Found) Reject_Imperfect = .TRUE. 
+        IF (.NOT. Found) Reject_Imperfect = .TRUE.
         Reject_Imperfect = Reject_Imperfect .AND. DrillingDOFs
 
-        DO Phase = 0,1         
-          EdgeShellCount = 0                  
-          
+        DO Phase = 0,1
+          EdgeShellCount = 0
+
           DO t=1,Mesh % NumberOfBulkElements
-            
+
             Element => Mesh % Elements(t)
-            Indexes => Element % NodeIndexes 
-            
+            Indexes => Element % NodeIndexes
+
             n = Element % TYPE % ElementCode
             ! Shell element must be a triangle or quadrilateral
             IF( n > 500 .OR. n < 300 ) CYCLE
-            
+
             ! We must have at least two interface nodes
             k = COUNT( InterfacePerm(Indexes) > 0 )
             IF( k < 2 ) CYCLE
-            
-            ! We must have shell equation present everywhere 
-            IF(ANY( FPerm(Indexes) == 0 ) ) CYCLE 
-            
+
+            ! We must have shell equation present everywhere
+            IF(ANY( FPerm(Indexes) == 0 ) ) CYCLE
+
             ! We should not have the shell immersed in solid
-            IF(ALL( SPerm(Indexes) /= 0 ) ) CYCLE 
-          
+            IF(ALL( SPerm(Indexes) /= 0 ) ) CYCLE
+
             ! Ok, now associate the shell element with the interface edge
 
             DO i = 1, Element % TYPE % NumberOfEdges
@@ -8395,7 +8610,7 @@ END SUBROUTINE DerivateExportedVariables
                   DO jj = 1, Element % TYPE % NumberOfNodes
                     IF (Indexes(jj) == Edge % NodeIndexes(ii)) EXIT
                   END DO
-                  
+
                   ! To pre-examine, get the director of the shell element
                   Director => GetElementalDirectorInt(Mesh, Element, Node=jj)
 
@@ -8404,7 +8619,7 @@ END SUBROUTINE DerivateExportedVariables
                   ! aligned with one of the global coordinate axes. Now, deactivate interface edges for
                   ! which this condition is not satisfied.
                   !
-                  NormalDir = 1              
+                  NormalDir = 1
                   DO p=2,3
                     IF (ABS(Director(p)) > ABS(Director(NormalDir))) NormalDir = p
                   END DO
@@ -8435,7 +8650,7 @@ END SUBROUTINE DerivateExportedVariables
             MaxEdgeShellCount = MAXVAL( EdgeShellCount )
             ALLOCATE( EdgeShellTable(EdgeCount,MaxEdgeShellCount) )
             EdgeShellTable = 0
-            Reject_Imperfect = .FALSE.            
+            Reject_Imperfect = .FALSE.
 
             CALL Info(Caller,'Maximum number of owner-shell elements for one edge: '&
                 //I2S(MaxEdgeShellCount),Level=10)
@@ -8446,10 +8661,10 @@ END SUBROUTINE DerivateExportedVariables
 
         NoFound = COUNT( EdgeShellCount == 0 )
         IF (NoFound > 0)  CALL Warn(Caller,'The number of deactivated interface edges: '//I2S(NoFound))
-        m = COUNT( EdgeShellCount > 1 ) 
+        m = COUNT( EdgeShellCount > 1 )
         CALL Info(Caller,'Number of edges with several owner-shell elements: '//I2S(m),Level=10)
- 
-       
+
+
         ! Find the solid elements that have edges on the solid-shell interface.
         ! Count how many times an interface edge is associated with such solid element.
         ! Also, count how many times a node is called to construct an interface edge
@@ -8457,11 +8672,11 @@ END SUBROUTINE DerivateExportedVariables
         !
         DO Phase = 0,1
           EdgeSolidCount = 0
-          
-          DO t=1,Mesh % NumberOfBulkElements 
+
+          DO t=1,Mesh % NumberOfBulkElements
             Element => Mesh % Elements(t)
-            Indexes => Element % NodeIndexes 
-            
+            Indexes => Element % NodeIndexes
+
             n = Element % TYPE % ElementCode
             ! Solid element must be 3D element
             IF( n < 500 ) CYCLE
@@ -8470,24 +8685,24 @@ END SUBROUTINE DerivateExportedVariables
             k = COUNT( InterfacePerm(Indexes) > 0 )
             IF( k < 2 ) CYCLE
 
-            ! We must have solid equation present everywhere 
-            IF(ANY( SPerm(Indexes) == 0 ) ) CYCLE 
-            
+            ! We must have solid equation present everywhere
+            IF(ANY( SPerm(Indexes) == 0 ) ) CYCLE
+
             ! Ok, now associate the solid element with the mesh edge
             DO i = 1, Element % Type % NumberOfEdges
               j = Element % EdgeIndexes(i)
 
-              ! Is this an active edge?               
+              ! Is this an active edge?
               k = EdgePerm(j)
               IF( k == 0 ) CYCLE
 
               Edge => Mesh % Edges(j)
               EdgeSolidCount(k) = EdgeSolidCount(k) + 1
-              
+
               IF( Phase == 1 ) THEN
                 NodeHits(Edge % NodeIndexes) = NodeHits(Edge % NodeIndexes) + 1
                 EdgeSolidTable(k,EdgeSolidCount(k)) = t
-              END IF                                           
+              END IF
             END DO
           END DO
 
@@ -8506,13 +8721,13 @@ END SUBROUTINE DerivateExportedVariables
         ! Finally, start to create entries related to the coupling.
         ! "s" refers to solid and "f" to shell.
         !
-        n = Mesh % MaxElementNodes 
+        n = Mesh % MaxElementNodes
         ALLOCATE( Basis(n), dBasisdx(n,3), Nodes % x(n), Nodes % y(n), Nodes % z(n) )
 
         ! Memorize the original values
         ALLOCATE( A_f0( SIZE( A_f % Values ) ) )
         A_f0 = A_f % Values
-                
+
         IF (DrillingDOFs) THEN
           ALLOCATE(rhs0(SIZE(A_f % rhs)))
           rhs0 = A_f % rhs
@@ -8522,8 +8737,8 @@ END SUBROUTINE DerivateExportedVariables
           END IF
         END IF
 
-        ! First, zero the rows related to directional derivative dofs, 
-        ! i.e. the components 4,5,6. 
+        ! First, zero the rows related to directional derivative dofs,
+        ! i.e. the components 4,5,6.
         !
         DO t=1,Mesh % NumberOfEdges
           IF( EdgePerm(t) == 0 ) CYCLE
@@ -8559,7 +8774,7 @@ END SUBROUTINE DerivateExportedVariables
         IF (CheckWeights) THEN
           ! We shall perform an additional check that the logic works as planned.
           ALLOCATE( TestArray(6*Mesh % NumberOfNodes) )
-          TestArray = 0.0_dp          
+          TestArray = 0.0_dp
         END IF
 
         ! Create weights for the averaging of constraints when the drilling DOFs
@@ -8569,7 +8784,7 @@ END SUBROUTINE DerivateExportedVariables
         !
         IF (DrillingDOFs) THEN
           DO t=1,Mesh % NumberOfEdges
-            
+
             Interface_Edge_Id = EdgePerm(t)
             IF( Interface_Edge_Id == 0 ) CYCLE
 
@@ -8578,7 +8793,7 @@ END SUBROUTINE DerivateExportedVariables
             DO k1 = 1, EdgeShellCount(Interface_Edge_Id)
 
               ShellElement => Mesh % Elements( EdgeShellTable(Interface_Edge_Id,k1) )
-              
+
               ! Get the director at the center of the interface edge
               d(:) = 0.0_dp
               DO ii = 1, Edge % Type % NumberOfNodes
@@ -8592,15 +8807,15 @@ END SUBROUTINE DerivateExportedVariables
               d = 1.0_dp/SQRT(SUM(d**2)) * d
               Director(1:3) = d(1:3)
 
-              NormalDir = 1              
+              NormalDir = 1
               DO i=2,3
                 IF (ABS(Director(i)) > ABS(Director(NormalDir))) NormalDir = i
               END DO
 
-              DO k2 = 1, EdgeSolidCount(Interface_Edge_Id)        
+              DO k2 = 1, EdgeSolidCount(Interface_Edge_Id)
                 DO ii = 1, 2
-                  i = Edge % NodeIndexes(ii)           
-                  jf = FPerm(i)      
+                  i = Edge % NodeIndexes(ii)
+                  jf = FPerm(i)
                   DO lf = 4, 6
                     kf = fdofs*(jf-1)+lf
 
@@ -8619,26 +8834,26 @@ END SUBROUTINE DerivateExportedVariables
         PICK_INTERFACE_EDGES: DO t=1,Mesh % NumberOfEdges
 
           Interface_Edge_Id = EdgePerm(t)
-          IF( Interface_Edge_Id == 0 ) CYCLE         
+          IF( Interface_Edge_Id == 0 ) CYCLE
 
           Edge => Mesh % Edges(t)
-          Indexes => Edge % NodeIndexes          
-          
+          Indexes => Edge % NodeIndexes
+
           ! We shall retrieve tying information at the centre of the interface edge.
           ! By construction an edge is identified by two nodes, but let's be generic.
           n = Edge % Type % NumberOfNodes
           x = SUM( Mesh % Nodes % x(Indexes) ) / n
-          y = SUM( Mesh % Nodes % y(Indexes) ) / n 
-          z = SUM( Mesh % Nodes % z(Indexes) ) / n 
+          y = SUM( Mesh % Nodes % y(Indexes) ) / n
+          z = SUM( Mesh % Nodes % z(Indexes) ) / n
 
           !
-          ! If the interface edge has several owner-shell elements, distinct shell 
-          ! elements may have different director definitions and then different constraints 
+          ! If the interface edge has several owner-shell elements, distinct shell
+          ! elements may have different director definitions and then different constraints
           ! may arise. The following loop is used to construct an average constraint.
           !
-          ! The count of the different approximations of a rotation is 
+          ! The count of the different approximations of a rotation is
           ! EdgeShellCount(Interface_Edge_Id) per an edge. To get a single
-          ! approximation per an edge, we should assemble a fraction 
+          ! approximation per an edge, we should assemble a fraction
           ! 1/EdgeShellCount(Interface_Edge_Id) per an edge to average. We shall
           ! average the rotations at an edge as constants, so that the same
           ! weighting works for the weighting of nodal rotations.
@@ -8665,11 +8880,11 @@ END SUBROUTINE DerivateExportedVariables
               !
               ! In the case of drilling rotation formulation, the tangential components
               ! trace of the global rotations ROT is related to the directional derivative
-              ! of the displacement field u by -Du[d] x d = d x ROT x d. This implementation 
+              ! of the displacement field u by -Du[d] x d = d x ROT x d. This implementation
               ! is limited to cases where the director is aligned with one of the global
-              ! coordinate axes. Find the closest one and use that. 
+              ! coordinate axes. Find the closest one and use that.
               !
-              NormalDir = 1              
+              NormalDir = 1
               DO i=2,3
                 IF (ABS(Director(i)) > ABS(Director(NormalDir))) NormalDir = i
               END DO
@@ -8682,15 +8897,15 @@ END SUBROUTINE DerivateExportedVariables
                 END IF
               END IF
             END IF
-        
+
             ! Then go through each solid element associated with the interface edge and
             ! create matrix entries defining the interaction conditions for the
-            ! directional derivatives and corresponding forces. 
+            ! directional derivatives and corresponding forces.
             !
             SOLIDS_SHARING_INTERFACE_EDGE: DO k2 = 1, EdgeSolidCount(Interface_Edge_Id)
 
               Element => Mesh % Elements( EdgeSolidTable(Interface_Edge_Id,k2) )
-              Indexes => Element % NodeIndexes 
+              Indexes => Element % NodeIndexes
 
               n = Element % TYPE % NumberOfNodes
               Nodes % x(1:n) = Mesh % Nodes % x(Indexes)
@@ -8701,11 +8916,11 @@ END SUBROUTINE DerivateExportedVariables
               CALL GlobalToLocal( u, v, w, x, y, z, Element, Nodes )
 
               ! Evaluate the basis functions for the solid at the center of the interface edge:
-              stat = ElementInfo( Element, Nodes, u, v, w, detJ, Basis, dBasisdx )          
+              stat = ElementInfo( Element, Nodes, u, v, w, detJ, Basis, dBasisdx )
 
               NODES_ON_EDGE: DO ii = 1, 2
-                i = Edge % NodeIndexes(ii)           
-                jf = FPerm(i)      
+                i = Edge % NodeIndexes(ii)
+                jf = FPerm(i)
 
                 ! It is not self-evident how we should sum up conditions when several
                 ! shell and solid elements are related to a single edge. Ideally, only
@@ -8715,7 +8930,7 @@ END SUBROUTINE DerivateExportedVariables
                 ! rotation.
 
                 IF (.NOT. DrillingDOFs) THEN
-                  Weight = 1.0_dp / NodeHits(i) 
+                  Weight = 1.0_dp / NodeHits(i)
                   weight = weight0 * weight
                 END IF
 
@@ -8759,10 +8974,10 @@ END SUBROUTINE DerivateExportedVariables
                             val = -dBasisdx(p,3)
                           END SELECT
                         END IF
-                        
+
                         CALL AddToMatrixElement(A_fs,kf,ks,weight*val)
                         DO k=A_f % Rows(kf),A_f % Rows(kf+1)-1
-                          CALL AddToMatrixElement(A_sf,ks,A_f % Cols(k),-weight*val*A_f0(k)) 
+                          CALL AddToMatrixElement(A_sf,ks,A_f % Cols(k),-weight*val*A_f0(k))
                         END DO
 
                         IF( EnsureTrans ) THEN
@@ -8770,8 +8985,8 @@ END SUBROUTINE DerivateExportedVariables
                           DO k=A_f % Rows(kf),A_f % Rows(kf+1)-1
                             CALL AddToMatrixElement(A_fs,A_f % Cols(k),ks,0.0_dp)
                           END DO
-                        END IF                          
-                        
+                        END IF
+
                       END DO
 
                     ELSE
@@ -8794,9 +9009,9 @@ END SUBROUTINE DerivateExportedVariables
 
                   ELSE
                     !
-                    ! Directional derivative dofs D_{i+3} of the shell equations: 
-                    ! We try to enforce the condition D_{i+3}=-<(grad u)d,e_i> 
-                    ! where i=1,2,3; i+3=lf, d is director, e_i is unit vector, and 
+                    ! Directional derivative dofs D_{i+3} of the shell equations:
+                    ! We try to enforce the condition D_{i+3}=-<(grad u)d,e_i>
+                    ! where i=1,2,3; i+3=lf, d is director, e_i is unit vector, and
                     ! u is the displacement field of the solid.
                     !
                     DO p = 1, n
@@ -8812,13 +9027,13 @@ END SUBROUTINE DerivateExportedVariables
                         IF( EnsureTrans ) THEN
                           CALL AddToMatrixElement(A_sf,ks,kf,0.0_dp)
                         END IF
-                        
+
                         ! Here the idea is to distribute the implicit moments of the shell solver
                         ! to forces for the solid solver. So even though the stiffness matrix related to the
                         ! directional derivatives is nullified, the forces are not forgotten.
-                        ! This part may be thought of as being based on two (Råback's) conjectures: 
-                        ! in the first place the Lagrange variable formulation should bring us to a symmetric 
-                        ! coefficient matrix and the values of Lagrange variables can be estimated as nodal 
+                        ! This part may be thought of as being based on two (Råback's) conjectures:
+                        ! in the first place the Lagrange variable formulation should bring us to a symmetric
+                        ! coefficient matrix and the values of Lagrange variables can be estimated as nodal
                         ! reactions obtained by performing a matrix-vector product.
                         !
                         ! Note that no attempt is currently made to transfer external moment
@@ -8829,9 +9044,9 @@ END SUBROUTINE DerivateExportedVariables
                         !
                         ! Note that the minus sign of the entries is correct here:
                         DO k=A_f % Rows(kf),A_f % Rows(kf+1)-1
-                          CALL AddToMatrixElement(A_sf,ks,A_f % Cols(k),-weight*val*A_f0(k)) 
+                          CALL AddToMatrixElement(A_sf,ks,A_f % Cols(k),-weight*val*A_f0(k))
                         END DO
-                        
+
                         IF( EnsureTrans ) THEN
                           DO k=A_f % Rows(kf),A_f % Rows(kf+1)-1
                             CALL AddToMatrixElement(A_fs,A_f % Cols(k),ks,0.0_dp)
@@ -8873,7 +9088,7 @@ END SUBROUTINE DerivateExportedVariables
             CALL Info(Caller, 'Weight check done', Level=10)
           END IF
         END IF
-        
+
         DEALLOCATE( Basis, dBasisdx, Nodes % x, Nodes % y, Nodes % z )
         DEALLOCATE(A_f0, NodeHits, InterfacePerm, EdgePerm, EdgeShellCount, EdgeSolidCount, &
             EdgeShellTable, EdgeSolidTable)
@@ -8886,41 +9101,41 @@ END SUBROUTINE DerivateExportedVariables
       END BLOCK
     END IF
 
-    
+
     ! Note: we may have to recheck this coupling if visiting for 2nd time!
     !
     ! Three DOFs for both shells and solids are the real Cartesian components of
-    ! the displacement. Hence we can deal with the common parts of solid-solid and 
+    ! the displacement. Hence we can deal with the common parts of solid-solid and
     ! solid-shell coupling in same subroutine.
     !
-    IF( IsSolid .OR. IsShell ) THEN  
+    IF( IsSolid .OR. IsShell ) THEN
       ncount = 0
       DO i=1,Mesh % NumberOfNodes
-        jf = FPerm(i)      
+        jf = FPerm(i)
         js = SPerm(i)
 
         ! We set coupling at nodes that belong to both equations.
         IF( jf == 0 .OR. js == 0 ) CYCLE
         ncount = ncount + 1
 
-        ! For the given node go through all displacement components. 
+        ! For the given node go through all displacement components.
         DO j = 1, dim
           ! Indices for matrix rows
           kf = fdofs*(jf-1)+j
           ks = sdofs*(js-1)+j
 
           ! This is the original diagonal entry of the stiffness matrix.
-          ! Let's keep it so that Dirichlet conditions are ideally set. 
-          vdiag = A_f % Values( A_f % Diag(kf) ) 
+          ! Let's keep it so that Dirichlet conditions are ideally set.
+          vdiag = A_f % Values( A_f % Diag(kf) )
 
           ! Copy the force from rhs from "F" to "S" and zero it
           A_s % rhs(ks) = A_s % rhs(ks) + A_f % rhs(kf)
           A_f % rhs(kf) = 0.0_dp
 
           ! Copy the force in implicit form from "F" to "SF" coupling matrix, and zero it.
-          ! Now the solid equation includes forces of both equations. 
+          ! Now the solid equation includes forces of both equations.
           DO k=A_f % Rows(kf),A_f % Rows(kf+1)-1
-            IF( .NOT. ConstrainedS(ks) ) THEN        
+            IF( .NOT. ConstrainedS(ks) ) THEN
               CALL AddToMatrixElement(A_sf,ks,A_f % Cols(k), A_f % Values(k) )
               IF( EnsureTrans ) THEN
                 CALL AddToMatrixElement(A_fs,A_f % Cols(k),ks,0.0_dp)
@@ -8930,10 +9145,10 @@ END SUBROUTINE DerivateExportedVariables
 
             ! We zero the mass associated to the Dirichlet conditions since
             ! otherwise the inertia will affect the condition.
-            ! We use mass lumping since not all dofs of shell are present in the solid. 
+            ! We use mass lumping since not all dofs of shell are present in the solid.
             IF( DoLumping ) THEN
               IF( DoMass ) THEN
-                IF( .NOT. ConstrainedS(ks) ) THEN                     
+                IF( .NOT. ConstrainedS(ks) ) THEN
                   A_s % MassValues(A_s % Diag(ks)) = A_s % MassValues(A_s % Diag(ks)) + A_f % MassValues(k)
                 END IF
                 A_f % MassValues(k) = 0.0_dp
@@ -8943,11 +9158,11 @@ END SUBROUTINE DerivateExportedVariables
               END IF
             END IF
           END DO
-          
+
           ! Set Dirichlet Condition to "F" such that it is equal to "S".
           ! Basically we could eliminate displacement condition and do this afterwards
-          ! but this is much more economical. 
-          A_f % Values( A_f % Diag(kf)) = vdiag          
+          ! but this is much more economical.
+          A_f % Values( A_f % Diag(kf)) = vdiag
           CALL AddToMatrixElement(A_fs,kf,ks, -vdiag )
 
           IF( EnsureTrans ) THEN
@@ -8965,28 +9180,28 @@ END SUBROUTINE DerivateExportedVariables
     END IF
 
     CALL Info(Caller,'Number of nodes on interface: '&
-        //I2S(ncount),Level=10)    
+        //I2S(ncount),Level=10)
     CALL Info(Caller,'Number of entries in slave-master coupling matrix: '&
         //I2S(SIZE(A_fs % Values)),Level=10)
     CALL Info(Caller,'Number of entries in master-slave coupling matrix: '&
         //I2S(SIZE(A_sf % Values)),Level=10)
 
-    
+
     IF(.NOT. DoLumping ) THEN
       ! This is just summary version of the previous for mass & damp values
-      ! Now we know that the CRS matrix has been created. 
+      ! Now we know that the CRS matrix has been created.
       BLOCK
         REAL(KIND=dp), POINTER :: TmpValues(:),DerValues(:)
         INTEGER :: der
-        
+
         TmpValues => A_sf % Values
 
         DO der=1,2
           IF( der == 1 .AND. .NOT. DoDamp ) CYCLE
           IF( der == 2 .AND. .NOT. DoMass ) CYCLE
-          
+
           ncount = 0
-          
+
           IF( der == 1 ) THEN
             CALL Info(Caller,'Creating cross-terms for damping matrix',Level=10)
             IF(.NOT. ASSOCIATED( A_sf % DampValues ) ) THEN
@@ -8995,7 +9210,7 @@ END SUBROUTINE DerivateExportedVariables
             A_sf % DampValues = 0.0_dp
             ! We set pointer to DampValues so we can use AddToMatrixElement routine
             A_sf % Values => A_sf % DampValues
-            DerValues => A_f % DampValues 
+            DerValues => A_f % DampValues
           ELSE
             CALL Info(Caller,'Creating cross-terms for mass matrix',Level=10)
             IF(.NOT. ASSOCIATED( A_sf % MassValues ) ) THEN
@@ -9003,36 +9218,36 @@ END SUBROUTINE DerivateExportedVariables
             END IF
             A_sf % MassValues = 0.0_dp
             A_sf % Values => A_sf % MassValues
-            DerValues => A_f % MassValues 
+            DerValues => A_f % MassValues
           END IF
 
           DO i=1,Mesh % NumberOfNodes
             jf = FPerm(i)
-            js = SPerm(i)          
+            js = SPerm(i)
             IF( jf == 0 .OR. js == 0 ) CYCLE
-            
+
             DO j = 1, dim
               kf = fdofs*(jf-1)+j
-              ks = sdofs*(js-1)+j                                    
+              ks = sdofs*(js-1)+j
               DO k=A_f % Rows(kf),A_f % Rows(kf+1)-1
-                IF( .NOT. ConstrainedS(ks) ) THEN        
+                IF( .NOT. ConstrainedS(ks) ) THEN
                   CALL AddToMatrixElement(A_sf,ks,A_f % Cols(k), DerValues(k) )
                   ncount = ncount + 1
                 END IF
-                DerValues(k) = 0.0_dp              
+                DerValues(k) = 0.0_dp
               END DO
             END DO
           END DO
-          CALL Info(Caller,'Number of entries at interface: '//I2S(ncount),Level=10)    
+          CALL Info(Caller,'Number of entries at interface: '//I2S(ncount),Level=10)
         END DO
 
         A_sf % Values => TmpValues
-        
+
       END BLOCK
-    END IF     
-    
+    END IF
+
     CALL Info(Caller,'Structural coupling matrices created!',Level=20)
-    
+
   CONTAINS
 
 
@@ -9049,14 +9264,14 @@ END SUBROUTINE DerivateExportedVariables
       TYPE(Element_t), POINTER :: Element, Parent1, Parent2
       TYPE(Nodes_t), SAVE :: Nodes
       LOGICAL :: Solid1,Solid2
-      
+
 
       ! allocate elemental stuff
       n = Mesh % MaxElementNodes
       IF ( .NOT. ASSOCIATED( Nodes % x ) ) THEN
         ALLOCATE( Nodes % x(n), Nodes % y(n),Nodes % z(n) )
       END IF
-     
+
       ! Generate the permutation for the common nodes
       n = Mesh % NumberOfNodes
       ALLOCATE(CouplingPerm(n))
@@ -9065,85 +9280,85 @@ END SUBROUTINE DerivateExportedVariables
       ELSE WHERE
         CouplingPerm = 0
       END WHERE
-      j = 0 
+      j = 0
       DO i=1,n
         IF( CouplingPerm(i) > 0 ) THEN
           j = j + 1
           CouplingPerm(i) = j
         END IF
       END DO
-      CouplingNodes = j      
+      CouplingNodes = j
       PRINT *,'number of common nodes:',j
 
       ALLOCATE( CouplingNormals(j,3) )
       CouplingNormals = 0.0_dp
-      
+
       nbulk = Mesh % NumberOfBulkElements
       nbound = Mesh % NumberOfBoundaryElements
-      
+
       ! Sum up all the wall normals associated to coupling nodes together
       DO t=nbulk+1, nbulk+nbound
         Element => Mesh % Elements(t)
 
-        ! If there a node for which we need normal? 
+        ! If there a node for which we need normal?
         IF( COUNT( CouplingPerm( Element % NodeIndexes ) > 0 ) < 2 ) CYCLE
 
         IF( ANY( SVar % Perm( Element % NodeIndexes ) == 0 ) ) CYCLE
-        
+
         ! This needs to be an element where normal can be defined
         !IF( GetElementDim(Element) /= 2 ) CYCLE
         IF( Element % TYPE % ElementCode > 500 ) CYCLE
         IF( Element % TYPE % ElementCode < 300 ) CYCLE
-   
+
         IF( .NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-        
+
         n = Element % TYPE % NumberOfNodes
 
         !CALL GetElementNodes(Nodes,Element)
         Nodes % x(1:n) = Mesh % Nodes % x(Element % NodeIndexes)
         Nodes % y(1:n) = Mesh % Nodes % y(Element % NodeIndexes)
         Nodes % z(1:n) = Mesh % Nodes % z(Element % NodeIndexes)
-        
+
         ! Determine whether parents also are active on the solid
         Solid1 = .FALSE.
         Parent1 => Element % BoundaryInfo % Left
         IF( ASSOCIATED( Parent1 ) ) THEN
           Solid1 = ALL(  SVar % Perm( Parent1 % NodeIndexes ) > 0 )
         END IF
-        
+
         Solid2 = .FALSE.
         Parent2 => Element % BoundaryInfo % Right
         IF( ASSOCIATED( Parent2 ) ) THEN
           Solid2 = ALL(  SVar % Perm( Parent2 % NodeIndexes ) > 0 )
-        END IF        
+        END IF
 
         ! Only consider external walls with just either parent in solid
         IF( .NOT. ( Solid1 .NEQV. Solid2 ) ) CYCLE
-        
+
         ! Check that the normal points outward of the solid
         IF( Solid1 ) THEN
           Normal = NormalVector(Element,Nodes,Parent=Parent1)
         ELSE
           Normal = NormalVector(Element,Nodes,Parent=Parent2)
         END IF
-        
+
         n = Element % TYPE % NumberOfNodes
-        DO i=1,n          
+        DO i=1,n
           j = CouplingPerm( Element % NodeIndexes(i) )
           IF( j == 0 ) CYCLE
-          
+
           ! Note that we assume that normals are consistent in a way that they can be summed up
           ! and do not cancel each other
           WallNormal => CouplingNormals(j,:)
-          WallNormal = WallNormal + Normal 
-        END DO                  
+          WallNormal = WallNormal + Normal
+        END DO
       END DO
 
       ! Remove the shell normal from the wall normal
       DO t=1, nbulk+nbound
         Element => Mesh % Elements(t)
 
-        ! If there a node for which we need normal? 
+        ! If there a node for which we need normal?
         IF( COUNT( CouplingPerm( Element % NodeIndexes ) > 0 ) < 2 ) CYCLE
 
         ! Shell must be active for all nodes
@@ -9153,7 +9368,7 @@ END SUBROUTINE DerivateExportedVariables
         !IF( GetElementDim(Element) /= 2 ) CYCLE
         IF( Element % TYPE % ElementCode > 500 ) CYCLE
         IF( Element % TYPE % ElementCode < 300 ) CYCLE
-        
+
         n = Element % TYPE % NumberOfNodes
 
         !CALL GetElementNodes(Nodes,Element)
@@ -9163,7 +9378,7 @@ END SUBROUTINE DerivateExportedVariables
 
         ! Normal vector for shell, no need check the sign
         Normal = NormalVector(Element,Nodes)
- 
+
         DO i=1,n
           j = CouplingPerm( Element % NodeIndexes(i) )
           IF( j == 0 ) CYCLE
@@ -9178,24 +9393,24 @@ END SUBROUTINE DerivateExportedVariables
         WallNormal => CouplingNormals(i,:)
         sNormal = SQRT( SUM( WallNormal**2) )
         IF( sNormal > 1.0d-3 ) THEN
-          WallNormal = WallNormal / sNormal 
+          WallNormal = WallNormal / sNormal
           PRINT *,'WallNormal:',WallNormal
         ELSE
           j = j + 1
         END IF
       END DO
-      
+
       IF( j > 0 ) THEN
         CALL Fatal('DetermineCouplingNormals','Could not define normals count: '//I2S(j))
       END IF
-       
-      
+
+
     END SUBROUTINE DetermineCouplingNormals
 
 
   END SUBROUTINE StructureCouplingAssembly
 
-  
+
 !---------------------------------------------------------------------------------
 !> Multiply a linear system by a constant or a given scalar field.
 !
@@ -9210,7 +9425,7 @@ END SUBROUTINE DerivateExportedVariables
 !> c) The diagonal entries of the matrix
 !
 !> Possible uses of the routine include cases where the user wants to introduce diagonal
-!> implicit relaxation to the linear system, or to eliminate some coupling terms in 
+!> implicit relaxation to the linear system, or to eliminate some coupling terms in
 !> monolithic systems that make the solution of the linear problems more difficult.
 !----------------------------------------------------------------------------------
 
@@ -9226,7 +9441,7 @@ END SUBROUTINE DerivateExportedVariables
      TYPE( Variable_t), POINTER, OPTIONAL :: ToVar
      INTEGER, OPTIONAL :: ToType
      CHARACTER(*), OPTIONAL :: ToName
-       
+
      TYPE( Variable_t), POINTER :: TmpVar
      INTEGER :: TmpType
      INTEGER :: permsize,ipsize,varsize,i,j,k,n,m,e,t,allocstat,dofs
@@ -9243,7 +9458,7 @@ END SUBROUTINE DerivateExportedVariables
        CALL Warn(Caller,'Only IP fields can be swapped!: '//TRIM(FromVar % Name))
        RETURN
      END IF
-       
+
      CALL Info(Caller,'Swapping variable from ip field: '//TRIM(FromVar % Name),Level=8)
 
      TmpType = Variable_on_nodes_on_elements
@@ -9254,7 +9469,7 @@ END SUBROUTINE DerivateExportedVariables
          TmpType = ToVar % TYPE
        END IF
      END IF
-     
+
      DgField = ( TmpType == Variable_on_nodes_on_elements )
      NodalField = ( TmpType == Variable_on_nodes )
      ElemField = ( TmpType == Variable_on_elements )
@@ -9262,7 +9477,7 @@ END SUBROUTINE DerivateExportedVariables
      IF(.NOT. (DgField .OR. NodalField .OR. ElemField ) ) THEN
        CALL Fatal(Caller,'Wrong type of variable: '//I2S(TmpType))
      END IF
-     
+
      IF( PRESENT( ToName ) ) THEN
        TmpName = TRIM(ToName)
      ELSE IF( DgField ) THEN
@@ -9274,21 +9489,21 @@ END SUBROUTINE DerivateExportedVariables
      END IF
      CALL Info(Caller,'Projected variable is named: '//TRIM(TmpName),Level=20)
 
-          
+
      TmpVar => NULL()
      IF( PRESENT( ToVar ) ) THEN
        TmpVar => ToVar
-     ELSE 
-       TmpVar => VariableGet( Mesh % Variables, TmpName )       
+     ELSE
+       TmpVar => VariableGet( Mesh % Variables, TmpName )
      END IF
 
      dofs = FromVar % Dofs
-     Listed = ASSOCIATED( TmpVar ) 
+     Listed = ASSOCIATED( TmpVar )
      IF(.NOT. Listed ) THEN
        CALL Info(Caller,'Allocating temporal variable for projection',Level=20)
-       ALLOCATE( TmpVar )       
+       ALLOCATE( TmpVar )
        ! Inherit stuff from the primary field to temporal field
-       TmpVar % Name = TmpName 
+       TmpVar % Name = TmpName
        TmpVar % Dofs = dofs
        TmpVar % Type = TmpType
        TmpVar % NameLen = LEN_TRIM(TmpVar % Name)
@@ -9304,13 +9519,13 @@ END SUBROUTINE DerivateExportedVariables
        permsize = 0
        DO t=1,Mesh % NumberOfBulkElements
          Element => Mesh % Elements(t)
-         n = Element % TYPE % NumberOfNodes           
-         permsize = permsize + n            
+         n = Element % TYPE % NumberOfNodes
+         permsize = permsize + n
        END DO
      ELSE IF( ElemField ) THEN
        permsize = Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
      ELSE
-       permsize = Mesh % NumberOfNodes                  
+       permsize = Mesh % NumberOfNodes
      END IF
      CALL Info(Caller,'Size of permutation table: '//I2S(permsize),Level=20)
 
@@ -9322,12 +9537,12 @@ END SUBROUTINE DerivateExportedVariables
        ALLOCATE( TmpVar % Perm(permsize), STAT=allocstat )
        IF( allocstat /= 0 ) CALL Fatal(Caller,'Allocation error for TmpVar % Perm')
      END IF
-      
+
      ! Mark the existing permutations in the temporal variable
-     TmpVar % Perm = 0 
+     TmpVar % Perm = 0
      DO t=1,Mesh % NumberOfBulkElements
        Element => Mesh % Elements(t)
-       n = Element % Type % NumberOfNodes                     
+       n = Element % Type % NumberOfNodes
        e = Element % ElementIndex
        m = FromVar % Perm(e+1) - FromVar % Perm(e)
 
@@ -9356,47 +9571,49 @@ END SUBROUTINE DerivateExportedVariables
      varsize = j
      CALL Info(Caller,'Size of target variable: '//I2S(varsize),Level=20)
 
-     
+
      IF(ASSOCIATED( TmpVar % Values ) ) THEN
        IF( SIZE( TmpVar % Values ) < varsize * dofs ) DEALLOCATE( TmpVar % Values )
      END IF
      IF(.NOT. ASSOCIATED( TmpVar % Values ) ) THEN
        ALLOCATE( TmpVar % Values(varsize * dofs), STAT=allocstat)
-       IF( allocstat /= 0 ) CALL Fatal(Caller,'Allocation error for TmpVar % Values')      
+       IF( allocstat /= 0 ) CALL Fatal(Caller,'Allocation error for TmpVar % Values')
      END IF
      TmpVar % Values = 0.0_dp
-          
+     ! A reused target keeps the flag from its last body average.
+     TmpVar % DgAveraged = .FALSE.
+
      IF( NodalField ) THEN
        ALLOCATE( NodeHits(varsize) )
        NodeHits = 0
      END IF
-     
+
      DO t=1,Mesh % NumberOfBulkElements
        Element => Mesh % Elements(t)
-       n = Element % Type % NumberOfNodes            
+       n = Element % Type % NumberOfNodes
        e = Element % ElementIndex
 
        m = FromVar % Perm(e+1) - FromVar % Perm(e)
 
-       IF( m == 0 ) CYCLE 
+       IF( m == 0 ) CYCLE
 
        IF( DgField ) THEN
-         IF( ALL( TmpVar % Perm( Element % DgIndexes ) == 0 ) ) CYCLE          
+         IF( ALL( TmpVar % Perm( Element % DgIndexes ) == 0 ) ) CYCLE
        ELSE IF( ElemField ) THEN
          IF( TmpVar % Perm( t ) == 0 ) CYCLE
        ELSE
-         IF( ALL( TmpVar % Perm( Element % NodeIndexes ) == 0 ) ) CYCLE                  
+         IF( ALL( TmpVar % Perm( Element % NodeIndexes ) == 0 ) ) CYCLE
        END IF
 
        DO k=1,dofs
-         DO i=1,m        
-           j = FromVar % Perm(t) + i 
+         DO i=1,m
+           j = FromVar % Perm(t) + i
            fip(i) = FromVar % Values(dofs*(j-1)+k)
          END DO
 
          IF( ElemField ) THEN
-           j = TmpVar % Perm( t ) 
-           TmpVar % Values(dofs*(j-1)+k) = SUM( fip(1:m) ) / m 
+           j = TmpVar % Perm( t )
+           TmpVar % Values(dofs*(j-1)+k) = SUM( fip(1:m) ) / m
            CYCLE
          END IF
 
@@ -9409,8 +9626,8 @@ END SUBROUTINE DerivateExportedVariables
            Indexes => Element % NodeIndexes
          END IF
 
-         DO i=1,n        
-           j = TmpVar % Perm( Indexes(i) ) 
+         DO i=1,n
+           j = TmpVar % Perm( Indexes(i) )
            IF( j > 0 ) THEN
              IF( DgField ) THEN
                TmpVar % Values(dofs*(j-1)+k) = fdg(i)
@@ -9430,21 +9647,21 @@ END SUBROUTINE DerivateExportedVariables
          CALL VariableAppend( Mesh % Variables,TmpVar)
        END IF
      END IF
-            
+
      IF( DgField ) THEN
        CALL Info(Caller,'Swapping variable from ip to dg done',Level=12)
      ELSE IF( ElemField ) THEN
        CALL Info(Caller,'Swapping variable from ip to elemental done',Level=12)
      ELSE
        DO k=1,dofs
-         WHERE( NodeHits > 0 ) 
+         WHERE( NodeHits > 0 )
            TmpVar % Values(k::dofs) = TmpVar % Values(k::dofs) / NodeHits
          END WHERE
        END DO
-       DEALLOCATE( NodeHits ) 
+       DEALLOCATE( NodeHits )
        CALL Info(Caller,'Swapping variable from ip to nodal done',Level=12)
      END IF
-     
+
    END SUBROUTINE Ip2DgSwapper
    !-------------------------------------------------------------------------------------
 
@@ -9461,7 +9678,7 @@ END SUBROUTINE DerivateExportedVariables
      INTEGER :: LagSize
 
      INTEGER, PARAMETER :: MAX_LAGRANGE_NODES = 729
- 
+
      TYPE(Solver_t), POINTER, SAVE :: PDefsSolver => NULL()
      TYPE(Variable_t), POINTER :: TmpVar
      TYPE(Element_t), POINTER :: Element
@@ -9479,18 +9696,18 @@ END SUBROUTINE DerivateExportedVariables
      IF(.NOT. ASSOCIATED(FromVar) ) THEN
        CALL Fatal(Caller,'From variable is not associated!')
      END IF
-     
+
      CALL Info(Caller,'Swapping variable from p field to Lagrange field: '//TRIM(FromVar % Name),Level=8)
 
      IF (.NOT. Visited) THEN
        ! Pick some p-solver in order to handle special cases
        TmpVar => Mesh % Variables
        DO WHILE(ASSOCIATED(TmpVar))
-         IF (TmpVar % Valid) THEN 
+         IF (TmpVar % Valid) THEN
            IF (ASSOCIATED(TmpVar % Solver)) THEN
              IF (ALLOCATED(TmpVar % Solver % Def_Dofs)) THEN
                IF (ANY(TmpVar % Solver % Def_Dofs(:,:,6)>0)) THEN
-                 PDefsSolver => TmpVar % Solver  
+                 PDefsSolver => TmpVar % Solver
                  EXIT
                END IF
              END IF
@@ -9500,7 +9717,7 @@ END SUBROUTINE DerivateExportedVariables
        END DO
        Visited = .TRUE.
      END IF
-     
+
      ! We can only map p-variables and nodal variables!
      TmpType = FromVar % TYPE
      DgField = ( TmpType == Variable_on_nodes_on_elements )
@@ -9509,10 +9726,10 @@ END SUBROUTINE DerivateExportedVariables
        CALL Warn(Caller,'Wrong type of variable: '//I2S(TmpType))
        RETURN
      END IF
-               
+
      dofs = FromVar % Dofs
 
-     ToVar % Name = FromVar % Name 
+     ToVar % Name = FromVar % Name
      ToVar % Dofs = dofs
      ToVar % TYPE = TmpType
      ToVar % NameLen = FromVar % NameLen
@@ -9525,18 +9742,18 @@ END SUBROUTINE DerivateExportedVariables
        END IF
      END IF
      IF( .NOT. ASSOCIATED( ToVar % Values ) ) THEN
-       ALLOCATE( ToVar % Values( dofs * LagSize ) )       
+       ALLOCATE( ToVar % Values( dofs * LagSize ) )
      END IF
      ToVar % Values = 0.0_dp
-          
+
      ALLOCATE( pSol(dofs,MAX_LAGRANGE_NODES), lSol(dofs,MAX_LAGRANGE_NODES), &
-         pIndexes(MAX_LAGRANGE_NODES), lIndexes(MAX_LAGRANGE_NODES) ) 
+         pIndexes(MAX_LAGRANGE_NODES), lIndexes(MAX_LAGRANGE_NODES) )
      pSol = 0.0_dp
      lSol = 0.0_dp
-          
+
      DO t=1,Mesh % NumberOfBulkElements
        Element => Mesh % Elements(t)
-       
+
        IF (ASSOCIATED(FromVar % Solver)) THEN
          np = mGetElementDOFs(pIndexes, Element, FromVar % Solver)
        ELSE
@@ -9554,27 +9771,27 @@ END SUBROUTINE DerivateExportedVariables
          IF( ANY(FromVar % Perm(pIndexes(1:k)) == 0) ) CYCLE
        END IF
 
-       ! Copy from a global p-solution to local one (pSol) 
+       ! Copy from a global p-solution to local one (pSol)
        DO i=1,np
          j = pIndexes(i)
-         IF( ASSOCIATED(FromVar % Perm)) j = FromVar % Perm(j)         
-         DO k=1,dofs           
+         IF( ASSOCIATED(FromVar % Perm)) j = FromVar % Perm(j)
+         DO k=1,dofs
            IF(j>0) THEN
              pSol(k,i) = FromVar % Values(dofs*(j-1)+k)
            ELSE
              pSol(k,i) = 0.0_dp
            END IF
          END DO
-       END DO       
+       END DO
 
-       IF( ASSOCIATED( FromVar % Solver ) ) THEN      
+       IF( ASSOCIATED( FromVar % Solver ) ) THEN
          CALL HierarchicPToLagrange(Element, LagN, PSol, LSol, DOFs, FromVar % Solver)
        ELSE
          CALL HierarchicPToLagrange(Element, LagN, PSol, LSol, DOFs, PDefsSolver)
        END IF
-       
+
        ! Copy from the local Lagrange solution (lSol) to global one
-       nl = GetLagrangeIndexes( Mesh, LagN, Element, lIndexes ) 
+       nl = GetLagrangeIndexes( Mesh, LagN, Element, lIndexes )
        DO i=1,nl
          j = lIndexes(i)
          IF(j<=0 .OR. j>SIZE(LagPerm)) THEN
@@ -9583,7 +9800,7 @@ END SUBROUTINE DerivateExportedVariables
          END IF
          j = LagPerm(j)
          IF(j==0) CYCLE
-         DO k=1,dofs           
+         DO k=1,dofs
            ToVar % Values(dofs*(j-1)+k) = lSol(k,i)
          END DO
        END DO
@@ -9593,23 +9810,23 @@ END SUBROUTINE DerivateExportedVariables
      !IF( NodalField ) THEN
      !  ALLOCATE( NodeHits(varsize) )
      !  NodeHits = 0
-     !END IF               
+     !END IF
      !DO k=1,dofs
-     !  WHERE( NodeHits > 0 ) 
+     !  WHERE( NodeHits > 0 )
      !    TmpVar % Values(k::dofs) = TmpVar % Values(k::dofs) / NodeHits
      !  END WHERE
      !END DO
-     !DEALLOCATE( NodeHits ) 
+     !DEALLOCATE( NodeHits )
 
      CALL Info(Caller,'Swapping variable from p to Lagrange done',Level=12)
-     
+
    END SUBROUTINE P2LagrangeSwapper
    !-------------------------------------------------------------------------------------
 
 
-   
 
-  
+
+
    ! Generic evaluation of field value at given point of element.
    ! The idea is that the field value to be evaluated may be nodal, elemental,
    ! dg, or gauss point field. Perhaps even edge or face element field.
@@ -9632,7 +9849,7 @@ END SUBROUTINE DerivateExportedVariables
      REAL(KIND=dp) :: vValues(100),fValues(100)
      REAL(KIND=dp), POINTER :: rValues(:)
      COMPLEX(KIND=dp), POINTER :: cValues(:)
-     INTEGER :: dofs,n,i,j,k,l,i1,i2,nip     
+     INTEGER :: dofs,n,i,j,k,l,i1,i2,nip
      LOGICAL :: GotIt, IsEigen
 
 
@@ -9651,7 +9868,7 @@ END SUBROUTINE DerivateExportedVariables
        END IF
      END IF
 
-     IF( PRESENT( EigenI ) ) THEN       
+     IF( PRESENT( EigenI ) ) THEN
        IF( dofs > 1 ) THEN
          cValues => Var % EigenVectors(eigeni,dofi :: dofs )
        ELSE
@@ -9668,9 +9885,9 @@ END SUBROUTINE DerivateExportedVariables
      END IF
 
      IF( Var % TYPE == Variable_on_nodes ) THEN
-       VIndexes(1:n) = Var % Perm( Element % NodeIndexes ) 
+       VIndexes(1:n) = Var % Perm( Element % NodeIndexes )
 
-       IF( ALL( VIndexes(1:n) /= 0 ) ) THEN         
+       IF( ALL( VIndexes(1:n) /= 0 ) ) THEN
          IF( IsEigen ) THEN
            cVal = SUM( Basis(1:n) * cvalues( VIndexes(1:n) ) )
          ELSE
@@ -9680,7 +9897,7 @@ END SUBROUTINE DerivateExportedVariables
        END IF
 
      ELSE IF( Var % TYPE == Variable_on_nodes_on_elements ) THEN
-       VIndexes(1:n) = Var % Perm( Element % DGIndexes ) 
+       VIndexes(1:n) = Var % Perm( Element % DGIndexes )
 
        IF( ALL( VIndexes(1:n) /= 0 ) ) THEN
          IF( isEigen ) THEN
@@ -9696,15 +9913,15 @@ END SUBROUTINE DerivateExportedVariables
 
        IF( j > 0 ) THEN
          IF( isEigen ) THEN
-           cVal = rValues( j ) 
+           cVal = rValues( j )
          ELSE
-           Val = rValues( j ) 
+           Val = rValues( j )
          END IF
          GotIt = .TRUE.
        END IF
 
-     ELSE IF( Var % Type == Variable_on_gauss_points ) THEN              
-       i1 = Var % Perm(Element % ElementIndex)       
+     ELSE IF( Var % Type == Variable_on_gauss_points ) THEN
+       i1 = Var % Perm(Element % ElementIndex)
        i2 = Var % Perm(Element % ElementIndex+1)-1
        nip = i2-i1
        IF(nip > 0) THEN
@@ -9713,7 +9930,7 @@ END SUBROUTINE DerivateExportedVariables
          ELSE
            VValues(1:nip) = rValues(i1:i2-1)
          END IF
-         CALL Ip2DgFieldInElement( Mesh, Element, nip, VValues, n, FValues )         
+         CALL Ip2DgFieldInElement( Mesh, Element, nip, VValues, n, FValues )
 
          Val = SUM( Basis(1:n) * FValues(1:n) )
 
@@ -9730,16 +9947,16 @@ END SUBROUTINE DerivateExportedVariables
      END IF
 
      IF( IsEigen ) THEN
-       Val = REAL( cVal ) 
-       IF( PRESENT( imVal ) ) imVal = AIMAG( cVal ) 
+       Val = REAL( cVal )
+       IF( PRESENT( imVal ) ) imVal = AIMAG( cVal )
      END IF
 
-     
+
    END FUNCTION EvalFieldAtElem
    !---------------------------------------------------------------------------------------
 
 
-   
+
    ! When we have a transient and time-periodic system it may be
    ! beneficial to store the values and use them as an initial guess
    ! for the next round. This tabulates the system and performs the
@@ -9747,22 +9964,22 @@ END SUBROUTINE DerivateExportedVariables
    ! solver for a given steady-state iteration.
    !-----------------------------------------------------------------------------
    SUBROUTINE StoreCyclicSolution(Solver)
-     
+
      TYPE CyclicSol_t
        REAL(KIND=dp), ALLOCATABLE :: PeriodicSol(:,:), PeriodicMult(:,:), &
            PeriodicNrm(:), PeriodicChange(:), dx(:), dy(:)
        LOGICAL :: DoGuess = .FALSE., PeriodicConv = .FALSE.
-       INTEGER :: NConv = 0, N1st = 0       
+       INTEGER :: NConv = 0, N1st = 0
      END TYPE CyclicSol_t
-     
-     TYPE(Solver_t), POINTER :: Solver     
+
+     TYPE(Solver_t), POINTER :: Solver
      TYPE(Model_t), POINTER :: Model
 
      REAL(KIND=dp), POINTER :: PeriodicSol(:,:), PeriodicMult(:,:), &
          PeriodicNrm(:), PeriodicChange(:), dx(:), dy(:)
      LOGICAL :: DoGuess, PeriodicConv
-     INTEGER :: NConv, N1st       
-     
+     INTEGER :: NConv, N1st
+
      LOGICAL :: Found
      TYPE(Variable_t), POINTER :: v
      REAL(KIND=dp), POINTER :: x(:), y(:)
@@ -9771,11 +9988,11 @@ END SUBROUTINE DerivateExportedVariables
      TYPE(Variable_t), POINTER :: Var
      REAL(KIND=dp) :: Relax, AveErr, AveNrm, Tol
      CHARACTER(*), PARAMETER :: Caller = 'StoreCyclicSolution'
-     INTEGER :: nSol     
+     INTEGER :: nSol
      TYPE(CyclicSol_t), POINTER :: Sols(:) => NULL(), pSol
      CHARACTER(:), ALLOCATABLE :: MultName
-     
-     
+
+
      SAVE Sols
 
      CALL Info(Caller,'Saving and restoring cyclic solution!',Level=7)
@@ -9784,28 +10001,28 @@ END SUBROUTINE DerivateExportedVariables
      IF(.NOT. ASSOCIATED( Sols ) ) THEN
        ALLOCATE( Sols(Model % NumberOfSolvers ) )
      END IF
-     
-     v => VariableGet( Solver % Mesh % Variables, 'coupled iter' )     
+
+     v => VariableGet( Solver % Mesh % Variables, 'coupled iter' )
      IF( NINT(v % Values(1)) > 1 ) RETURN
 
      Ncycle = ListGetInteger( Model % Simulation,'Periodic Timesteps',Found)
      IF(.NOT. Found ) THEN
        CALL Fatal(Caller,'"Periodic Timesteps" needed to store the cyclic solution!')
-     END IF       
-     Ntimes = ListGetInteger( Model % Simulation,'Number of Times',Found )  
+     END IF
+     Ntimes = ListGetInteger( Model % Simulation,'Number of Times',Found )
      Nslices = ListGetInteger( Model % Simulation,'Number of Slices',Found )
 
-     ParallelSlices = ( Nslices > 1 ) 
+     ParallelSlices = ( Nslices > 1 )
      ParallelTime = ( Ntimes > 1 )
      IF( ParallelTime ) Ncycle = Ncycle / Ntimes
-     
+
      v => VariableGet( Solver % Mesh % Variables, 'timestep' )
      Ntime = NINT(v % Values(1))
 
      ! Nothing to do before solution exists
      IF( Ntime == 1 ) RETURN
-     
-     x => Solver % Variable % Values 
+
+     x => Solver % Variable % Values
      IF(.NOT. ASSOCIATED( x ) ) THEN
        CALL Warn(Caller,'Cannot store solution without a solution!')
        RETURN
@@ -9814,37 +10031,37 @@ END SUBROUTINE DerivateExportedVariables
      IF( ASSOCIATED( Solver % Matrix ) ) THEN
        n = Solver % Matrix % NumberOfRows
      ELSE
-       n = SIZE( x ) 
+       n = SIZE( x )
      END IF
-     
-     Relax = ListGetConstReal( Solver % Values,'Parallel Timestepping Relaxation Factor',Found ) 
+
+     Relax = ListGetConstReal( Solver % Values,'Parallel Timestepping Relaxation Factor',Found )
      IF(.NOT. Found) Relax = 1.0_dp
-     
-     GuessMode = ListGetInteger( Solver % Values,'Cyclic Guess Mode',Found ) 
-     LGuessMode = ListGetInteger( Solver % Values,'Cyclic Lagrange Guess Mode',Found ) 
+
+     GuessMode = ListGetInteger( Solver % Values,'Cyclic Guess Mode',Found )
+     LGuessMode = ListGetInteger( Solver % Values,'Cyclic Lagrange Guess Mode',Found )
      IF(.NOT. Found) LGuessMode = GuessMode
 
-     
+
      ExportMult = ListGetLogical( Solver % Values, 'Cyclic Lagrange Multiplier', Found )
      IF(.NOT. Found ) THEN
-       ExportMult = ListGetLogical( Solver % Values, 'Export Lagrange Multiplier', Found )          
+       ExportMult = ListGetLogical( Solver % Values, 'Export Lagrange Multiplier', Found )
      END IF
-       
+
      IF ( ExportMult ) THEN
-       MultName = LagrangeMultiplierName( Solver, SetUnfound = .TRUE. ) 
+       MultName = LagrangeMultiplierName( Solver, SetUnfound = .TRUE. )
        Var => VariableGet(Solver % Mesh % Variables, MultName)
-       ExportMult = ASSOCIATED( Var ) 
+       ExportMult = ASSOCIATED( Var )
        IF( ExportMult ) THEN
          y => Var % Values
          m = SIZE( y )
        END IF
      END IF
-     
+
 
      nSol = Solver % SolverId
-     pSol => Sols(nsol) 
-     
-     IF( Ntime == 2 ) THEN       
+     pSol => Sols(nsol)
+
+     IF( Ntime == 2 ) THEN
        ! allocate stuff to save vectors
        IF(.NOT. ALLOCATED( pSol % PeriodicSol ) ) THEN
          CALL Info(Caller,'Allocating for periodic solver values for Solver: '//I2S(nSol),Level=6)
@@ -9852,12 +10069,12 @@ END SUBROUTINE DerivateExportedVariables
          pSol % PeriodicSol = 0.0_dp
          pSol % PeriodicNrm = 0.0_dp
          pSol % PeriodicChange = 0.0_dp
-         
+
          IF( ExportMult ) THEN
            CALL Info(Caller,'Allocating for periodic Lagrange values of size: '//I2S(m),Level=6)
            ALLOCATE( pSol % PeriodicMult(m,Ncycle), pSol % dy(m) )
            pSol % PeriodicMult = 0.0_dp
-         END IF         
+         END IF
        END IF
      END IF
 
@@ -9865,48 +10082,48 @@ END SUBROUTINE DerivateExportedVariables
      ! Hence we make the original variables point to the Solver-specific variables.
      PeriodicSol => pSol % PeriodicSol
      PeriodicNrm => pSol % PeriodicNrm
-     PeriodicChange => pSol % PeriodicChange     
+     PeriodicChange => pSol % PeriodicChange
      dx => pSol % dx
      IF( ExportMult ) THEN
        PeriodicMult => pSol % PeriodicMult
        dy => pSol % dy
      END IF
-     
+
      DoGuess = pSol % doGuess
      PeriodicConv = pSol % PeriodicConv
      N1st = pSol % N1st
      NConv = pSol % NConv
- 
+
 
      ! Both should be in [1,Ncycle]
      Nstore = MODULO( Ntime-2,Ncycle)+1
-     Nguess = MODULO( Ntime-1,Ncycle)+1              
+     Nguess = MODULO( Ntime-1,Ncycle)+1
 
      ! Only add guessing if the values have not been tabulated.
-     ! When we return for next "run" then we may use already tabulated values.  
+     ! When we return for next "run" then we may use already tabulated values.
      IF(.NOT. DoGuess .AND. Ntime > Ncycle + 1 ) THEN
        DoGuess = .TRUE.
        N1st = Ntime
      END IF
-       
+
      ! This is the 1st iteration for which initial guess is provided.
      ! If we are a returning customer let's keep the initial guess intact.
      IF( DoGuess ) N1st = MIN( Ntime, N1st )
-     
+
      IF( NGuess == 1 .AND. ParallelTime ) THEN
        CALL Info(Caller,'Performing parallel initial guess!')
        CALL CommunicateCyclicSolution(n,x,Solver % Variable % PrevValues)
        IF( ExportMult ) THEN
          IF(ASSOCIATED( Var % PrevValues ) ) THEN
            CALL Info(Caller,'Performing parallel initial guess for Lagrange variable!')
-           CALL CommunicateCyclicSolution(m,y,Var % PrevValues)        
+           CALL CommunicateCyclicSolution(m,y,Var % PrevValues)
          ELSE
-           CALL Warn(Caller,'PrevValues does not exist for Lagrange variable!')           
+           CALL Warn(Caller,'PrevValues does not exist for Lagrange variable!')
          END IF
        END  IF
      END IF
 
-     
+
      ! Perform guess only when there is enough data
      IF( DoGuess ) THEN
        IF( GuessMode == 0 ) THEN
@@ -9917,16 +10134,16 @@ END SUBROUTINE DerivateExportedVariables
            dy = PeriodicMult(:,Nguess)-PeriodicMult(:,Nstore)
          END IF
        END IF
-     END IF       
-     
+     END IF
+
      PeriodicSol(:,Nstore) = x
      PeriodicNrm(Nstore) = Solver % Variable % Norm
      PeriodicChange(Nstore) = Solver % Variable % NonlinChange
-     
-     IF( ExportMult ) THEN       
+
+     IF( ExportMult ) THEN
        PeriodicMult(:,Nstore) = y
      END IF
-     
+
      IF( DoGuess ) THEN
        CALL Info(Caller,'Using values from previous cycle for initial guess!')
        IF( ExportMult ) THEN
@@ -9943,14 +10160,14 @@ END SUBROUTINE DerivateExportedVariables
 
        IF( ExportMult ) THEN
          IF( LGuessMode == 0 ) THEN
-           y = y + dy 
+           y = y + dy
          ELSE
            y = PeriodicMult(:,Nguess)
          END IF
        END IF
-       
+
      END IF
-     
+
      ! We have computed one full cycle to deduce we have converged.
      ! After having converged the third one is used for producing the results.
      !------------------------------------------------------------------------
@@ -9962,33 +10179,33 @@ END SUBROUTINE DerivateExportedVariables
        AveNrm = SUM( PeriodicNrm ) / Ncycle
        WRITE(Message,'(A,ES12.5)') 'Average cyclic norm '//I2S(Ntime)//': ',AveNrm
        CALL Info(Caller,Message )
-            
+
        IF( ParallelTime .OR. ParallelSlices ) THEN
          AveErr = ParallelReduction( AveErr ) / ParEnv % PEs
          WRITE(Message,'(A,ES12.5)') 'Parallel cyclic error '//I2S(Ntime)//': ',AveErr
-         CALL Info(Caller,Message )        
-         
+         CALL Info(Caller,Message )
+
          AveNrm = ParallelReduction( AveNrm ) / ParEnv % PEs
          WRITE(Message,'(A,ES12.5)') 'Parallel cyclic norm '//I2S(Ntime)//': ',AveNrm
-         CALL Info(Caller,Message )        
+         CALL Info(Caller,Message )
        END IF
-         
+
        mmin = ListGetInteger( Solver % Values,'Cyclic System Min Iterations',Found)
        Tol = ListGetCReal( Solver % Values,'Cyclic System Convergence Tolerance',Found)
 
        IF( Found ) THEN
          ! We want to start production from the 1st periodic timestep.
-         m = NINT( 1.0_dp * Ntime / Ncycle ) 
-         
+         m = NINT( 1.0_dp * Ntime / Ncycle )
+
          IF( Nguess == 1 .AND. AveErr < Tol .AND. m >= mmin ) THEN
            PeriodicConv = .TRUE.
-           CALL Info(Caller,'Cyclic convergence reached at step: '//I2S(Ntime),Level=4)         
-           m = NINT( 1.0_dp * Ntime / Ncycle ) 
-           CALL Info(Caller,'Cyclic convergence reached at cycle: '//I2S(m),Level=4)         
-           
+           CALL Info(Caller,'Cyclic convergence reached at step: '//I2S(Ntime),Level=4)
+           m = NINT( 1.0_dp * Ntime / Ncycle )
+           CALL Info(Caller,'Cyclic convergence reached at cycle: '//I2S(m),Level=4)
+
            ! Set marker to postprocessing solvers.
            V => VariableGet( Solver % Mesh % Variables, 'Produce' )
-           V % Values = 1.0_dp   
+           V % Values = 1.0_dp
          END IF
 
          ! Update counter if this is a converged solution.
@@ -9996,7 +10213,7 @@ END SUBROUTINE DerivateExportedVariables
            Nconv = Nconv + 1
            IF( Nconv == Ncycle ) THEN
              V => VariableGet( Solver % Mesh % Variables, 'Finish' )
-             V % Values = 1.0_dp  
+             V % Values = 1.0_dp
            END IF
          END IF
        END IF
@@ -10008,7 +10225,7 @@ END SUBROUTINE DerivateExportedVariables
      pSol % N1st = N1st
      pSol % NConv = NConv
 
-     
+
    CONTAINS
 
      ! This routine is associated to parallel timestepping.
@@ -10018,7 +10235,7 @@ END SUBROUTINE DerivateExportedVariables
      SUBROUTINE CommunicateCyclicSolution(n,x,prevx)
        REAL(KIND=dp), POINTER :: x(:),prevx(:,:)
        INTEGER :: n
-       
+
        INTEGER :: toproc, fromproc
        INTEGER :: mpistat(MPI_STATUS_SIZE), ierr
        REAL(KIND=dp), ALLOCATABLE :: tovals(:), fromvals(:)
@@ -10029,37 +10246,37 @@ END SUBROUTINE DerivateExportedVariables
        VisitedTimes = VisitedTimes + 1
 
        CALL Info(Caller,'Communicating data between time segments!',Level=5)
-       
+
        ! Sent data forward in time.
-       ! For multislice model the offset to next/previous partition is bigger. 
+       ! For multislice model the offset to next/previous partition is bigger.
        Nslices = ListGetInteger( CurrentModel % Simulation,'Number of Slices',Found )
        IF(.NOT. Found) Nslices = 1
-              
+
        toproc = MODULO( ParEnv % MyPe + Nslices, ParEnv % PEs )
        fromproc = MODULO( ParEnv % MyPe - Nslices, ParEnv % PEs )
-            
+
        ALLOCATE( tovals(n), fromvals(n) )
 
        !PRINT *,'TimeError'//I2S(ParEnv % Mype)//':',VisitedTimes, SUM(ABS(x-tovals))/SUM(ABS(x))
 
-       tovals = x         
+       tovals = x
        CALL CheckBuffer( 2*n+n*MPI_BSEND_OVERHEAD )
-       
+
        CALL MPI_BSEND( tovals, n, MPI_DOUBLE_PRECISION, &
            toproc, 2005, MPI_COMM_WORLD, ierr )
 
        CALL MPI_RECV( fromvals, n, MPI_DOUBLE_PRECISION, &
            fromproc, 2005, MPI_COMM_WORLD, mpistat, ierr )
 
-       prevx(:,1) = fromvals 
+       prevx(:,1) = fromvals
 
-       DEALLOCATE( tovals, fromvals ) 
+       DEALLOCATE( tovals, fromvals )
 
      END SUBROUTINE CommunicateCyclicSolution
-   
-     
+
+
    END SUBROUTINE StoreCyclicSolution
-   
+
 
    !----------------------------------------------------------------------
 
@@ -10069,17 +10286,17 @@ END SUBROUTINE DerivateExportedVariables
    ! coefficient and direction vector. If the direction is the velocity/displacement field
    ! this means that the amplitude is treated implicitly while the force direction is
    ! explicit. This should be called after assembling the finite element matrices but
-   ! before setting the Dirichlet BCs. 
+   ! before setting the Dirichlet BCs.
    !---------------------------------------------------------------------------------------
    SUBROUTINE SetImplicitFriction(Model, Solver, FrictionName, DirectionName )
      TYPE(Model_t) :: Model                       !< Complele model structure
      TYPE(Solver_t) :: Solver                     !< Solver for which to set the friction
      CHARACTER(LEN=*) :: FrictionName             !< Name of the friction coefficient
      CHARACTER(LEN=*), OPTIONAL :: DirectionName  !< Name of the optional direction field that may be used to set the direction
-         
+
      TYPE(Mesh_t), POINTER :: Mesh
      TYPE(Matrix_t), POINTER :: A
-     TYPE(Variable_t), POINTER :: FlowVar     
+     TYPE(Variable_t), POINTER :: FlowVar
      TYPE(Nodes_t), SAVE :: Nodes
      TYPE(ValueList_t), POINTER :: BC
      REAL(KIND=dp), POINTER :: Values(:)
@@ -10096,24 +10313,24 @@ END SUBROUTINE DerivateExportedVariables
      CHARACTER(*), PARAMETER :: Caller = 'SetImplicitFriction'
      INTEGER :: Indexes(100)
      REAL(KIND=dp) :: NodeCoeff(27)
-     
+
      IF(.NOT. ListCheckPresentAnyBC( Model, FrictionName ) ) RETURN
 
      CALL Info(Caller,'Setting fluid friction for boundaries on matrix level!',Level=7)
 
      Mesh => Model % Mesh
-     FlowVar => Solver % Variable 
+     FlowVar => Solver % Variable
      FlowPerm => FlowVar % Perm
-     A => Solver % Matrix        
+     A => Solver % Matrix
 
      dofs = FlowVar % dofs
      dim = CoordinateSystemDimension()
-               
+
      ALLOCATE( NodeDone( SIZE( FlowPerm ) ) )
      NodeDone = .FALSE.
 
      ExcludePressure = ListGetLogical( Solver % Values,'Implicit Friction Exclude Pressure',Found)
-     
+
      DO t = Mesh % NumberOfBulkElements+1, &
          Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
        Element => Mesh % Elements(t)
@@ -10121,7 +10338,7 @@ END SUBROUTINE DerivateExportedVariables
        DO bc_id = 1,Model % NumberOfBCs
          IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) EXIT
        END DO
-       IF( bc_id > Model % NumberOfBCs ) CYCLE      
+       IF( bc_id > Model % NumberOfBCs ) CYCLE
        BC => Model % BCs(bc_id) % Values
 
        IF( .NOT. ListCheckPresent( BC, FrictionName ) ) CYCLE
@@ -10132,28 +10349,28 @@ END SUBROUTINE DerivateExportedVariables
        n = Element % TYPE % NumberOfNodes
 
        nb = mGetElementDOFs( Indexes, Element, Solver )
-       
+
        ! Normal vector may be needed if this is not all normal-tangential nodes
        CALL CopyElementNodesFromMesh( Nodes, Mesh, n, NodeIndexes)
        Normal = NormalVector( Element, Nodes )
 
        NodeCoeff(1:n) = ListGetReal( BC, FrictionName, n, NodeIndexes, UnfoundFatal = .TRUE.)
-       
+
        DO i = 1, nb ! n
-         j = Indexes(i) ! Nodeindexes(i) 
+         j = Indexes(i) ! Nodeindexes(i)
 
          IF( NodeDone( j ) ) CYCLE
          IF( FlowPerm( j ) == 0 ) CYCLE
 
-         NodeDone( j ) = .TRUE.         
+         NodeDone( j ) = .TRUE.
 
          IF( i <= n ) THEN
            Coeff = NodeCoeff(i)
          ELSE
-           ! Ok, this is a little dirty and only works for constants. 
+           ! Ok, this is a little dirty and only works for constants.
            Coeff = SUM(NodeCoeff(1:n)) / n
          END IF
-           
+
          ! There is no point of setting too small friction coefficient
          IF(ABS(Coeff) < 1.0d-10) CYCLE
 
@@ -10174,19 +10391,19 @@ END SUBROUTINE DerivateExportedVariables
            DO k=2,dim
              IF( ABS( Normal(k) ) > ABS( Normal(DofN) ) ) DofN = k
            END DO
-           IF( ABS(Normal(dofN)) < 0.99 ) THEN
-             CALL Warn(Caller,'No normal-tangential system for implicit friction!')            
-           END IF           
+           IF( ABS(Normal(dofN)) < 0.99d0 ) THEN
+             CALL Warn(Caller,'No normal-tangential system for implicit friction!')
+           END IF
            IF( DofN == 1 ) THEN
              DofT1 = 2
            ELSE
              DofT1 = 1
            END IF
-           DofT2 = 6 - DofT1 - DofN           
+           DofT2 = 6 - DofT1 - DofN
            CALL TangentDirections(LocalNormal, LocalT1, LocalT2 )
          END IF
 
-         VeloCoeff = 0.0_dp           
+         VeloCoeff = 0.0_dp
 
          Found = .FALSE.
          IF( PRESENT( DirectionName ) ) THEN
@@ -10197,8 +10414,8 @@ END SUBROUTINE DerivateExportedVariables
            IF( dim == 3 ) VeloCoeff(DofT2) = SUM( VeloDir(1:dim,1) * LocalT2 )
          ELSE
            k = FlowPerm(j)
-           VeloCoeff(DofT1) = FlowVar % Values(Dofs*(k-1)+DofT1) 
-           IF(dim==3) VeloCoeff(DofT2) = FlowVar % Values(Dofs*(k-1)+DofT2) 
+           VeloCoeff(DofT1) = FlowVar % Values(Dofs*(k-1)+DofT1)
+           IF(dim==3) VeloCoeff(DofT2) = FlowVar % Values(Dofs*(k-1)+DofT2)
          END IF
 
          ! Normalize coefficient to unity so that it only represents the direction of the force
@@ -10208,21 +10425,21 @@ END SUBROUTINE DerivateExportedVariables
          ELSE
            CYCLE
          END IF
-         
-         ! Add the friction coefficient 
-         VeloCoeff = Coeff * VeloCoeff 
+
+         ! Add the friction coefficient
+         VeloCoeff = Coeff * VeloCoeff
 
          ! Matrix row associated to normal direction
-         j = FlowPerm( j ) 
-         k = DOFs * (j-1) + DofN 
+         j = FlowPerm( j )
+         k = DOFs * (j-1) + DofN
 
          ! Matrix row associated to the two tangent directions
-         k2 = DOFs * (j-1) + DofT1 
+         k2 = DOFs * (j-1) + DofT1
          A % Rhs(k2) = A % Rhs(k2) + VeloCoeff(DofT1) * A % Rhs(k)
 
          IF( dim == 3 ) THEN
            k3 = DOFs * (j-1) + DofT2
-           A % Rhs(k3) = A % Rhs(k3) + VeloCoeff(DofT2) * A % Rhs(k)             
+           A % Rhs(k3) = A % Rhs(k3) + VeloCoeff(DofT2) * A % Rhs(k)
          END IF
 
          DO l = A % Rows(k),A % Rows(k+1)-1
@@ -10233,36 +10450,36 @@ END SUBROUTINE DerivateExportedVariables
              IF( A % Cols(l2) == A % Cols(l) ) EXIT
            END DO
            A % Values(l2) = A % Values(l2) + VeloCoeff(DofT1) * A % Values(l)
-                     
+
            IF( dim == 3 ) THEN
              DO l3 = A % Rows(k3), A % Rows(k3+1)-1
                IF( A % Cols(l3) == A % Cols(l) ) EXIT
              END DO
              A % Values(l3) = A % Values(l3) + VeloCoeff(DofT2) * A % Values(l)
            END IF
-           
+
          END DO
        END DO
      END DO
 
-     n = COUNT( NodeDone ) 
+     n = COUNT( NodeDone )
      CALL Info(Caller,'Number of friction nodes set: '//I2S(n),Level=10)
 
      DEALLOCATE( NodeDone )
 
    END SUBROUTINE SetImplicitFriction
-   
 
-!> Computing nodal weight may be good when one needs to transform nodal 
-!> information back to continuous fields by dividing with the nodal weight. 
-!> Active either for the permutation defined by the primary variable of the 
+
+!> Computing nodal weight may be good when one needs to transform nodal
+!> information back to continuous fields by dividing with the nodal weight.
+!> Active either for the permutation defined by the primary variable of the
 !> solver, or for a permutation vector defined by an optional flag that
 !> is used as a mask to define the set of active nodes.
 !------------------------------------------------------------------------------
   SUBROUTINE CalculateNodalWeights(Solver,WeightAtBoundary,&
       Perm,VarName,Var)
 !------------------------------------------------------------------------------
-    IMPLICIT NONE 
+    IMPLICIT NONE
     TYPE(Solver_t) :: Solver
     LOGICAL :: WeightAtBoundary
     INTEGER, POINTER, OPTIONAL :: Perm(:)
@@ -10273,7 +10490,7 @@ END SUBROUTINE DerivateExportedVariables
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Variable_t), POINTER :: WeightsVar
     TYPE(ValueList_t), POINTER :: ElemParams
-    REAL(KIND=dp), POINTER :: Weights(:), Solution(:)    
+    REAL(KIND=dp), POINTER :: Weights(:), Solution(:)
     TYPE(Nodes_t) :: ElementNodes
     TYPE(Element_t), POINTER :: Element
     TYPE(GaussIntegrationPoints_t), TARGET :: IntegStuff
@@ -10288,7 +10505,7 @@ END SUBROUTINE DerivateExportedVariables
     Mesh => Solver % Mesh
     CoordSys = CurrentCoordinateSystem()
 
-    NULLIFY( WeightsVar ) 
+    NULLIFY( WeightsVar )
     IF( PRESENT( VarName ) ) THEN
       IntVarName = TRIM(VarName)
     ELSE IF ( WeightAtBoundary ) THEN
@@ -10303,28 +10520,28 @@ END SUBROUTINE DerivateExportedVariables
     ELSE
       MaskName = "Calculate " // TRIM(IntVarName)
     END IF
-      
+
     IF( WeightAtBoundary ) THEN
       ElemStart = Mesh % NumberOfBulkElements + 1
       ElemFin = Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
       UseMask = ListCheckPresentAnyBC( CurrentModel, MaskName )
     ELSE
       ElemStart = 1
-      ElemFin = Mesh % NumberOfBulkElements 
+      ElemFin = Mesh % NumberOfBulkElements
       UseMask = ListCheckPresentAnyBodyForce( CurrentModel, MaskName )
     END IF
 
     RequireLogical = .FALSE.
-    NULLIFY( IntPerm ) 
+    NULLIFY( IntPerm )
     IF ( .NOT. ASSOCIATED(WeightsVar) ) THEN
       IF( PRESENT( Perm ) ) THEN
-        IntPerm => Perm 
+        IntPerm => Perm
       ELSE
         IntPerm => Solver % Variable % Perm
       END IF
       IF( ASSOCIATED( IntPerm ) ) THEN
         NULLIFY( Solution )
-        n = MAXVAL( IntPerm ) 
+        n = MAXVAL( IntPerm )
         ALLOCATE( Solution(n))
         Solution = 0.0_dp
         CALL VariableAdd( Mesh % Variables, Mesh, Solver,&
@@ -10361,14 +10578,14 @@ END SUBROUTINE DerivateExportedVariables
     ElementNodes % y = 0.0_dp
     ElementNodes % z = 0.0_dp
     LocalIndexes = 0
-    
+
     DO e=ElemStart,ElemFin
 
       Element => Mesh % Elements( e )
       Indexes => Element % NodeIndexes
 
       n = Element % TYPE % NumberOfNodes
-      LocalIndexes(1:n) = IntPerm( Indexes ) 
+      LocalIndexes(1:n) = IntPerm( Indexes )
       IF( ANY( LocalIndexes(1:n) == 0 ) ) CYCLE
 
       IF( UseMask ) THEN
@@ -10399,7 +10616,7 @@ END SUBROUTINE DerivateExportedVariables
 
       IntegStuff = GaussPoints( Element )
 
-      DO t=1,IntegStuff % n        
+      DO t=1,IntegStuff % n
         U = IntegStuff % u(t)
         V = IntegStuff % v(t)
         W = IntegStuff % w(t)
@@ -10414,7 +10631,7 @@ END SUBROUTINE DerivateExportedVariables
           CALL CoordinateSystemInfo( Metric,SqrtMetric,Symb,dSymb,X,Y,Z )
           s = s * SqrtMetric
         END IF
-        
+
         Weights( LocalIndexes(1:n) ) = &
             Weights( LocalIndexes(1:n) ) + s * detJ * Basis(1:n)
       END DO
@@ -10428,7 +10645,7 @@ END SUBROUTINE DerivateExportedVariables
         CALL Warn('CalculateNodalWeights','Cannot communicate weights without parallel matrix!')
       END IF
     END IF
-      
+
     DEALLOCATE(Basis, ElementNodes % x, ElementNodes % y, &
         ElementNodes % z, LocalIndexes )
 
@@ -10443,8 +10660,8 @@ END SUBROUTINE DerivateExportedVariables
 !------------------------------------------------------------------------------
   SUBROUTINE CalculateEntityWeights(Model, Mesh)
 !------------------------------------------------------------------------------
-    IMPLICIT NONE 
-    TYPE(Model_t) :: Model 
+    IMPLICIT NONE
+    TYPE(Model_t) :: Model
     TYPE(Mesh_t), POINTER :: Mesh
 !------------------------------------------------------------------------------
     TYPE(Nodes_t) :: ElementNodes
@@ -10476,16 +10693,16 @@ END SUBROUTINE DerivateExportedVariables
     NoBodies = Model % NumberOfBodies
     NoMat = Model % NumberOfMaterials
     NoBF = Model % NumberOfBodyForces
-    
+
 
     ALLOCATE(Basis(n), &
         ElementNodes % x(n), ElementNodes % y(n), ElementNodes % z(n) )
 
     IF( .NOT. Mesh % EntityWeightsComputed ) THEN
       IF( NoBC > 0 ) ALLOCATE( Mesh % BCWeight(NoBC) )
-      IF( NoBodies > 0 ) ALLOCATE( Mesh % BodyWeight(NoBodies ) ) 
-      IF( NoMat > 0 ) ALLOCATE( Mesh % MaterialWeight(NoMat) ) 
-      IF( NoBF > 0 ) ALLOCATE( Mesh % BodyForceWeight(NoBF ) )       
+      IF( NoBodies > 0 ) ALLOCATE( Mesh % BodyWeight(NoBodies ) )
+      IF( NoMat > 0 ) ALLOCATE( Mesh % MaterialWeight(NoMat) )
+      IF( NoBF > 0 ) ALLOCATE( Mesh % BodyForceWeight(NoBF ) )
     END IF
 
     IF( NoBC > 0 ) THEN
@@ -10504,7 +10721,7 @@ END SUBROUTINE DerivateExportedVariables
     END IF
 
     IF( NoBF > 0 ) THEN
-      bf_weights => Mesh % BodyForceWeight       
+      bf_weights => Mesh % BodyForceWeight
       bf_weights(1:NoBF ) = 0.0_dp
     END IF
 
@@ -10515,7 +10732,7 @@ END SUBROUTINE DerivateExportedVariables
       body_id = 0
       bc_id = 0
 
-      BodyElem = ( e <= Mesh % NumberOfBulkElements ) 
+      BodyElem = ( e <= Mesh % NumberOfBulkElements )
       Element => Mesh % Elements( e )
 
       IF( BodyElem ) THEN
@@ -10527,17 +10744,17 @@ END SUBROUTINE DerivateExportedVariables
       ELSE
         Found = .FALSE.
         DO bc_id = 1,NoBC
-          Found = ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) 
+          Found = ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag )
           IF( Found ) EXIT
         END DO
         IF(.NOT. Found) CYCLE
       END IF
 
       Coeff = 1.0_dp
-      
+
       ! In parallel compute the weight only at their true owners.
-      ! Therefore cycle the halo elements. For shared BCs 
-      ! take only half of the weight. 
+      ! Therefore cycle the halo elements. For shared BCs
+      ! take only half of the weight.
       IF( ParEnv % PEs > 1 ) THEN
         IF( BodyElem ) THEN
           IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
@@ -10568,15 +10785,15 @@ END SUBROUTINE DerivateExportedVariables
       ElementNodes % x = 0.0_dp
       ElementNodes % y = 0.0_dp
       ElementNodes % z = 0.0_dp
-      
+
       ElementNodes % x(1:n) = Mesh % Nodes % x(Indexes)
       ElementNodes % y(1:n) = Mesh % Nodes % y(Indexes)
       ElementNodes % z(1:n) = Mesh % Nodes % z(Indexes)
 
       IntegStuff = GaussPoints( Element, Element % TYPE % GaussPoints, &
           EdgeBasis = .FALSE., PReferenceElement = .FALSE. )
-      
-      DO t=1,IntegStuff % n        
+
+      DO t=1,IntegStuff % n
         U = IntegStuff % u(t)
         V = IntegStuff % v(t)
         W = IntegStuff % w(t)
@@ -10591,7 +10808,7 @@ END SUBROUTINE DerivateExportedVariables
           CALL CoordinateSystemInfo( Metric,SqrtMetric,Symb,dSymb,X,Y,Z )
           s = s * 2 * PI * SqrtMetric
         END IF
-                
+
         IF( bc_id > 0 .AND. bc_id <= NoBC) &
             bc_weights( bc_id ) = bc_weights( bc_id ) + s
         IF( body_id > 0 .AND. body_id <= NoBodies ) &
@@ -10606,8 +10823,8 @@ END SUBROUTINE DerivateExportedVariables
 
 
     IF( ParEnv % PEs > 1 ) THEN
-      maxsize = MAX( Model % NumberOfBCs, Model % NumberOfBodies ) 
-      ALLOCATE( tmp_weights( maxsize ) ) 
+      maxsize = MAX( Model % NumberOfBCs, Model % NumberOfBodies )
+      ALLOCATE( tmp_weights( maxsize ) )
       tmp_weights = 0.0_dp
 
       IF( NoBC > 0 ) THEN

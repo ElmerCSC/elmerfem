@@ -1,3 +1,5 @@
+! A test for analyzing wave propagation via the direct compressible NS simulation
+
 $f = 1000
 
 Header

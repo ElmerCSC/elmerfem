@@ -1,3 +1,5 @@
+! advection-reaction equation by discontinuous galerkin & p element basis
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "square"

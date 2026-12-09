@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -81,7 +81,7 @@ EXT double ShapeFunctionMatrix[16][16],ShapeFunctionMatrix4[4][4],
 
 EXT double *U_Integ3,*V_Integ3,*S_Integ3;
 
-EXT double XMin,XMax,YMin,YMax,ZMin,ZMax; 
+EXT double XMin,XMax,YMin,YMax,ZMin,ZMax;
 EXT char str[512];
 
 typedef double Matrix_t[3][3];
@@ -105,7 +105,7 @@ typedef struct
 typedef struct
 {
     /*
-     * You can have a circle segment (area between RMin,RMax) 
+     * You can have a circle segment (area between RMin,RMax)
      */
     double RMin,RMax;
 
@@ -114,7 +114,7 @@ typedef struct
      * the point MUST be the centerpoint of the circle.
      */
     Point_t Axis;
-    Point_t CenterPoint; 
+    Point_t CenterPoint;
 
     int IdentMatrix;
     Matrix_t RotationMatrix;
@@ -233,7 +233,7 @@ typedef struct Geometry
     int Flags;
     int N;
     double Area,B,E,M;
-	
+
     GeometryList_t *Link;
     struct Geometry *Left,*Right;
 }  Geometry_t;
@@ -347,7 +347,7 @@ void LinearComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, dou
 void BiLinearComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
 void TriangleComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
 
-void elm_4node_quad_shape_functions(double B[4][4]); 
+void elm_4node_quad_shape_functions(double B[4][4]);
 
 static double FunctionValue( Geometry_t *Geom,double U,double V,int N )
 {
@@ -363,7 +363,7 @@ static double FunctionValue( Geometry_t *Geom,double U,double V,int N )
 		   return BiLinearValue(U,V,Geom->BiLinear->PolyFactors[N]);
 
   	   case GEOMETRY_BICUBIC:
-		   return BiCubicValue(U,V,Geom->BiCubic->PolyFactors[N]); 
+		   return BiCubicValue(U,V,Geom->BiCubic->PolyFactors[N]);
 
   	   case GEOMETRY_BIQUADRATIC:
 		   return BiQuadraticValue(U,V,Geom->BiQuadratic->PolyFactors[N]);
@@ -384,6 +384,78 @@ void LinearSolveGaussSeidel( Geometry_t *,int,double *);
 
 EXT double AreaEPS,FactorEPS,RayEPS;
 EXT int hits, Nrays;
+
+/*
+ * Optional scale free replacement of the absolute area criterion.  With
+ * RelAreaEPS > 0 a patch counts as small when (size/distance)^2 < RelAreaEPS,
+ * size being sqrt(area) of a surface patch or the length of a line segment
+ * and distance the one between the centroids of the pair.  Patches that
+ * touch never satisfy that, so MaxSubLevel bounds the number of bisections
+ * of an original element instead; the pieces left there are integrated
+ * with the usual rule.
+ */
+EXT double RelAreaEPS;
+EXT int MaxSubLevel;
+
+static inline int PatchSmall( Geometry_t *G, int Level, double R2, double Frac )
+{
+    double S;
+
+    if ( RelAreaEPS <= 0.0 ) return G->Area < Frac*AreaEPS;
+    if ( Level >= MaxSubLevel ) return 1;
+
+    S = G->Area;
+    if ( G->GeometryType == GEOMETRY_LINE ) S *= S;
+    return S < Frac*RelAreaEPS*R2;
+}
+
+/*
+ * The factor criterion samples the point to area factor at a centroid only,
+ * which says nothing about the rest of a patch that is large against its
+ * distance to the other one: two facets across a thin gap barely see each
+ * other from their centroids, yet strongly near their common edge.  So in
+ * the relative mode the factor shortcut is only trusted for a pair that is
+ * well separated, i.e. (size_A+size_B)^2 < distance^2.
+ */
+static inline int PairSeparated( Geometry_t *GA, Geometry_t *GB, double R2 )
+{
+    double SA = GA->Area, SB = GB->Area;
+
+    if ( GA->GeometryType != GEOMETRY_LINE ) SA = sqrt(SA);
+    if ( GB->GeometryType != GEOMETRY_LINE ) SB = sqrt(SB);
+    return (SA+SB)*(SA+SB) < R2;
+}
+
+/* squared distance from a point to the centroid of a patch */
+static inline double PatchDist2( Geometry_t *G, double X, double Y, double Z )
+{
+    double U = 0.5, V = 0.5, D, R2 = 0.0;
+    double P[3];
+    int k;
+
+    if ( G->GeometryType == GEOMETRY_LINE ) V = 0.0;
+    if ( G->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
+
+    P[0] = X; P[1] = Y; P[2] = Z;
+    for( k=0; k<3; k++ )
+    {
+        D = FunctionValue( G,U,V,k ) - P[k];
+        R2 += D*D;
+    }
+    return R2;
+}
+
+/* squared distance between the centroids of two patches */
+static inline double PairDist2( Geometry_t *GA, Geometry_t *GB )
+{
+    double U = 0.5, V = 0.5;
+
+    if ( GA->GeometryType == GEOMETRY_LINE ) V = 0.0;
+    if ( GA->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
+
+    return PatchDist2( GB, FunctionValue(GA,U,V,0),
+             FunctionValue(GA,U,V,1), FunctionValue(GA,U,V,2) );
+}
 
 /*
  * Closed form ("contour formula") evaluation of the inner view factor

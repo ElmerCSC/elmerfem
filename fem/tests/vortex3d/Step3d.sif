@@ -1,3 +1,5 @@
+! 3D vorticity solver test
+
 Header
   Mesh DB "." "Step3d"
   Include Path ""

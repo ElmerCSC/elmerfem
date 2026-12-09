@@ -108,15 +108,7 @@ SUBROUTINE H1BasisEvaluation( Model,Solver,dt,TransientSimulation )
       nerror = nerror + netest
     END DO
 
-    ! Diagnostic: capped one degree below MaxP pending investigation of a
-    ! deterministic P=MaxP (~600 basis fns, ~400 integration points) failure
-    ! seen only on macOS Apple Silicon with OpenMP enabled (wrong TestBasis
-    ! error, not a crash) -- suspected mismatch between the !DIR$ ATTRIBUTES
-    ! ALIGN:64 allocatable arrays here and !DIR$ ASSUME_ALIGNED in the
-    ! H1Basis_Brick* callees, possibly not honored the same way by gfortran
-    ! on AArch64 as on x86_64. Does not change the expected reference norm
-    ! on any platform where P=MaxP already passed (nerror contribution was 0).
-    DO P=1,MaxP-1
+    DO P=1,MaxP
       netest = TestBrickElement(Solver, tol3d, P)
       IF (netest /= 0) THEN
         CALL Warn('H1BasisEvaluation','Brick element contained errors')
@@ -1774,6 +1766,7 @@ CONTAINS
   END FUNCTION TestBrickElement
 
   FUNCTION TestBasis(ngp, nbasis, ndim, Basis1, Basis2, dBasisdx1, dBasisdx2, tol) RESULT(nerror)
+    USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY : IEEE_IS_NAN
     IMPLICIT NONE
 
     INTEGER, INTENT(IN) :: ngp, nbasis, ndim
@@ -1799,7 +1792,8 @@ CONTAINS
       DO i=1,ngp
         thiserr = ABS(Basis1(i,j)-Basis2(i,j))
         maxerr = MAX(maxerr,thiserr)
-        IF( thiserr >= tol ) THEN
+        ! Also count NaNs as errors, NaN >= tol is always false
+        IF( thiserr >= tol .OR. IEEE_IS_NAN(thiserr) ) THEN
           nerror = nerror + 1
           ntot = ntot + 1
           IF(ntot <= 100 ) WRITE (*,*) 'Basis:', i,j,Basis1(i,j), Basis2(i,j), thiserr
@@ -1812,7 +1806,7 @@ CONTAINS
         DO i=1,ngp
           thiserr = ABS(dBasisdx1(i,j,dim)-dBasisdx2(i,j,dim))
           maxerr = MAX(maxerr, thiserr )
-          IF( thiserr >= tol) THEN
+          IF( thiserr >= tol .OR. IEEE_IS_NAN(thiserr) ) THEN
             nerror = nerror + 1
             ntot = ntot + 1
             IF(ntot <= 100) WRITE (*,*) 'dBasisdx:', i,j,dim, dBasisdx1(i,j,dim), dBasisdx2(i,j,dim), thiserr

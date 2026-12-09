@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -290,7 +290,7 @@ direct numerical integration.
 24 Aug 1995
 
 *******************************************************************************/
-double BiLinearIntegrateDiffToArea( Geometry_t *GB, Cylinder_t *Cyl, 
+double BiLinearIntegrateDiffToArea( Geometry_t *GB, Cylinder_t *Cyl,
     double FX,double FY,double FZ, double NFX,double NFY,double NFZ )
 {
     double DX,DY,DZ,NTX,NTY,NTZ,U,V;
@@ -337,7 +337,7 @@ double BiLinearIntegrateDiffToArea( Geometry_t *GB, Cylinder_t *Cyl,
     {
        U = U_Integ[i];
        V = V_Integ[i];
-        
+
        NTX = BiLinearValue(U,V,NBX);
        NTY = BiLinearValue(U,V,NBY);
        NTZ = BiLinearValue(U,V,NBZ);
@@ -402,13 +402,13 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
 
     int i,j;
 
-    if ( LevelA & 1 ) 
+    if ( LevelA & 1 )
     {
         Fa = 0; Fb = 1;
         goto subdivide;
     }
 
-    if ( (LevelB & 1) && (GB->GeometryType != GEOMETRY_TRIANGLE) ) 
+    if ( (LevelB & 1) && (GB->GeometryType != GEOMETRY_TRIANGLE) )
     {
         Fa = 1; Fb = 0;
         goto subdivide;
@@ -425,7 +425,7 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
 
     Fa = Fb = (*IntegrateDiffToArea[GB->GeometryType])( GB,NULL,FX,FY,FZ,DX,DY,DZ );
 
-    if ( GA != GB ) 
+    if ( GA != GB )
     {
        U = V = 0.5;
        if ( GB->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
@@ -443,7 +443,24 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
 
     if ( Fa < 1.0E-10 && Fb < 1.0E-10 ) return;
 
-    if ( (Fa<FactorEPS || GB->Area<AreaEPS) && (Fb<FactorEPS || GA->Area<AreaEPS) )
+    double R2 = RelAreaEPS > 0.0 ? PairDist2( GA,GB ) : 0.0;
+
+    if ( RelAreaEPS > 0.0 && !PairSeparated(GA,GB,R2) )
+    {
+        /* the centroid samples are not to be trusted here, see PairSeparated:
+           refuse the factor shortcut, and split the larger of the two */
+        if ( Fa < FactorEPS && Fb < FactorEPS )
+        {
+            Fa = Fb = FactorEPS;
+            if ( GB->Area > GA->Area ) Fa *= 2; else Fb *= 2;
+        } else
+        {
+            if ( Fa < FactorEPS ) Fa = FactorEPS;
+            if ( Fb < FactorEPS ) Fb = FactorEPS;
+        }
+    }
+
+    if ( (Fa<FactorEPS || PatchSmall(GB,LevelB,R2,1.0)) && (Fb<FactorEPS || PatchSmall(GA,LevelA,R2,1.0)) )
     {
         GeometryList_t *Link;
 
@@ -485,8 +502,8 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
                  * across the penumbra edge, so that criterion still earns its
                  * keep even though the inner one is now exact.
                  */
-                if ( nc > 0 && !((Fa<FactorEPS/2 || GB->Area < AreaEPS/2) &&
-                                 (Fb<FactorEPS/2 || GA->Area < AreaEPS/2)) )
+                if ( nc > 0 && !((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
+                                 (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5))) )
                     goto subdivide;
 
                 F = 0.0;
@@ -557,8 +574,8 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || ((Fa<FactorEPS/2 || GB->Area < AreaEPS/2) &&
-                 (Fb<FactorEPS/2 || GA->Area < AreaEPS/2) ))
+        if ( Hit == Nrays || ((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
+                 (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5)) ))
         {
             /* the target is the same for every source point, so prepare
                the closed form once here instead of inside the loop */
@@ -653,7 +670,7 @@ subdivide:
         if ( !GB->Left ) (*Subdivide[GB->GeometryType])( GB,LevelB,1 );
 
         if ( GB->Flags & GEOMETRY_FLAG_LEAF )
-        {    
+        {
             GB->Flags &= ~GEOMETRY_FLAG_LEAF;
 
             GB->Left->Flags  |= GEOMETRY_FLAG_LEAF;
@@ -751,7 +768,12 @@ BiLinearComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double
 
     if ( Fa < 1.0e-10 && Fb < 1.0e-10 ) return;
 
-    if ( Fa<FactorEPS || GA->Area<AreaEPS )
+    double R2 = RelAreaEPS <= 0.0 ? 0.0 : LineFlag ?
+
+        PatchDist2( GA,dx+nx/2,dy+ny/2,dz+nz/2 ) : PatchDist2( GA,dx,dy,dz );
+
+
+    if ( Fa<FactorEPS || PatchSmall(GA,LevelA,R2,1.0) )
     {
        GeometryList_t *Link;
 
@@ -780,7 +802,7 @@ BiLinearComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || Fa<FactorEPS/2 || GA->Area < AreaEPS/2 )
+        if ( Hit == Nrays || Fa<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5) )
         {
             F = Hit*Fa/(1.0*Nrays);
             Fa = Fb = F / GA->Area / (4*PI);

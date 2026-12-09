@@ -1,3 +1,5 @@
+! Test the BEM solver for Laplace (Poisson) equation
+
 Header
   Mesh DB "." "heater"
 End

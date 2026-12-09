@@ -1,3 +1,5 @@
+! Test heater control for a simple square with given target temperature
+
 Check Keywords "Warn"
 Header
   Mesh DB "." "square"

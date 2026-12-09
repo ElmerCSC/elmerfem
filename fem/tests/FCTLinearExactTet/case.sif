@@ -1,0 +1,107 @@
+!------------------------------------------------------------------------------
+! Flux corrected transport (FCT) with a known solution, 3D version of FCTLinearExact.
+!
+! Advection-diffusion u_t + a.grad(u) = D*div(grad(u)) with a=(1,0.5,0.5) has the
+! exact solution u = x + 2y + z - 2.5t. It is linear in space and time and hence
+! reproduced exactly by Galerkin FEM and implicit Euler. The low order FCT scheme
+! is not exact but the antidiffusive correction should recover the exact solution
+! up to O(Courant^2) errors. The mesh is a very coarse tetrahedral mesh (cube.geo).
+! The Dirichlet conditions are time dependent and must not be altered by FCT.
+!
+! The checked norm is max|u - u_exact| over the nodes, expected to be ~1.7e-3.
+!
+! In parallel the mesh is partitioned with -haloedge. The face based halo of
+! -halo misses elements attached by an edge only in 3D.
+!
+! P.R. / 01.12.2026 (tetrahedral version)
+!------------------------------------------------------------------------------
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "cube"
+  Include Path ""
+  Results Directory ""
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Newmark Beta = 0.5
+  Timestep Sizes = 0.005
+  Timestep Intervals = 20
+  Output Intervals = 20
+  Steady State Max Iterations = 1
+!  Post File = case.vtu
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = ModelPDE
+  Variable = Field
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+  Linear System Solver = Direct
+  Linear System Direct Method = Mumps
+  Nonlinear System Max Iterations = 1
+
+! Flux corrected transport: low order solution + limited antidiffusive correction
+  Linear System FCT = Logical True
+  Nonlinear System Consistent Norm = Logical True
+
+  Exported Variable 1 = Error
+  Update Exported Variables = Logical True
+End
+
+Solver 2
+  Equation = "max error"
+  Procedure = "SaveData" "SaveScalars"
+  Parallel Reduce = Logical True
+  Variable 1 = Error
+  Operator 1 = max abs
+  Show Norm Index = 1
+End
+
+Material 1
+  Time Derivative Coefficient = 1.0
+  Diffusion Coefficient = 0.01
+  Convection Coefficient = 1.0
+  Convection Velocity 1 = 1.0
+  Convection Velocity 2 = 0.5
+  Convection Velocity 3 = 0.5
+End
+
+Body Force 1
+  Error = Variable Field, Coordinate 1, Coordinate 2, Coordinate 3, Time
+    Real MATC "tx(0)-(tx(1)+2*tx(2)+tx(3)-2.5*tx(4))"
+End
+
+Initial Condition 1
+  Field = Variable Coordinate 1, Coordinate 2, Coordinate 3
+    Real MATC "tx(0)+2*tx(1)+tx(2)"
+End
+
+Boundary Condition 1
+  Target Boundaries(6) = 1 2 3 4 5 6
+  Field = Variable Coordinate 1, Coordinate 2, Coordinate 3, Time
+    Real MATC "tx(0)+2*tx(1)+tx(2)-2.5*tx(3)"
+End
+
+! The exact solution is known: the maximum nodal error must be small.
+Solver 1 :: Reference Norm = 1.96276079E+00
+Solver 2 :: Reference Norm = 0.0
+Solver 2 :: Reference Norm Absolute = Logical True
+Solver 2 :: Reference Norm Tolerance = 2.0e-3

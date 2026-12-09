@@ -3,7 +3,7 @@
  *  Elmer, A Finite Element Software for Multiphysical Problems
  *
  *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
- * 
+ *
  *  This library is free software; you can redistribute it and/or
  *  modify it under the terms of the GNU Lesser General Public
  *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
  *  but WITHOUT ANY WARRANTY; without even the implied warranty of
  *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
  *  Lesser General Public License for more details.
- * 
+ *
  *  You should have received a copy of the GNU Lesser General Public
- *  License along with this library (in file ../LGPL-2.1); if not, write 
- *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+ *  License along with this library (in file ../LGPL-2.1); if not, write
+ *  to the Free Software Foundation, Inc., 51 Franklin Street,
  *  Fifth Floor, Boston, MA  02110-1301  USA
  *
  *****************************************************************************/
@@ -251,7 +251,10 @@ static int ConvexDifference( ClipPoly_t *P, Wedge_t *W,
         tol = 1.0e-12*( scale + ABS(W->D[i]) ) + CL_EPS;
 
         /*
-         * The plane contains the polygon, so it separates nothing: every
+         * The plane contains the polygon (parallel to it AND on it -- parallel
+         * alone is not enough: a target parallel to a wedge plane but wholly
+         * outside it must reach the 'survives entire' test below), so it
+         * separates nothing: every
          * point is in the closed half space, and both clips would keep
          * everything -- which would emit the piece as visible *and* keep it
          * for further peeling, duplicating it once per such plane.  Treat it
@@ -259,8 +262,9 @@ static int ConvexDifference( ClipPoly_t *P, Wedge_t *W,
          * occluder coplanar with the target, is removed by ClipVisible
          * before the wedge is ever built.
          */
-        if ( dmax-dmin <= tol ) continue;
+        if ( dmax-dmin <= tol && ABS(dmin) <= tol ) continue;
 
+	
         /* wholly on the shadowed side: nothing to emit, keep peeling */
         if ( dmin >= -tol ) continue;
 
