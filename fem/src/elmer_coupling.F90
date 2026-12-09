@@ -91,6 +91,7 @@ MODULE elmer_ebfm_coupling
     yac_fget_field_datetime, yac_fget_field_role, yac_fget_field_timestep, &
     yac_ffield_has_metadata, yac_fget_field_metadata, yac_fget_points_size, &
     yac_fget_field_source, yac_fget, yac_fput, yac_fupdate, yac_fget_action, &
+    yac_fget_component_name, yac_fget_grid_name, &
     YAC_TIME_UNIT_ISO_FORMAT, &
     YAC_ACTION_COUPLING, YAC_ACTION_GET_FOR_RESTART, &
     YAC_ACTION_PUT_FOR_RESTART, YAC_ACTION_REDUCTION, YAC_ACTION_NONE, &
@@ -140,15 +141,12 @@ MODULE elmer_ebfm_coupling
 CONTAINS
 
   SUBROUTINE construct_elmer_ebfm_coupling( &
-        comp_id, corner_point_id, iso8601_timestep, cell_point_id, &
-        elmer_comp_name, elmer_grid_name)
+        comp_id, corner_point_id, iso8601_timestep, cell_point_id)
 
     INTEGER, INTENT(IN) :: comp_id
     INTEGER, INTENT(IN) :: corner_point_id
     INTEGER, INTENT(IN) :: cell_point_id
     CHARACTER(LEN=*), INTENT(IN) :: iso8601_timestep
-    CHARACTER(LEN=*), INTENT(IN) :: elmer_comp_name
-    CHARACTER(LEN=*), INTENT(IN) :: elmer_grid_name
     CHARACTER(LEN=*), PARAMETER :: surface_height_metadata = &
       'Ice sheet surface elevation in m above sea level'
     CHARACTER(LEN=*), PARAMETER :: ice_thickness_metadata = &
@@ -191,8 +189,9 @@ CONTAINS
       surface_height_field_name, comp_id, (/corner_point_id/), 1, surface_height_collection_size, &
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, surface_height_field_id);
     CALL yac_fdef_field_metadata( &
-      elmer_comp_name, elmer_grid_name, surface_height_field_name, &
-      surface_height_metadata);
+      yac_fget_component_name(surface_height_field_id), &
+      yac_fget_grid_name(surface_height_field_id), &
+      surface_height_field_name, surface_height_metadata)
 
     ! allocate and initialise surface_height field buffer
     ALLOCATE(surface_height_field(nbr_vertices, surface_height_collection_size))
@@ -204,8 +203,9 @@ CONTAINS
       ice_thickness_collection_size, iso8601_timestep, &
       YAC_TIME_UNIT_ISO_FORMAT, ice_thickness_field_id)
     CALL yac_fdef_field_metadata( &
-      elmer_comp_name, elmer_grid_name, ice_thickness_field_name, &
-      ice_thickness_metadata)
+      yac_fget_component_name(ice_thickness_field_id), &
+      yac_fget_grid_name(ice_thickness_field_id), &
+      ice_thickness_field_name, ice_thickness_metadata)
 
     ! allocate and initialise ice_thickness field buffer
     ALLOCATE(ice_thickness_field(nbr_vertices, ice_thickness_collection_size))
@@ -1213,8 +1213,7 @@ CONTAINS
     END IF
     IF (couple_to_ebfm) THEN
         CALL construct_elmer_ebfm_coupling( &
-          comp_id, corner_point_id, iso8601_timestep, cell_point_id, &
-          ELMER_COMP_NAME, ELMER_GRID_NAME)
+          comp_id, corner_point_id, iso8601_timestep, cell_point_id)
     END IF
     ! sychronizes all definitions between all components
     ! * afterwards the exchange information can be queried
