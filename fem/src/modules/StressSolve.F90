@@ -1453,8 +1453,6 @@ CONTAINS
            END DO
          END DO
 
-         IF(l==1) PRINT *,'Elem:',Element % ElementIndex, Element % NodeIndexes, n, ntot, &
-             SchurBasis(1:ntot)
          CALL DefaultUpdateEquations( SchurMass, SchurForce, UElement=Element, &
              Usolver = SchurSolver )
        END IF

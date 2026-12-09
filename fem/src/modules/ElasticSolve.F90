@@ -1680,11 +1680,6 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
     CALL Info( Caller,'Creating pressure block for block preconditioner',Level=5)
     CALL ListAddNewString( SolverParams,'Block Matrix Schur Variable','elast schur')
     CALL ListAddNewLogical( SolverParams,'elast schur: Variable Output',.FALSE.)
-    CALL ListAddNewString( SolverParams,'elast schur: Linear System Solver','Iterative')
-    CALL ListAddNewString( SolverParams,'elast schur: Linear System Iterative Method','CG')
-    CALL ListAddNewString( SolverParams,'elast schur: Linear System Preconditioning','ILU0')
-    CALL ListAddNewInteger( SolverParams,'elast schur: Linear System Max Iterations',500)
-    CALL ListAddNewConstReal( SolverParams,'elast schur: Linear System Convergence Tolerance',1.0e-8_dp)
     IF( .NOT. ASSOCIATED( SchurSolver ) ) THEN
       SchurSolver => CreateChildSolver( Solver,'elast schur', 1,'elast schur:')
     END IF
