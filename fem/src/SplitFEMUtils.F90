@@ -4748,11 +4748,12 @@ CONTAINS
       END DO
 
       ALLOCATE(Vals(nMax,nCol), WorkInt(nMax,2), WorkLogical(nMax), &
-        WorkInt2(NNeighbours,nMax))
+        WorkInt2(PEs,nMax))
 
+      ! New numbering of the remaining lines of every partition: the links of a line may point to any of them.
       WorkInt2 = 0
-      DO i=1, NNeighbours
-        k = Neighbours(i)
+      DO i=1, PEs
+        k = i
         counter = 0
         DO j=1, PolylineData(k) % nLines
           IF(RemoveLines(k,j)) CYCLE
@@ -4804,17 +4805,16 @@ CONTAINS
 
             ! update next and prev
             DO j=1, n
-              IF(PolylineData(i) % Prev(j,1) == -1) CYCLE ! shared node
-
-              IF(PolylineData(i) % Prev(j,1) /= 0) THEN
-                k = PToN(PolylineData(i) % Prev(j,2))
+              ! -1 marks a shared node and 0 no link: only renumber real links
+              IF(PolylineData(i) % Prev(j,1) > 0) THEN
+                k = PolylineData(i) % Prev(j,2)
                 PolylineData(i) % Prev(j,1) = WorkInt2(k, PolylineData(i) % Prev(j,1))
                 IF (PolylineData(i) % Prev(j,1) > ns(PolylineData(i) % Prev(j,2)) ) &
                   PolylineData(i) % Prev(j,1) = 0
                 !PolylineData(i) % Prev(j,2) = WorkInt2(PolylineData(i) % Prev(j,2))
               END IF
-              IF(PolylineData(i) % Next(j,1) /= 0) THEN
-                k = PToN(PolylineData(i) % Next(j,2))
+              IF(PolylineData(i) % Next(j,1) > 0) THEN
+                k = PolylineData(i) % Next(j,2)
                 PolylineData(i) % Next(j,1) = WorkInt2(k, PolylineData(i) % Next(j,1))
                 IF (PolylineData(i) % Next(j,1) > ns(PolylineData(i) % Next(j,2)) ) &
                   PolylineData(i) % Next(j,1) = 0
@@ -4840,6 +4840,7 @@ CONTAINS
       !----------------------------------------
       REAL(KIND=dp) :: LocalCoords(3),ElementValues(4)
       TYPE(Element_t), POINTER :: HitElement
+      INTEGER :: n
       LOGICAL :: FirstTime=.TRUE.
 
       SAVE :: FirstTime
@@ -4847,9 +4848,10 @@ CONTAINS
       Found = PointInMesh(Solver, Point, LocalCoords, HitElement, ExtInitialize=FirstTime)
       IF(.NOT. Found) RETURN
 
-      ElementValues = PhiVar2D % Values(PhiVar2D % Perm(HitElement % NodeIndexes))
+      n = HitElement % TYPE % NumberOfNodes
+      ElementValues(1:n) = PhiVar2D % Values(PhiVar2D % Perm(HitElement % NodeIndexes(1:n)))
 
-      val = InterpolateInElement( HitElement, ElementValues, &
+      val = InterpolateInElement( HitElement, ElementValues(1:n), &
                           LocalCoords(1), LocalCoords(2), LocalCoords(3) )
 
       FirstTime = .FALSE.
