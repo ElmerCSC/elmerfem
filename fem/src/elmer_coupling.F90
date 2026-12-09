@@ -42,13 +42,6 @@
 !------------------------------------------------------------------------------
 !> definitions for Elmer YAC coupling.
 !------------------------------------------------------------------------------
-#include "yac_config.h"
-
-#define YAC_VERSION_GREATER_EQUAL(major, minor, patch) ( \
-    (YAC_VERSION_MAJOR > major) || \
-    (YAC_VERSION_MAJOR == major && YAC_VERSION_MINOR > minor) || \
-    (YAC_VERSION_MAJOR == major && YAC_VERSION_MINOR == minor && YAC_VERSION_PATCH >= patch) \
-)
 
 !> Helper module for YAC utility functions used by Elmer coupling modules
 !> Outside of MODULE elmer_coupling to avoid circular dependencies
@@ -226,15 +219,9 @@ CONTAINS
             elmer_comp_name, elmer_grid_name, field_name) == &
             YAC_EXCHANGE_TYPE_TARGET) THEN
 
-#if (YAC_VERSION_MAJOR >= 3) && (YAC_VERSION_MINOR >= 6)
         CALL yac_fget_field_source( &
           elmer_comp_name, elmer_grid_name, field_name, &
           src_comp_name, src_grid_name, src_field_name);
-#else
-        src_comp_name = "ebfm"
-        src_grid_name = "ebfm_grid"
-        src_field_name = field_name
-#endif
 
         IF (yac_fget_field_role( &
               src_comp_name, src_grid_name, src_field_name) == &
@@ -662,10 +649,6 @@ CONTAINS
     SUBROUTINE print_field_info( &
       elmer_comp_name, elmer_grid_name, elmer_field_name)
 
-#if !YAC_VERSION_GREATER_EQUAL(3, 6, 0)
-#error "YAC >= 3.6.0 is required to call yac_fget_field_source"
-#endif
-
       CHARACTER(LEN=*), INTENT(IN) :: elmer_comp_name
       CHARACTER(LEN=*), INTENT(IN) :: elmer_grid_name
       CHARACTER(LEN=*), INTENT(IN) :: elmer_field_name
@@ -994,14 +977,7 @@ CONTAINS
 
   SUBROUTINE coupler_get_code_id(label)
     CHARACTER(len=elmer_coupling_MAX_GROUPNAME_LEN), INTENT(OUT) :: label
-
-#if YAC_VERSION_GREATER_EQUAL(3, 9, 0)
-    ! YAC >= 3.9 provides a function to get the label from the YAC API
     label = yac_fget_mpi_handshake_group_name()
-#else
-    ! YAC < 3.9 does not provide this function, so we have to set it manually
-    label = "yac"
-#endif
   END SUBROUTINE coupler_get_code_id
 
   ! TODO: Refactor to also accept comp_name here
