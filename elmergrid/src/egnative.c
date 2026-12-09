@@ -5225,7 +5225,6 @@ int LoadElmerInput(struct FemType *data,struct BoundaryType *bound,
   for(i=1; i <= noelements; i++) {
     if(binary) {
       iostat = fread(&j,sizeof(dummyint),1,in);      
-      printf("iostat = %d %d\n",iostat,j);
     } else {	
       iostat = fscanf(in,"%d",&j);
     }
@@ -5244,13 +5243,13 @@ int LoadElmerInput(struct FemType *data,struct BoundaryType *bound,
     }
     if( activeelemperm ) elemperm[i] = j;
     if(binary) {
-      iostat = fread(&(data->material[i]),sizeof(dummyint),1,in) +       
-	fread(&dummyint,sizeof(dummyint),1,in);      
-	fread(&elementtype,sizeof(dummyint),1,in);      
+      iostat = fread(&dummyint,sizeof(dummyint),1,in)
+	+ fread(&(data->material[i]),sizeof(dummyint),1,in)
+	+ fread(&elementtype,sizeof(dummyint),1,in);
     } else {
-      iostat = fscanf(in,"%d %d",&(data->material[i]),&elementtype);      
+      iostat = fscanf(in,"%d %d",&(data->material[i]),&elementtype);
     }
-    if( iostat < 2 ) {
+    if( iostat < (binary ? 3 : 2) ) {
       printf("LoadElmerInput: Failed reading definitions for bulk element %d\n",j);
       bigerror("Cannot continue without this data!\n");
     }
