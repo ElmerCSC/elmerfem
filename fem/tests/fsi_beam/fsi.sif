@@ -1,3 +1,5 @@
+! Flow-structure interaction (FSI) test in 2D, bending beam
+
 Header
   Mesh DB "." "fsi"
 End

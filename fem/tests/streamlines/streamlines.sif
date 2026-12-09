@@ -1,3 +1,5 @@
+! Streamline solver test
+
 Header
   Mesh DB "." "step"
 End

@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -28,7 +28,7 @@
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland 
+! *           02101 Espoo, Finland
 ! *
 ! *  Original Date: 08 Jun 1997
 ! *
@@ -62,12 +62,12 @@
 
 
 !------------------------------------------------------------------------------
-!>  Advection-diffusion equation solver for scalar fields. 
+!>  Advection-diffusion equation solver for scalar fields.
 !------------------------------------------------------------------------------
    SUBROUTINE AdvectionDiffusionSolver( Model,Solver,Timestep,TransientSimulation )
 !------------------------------------------------------------------------------
 
-     USE SolverUtils
+     USE SolverBasics
      USE Differentials
      USE DefUtils
 
@@ -78,17 +78,17 @@
 
      IMPLICIT NONE
 !------------------------------------------------------------------------------
- 
+
      TYPE(Solver_t) :: Solver          !< Linear & nonlinear equation solver options
      TYPE(Model_t), TARGET :: Model    !< All model information (mesh, materials, BCs, etc...)
      REAL(KIND=dp) :: Timestep         !< Timestep size for time dependent simulations
      LOGICAL :: TransientSimulation    !< Steady state or transient simulation
- 
+
 !------------------------------------------------------------------------------
 !    Local variables
 !------------------------------------------------------------------------------
      INTEGER :: i,j,k,m,n,pn,t,tmax,iter,istat,bf_id,CoordinateSystem, outbody
- 
+
      TYPE(Matrix_t),POINTER  :: StiffMatrix
      TYPE(Nodes_t)   :: ElementNodes, ParentNodes
      TYPE(Element_t),POINTER :: CurrentElement, Parent
@@ -104,7 +104,7 @@
 
      INTEGER, POINTER :: SpeciesPerm(:), MeshPerm(:)
      REAL(KIND=dp), POINTER :: Species(:),ForceVector(:), MeshVelocity(:), Hwrk(:,:,:)
- 
+
      REAL(KIND=dp), ALLOCATABLE :: LocalMassMatrix(:,:), SoretDiffusivity(:), &
        NEConst(:), LocalStiffMatrix(:,:),Load(:),Diffusivity(:,:,:), &
                    C0(:),C1(:),CT(:),C2(:,:,:),LocalForce(:), TimeForce(:)
@@ -117,7 +117,7 @@
      TYPE(Variable_t), POINTER :: TempSol,PhiSol,FlowSol,MeshSol
 
      INTEGER, POINTER :: TempPerm(:),PotentialPerm(:),FlowPerm(:)
-     INTEGER :: NSDOFs,NonlinearIter,body_id,lbody,rbody,eq_id,MDOFs
+     INTEGER :: NSDOFs,NSVelo,NonlinearIter,body_id,lbody,rbody,eq_id,MDOFs
      REAL(KIND=dp) :: Relax, dt
 
 ! For the moment assume a linear system
@@ -140,6 +140,16 @@
      INTEGER :: CompressibilityModel
      CHARACTER(LEN=MAX_NAME_LEN) :: EquationName
      CHARACTER(LEN=MAX_NAME_LEN) :: ConcentrationUnits
+! Keyword names that depend on the solver variable, built once per call
+     CHARACTER(:), ALLOCATABLE :: ConvectionKey, DiffusivityKey, &
+         SoretKey, IonChargeKey, MaxSolKey, SourceKey
+     CHARACTER(LEN=MAX_NAME_LEN) :: ConvVeloKey(3)
+     REAL(KIND=dp) :: UnitCharge, BoltzmannConst
+     LOGICAL :: HaveBF, HaveIon, PhysicalUnits
+! Keywords evaluated at the integration points, for bodies that need none of
+! the features only the nodal assembly has (see BodyUsesHandles)
+     TYPE(ValueHandle_t), SAVE :: Diff_h, Density_h, Source_h, VeloEq_h(3), VeloMat_h(3)
+     LOGICAL :: HandleAssembly, UseHandles
 ! We will read velocity, temperature and electrical potential in
 ! For the moment assume steady-state velocity, temperature and potential
 ! Then ElmerSolver reads them in automatically
@@ -240,7 +250,7 @@
                  SpeciesTransferCoeff( N ), &
                  SExt( N ),              &
                  C0( N ), C1( N ), CT( N ), C2( 3,3,N ),STAT=istat )
- 
+
        NULLIFY( HWrk)
 
        IF ( istat /= 0 ) THEN
@@ -258,7 +268,7 @@
 !------------------------------------------------------------------------------
      Bubbles = .FALSE.
      Stabilize = .FALSE.
-     
+
      StabilizeFlag = GetString( Solver % Values, 'Stabilization Method', GotIt )
      IF( GotIt ) THEN
        SELECT CASE(StabilizeFlag)
@@ -277,10 +287,10 @@
          CALL Info('AdvectionDiffusion','Defaulting stabilization to bubbles',Level=10)
          Bubbles = .TRUE.
        ELSE IF( Stabilize .AND. Bubbles ) THEN
-         CALL Fatal('AdvectionDiffusion','Choose either Bubbles or Stabilize!')       
+         CALL Fatal('AdvectionDiffusion','Choose either Bubbles or Stabilize!')
        END IF
      END IF
-       
+
      NonlinearIter = ListGetInteger( Solver % Values, &
         'Nonlinear System Max Iterations',GotIt )
      IF ( .NOT.GotIt ) NonlinearIter = 1
@@ -294,6 +304,28 @@
 !------------------------------------------------------------------------------
 
      dt = Timestep
+
+     ConvectionKey = TRIM(ComponentName(Solver % Variable)) // ' Convection'
+     DiffusivityKey = TRIM(ComponentName(Solver % Variable)) // ' Diffusivity'
+     SoretKey = TRIM(ComponentName(Solver % Variable)) // ' Soret Diffusivity'
+     IonChargeKey = TRIM(ComponentName(Solver % Variable)) // ' Ion Charge'
+     MaxSolKey = TRIM(ComponentName(Solver % Variable)) // ' Maximum Solubility'
+     SourceKey = TRIM(ComponentName(Solver % Variable)) // ' Diffusion Source'
+     DO i=1,3
+       ConvVeloKey(i) = TRIM(ComponentName(Solver % Variable)) // ' Convection Velocity ' // I2S(i)
+     END DO
+
+     HandleAssembly = ListGetLogical( Solver % Values, 'Handle Assembly', GotIt )
+     IF ( .NOT. GotIt ) HandleAssembly = .TRUE.
+     IF ( HandleAssembly ) THEN
+       CALL ListInitElementKeyword( Diff_h, 'Material', DiffusivityKey )
+       CALL ListInitElementKeyword( Density_h, 'Material', 'Density' )
+       CALL ListInitElementKeyword( Source_h, 'Body Force', SourceKey )
+       DO i=1,3
+         CALL ListInitElementKeyword( VeloEq_h(i), 'Equation', TRIM(ConvVeloKey(i)) )
+         CALL ListInitElementKeyword( VeloMat_h(i), 'Material', 'Convection Velocity ' // I2S(i) )
+       END DO
+     END IF
 
 !------------------------------------------------------------------------------
 
@@ -322,30 +354,29 @@
 
        tmax = Solver % NumberOfActiveElements
        CALL Info( 'AdvectionDiffusion','Bulk Assembly')
- 
+
        DO t = 1, tmax
 
          IF ( RealTime() - at0 > 1.0 ) THEN
            WRITE(Message,'(a,i3,a)' ) '   Assembly: ', &
-               INT(100.0 - 100.0 * (tmax-t) / (1.0*tmax)), ' % done'           
-           CALL Info( 'AdvectionDiffusion', Message, Level=5 )             
+               INT(100.0 - 100.0 * (tmax-t) / (1.0*tmax)), ' % done'
+           CALL Info( 'AdvectionDiffusion', Message, Level=5 )
            at0 = RealTime()
          END IF
-         
+
          CurrentElement => GetActiveElement(t)
 !
 !------------------------------------------------------------------------------
          IF ( CurrentElement % BodyId /= body_id ) THEN
 !------------------------------------------------------------------------------
-           body_id = CurrentElement % Bodyid    
+           body_id = CurrentElement % Bodyid
            eq_id = ListGetInteger( Model % Bodies(body_id) % Values,'Equation')
            Eq => Model % Equations(eq_id) % Values
 
-           ConvectionFlag = ListGetString( Eq, &
-               TRIM(ComponentName(Solver % Variable)) //' Convection', GotIt )
+           ConvectionFlag = ListGetString( Eq, ConvectionKey, GotIt )
            IF ( .NOT. GotIt ) &
              ConvectionFlag = ListGetString( Eq,'Convection', GotIt )
-           
+
            ScaledToSolubility = .FALSE.
            ConcentrationUnits = ListGetString( Eq, 'Concentration Units', GotIt )
            IF ( .NOT.GotIt ) AbsoluteMass = .FALSE.
@@ -361,9 +392,16 @@
            k = ListGetInteger( Model % Bodies( body_id) % Values, 'Material' )
            Material => Model % Materials(k) % Values
 
-           HeatSolName = ListGetString( Material, &
-               'Temperature Field Variable', GotIt )
-           IF ( Gotit ) THEN 
+           ! Each body starts from the default fields, so that an override of
+           ! an earlier body does not carry over
+           TempSol => VariableGet( Mesh % Variables, 'Temperature' )
+           IF ( ASSOCIATED( TempSol ) ) THEN
+             TempPerm    => TempSol % Perm
+             Temperature => TempSol % Values
+           END IF
+
+           HeatSolName = FieldVariableName( 'Temperature Field Variable', GotIt )
+           IF ( Gotit ) THEN
              TempSol => VariableGet( Mesh % Variables, &
                  TRIM( HeatSolName ) )
              IF ( ASSOCIATED( TempSol ) ) THEN
@@ -376,12 +414,13 @@
              END IF
            END IF
 
-           PhiSolName = ListGetString( Material, &
-               TRIM(ComponentName(Solver % Variable)) // &
-               ' EPotential Field Variable', GotIt )
-           IF ( .NOT. GotIt ) &
-             PhiSolName = ListGetString( Material, &
-                 'EPotential Field Variable', GotIt )
+           PhiSol => VariableGet( Mesh % Variables, 'Potential' )
+           IF ( ASSOCIATED( PhiSol ) ) THEN
+             PotentialPerm => PhiSol % Perm
+             EPotential    => PhiSol % Values
+           END IF
+
+           PhiSolName = FieldVariableName( 'EPotential Field Variable', GotIt )
            IF ( Gotit ) THEN
              PhiSol => VariableGet( Mesh % Variables, &
                  TRIM( PhiSolName ) )
@@ -395,12 +434,14 @@
              END IF
            END IF
 
-           ConvectName = ListGetString( Eq, &
-               TRIM(ComponentName(Solver % Variable)) // &
-               ' Convection Field Variable', GotIt )
-           IF ( .NOT. GotIt ) &
-             ConvectName = ListGetString( Material, &
-                 'Convection Field Variable', GotIt )
+           FlowSol => VariableGet( Mesh % Variables, 'Flow Solution' )
+           IF ( ASSOCIATED( FlowSol ) ) THEN
+             FlowPerm     => FlowSol % Perm
+             NSDOFs       =  FlowSol % DOFs
+             FlowSolution => FlowSol % Values
+           END IF
+
+           ConvectName = FieldVariableName( 'Convection Field Variable', GotIt )
            IF ( GotIt ) THEN
              FlowSol => VariableGet( Mesh % Variables, &
                  TRIM( ConvectName ) )
@@ -413,6 +454,13 @@
                    TRIM( ConvectName ) // ' available'
                CALL Fatal( 'AdvectionDiffusion', Message )
              END IF
+           END IF
+
+           ! The convection field holds the velocity, followed by the pressure
+           ! when it has more components than the space dimension
+           IF ( ASSOCIATED( FlowSol ) ) THEN
+             NSVelo = MIN( NSDOFs, 3 )
+             IF ( NSDOFs > CoordinateSystemDimension() ) NSVelo = MIN( NSDOFs-1, 3 )
            END IF
 
 !------------------------------------------------------------------------------
@@ -443,283 +491,307 @@
            CASE DEFAULT
              CompressibilityModel = Incompressible
            END SELECT
+
+!          Material and body force values that are constant within a body
+           IonCharge = ListGetConstReal( Material, IonChargeKey, HaveIon )
+           IF ( .NOT. HaveIon ) THEN
+             IonCharge = 0._dp
+           ELSE
+             UnitCharge = ListGetConstReal( Model % Constants,'Unit Charge')
+             BoltzmannConst = ListGetConstReal( Model % Constants,'Boltzmann Constant')
+           END IF
+
+           IF ( CompressibilityModel >= PerfectGas1 .AND. &
+               CompressibilityModel <= PerfectGas3 ) THEN
+             SpecificHeatRatio = ListGetConstReal( Material, &
+                 'Specific Heat Ratio', GotIt )
+             IF ( .NOT.GotIt ) SpecificHeatRatio = 1.4d0
+           END IF
+
+           ReferencePressure = 0.0_dp
+           IF ( CompressibilityModel /= Incompressible ) THEN
+             ReferencePressure = ListGetConstReal( Material, &
+                 'Reference Pressure', GotIt)
+           END IF
+
+           IF ( ScaledToSolubility ) THEN
+             MaxSol = ListGetConstReal( Material, MaxSolKey, GotIt )
+             IF ( .NOT. GotIT ) THEN
+               WRITE( Message, * ) 'Maximum solubility not defined in body : ', &
+                    CurrentElement % BodyId
+               CALL Fatal( 'AdvectionDiffusion', Message )
+             END IF
+           END IF
+
+           bf_id = ListGetInteger( Model % Bodies(body_id) % &
+             Values, 'Body Force', HaveBF, 1, Model % NumberOfBodyForces )
+           Ratio = 1.0d0
+           IF ( HaveBF .AND. ScaledToSolubility ) THEN
+             PhysicalUnits = ListGetLogical( Model % BodyForces(bf_id) % Values, &
+                 'Physical Units', GotIt )
+             IF ( PhysicalUnits ) Ratio = MaxSol
+           END IF
+
+           UseHandles = HandleAssembly
+           IF ( UseHandles ) UseHandles = BodyUsesHandles()
+           IF ( iter == 1 .AND. UseHandles ) CALL Info( 'AdvectionDiffusion', &
+               'Integration point assembly in body ' // I2S(body_id), Level=7 )
 !------------------------------------------------------------------------------
          END IF
 !------------------------------------------------------------------------------
 
          n = CurrentElement % TYPE % NumberOfNodes
          NodeIndexes => CurrentElement % NodeIndexes
- 
+
 !------------------------------------------------------------------------------
 !        Get element nodal coordinates
 !------------------------------------------------------------------------------
          ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
          ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
          ElementNodes % z(1:n) = Mesh % Nodes % z(NodeIndexes)
-         IF ( ASSOCIATED( TempSol ) ) THEN
-           LocalTemperature(1:n) = Temperature( TempPerm(NodeIndexes) )
+         IF ( UseHandles ) THEN
+           CALL HandleLocalMatrix( CurrentElement, n, ElementNodes, &
+               LocalMassMatrix, LocalStiffMatrix, LocalForce )
          ELSE
-           LocalTemperature(1:n) = ListGetReal(  Material, &
-                'Reference Temperature',n,NodeIndexes,GotIt )
-         ENDIF
-         IF ( ASSOCIATED( PhiSol ) ) THEN
-           LocalPotential(1:n) = EPotential( PotentialPerm(NodeIndexes) )
-         ELSE
-           LocalPotential(1:n) = ListGetReal(  Material, &
-                'Reference EPotential',n,NodeIndexes,GotIt )
-         ENDIF
-!------------------------------------------------------------------------------
-!        Get system parameters for element nodal points
-!------------------------------------------------------------------------------
-
-         CALL ListGetRealArray( Material,  &
-             TRIM(ComponentName(Solver % Variable)) // &
-                     ' Diffusivity', Hwrk, n, NodeIndexes )
-
-         Diffusivity = 0.0d0
-         IF ( SIZE(Hwrk,1) == 1 ) THEN
-           DO i=1,3
-             Diffusivity( i,i,1:n ) = Hwrk( 1,1,1:n )
-           END DO
-         ELSE IF ( SIZE(Hwrk,2) == 1 ) THEN
-           DO i=1,MIN(3,SIZE(Hwrk,1))
-             Diffusivity(i,i,1:n) = Hwrk(i,1,1:n)
-           END DO
-         ELSE
-           DO i=1,MIN(3,SIZE(Hwrk,1))
-             DO j=1,MIN(3,SIZE(Hwrk,2))
-               Diffusivity( i,j,1:n ) = Hwrk(i,j,1:n)
-             END DO
-           END DO
-         END IF
-
-! This is also different for each species (in the same carrier gas)
-
-         SoretDiffusivity(1:n) = ListGetReal( Material, &
-              TRIM(ComponentName(Solver % Variable)) // &
-              ' Soret Diffusivity', n, NodeIndexes, GotIt )
-         IF ( .NOT. GotIt )  SoretDiffusivity = 0.0d0
-
-         IonCharge = ListGetConstReal( Material, &
-              TRIM(ComponentName(Solver % Variable)) // &
-              ' Ion Charge', GotIt )
-         IF ( .NOT. GotIt ) THEN
-           NEConst   = 0._dp
-           IonCharge = 0._dp
-         ELSE
-           NEConst(1:n) = IonCharge / LocalTemperature(1:n) * &
-               ListGetConstReal( Model % Constants,'Unit Charge') / &
-               ListGetConstReal( Model % Constants,'Boltzmann Constant')
-         END IF
-
-         HeatCapacity(1:n) = ListGetReal( Material,'Heat Capacity', &
-             n,NodeIndexes,GotIt )
-
-!------------------------------------------------------------------------------
-!      Previous solution for element nodal points
-!------------------------------------------------------------------------------
-!       C(1:n) = Species( SpeciesPerm(NodeIndexes) )
-!------------------------------------------------------------------------------
-
-! We need also Density, need to go through all that jazz, if incompressible
-         IF ( CompressibilityModel >= PerfectGas1 .AND. &
-             CompressibilityModel <= PerfectGas3 ) THEN
-!------------------------------------------------------------------------------
-! Read Specific Heat Ratio
-!------------------------------------------------------------------------------
-           SpecificHeatRatio = ListGetConstReal( Material, &
-               'Specific Heat Ratio', GotIt )
-           IF ( .NOT.GotIt ) SpecificHeatRatio = 1.4d0
-!------------------------------------------------------------------------------
-! For an ideal gas, \gamma, c_p and R are really a constant
-! GasConstant is an array only since HeatCapacity formally is
-!------------------------------------------------------------------------------
-           GasConstant(1:n) = ( SpecificHeatRatio - 1.d0 ) * &
-               HeatCapacity(1:n) / SpecificHeatRatio
-         ELSE
-           Density(1:n) = ListGetReal( Material,'Density',n,NodeIndexes )
-         END IF
-! Read p_0
-!------------------------------------------------------------------------------
-         ReferencePressure = 0.0_dp
-         IF ( CompressibilityModel /= Incompressible ) THEN
-           ReferencePressure = ListGetConstReal( Material, &
-               'Reference Pressure', GotIt)
-         END IF
-
-! etc.
-         Load = 0.d0
-         Pressure = 0.d0
-
-!------------------------------------------------------------------------------
-!        Check for convection model
-!------------------------------------------------------------------------------         
-         
-         IF ( ConvectionFlag == 'constant' ) THEN
-           U = ListGetReal( Eq, TRIM(ComponentName(Solver % Variable)) // &
-               ' Convection Velocity 1',n,NodeIndexes,GotIt )
-           IF ( .NOT. GotIt ) &
-               U = ListGetReal( Material,'Convection Velocity 1',n,NodeIndexes, GotIt)
-           V = ListGetReal( Eq, TRIM(ComponentName(Solver % Variable)) // &
-               ' Convection Velocity 2',n,NodeIndexes,GotIt )
-           IF ( .NOT. GotIt ) &
-             V = ListGetReal( Material,'Convection Velocity 2',n,NodeIndexes, GotIt)
-           W = ListGetReal( Eq, TRIM(ComponentName(Solver % Variable)) // &
-                ' Convection Velocity 3',n,NodeIndexes,GotIt )
-           IF ( .NOT. GotIt ) &
-             W = ListGetReal( Material,'Convection Velocity 3',n,NodeIndexes, GotIt)
-         ELSE IF ( ConvectionFlag == 'computed' ) THEN
-           
-           IF( .NOT. ASSOCIATED( FlowSol ) ) THEN
-             CALL Fatal('AdvectionDiffusion','Give > Convection Field Variable <')
-           END IF
-           
-           DO i=1,n
-             k = FlowPerm(NodeIndexes(i))
-             IF ( k > 0 ) THEN
-
-!------------------------------------------------------------------------------
-               SELECT CASE( CompressibilityModel )
-!------------------------------------------------------------------------------
-                 CASE( PerfectGas1,PerfectGas2,PerfectGas3 )
-                 Pressure(i) = FlowSolution(NSDOFs*k) + ReferencePressure
-                 Density(i)  = Pressure(i) / &
-                       ( GasConstant(i) * LocalTemperature(i) )
-!------------------------------------------------------------------------------
-               END SELECT
-!------------------------------------------------------------------------------
-
-               SELECT CASE( NSDOFs )
-                 CASE(3)
-                 U(i) = FlowSolution( NSDOFs*k-2 )
-                 V(i) = FlowSolution( NSDOFs*k-1 )
-                 W(i) = 0.0D0
-
-               CASE(4)
-                 U(i) = FlowSolution( NSDOFs*k-3 )
-                 V(i) = FlowSolution( NSDOFs*k-2 )
-                 W(i) = FlowSolution( NSDOFs*k-1 )
-               END SELECT
-           
-             ELSE
-               U(i) = 0.0d0
-               V(i) = 0.0d0
-               W(i) = 0.0d0
-             END IF
-           END DO
-
-         ELSE  ! no convection
-           U = 0.0d0
-           V = 0.0d0
-           W = 0.0d0
-         END IF
-
-! Set C1 to density or 1.0 if there's convection or Nernst-Planck migration
-         IF ( ConvectionFlag == 'constant' .OR. ConvectionFlag == 'computed' &
-              .OR. IonCharge /= 0.0d0 ) THEN
-            IF (.NOT. AbsoluteMass) THEN
-               C1 = Density
-            ELSE
-               C1 = 1.d0
-            END IF
-         ELSE
-           C1 = 0.0d0
-         END IF
-
-         IF (.NOT. AbsoluteMass) THEN
-            CT = Density
-            DO i=1,3
-               DO j=1,3
-                  C2(i,j,:) = Density * Diffusivity(i,j,:)
-               END DO
-            END DO
-         ELSE
-            CT = 1.0d0
-            DO i=1,3
-               DO j=1,3
-                  C2(i,j,:) = Diffusivity(i,j,:)
-               END DO
-            END DO
-         END IF
-
-         MU  = 0.0d0
-         MV  = 0.0d0
-         MW  = 0.0d0
-         IF ( ASSOCIATED( MeshVelocity ) ) THEN
-            DO i=1,n
-              IF ( MeshPerm( NodeIndexes(i) ) > 0 ) THEN
-                 MU(i) = MeshVelocity( MDOFs*(MeshPerm(NodeIndexes(i))-1)+1 )
-                 MV(i) = MeshVelocity( MDOFs*(MeshPerm(NodeIndexes(i))-1)+2 )
-                 IF ( MDOFs > 2 ) THEN
-                    MW(i) = MeshVelocity( MDOFs*(MeshPerm(NodeIndexes(i))-1)+3 )
-                 END IF
-              END IF
-            END DO
-         END IF
-
-         C0 = Density
-         IF ( ScaledToSolubility ) THEN
-            MaxSol = ListGetConstReal( Material, &
-              TRIM(ComponentName(Solver % Variable)) // &
-                 ' Maximum Solubility', GotIt )
-            IF ( .NOT. GotIT ) THEN
-               WRITE( Message, * ) 'Maximum solubility not defined in body : ', &
-                    CurrentElement % BodyId
-               CALL Fatal( 'AdvectionDiffusion', Message )
-            END IF
-            C0 = C0 / MaxSol
-         END IF
-             
-
-!------------------------------------------------------------------------------
-!      Get element local matrix, and rhs vector
-!------------------------------------------------------------------------------
-! Add body forces here, if any
-         bf_id = ListGetInteger( Model % Bodies(CurrentElement % BodyId) % &
-           Values, 'Body Force', GotIt, 1, Model % NumberOfBodyForces )
-
-         IF ( GotIt ) THEN
-!------------------------------------------------------------------------------
-!          Given species source
-!------------------------------------------------------------------------------
-! Not multiplied by density => Absolute mass source of c_n [kg/m3s]
-!
-! Take into account scaling of units if source given in physical units
-
-           IF ( ScaledToSolubility .AND. ListGetLogical( Model % &
-               BodyForces(bf_id) % Values, 'Physical Units', GotIt ) ) THEN
-
-             Ratio = ListGetConstReal( Material, &
-              TRIM(ComponentName(Solver % Variable)) // &
-                 ' Maximum Solubility', GotIt )
-             IF ( .NOT. GotIT ) THEN
-               WRITE( Message, * ) 'Maximum solubility not defined in body : ', &
-                   CurrentElement % BodyId
-               CALL Fatal( 'AdvectionDiffusion', Message )
-             END IF
+           IF ( ASSOCIATED( TempSol ) ) THEN
+             LocalTemperature(1:n) = Temperature( TempPerm(NodeIndexes) )
            ELSE
-             Ratio = 1.0d0
-           END IF
-           Load(1:n) = Load(1:n) + &
-               ListGetReal( Model % BodyForces(bf_id) % Values,  &
-               TRIM(ComponentName(Solver % Variable)) // &
-                 ' Diffusion Source',n,NodeIndexes,gotIt ) / Ratio
-         END IF
+             LocalTemperature(1:n) = ListGetReal(  Material, &
+                  'Reference Temperature',n,NodeIndexes,GotIt )
+           ENDIF
+           IF ( ASSOCIATED( PhiSol ) ) THEN
+             LocalPotential(1:n) = EPotential( PotentialPerm(NodeIndexes) )
+           ELSE
+             LocalPotential(1:n) = ListGetReal(  Material, &
+                  'Reference EPotential',n,NodeIndexes,GotIt )
+           ENDIF
+  !------------------------------------------------------------------------------
+  !        Get system parameters for element nodal points
+  !------------------------------------------------------------------------------
 
-!------------------------------------------------------------------------------
-         IF ( CoordinateSystem == Cartesian ) THEN
-!------------------------------------------------------------------------------
-           CALL DiffuseConvectiveCompose( &
-               LocalMassMatrix, LocalStiffMatrix, LocalForce, Load, &
-               CT, C0, C1, C2, LocalTemperature, LocalPotential, U(1:n), V(1:n), W(1:n), MU, MV, MW, &
-               SoretDiffusivity, NEConst, (CompressibilityModel /= Incompressible), &
-               AbsoluteMass,Stabilize, Bubbles, CurrentElement, n, ElementNodes )           
-         ELSE
-           CALL DiffuseConvectiveGenCompose( &
-               LocalMassMatrix, LocalStiffMatrix, LocalForce, Load, &
-               CT, C0, C1, C2, LocalTemperature, LocalPotential, U, V, W, MU, MV, MW, &
-               SoretDiffusivity, NEConst, (CompressibilityModel /= Incompressible), &
-               AbsoluteMass,Stabilize,CurrentElement, n, ElementNodes )
+           CALL ListGetRealArray( Material, DiffusivityKey, Hwrk, n, NodeIndexes, &
+               UnfoundFatal=.TRUE. )
+
+           Diffusivity = 0.0d0
+           IF ( SIZE(Hwrk,1) == 1 ) THEN
+             DO i=1,3
+               Diffusivity( i,i,1:n ) = Hwrk( 1,1,1:n )
+             END DO
+           ELSE IF ( SIZE(Hwrk,2) == 1 ) THEN
+             DO i=1,MIN(3,SIZE(Hwrk,1))
+               Diffusivity(i,i,1:n) = Hwrk(i,1,1:n)
+             END DO
+           ELSE
+             DO i=1,MIN(3,SIZE(Hwrk,1))
+               DO j=1,MIN(3,SIZE(Hwrk,2))
+                 Diffusivity( i,j,1:n ) = Hwrk(i,j,1:n)
+               END DO
+             END DO
+           END IF
+
+  ! This is also different for each species (in the same carrier gas)
+
+           SoretDiffusivity(1:n) = ListGetReal( Material, SoretKey, n, NodeIndexes, GotIt )
+           IF ( .NOT. GotIt )  SoretDiffusivity = 0.0d0
+
+           IF ( .NOT. HaveIon ) THEN
+             NEConst   = 0._dp
+           ELSE
+             NEConst(1:n) = IonCharge / LocalTemperature(1:n) * &
+                 UnitCharge / BoltzmannConst
+           END IF
+
+  !------------------------------------------------------------------------------
+  !      Previous solution for element nodal points
+  !------------------------------------------------------------------------------
+  !       C(1:n) = Species( SpeciesPerm(NodeIndexes) )
+  !------------------------------------------------------------------------------
+
+  ! We need also Density, need to go through all that jazz, if incompressible
+           IF ( CompressibilityModel >= PerfectGas1 .AND. &
+               CompressibilityModel <= PerfectGas3 ) THEN
+             HeatCapacity(1:n) = ListGetReal( Material,'Heat Capacity', &
+                 n,NodeIndexes,GotIt )
+  !------------------------------------------------------------------------------
+  ! For an ideal gas, \gamma, c_p and R are really a constant
+  ! GasConstant is an array only since HeatCapacity formally is
+  !------------------------------------------------------------------------------
+             GasConstant(1:n) = ( SpecificHeatRatio - 1.d0 ) * &
+                 HeatCapacity(1:n) / SpecificHeatRatio
+           ELSE
+             Density(1:n) = ListGetReal( Material,'Density',n,NodeIndexes )
+           END IF
+
+  ! etc.
+           Load = 0.d0
+           Pressure = 0.d0
+
+  !------------------------------------------------------------------------------
+  !        Check for convection model
+  !------------------------------------------------------------------------------
+
+           IF ( ConvectionFlag == 'constant' ) THEN
+             U = ListGetReal( Eq, TRIM(ConvVeloKey(1)),n,NodeIndexes,GotIt )
+             IF ( .NOT. GotIt ) &
+                 U = ListGetReal( Material,'Convection Velocity 1',n,NodeIndexes, GotIt)
+             V = ListGetReal( Eq, TRIM(ConvVeloKey(2)),n,NodeIndexes,GotIt )
+             IF ( .NOT. GotIt ) &
+               V = ListGetReal( Material,'Convection Velocity 2',n,NodeIndexes, GotIt)
+             W = ListGetReal( Eq, TRIM(ConvVeloKey(3)),n,NodeIndexes,GotIt )
+             IF ( .NOT. GotIt ) &
+               W = ListGetReal( Material,'Convection Velocity 3',n,NodeIndexes, GotIt)
+           ELSE IF ( ConvectionFlag == 'computed' ) THEN
+
+             IF( .NOT. ASSOCIATED( FlowSol ) ) THEN
+               CALL Fatal('AdvectionDiffusion','Give > Convection Field Variable <')
+             END IF
+             IF ( CompressibilityModel >= PerfectGas1 .AND. CompressibilityModel <= PerfectGas3 &
+                 .AND. NSVelo == NSDOFs ) THEN
+               CALL Fatal('AdvectionDiffusion','Perfect gas model needs the pressure '//&
+                   'as the last component of the convection field')
+             END IF
+
+             DO i=1,n
+               k = FlowPerm(NodeIndexes(i))
+               IF ( k > 0 ) THEN
+
+  !------------------------------------------------------------------------------
+                 SELECT CASE( CompressibilityModel )
+  !------------------------------------------------------------------------------
+                   CASE( PerfectGas1,PerfectGas2,PerfectGas3 )
+                   Pressure(i) = FlowSolution(NSDOFs*k) + ReferencePressure
+                   Density(i)  = Pressure(i) / &
+                         ( GasConstant(i) * LocalTemperature(i) )
+  !------------------------------------------------------------------------------
+                 END SELECT
+  !------------------------------------------------------------------------------
+
+                 U(i) = FlowSolution( NSDOFs*(k-1)+1 )
+                 V(i) = 0.0_dp
+                 W(i) = 0.0_dp
+                 IF ( NSVelo >= 2 ) V(i) = FlowSolution( NSDOFs*(k-1)+2 )
+                 IF ( NSVelo >= 3 ) W(i) = FlowSolution( NSDOFs*(k-1)+3 )
+
+               ELSE
+                 U(i) = 0.0d0
+                 V(i) = 0.0d0
+                 W(i) = 0.0d0
+               END IF
+             END DO
+
+           ELSE  ! no convection
+             U = 0.0d0
+             V = 0.0d0
+             W = 0.0d0
+           END IF
+
+  ! Set C1 to density or 1.0 if there's convection or Nernst-Planck migration
+           IF ( ConvectionFlag == 'constant' .OR. ConvectionFlag == 'computed' &
+                .OR. IonCharge /= 0.0d0 ) THEN
+              IF (.NOT. AbsoluteMass) THEN
+                 C1 = Density
+              ELSE
+                 C1 = 1.d0
+              END IF
+           ELSE
+             C1 = 0.0d0
+           END IF
+
+           IF (.NOT. AbsoluteMass) THEN
+              CT = Density
+              DO i=1,3
+                 DO j=1,3
+                    C2(i,j,:) = Density * Diffusivity(i,j,:)
+                 END DO
+              END DO
+  !------------------------------------------------------------------------------
+  !            The Nernst-Planck drift velocity is built from C2 in the compose
+  !            routines (Velo = Velo - C2*NEConst*grad(phi)) and the convection
+  !            matrix then multiplies it by C1. In relative mass units C1=Density
+  !            and C2=Density*Diffusivity, so the assembled drift would carry
+  !            Density twice. The physical term is Density*Diffusivity*NEConst,
+  !            so drop the surplus factor here. This cannot be done by dividing
+  !            with C1 at the point of use: C1 is set to zero below when there is
+  !            neither convection nor migration. Where the density vanishes the
+  !            relative mass formulation is degenerate (C1=CT=0), so leave the
+  !            drift at zero rather than generate a NaN.
+  !------------------------------------------------------------------------------
+              WHERE ( Density(1:n) /= 0.0d0 )
+                 NEConst(1:n) = NEConst(1:n) / Density(1:n)
+              ELSEWHERE
+                 NEConst(1:n) = 0.0d0
+              END WHERE
+           ELSE
+              CT = 1.0d0
+              DO i=1,3
+                 DO j=1,3
+                    C2(i,j,:) = Diffusivity(i,j,:)
+                 END DO
+              END DO
+           END IF
+
+           MU  = 0.0d0
+           MV  = 0.0d0
+           MW  = 0.0d0
+           IF ( ASSOCIATED( MeshVelocity ) ) THEN
+              DO i=1,n
+                IF ( MeshPerm( NodeIndexes(i) ) > 0 ) THEN
+                   MU(i) = MeshVelocity( MDOFs*(MeshPerm(NodeIndexes(i))-1)+1 )
+                   MV(i) = MeshVelocity( MDOFs*(MeshPerm(NodeIndexes(i))-1)+2 )
+                   IF ( MDOFs > 2 ) THEN
+                      MW(i) = MeshVelocity( MDOFs*(MeshPerm(NodeIndexes(i))-1)+3 )
+                   END IF
+                END IF
+              END DO
+           END IF
+
+  !------------------------------------------------------------------------------
+  !        C0 is used only as the carrier for the Soret (thermal diffusion)
+  !        coefficient: the compose routines copy NodalC0 into NodalCThermal and
+  !        then zero NodalC0, so it never acts as a reaction term. The Soret flux
+  !        is Density*SoretDiffusivity*grad(T) in relative mass units, where the
+  !        species equation carries the extra factor of the density, and
+  !        SoretDiffusivity*grad(T) in absolute mass units, where it does not.
+  !------------------------------------------------------------------------------
+           IF (.NOT. AbsoluteMass) THEN
+              C0 = Density
+           ELSE
+              C0 = 1.0d0
+           END IF
+           IF ( ScaledToSolubility ) C0 = C0 / MaxSol
+
+
+  !------------------------------------------------------------------------------
+  !      Get element local matrix, and rhs vector
+  !------------------------------------------------------------------------------
+  ! Add body forces here, if any
+           IF ( HaveBF ) THEN
+  !------------------------------------------------------------------------------
+  !          Given species source
+  !------------------------------------------------------------------------------
+  ! Not multiplied by density => Absolute mass source of c_n [kg/m3s]
+  !
+  ! Take into account scaling of units if source given in physical units
+             Load(1:n) = Load(1:n) + &
+                 ListGetReal( Model % BodyForces(bf_id) % Values,  &
+                 SourceKey,n,NodeIndexes,gotIt ) / Ratio
+           END IF
+
+  !------------------------------------------------------------------------------
+           IF ( CoordinateSystem == Cartesian ) THEN
+  !------------------------------------------------------------------------------
+             CALL DiffuseConvectiveCompose( &
+                 LocalMassMatrix, LocalStiffMatrix, LocalForce, Load, &
+                 CT, C0, C1, C2, LocalTemperature, LocalPotential, U(1:n), V(1:n), W(1:n), MU, MV, MW, &
+                 SoretDiffusivity, NEConst, (CompressibilityModel /= Incompressible), &
+                 AbsoluteMass,Stabilize, Bubbles, CurrentElement, n, ElementNodes )
+           ELSE
+             CALL DiffuseConvectiveGenCompose( &
+                 LocalMassMatrix, LocalStiffMatrix, LocalForce, Load, &
+                 CT, C0, C1, C2, LocalTemperature, LocalPotential, U, V, W, MU, MV, MW, &
+                 SoretDiffusivity, NEConst, (CompressibilityModel /= Incompressible), &
+                 AbsoluteMass,Stabilize,CurrentElement, n, ElementNodes )
+           END IF
          END IF
 
 !------------------------------------------------------------------------------
@@ -768,7 +840,7 @@
            GotIt = .FALSE.
            DO i=1,Model % NumberOfBCs
              GotIt = CurrentElement % BoundaryInfo % Constraint == &
-                 Model % BCs(i) % Tag 
+                 Model % BCs(i) % Tag
              IF( GotIt ) EXIT
            END DO
            IF( .NOT. GotIt ) CYCLE
@@ -785,7 +857,7 @@
 !------------------------------------------------------------------------------
            n = CurrentElement % TYPE % NumberOfNodes
            NodeIndexes => CurrentElement % NodeIndexes
-           
+
            ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
            ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
            ElementNodes % z(1:n) = Mesh % Nodes % z(NodeIndexes)
@@ -795,7 +867,7 @@
 !             direction is used for normal derivative calculation
 !------------------------------------------------------------------------------
            body_id = ListGetInteger( BC,'Normal Target Body', GotIt )
-           
+
            lbody = 0
            IF ( ASSOCIATED( CurrentElement % BoundaryInfo % Left ) ) &
                lbody = CurrentElement % BoundaryInfo % Left % BodyId
@@ -814,7 +886,7 @@
              body_id = lbody
              outbody = CurrentElement % BoundaryInfo % OutBody
              CurrentElement % BoundaryInfo % OutBody = body_id
-             
+
              Nrm = NormalVector( CurrentElement, ElementNodes, &
                  CurrentElement % TYPE % NodeU(1), CurrentElement % TYPE % NodeV(1), &
                  .TRUE. )
@@ -834,17 +906,17 @@
 
            k = ListGetInteger( Model % Bodies( body_id ) % Values, &
                'Material', minv=1, maxv=Model % NumberOfMaterials )
-           Material => Model % Materials(k) % Values                
-           
+           Material => Model % Materials(k) % Values
+
            Ratio = ListGetConstReal( Material, &
                TRIM(ComponentName(Solver % Variable)) // &
                ' Maximum Solubility', GotIt )
-           
+
            IF ( .NOT. GotIT ) THEN
              WRITE( Message, * ) 'No maximum solubility defined for material : ', k
              CALL Fatal( 'AdvectionDiffusion', Message )
            END IF
-           
+
            IF ( lbody == body_id ) THEN
              k = ListGetInteger( Model % Bodies( rbody ) % Values, 'Material', &
                  minv=1,maxv=Model % NumberOfMaterials )
@@ -854,24 +926,23 @@
                  minv=1,maxv=Model % NumberOfMaterials )
              Parent => CurrentElement % BoundaryInfo % Left
            END IF
-           Material => Model % Materials(k) % Values                
+           Material => Model % Materials(k) % Values
            Ratio = ListGetConstReal( Material, &
                TRIM(ComponentName(Solver % Variable)) // &
                ' Maximum Solubility', GotIt ) / Ratio
-           
+
            IF ( .NOT. GotIT ) THEN
              WRITE( Message, * ) 'No maximum solubility defined for material : ', k
              CALL Fatal( 'AdvectionDiffusion', Message )
            END IF
            Ratio = Ratio - 1.0d0
-           
+
 !------------------------------------------------------------------------------
 !            Get the diffusivity tensor
 !------------------------------------------------------------------------------
-           CALL ListGetRealArray( Material,  &
-               TRIM(ComponentName(Solver % Variable)) // &
-               ' Diffusivity', Hwrk, n, NodeIndexes )
-           
+           CALL ListGetRealArray( Material, DiffusivityKey, Hwrk, n, NodeIndexes, &
+               UnfoundFatal=.TRUE. )
+
            Diffusivity = 0.0d0
            IF ( SIZE(Hwrk,1) == 1 ) THEN
              DO m=1,3
@@ -888,9 +959,9 @@
                END DO
              END DO
            END IF
-           
+
            pn = Parent % TYPE % NumberOfNodes
-           
+
            ParentNodes % x(1:pn) = Mesh % Nodes % x(Parent % NodeIndexes)
            ParentNodes % y(1:pn) = Mesh % Nodes % y(Parent % NodeIndexes)
            ParentNodes % z(1:pn) = Mesh % Nodes % z(Parent % NodeIndexes)
@@ -902,7 +973,7 @@
                  ParentNodes, Ratio, CurrentElement, n, ElementNodes )
            ELSE
              CALL DiffuseConvectiveGenBBoundary(LocalStiffMatrix, Parent, &
-                 pn, ParentNodes, Ratio, CurrentElement,n , ElementNodes ) 
+                 pn, ParentNodes, Ratio, CurrentElement,n , ElementNodes )
            END IF
 !------------------------------------------------------------------------------
 !             Update global matrices from local matrices
@@ -913,7 +984,7 @@
              CALL Add1stOrderTime( LocalMassMatrix, LocalStiffMatrix, &
                  LocalForce,dt,pn,1,SpeciesPerm(Parent % NodeIndexes),Solver )
            END IF
-           
+
            CALL UpdateGlobalEquations( StiffMatrix, LocalStiffMatrix, &
                ForceVector, LocalForce, pn, 1, SpeciesPerm(Parent % NodeIndexes) )
 !------------------------------------------------------------------------------
@@ -925,7 +996,7 @@
 !     Boundary element assembly
 !------------------------------------------------------------------------------
        CALL Info( 'AdvectionDiffusion','Boundary Assembly')
-       
+
        ErrorWritten = .FALSE.
        DO t=Mesh % NumberOfBulkElements + 1, &
            Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
@@ -962,7 +1033,7 @@
               IF ( GotIt ) THEN
                 SExt(1:n) = ListGetReal( BC, &
                     'External Concentration', n, NodeIndexes, GotIt )
-                
+
                 IF ( .NOT. AbsoluteMass .OR. ScaledToSolubility ) THEN
                   IF ( .NOT. ErrorWritten ) THEN
                     CALL Error( 'AdvectionDiffusion', '--------------------' )
@@ -979,21 +1050,21 @@
               ELSE
                 SExt(1:n) = 0.0d0
               END IF
-              
+
 !------------------------------------------------------------------------------
 !           BC: -D@c/@n = \alpha(C - Cext)
 !------------------------------------------------------------------------------
               DO j=1,n
                 Load(j) = Load(j) + SpeciesTransferCoeff(j) * SExt(j)
               END DO
-               
+
 !------------------------------------------------------------------------------
 !             BC: j_n=-\rho*\alpha*@c/@n = g
 !------------------------------------------------------------------------------
-               
+
               IF ( ScaledToSolubility .AND. &
                   ListGetLogical( BC, 'Physical Units', GotIt ) ) THEN
-                
+
                 Ratio = ListGetConstReal( Material, &
                     TRIM(ComponentName(Solver % Variable)) // &
                     ' Maximum Solubility', GotIt )
@@ -1017,7 +1088,7 @@
                     Load,SpeciesTransferCoeff,CurrentElement,n,ElementNodes )
               ELSE
                 CALL DiffuseConvectiveGenBoundary(LocalStiffMatrix,LocalForce,&
-                    Load,SpeciesTransferCoeff,CurrentElement,n,ElementNodes ) 
+                    Load,SpeciesTransferCoeff,CurrentElement,n,ElementNodes )
               END IF
 !------------------------------------------------------------------------------
 !             Update global matrices from local matrices
@@ -1027,7 +1098,7 @@
                 CALL Add1stOrderTime( LocalMassMatrix, LocalStiffMatrix, &
                     LocalForce,dt,n,1,SpeciesPerm(NodeIndexes),Solver )
               END IF
-              
+
               CALL UpdateGlobalEquations( StiffMatrix, LocalStiffMatrix, &
                   ForceVector, LocalForce, n, 1, SpeciesPerm(NodeIndexes) )
 !------------------------------------------------------------------------------
@@ -1068,7 +1139,7 @@
       WRITE(Message,'(a,i4,a,F8.2,F8.2)') 'iter: ',iter,' Solve:    (s)', st, totst
       CALL Info( 'AdvectionDiffusion', Message, Level=5 )
 !------------------------------------------------------------------------------
-      RelativeChange = Solver % Variable % NonlinChange 
+      RelativeChange = Solver % Variable % NonlinChange
 
       WRITE( Message, * ) 'Result Norm   : ',Norm
       CALL Info( 'AdvectionDiffusion', Message, Level=4 )
@@ -1085,9 +1156,9 @@
 ! Finally, check if integration of species density over volume requested.
 ! This is really old - don't know really what is done
 !------------------------------------------------------------------------------
-    IF( ListCheckPresent( Model % Simulation, 'Species Density') ) THEN        
+    IF( ListCheckPresent( Model % Simulation, 'Species Density') ) THEN
       PreviousMass = Mass
-      Mass = VolumeIntegrate( Model, Solver % ActiveElements, 'Species Density' )      
+      Mass = VolumeIntegrate( Model, Solver % ActiveElements, 'Species Density' )
       PRINT *,'Species Mass: ',Mass
       IF ( TransientSimulation )  THEN
         PRINT *,'Mass Gain: ',Mass - PreviousMass
@@ -1099,9 +1170,205 @@
 CONTAINS
 
 !------------------------------------------------------------------------------
+!> True when the current body can use HandleLocalMatrix. The nodal assembly
+!> stays for compressibility, Soret and Nernst-Planck terms, bubbles, tensor
+!> diffusivity and non-Cartesian coordinates.
+!------------------------------------------------------------------------------
+   FUNCTION BodyUsesHandles() RESULT( Eligible )
+!------------------------------------------------------------------------------
+     LOGICAL :: Eligible
+     LOGICAL :: Convection, DiffConst, DensConst
+!------------------------------------------------------------------------------
+     Eligible = .FALSE.
+     IF ( CoordinateSystem /= Cartesian ) RETURN
+     IF ( CompressibilityModel /= Incompressible ) RETURN
+     IF ( HaveIon ) RETURN
+     IF ( ListCheckPresent( Material, SoretKey ) ) RETURN
+     IF ( .NOT. ScalarKeyword( Material, DiffusivityKey, DiffConst ) ) RETURN
+
+     SELECT CASE( ConvectionFlag )
+     CASE( 'constant' )
+       Convection = .TRUE.
+     CASE( 'computed' )
+       Convection = .TRUE.
+       IF ( .NOT. ASSOCIATED( FlowSol ) ) RETURN
+     CASE DEFAULT
+       Convection = .FALSE.
+     END SELECT
+     IF ( Convection .AND. Bubbles ) RETURN
+
+     ! The stabilized residual also has the gradient of Density*Diffusivity,
+     ! which only the nodal assembly computes
+     IF ( Convection .AND. Stabilize ) THEN
+       IF ( .NOT. DiffConst ) RETURN
+       IF ( .NOT. AbsoluteMass ) THEN
+         IF ( .NOT. ScalarKeyword( Material, 'Density', DensConst ) ) RETURN
+         IF ( .NOT. DensConst ) RETURN
+       END IF
+     END IF
+     Eligible = .TRUE.
+!------------------------------------------------------------------------------
+   END FUNCTION BodyUsesHandles
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> True when the keyword is in the list as a scalar. Constant tells whether it
+!> is also a plain constant.
+!------------------------------------------------------------------------------
+   FUNCTION ScalarKeyword( List, Name, Constant ) RESULT( Scalar )
+!------------------------------------------------------------------------------
+     TYPE(ValueList_t), POINTER, INTENT(IN) :: List
+     CHARACTER(LEN=*), INTENT(IN) :: Name
+     LOGICAL, INTENT(OUT) :: Constant
+     LOGICAL :: Scalar
+!------------------------------------------------------------------------------
+     TYPE(ValueListEntry_t), POINTER :: ptr
+!------------------------------------------------------------------------------
+     ptr => ListFind( List, Name )
+     Scalar = .FALSE.
+     Constant = .FALSE.
+     IF ( .NOT. ASSOCIATED( ptr ) ) RETURN
+     Scalar = ptr % TYPE >= LIST_TYPE_CONSTANT_SCALAR .AND. &
+         ptr % TYPE <= LIST_TYPE_CONSTANT_SCALAR_PROC
+     Constant = ptr % TYPE == LIST_TYPE_CONSTANT_SCALAR
+!------------------------------------------------------------------------------
+   END FUNCTION ScalarKeyword
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Name of a coupled field variable of the current body. The species-specific
+!> keyword '<species> Name' wins over 'Name', and the Equation section over
+!> the Material section.
+!------------------------------------------------------------------------------
+   FUNCTION FieldVariableName( Name, Found ) RESULT( VarName )
+!------------------------------------------------------------------------------
+     CHARACTER(LEN=*), INTENT(IN) :: Name
+     LOGICAL, INTENT(OUT) :: Found
+     CHARACTER(LEN=MAX_NAME_LEN) :: VarName
+!------------------------------------------------------------------------------
+     CHARACTER(LEN=MAX_NAME_LEN) :: SpeciesName
+!------------------------------------------------------------------------------
+     SpeciesName = TRIM(ComponentName(Solver % Variable)) // ' ' // Name
+     VarName = ListGetString( Eq, SpeciesName, Found )
+     IF ( .NOT. Found ) VarName = ListGetString( Material, SpeciesName, Found )
+     IF ( .NOT. Found ) VarName = ListGetString( Eq, Name, Found )
+     IF ( .NOT. Found ) VarName = ListGetString( Material, Name, Found )
+!------------------------------------------------------------------------------
+   END FUNCTION FieldVariableName
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Local matrices of the incompressible Cartesian equation with an isotropic
+!> diffusivity, with the keywords evaluated at the integration points. Gives
+!> the same terms as DiffuseConvectiveCompose without Soret, Nernst-Planck and
+!> bubbles.
+!------------------------------------------------------------------------------
+   SUBROUTINE HandleLocalMatrix( Element, n, Nodes, MassMatrix, StiffMatrix, ForceVector )
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER, INTENT(IN) :: Element
+     INTEGER, INTENT(IN) :: n
+     TYPE(Nodes_t), INTENT(IN) :: Nodes
+     REAL(KIND=dp), INTENT(OUT) :: MassMatrix(:,:), StiffMatrix(:,:), ForceVector(:)
+!------------------------------------------------------------------------------
+     TYPE(GaussIntegrationPoints_t) :: IP
+     REAL(KIND=dp) :: Basis(n), dBasisdx(n,3), ddBasisddx(n,3,3), DetJ, s
+     REAL(KIND=dp) :: NodalVelo(3,n), NodalMeshVelo(3,n), Velo(3), Conv(n), SU(n)
+     REAL(KIND=dp) :: CT, C1, C2, D, Src, VNorm, Pe, Tau, hK, mK
+     LOGICAL :: Convection, Computed, Stab, Found, stat
+     INTEGER :: dim, t, i, k, p, q
+!------------------------------------------------------------------------------
+     dim = CoordinateSystemDimension()
+     MassMatrix = 0.0_dp
+     StiffMatrix = 0.0_dp
+     ForceVector = 0.0_dp
+
+     Computed = ConvectionFlag == 'computed'
+     Convection = Computed .OR. ConvectionFlag == 'constant'
+     Stab = Stabilize .AND. Convection
+     IF ( Stab ) THEN
+       hK = Element % hK
+       mK = Element % StabilizationMK
+     END IF
+
+     IF ( Computed ) THEN
+       NodalVelo = 0.0_dp
+       DO i=1,n
+         k = FlowPerm( Element % NodeIndexes(i) )
+         IF ( k > 0 ) NodalVelo(1:NSVelo,i) = FlowSolution( NSDOFs*(k-1)+1 : NSDOFs*(k-1)+NSVelo )
+       END DO
+     END IF
+
+     NodalMeshVelo = 0.0_dp
+     IF ( Convection .AND. ASSOCIATED( MeshVelocity ) ) THEN
+       DO i=1,n
+         k = MeshPerm( Element % NodeIndexes(i) )
+         IF ( k > 0 ) NodalMeshVelo(1:MIN(MDOFs,3),i) = &
+             MeshVelocity( MDOFs*(k-1)+1 : MDOFs*(k-1)+MIN(MDOFs,3) )
+       END DO
+     END IF
+
+     Velo = 0.0_dp
+     Conv = 0.0_dp
+
+     IP = GaussPoints( Element )
+     DO t=1,IP % n
+       stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), DetJ, &
+           Basis, dBasisdx, ddBasisddx, Stab, .FALSE. )
+       s = IP % s(t) * DetJ
+       Tau = 0.0_dp
+       SU = 0.0_dp
+
+       ! Relative mass units: C1 = CT = Density, C2 = Density*Diffusivity
+       IF ( AbsoluteMass ) THEN
+         CT = 1.0_dp
+       ELSE
+         CT = ListGetElementReal( Density_h, Basis, Element, Found )
+       END IF
+       D = ListGetElementReal( Diff_h, Basis, Element, Found )
+       C2 = CT * D
+       C1 = MERGE( CT, 0.0_dp, Convection )
+
+       IF ( C1 /= 0.0_dp ) THEN
+         IF ( Computed ) THEN
+           Velo = MATMUL( NodalVelo, Basis )
+         ELSE
+           DO i=1,dim
+             Velo(i) = ListGetElementReal( VeloEq_h(i), Basis, Element, Found )
+             IF ( .NOT. Found ) Velo(i) = ListGetElementReal( VeloMat_h(i), Basis, Element, Found )
+           END DO
+         END IF
+         Velo = Velo - MATMUL( NodalMeshVelo, Basis )
+         Conv = MATMUL( dBasisdx(:,1:dim), Velo(1:dim) )
+
+         IF ( Stab ) THEN
+           VNorm = NORM2( Velo(1:dim) )
+           Pe = MIN( 1.0_dp, mK*hK*C1*VNorm / (2*ABS(C2)) )
+           IF ( VNorm /= 0.0_dp ) Tau = hK * Pe / (2*C1*VNorm)
+           DO p=1,n
+             SU(p) = C1 * Conv(p) - C2 * SUM( [( ddBasisddx(p,i,i), i=1,dim )] )
+           END DO
+         END IF
+       END IF
+
+       Src = 0.0_dp
+       IF ( HaveBF ) Src = ListGetElementReal( Source_h, Basis, Element, Found ) / Ratio
+
+       DO q=1,n
+         StiffMatrix(1:n,q) = StiffMatrix(1:n,q) + s * ( &
+             C2 * MATMUL( dBasisdx(1:n,1:dim), dBasisdx(q,1:dim) ) + &
+             C1 * Conv(q) * Basis(1:n) + Tau * SU(q) * SU(1:n) )
+         MassMatrix(1:n,q) = MassMatrix(1:n,q) + s * CT * Basis(q) * ( Basis(1:n) + Tau * SU(1:n) )
+       END DO
+       ForceVector(1:n) = ForceVector(1:n) + s * Src * ( Basis(1:n) + Tau * SU(1:n) )
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE HandleLocalMatrix
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
 !> Diffuse-convective local matrix computing (cartesian coordinates)
 !>  Returns element local matrices and RSH vector for diffusion-convection
-!>  equation. 
+!>  equation.
 !------------------------------------------------------------------------------
    SUBROUTINE DiffuseConvectiveCompose( MassMatrix,StiffMatrix,ForceVector,  &
        LoadVector,NodalCT,NodalC0,NodalC1,NodalC2,Temperature,EPotential, &
@@ -1173,7 +1440,7 @@ CONTAINS
      INTEGER :: n
 
      TYPE(Nodes_t) :: Nodes
-     TYPE(Element_t), POINTER :: Element
+     TYPE(Element_t), TARGET :: Element
 
 !------------------------------------------------------------------------------
 !    Local variables
@@ -1200,6 +1467,7 @@ CONTAINS
      REAL(KIND=dp) :: s,u,v,w,DivVelo
 
      REAL(KIND=dp) :: C0,C00,C1,CT,C2(3,3),dC2dx(3,3,3),SU(n),SW(n)
+     REAL(KIND=dp) :: dcG(2*n,3)
      REAL(KIND=dp) :: NodalCThermal(n), CThermal
      REAL(KIND=dp) :: NodalCNP(n), CNP
 
@@ -1223,10 +1491,10 @@ CONTAINS
         NBasis = 2*n
         Bubbles = .TRUE.
      END IF
-     
+
      ThermalDiffusion = .FALSE.
      IF ( ANY( ABS( SoretD(1:n) ) > AEPS ) ) THEN
-        ThermalDiffusion = .TRUE. 
+        ThermalDiffusion = .TRUE.
         NodalCThermal = NodalC0(1:n)
      END IF
      NPDiffusion = .FALSE.
@@ -1412,6 +1680,8 @@ CONTAINS
           END IF
         END IF
 
+        CALL GradDotTensor( NBasis, dim, dBasisdx, C2, dcG )
+
 !------------------------------------------------------------------------------
 !       Loop over basis functions of both unknowns and weights
 !------------------------------------------------------------------------------
@@ -1425,11 +1695,17 @@ CONTAINS
 !------------------------------------------------------------------------------
 !         The diffusion term
 !------------------------------------------------------------------------------
-          DO i=1,dim
+          SELECT CASE(dim)
+          CASE(3)
+            A = A + dcG(q,1) * dBasisdx(p,1) + dcG(q,2) * dBasisdx(p,2) + &
+                    dcG(q,3) * dBasisdx(p,3)
+          CASE(2)
+            A = A + dcG(q,1) * dBasisdx(p,1) + dcG(q,2) * dBasisdx(p,2)
+          CASE DEFAULT
             DO j=1,dim
-              A = A + C2(i,j) * dBasisdx(q,i) * dBasisdx(p,j)
+              A = A + dcG(q,j) * dBasisdx(p,j)
             END DO
-          END DO
+          END SELECT
 
           IF ( Convection ) THEN
 !------------------------------------------------------------------------------
@@ -1468,7 +1744,7 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !     Add Soret diffusivity if necessary
-!     -div( rho D_t grad(T)) 
+!     -div( rho D_t grad(T))
 !------------------------------------------------------------------------------
 
         IF ( ThermalDiffusion ) THEN
@@ -1491,7 +1767,7 @@ CONTAINS
               SoretForce = CThermal * SorD * SUM( GradTemp(1:dim) * dBasisdx(p,1:dim) )
               ForceVector(p) = ForceVector(p) - s * SoretForce * Load
            END DO
-            
+
         END IF
 
      END DO
@@ -1523,7 +1799,7 @@ CONTAINS
 !       INPUT: Parent element node coordinates
 !
 !  REAL(KIND=dp) :: Ratio
-!       INPUT: The ratio of maximal solubilities - 1 (defining the 
+!       INPUT: The ratio of maximal solubilities - 1 (defining the
 !             measure of discontinuity)
 !
 !  TYPE(Element_t) :: Element
@@ -1539,7 +1815,7 @@ CONTAINS
 !------------------------------------------------------------------------------
 
      TYPE(Nodes_t) :: Nodes, ParentNodes
-     TYPE(Element_t), POINTER :: Element, Parent
+     TYPE(Element_t), TARGET :: Element, Parent
      REAL(KIND=dp) :: BoundaryMatrix(:,:), Ratio
      INTEGER :: n, pn
 
@@ -1803,7 +2079,7 @@ CONTAINS
      INTEGER :: n
 
      TYPE(Nodes_t) :: Nodes
-     TYPE(Element_t), POINTER :: Element
+     TYPE(Element_t), TARGET :: Element
 
 !------------------------------------------------------------------------------
 !    Local variables
@@ -1833,6 +2109,7 @@ CONTAINS
      REAL(KIND=dp), DIMENSION(:), POINTER :: U_Integ,V_Integ,W_Integ,S_Integ
 
      REAL(KIND=dp) :: C0,CT,C1,C2(3,3),dC2dx(3,3,3),SU(n),SW(n)
+     REAL(KIND=dp) :: dcG(2*n,3)
      REAL(KIND=dp) :: NodalCThermal(n), CThermal
      REAL(KIND=dp) :: NodalCNP(n), CNP
 
@@ -1865,10 +2142,10 @@ CONTAINS
         NBasis = 2*n
         Bubbles = .TRUE.
      END IF
-     
+
      ThermalDiffusion = .FALSE.
      IF ( ANY( ABS( SoretD(1:n) ) > AEPS ) ) THEN
-        ThermalDiffusion = .TRUE. 
+        ThermalDiffusion = .TRUE.
         NodalCThermal = NodalC0(1:n)
      END IF
      NPDiffusion = .FALSE.
@@ -1891,7 +2168,7 @@ CONTAINS
      W_Integ => IntegStuff % w
      S_Integ => IntegStuff % s
      N_Integ =  IntegStuff % n
- 
+
 !------------------------------------------------------------------------------
 !    Stabilization parameters: hK, mK (take a look at Franca et.al.)
 !    If there is no convection term we don't need stabilization.
@@ -1952,7 +2229,7 @@ CONTAINS
                 SUM( NodalC2(i,j,1:n) * Basis(1:n) )
          END DO
        END DO
- 
+
 !------------------------------------------------------------------------------
 !      If there's no convection term we don't need the velocities, and
 !      also no need for stabilization
@@ -1980,7 +2257,7 @@ CONTAINS
              IF ( dim > 2 .AND. CurrentCoordinateSystem() /= AxisSymmetric ) &
                dVelodx(3,i) = SUM( Uz(1:n)*dBasisdx(1:n,i) )
            END DO
-  
+
            DivVelo = 0.0D0
            DO i=1,dim
              DivVelo = DivVelo + dVelodx(i,i)
@@ -2021,13 +2298,13 @@ CONTAINS
 !------------------------------------------------------------------------------
          IF ( Stabilize ) THEN
 !          VNorm = SQRT( SUM(Velo(1:dim)**2) )
- 
+
            Vnorm = 0.0D0
            DO i=1,dim
               Vnorm = Vnorm + Velo(i)*Velo(i) / Metric(i,i)
            END DO
            Vnorm = SQRT( Vnorm )
- 
+
 !#if 1
            Pe = MIN(1.0D0,mK*hK*C1*VNorm/(2*ABS(C2(1,1))))
 
@@ -2106,6 +2383,8 @@ CONTAINS
            END DO
          END IF
        END IF
+       CALL GradDotTensor( NBasis, dim, dBasisdx, C2, dcG )
+
 !------------------------------------------------------------------------------
 !      Loop over basis functions of both unknowns and weights
 !------------------------------------------------------------------------------
@@ -2116,11 +2395,17 @@ CONTAINS
 !------------------------------------------------------------------------------
          M = CT * Basis(q) * Basis(p)
          A = C0 * Basis(q) * Basis(p)
-         DO i=1,dim
+         SELECT CASE(dim)
+         CASE(3)
+           A = A + dcG(q,1) * dBasisdx(p,1) + dcG(q,2) * dBasisdx(p,2) + &
+                   dcG(q,3) * dBasisdx(p,3)
+         CASE(2)
+           A = A + dcG(q,1) * dBasisdx(p,1) + dcG(q,2) * dBasisdx(p,2)
+         CASE DEFAULT
            DO j=1,dim
-             A = A + C2(i,j) * dBasisdx(q,i) * dBasisdx(p,j)
+             A = A + dcG(q,j) * dBasisdx(p,j)
            END DO
-         END DO
+         END SELECT
 
          IF ( Convection ) THEN
            DO i=1,dim
@@ -2161,7 +2446,7 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !     Add Soret diffusivity if necessary
-!     -div( rho D_t grad(T)) 
+!     -div( rho D_t grad(T))
 !------------------------------------------------------------------------------
 
         IF ( ThermalDiffusion ) THEN
@@ -2192,7 +2477,7 @@ CONTAINS
               SoretForce = CThermal * SorD * SUM( GradTemp(1:dim) * dBasisdx(p,1:dim) )
               ForceVector(p) = ForceVector(p) - s * SoretForce * Load
            END DO
-            
+
         END IF
 
      END DO
@@ -2202,7 +2487,7 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !>  Return element local matrices for a discontinuous flux boundary conditions
-!>  of diffusion equation in general coordinate system: 
+!>  of diffusion equation in general coordinate system:
 !------------------------------------------------------------------------------
    SUBROUTINE DiffuseConvectiveGenBBoundary( BoundaryMatrix, Parent, &
                pn, ParentNodes, Ratio, Element, n, Nodes )
@@ -2221,7 +2506,7 @@ CONTAINS
 !       INPUT: Parent element node coordinates
 !
 !  REAL(KIND=dp) :: Ratio
-!       INPUT: The ratio of maximal solubilities - 1 (defining the 
+!       INPUT: The ratio of maximal solubilities - 1 (defining the
 !             measure of discontinuity)
 !
 !  TYPE(Element_t) :: Element
@@ -2237,7 +2522,7 @@ CONTAINS
 !******************************************************************************
 
      TYPE(Nodes_t)   :: Nodes, ParentNodes
-     TYPE(Element_t), POINTER :: Element, Parent
+     TYPE(Element_t), TARGET :: Element, Parent
      REAL(KIND=dp) :: BoundaryMatrix(:,:), Ratio
      INTEGER :: n, pn
 
@@ -2335,7 +2620,7 @@ CONTAINS
        END DO
 
      END DO
-     
+
    END SUBROUTINE DiffuseConvectiveGenBBoundary
 !------------------------------------------------------------------------------
 
@@ -2374,7 +2659,7 @@ CONTAINS
      REAL(KIND=dp) :: BoundaryMatrix(:,:),BoundaryVector(:)
      REAL(KIND=dp) :: LoadVector(:),NodalAlpha(:)
      TYPE(Nodes_t)    :: Nodes
-     TYPE(Element_t),POINTER  :: Element
+     TYPE(Element_t), TARGET  :: Element
 
      INTEGER :: n
 !------------------------------------------------------------------------------
@@ -2398,7 +2683,7 @@ CONTAINS
 
      BoundaryVector = 0.0D0
      BoundaryMatrix = 0.0D0
- 
+
 !------------------------------------------------------------------------------
 !    Integration stuff
 !------------------------------------------------------------------------------
@@ -2408,7 +2693,7 @@ CONTAINS
      W_Integ => IntegStuff % w
      S_Integ => IntegStuff % s
      N_Integ =  IntegStuff % n
- 
+
 !------------------------------------------------------------------------------
 !   Now we start integrating
 !------------------------------------------------------------------------------

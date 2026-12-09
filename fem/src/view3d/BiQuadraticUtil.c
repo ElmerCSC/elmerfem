@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -72,7 +72,7 @@ void BiQuadraticMonomialToBezier(double *MonomialFactors,double *BezierFactors)
      for( j=0; j<3; j++ )
      {
          s = 0.0;
-         for( k=0; k<3; k++ ) s += CMatrix[i][k]*MonomialFactors[3*k+j]; 
+         for( k=0; k<3; k++ ) s += CMatrix[i][k]*MonomialFactors[3*k+j];
          A[i][j] = s;
      }
 
@@ -109,7 +109,7 @@ void BiQuadraticBezierToMonomial(double *MonomialFactors,double *BezierFactors)
      for( j=0; j<3; j++ )
      {
          s = 0.0;
-         for( k=0; k<3; k++ ) s += BezierFactors[3*i+k]*CMatrix[k][j]; 
+         for( k=0; k<3; k++ ) s += BezierFactors[3*i+k]*CMatrix[k][j];
          A[i][j] = s;
      }
 
@@ -342,7 +342,7 @@ void BiQuadraticSubdivide( Geometry_t *Geometry, int SubLev,int Where )
                            Geometry->Right->BiQuadratic->BezierFactors[2] ) )
          Geometry->Right->Flags |= GEOMETRY_FLAG_PLANE;
 }
- 
+
 /*******************************************************************************
 
 Compute element of (iso)line for a (bi)quadratic polynomial.
@@ -474,7 +474,7 @@ direct numerical integration.
 24 Aug 1995
 
 *******************************************************************************/
-double BiQuadraticIntegrateDiffToArea( Geometry_t *GB,
+double BiQuadraticIntegrateDiffToArea( Geometry_t *GB, Cylinder_t *Cyl,
   double FX,double FY,double FZ,double NFX,double NFY,double NFZ)
 {
     double F,R,cosA,cosB,EA,EAF,EAT,PI=2*acos(0.0);
@@ -495,7 +495,7 @@ double BiQuadraticIntegrateDiffToArea( Geometry_t *GB,
     {
         U = U_Integ[i];
         V = V_Integ[i];
-        
+
         DX  = BiQuadraticValue(U,V,BX) - FX;
         DY  = BiQuadraticValue(U,V,BY) - FY;
         DZ  = BiQuadraticValue(U,V,BZ) - FZ;
@@ -540,7 +540,7 @@ view between the elements is resolved by ray traceing.
 *******************************************************************************/
 void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB)
 {
-    double FX,FY,FZ,DX,DY,DZ,U,V,Hit;
+    double FX,FY,FZ,DX,DY,DZ,U,V,Hit,W;
     double F,Fa,Fb,EA,PI=2*acos(0.0);
 
     double *AX  = GA->BiQuadratic->PolyFactors[0];
@@ -561,20 +561,37 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int 
 
     if ( Fa < 1.0E-10 && Fb < 1.0E-10 ) return;
 
-    if ( (Fa<FactorEPS || GB->Area<AreaEPS) && (Fb<FactorEPS || GA->Area<AreaEPS) )
+    double R2 = RelAreaEPS > 0.0 ? PairDist2( GA,GB ) : 0.0;
+
+    if ( RelAreaEPS > 0.0 && !PairSeparated(GA,GB,R2) )
+    {
+        /* the centroid samples are not to be trusted here, see PairSeparated:
+           refuse the factor shortcut, and split the larger of the two */
+        if ( Fa < FactorEPS && Fb < FactorEPS )
+        {
+            Fa = Fb = FactorEPS;
+            if ( GB->Area > GA->Area ) Fa *= 2; else Fb *= 2;
+        } else
+        {
+            if ( Fa < FactorEPS ) Fa = FactorEPS;
+            if ( Fb < FactorEPS ) Fb = FactorEPS;
+        }
+    }
+
+    if ( (Fa<FactorEPS || PatchSmall(GB,LevelB,R2,1.0)) && (Fb<FactorEPS || PatchSmall(GA,LevelA,R2,1.0)) )
     {
         GeometryList_t *Link;
 
         Hit = 16.0;
         for( i=0; i<16; i++ )
         {
-            U = drand48(); V = drand48();
+            U = vrand(); V = vrand();
 
             FX = BiQuadraticValue(U,V,AX);
             FY = BiQuadraticValue(U,V,AY);
             FZ = BiQuadraticValue(U,V,AZ);
 
-            U = drand48(); V = drand48();
+	    W = U; U = 1-V; V = 1-W;
 
             DX = BiQuadraticValue(U,V,BX) - FX;
             DY = BiQuadraticValue(U,V,BY) - FY;
@@ -651,7 +668,7 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int 
         if ( !GB->Left ) BiQuadraticSubdivide( GB, LevelB,1 );
 
         if ( GB->Flags & GEOMETRY_FLAG_LEAF )
-        {    
+        {
             GB->Flags &= ~GEOMETRY_FLAG_LEAF;
             GB->Left->Flags  |= GEOMETRY_FLAG_LEAF;
             GB->Right->Flags |= GEOMETRY_FLAG_LEAF;

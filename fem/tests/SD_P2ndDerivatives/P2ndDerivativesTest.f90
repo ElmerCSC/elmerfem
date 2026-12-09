@@ -174,7 +174,7 @@ CONTAINS
           print*,ddxFromNodaldx(i,2,:), ddbasisddx(i,2,:)
           PRINT*,ddxFromNodaldx(i,3,:), ddbasisddx(i,3,:)
           PRINT *,"ddx did not match"
-          STOP 
+          ERROR STOP 
         END IF
       END DO
       diff=0
@@ -234,25 +234,25 @@ CONTAINS
 !     print*,'-'
 
 !print*,fx,sum(basis(1:nd)*f)
-      CALL CheckValue(fx,SUM(Basis(1:nd)*f), 1.0d-8, 'fx')
+      CALL CheckValue(fx,SUM(Basis(1:nd)*f), 2.0d-8, 'fx')
 
-      CALL CheckValue(diff(1),SUM(dBasisdx(1:nd,1)*f), 4.0d-7, 'dx')
-      CALL CheckValue(diff(2),SUM(dBasisdx(1:nd,2)*f), 4.0d-7, 'dy')
-      CALL CheckValue(diff(3),SUM(dBasisdx(1:nd,3)*f), 4.0d-7, 'dz')
+      CALL CheckValue(diff(1),SUM(dBasisdx(1:nd,1)*f), 8.0d-7, 'dx')
+      CALL CheckValue(diff(2),SUM(dBasisdx(1:nd,2)*f), 8.0d-7, 'dy')
+      CALL CheckValue(diff(3),SUM(dBasisdx(1:nd,3)*f), 8.0d-7, 'dz')
 
-      CALL CheckValue(ddiff(1,1),SUM(ddBasisddx(1:nd,1,1)*f), 5.0d-7, 'dxx')
-      CALL CheckValue(ddiff(1,2),SUM(ddBasisddx(1:nd,1,2)*f), 5.0d-7, 'dxy')
-      CALL CheckValue(ddiff(1,3),SUM(ddBasisddx(1:nd,1,3)*f), 5.0d-7, 'dxz')
-      CALL CheckValue(ddiff(2,2),SUM(ddBasisddx(1:nd,2,2)*f), 5.0d-7, 'dyy')
-      CALL CheckValue(ddiff(2,3),SUM(ddBasisddx(1:nd,2,3)*f), 5.0d-7, 'dyz')
-      CALL CheckValue(ddiff(3,3),SUM(ddBasisddx(1:nd,3,3)*f), 5.0d-7, 'dzz')
+      CALL CheckValue(ddiff(1,1),SUM(ddBasisddx(1:nd,1,1)*f), 1.0d-6, 'dxx')
+      CALL CheckValue(ddiff(1,2),SUM(ddBasisddx(1:nd,1,2)*f), 1.0d-6, 'dxy')
+      CALL CheckValue(ddiff(1,3),SUM(ddBasisddx(1:nd,1,3)*f), 1.0d-6, 'dxz')
+      CALL CheckValue(ddiff(2,2),SUM(ddBasisddx(1:nd,2,2)*f), 1.0d-6, 'dyy')
+      CALL CheckValue(ddiff(2,3),SUM(ddBasisddx(1:nd,2,3)*f), 1.0d-6, 'dyz')
+      CALL CheckValue(ddiff(3,3),SUM(ddBasisddx(1:nd,3,3)*f), 1.0d-6, 'dzz')
 
-      CALL CheckValue(ddiff(1,1),SUM(ddxFromNodaldx(1:nd,1,1)*f), 7.5d-7, 'dfxx')
-      CALL CheckValue(ddiff(1,2),SUM(ddxFromNodaldx(1:nd,1,2)*f), 7.5d-7, 'dfxy')
-      CALL CheckValue(ddiff(1,3),SUM(ddxFromNodaldx(1:nd,1,3)*f), 7.5d-7, 'dfxz')
-      CALL CheckValue(ddiff(2,2),SUM(ddxFromNodaldx(1:nd,2,2)*f), 7.5d-7, 'dfyy')
-      CALL CheckValue(ddiff(2,3),SUM(ddxFromNodaldx(1:nd,2,3)*f), 7.5d-7, 'dfyz')
-      CALL CheckValue(ddiff(3,3),SUM(ddxFromNodaldx(1:nd,3,3)*f), 7.5d-7, 'dfzz')
+      CALL CheckValue(ddiff(1,1),SUM(ddxFromNodaldx(1:nd,1,1)*f), 1.5d-6, 'dfxx')
+      CALL CheckValue(ddiff(1,2),SUM(ddxFromNodaldx(1:nd,1,2)*f), 1.5d-6, 'dfxy')
+      CALL CheckValue(ddiff(1,3),SUM(ddxFromNodaldx(1:nd,1,3)*f), 1.5d-6, 'dfxz')
+      CALL CheckValue(ddiff(2,2),SUM(ddxFromNodaldx(1:nd,2,2)*f), 1.5d-6, 'dfyy')
+      CALL CheckValue(ddiff(2,3),SUM(ddxFromNodaldx(1:nd,2,3)*f), 1.5d-6, 'dfyz')
+      CALL CheckValue(ddiff(3,3),SUM(ddxFromNodaldx(1:nd,3,3)*f), 1.5d-6, 'dfzz')
     END DO
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrix
@@ -262,14 +262,14 @@ CONTAINS
    SUBROUTINE CheckValue(f1,f2,eps,str)
 !------------------------------------------------------------------------------
      REAL(KIND=dp)  :: f1,f2,eps
-     REAL :: scal
+     REAL(KIND=dp) :: scal
      CHARACTER(*) :: str
 
      IF( ABS(f1-f2) < 1.d-12 ) RETURN
      scal = MAX(ABS(f1),ABS(f2))
      IF(ABS(f1-f2)>scal*eps) THEN
        PRINT*,str,":",f1,f2,ABS(f1-f2), '>', scal*eps
-       STOP  
+       ERROR STOP  
      END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE CheckValue

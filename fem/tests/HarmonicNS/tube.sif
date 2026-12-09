@@ -1,3 +1,5 @@
+! A test for the harmonic version of the linearized NS equations
+
 Header
   Mesh DB "." "tube" 
 End

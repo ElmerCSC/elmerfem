@@ -1,3 +1,5 @@
+! Modal analysis with geometric stiffness in 2D
+
 Header
   CHECK KEYWORDS Warn
   Mesh DB "." "geomstiff"

@@ -50,7 +50,7 @@
 #include "../config.h"
 
 #if USE_METIS
-#include "metis-5.1.0/include/metis.h"
+#include <metis.h>
 #endif
 
 
@@ -622,7 +622,7 @@ int PartitionSimpleElements(struct FemType *data,struct ElmergridType *eg,struct
   int partitions1,partitions2,partitions3,partitions;
   int vpartitions1,vpartitions2,vpartitions3,vpartitions;
   int noelements0,noelements1,noparts0;
-  int *indx,*nopart,*inpart,*elemconnect;
+  int *indx,*nopart,*inpart,*elemconnect=NULL;
   Real *arrange;
   Real x,y,z,cx,cy,cz;
 
@@ -1688,6 +1688,7 @@ static int SetMetisOptions(idx_t *options, struct ElmergridType *eg,int info)  {
   if( eg->metis_ncuts > 1) options[METIS_OPTION_NCUTS] = eg->metis_ncuts;
   if( eg->metis_volcut) options[METIS_OPTION_OBJTYPE] = METIS_OBJTYPE_VOL;
   if( eg->metis_minconn) options[METIS_OPTION_MINCONN] = 1;
+  return(0);
 }
 
 
@@ -1950,7 +1951,7 @@ int ExtendBoundaryPartitioning(struct FemType *data,struct BoundaryType *bound,
 			       int elemlayers,int info) 
 {
   int i,j,k,l,m,n,nonodes,noknots,noelements,totpartelems,nparts,set;
-  int minpartelems,maxpartelems,refcount,refpart,part;
+  int minpartelems,maxpartelems,refcount,refpart=0,part;
   int *partelems,*elemconnect;
   int *invrow,*invcol;
 
@@ -2394,8 +2395,8 @@ int PartitionMetisMesh(struct FemType *data,struct ElmergridType *eg,
    there exists only one elementtype. If this condition is not met then this routine cannot be 
    used. If the elements are higher order nodal elements then use only the linear basis. */
 {
-  int i,j,k,periodic, noelements, noknots, sides, highorder;
-  int nodesd2, etype, numflag,mintype,maxtype,elemtype,minnodes,ninv;
+  int i,j,k,periodic, noelements, noknots, sides, highorder=0;
+  int nodesd2, etype, numflag,mintype=0,maxtype=0,elemtype,minnodes=0,ninv;
   int *neededby,*indxper,*inpart;
   idx_t *metistopo,*eptr,*npart,*epart;
   idx_t ne,nn,ncommon,edgecut,nparts;
@@ -2625,7 +2626,7 @@ int PartitionMetisGraph(struct FemType *data,struct BoundaryType *bound,
 {
   int i,j,k,noelements,noknots,errstat;
   int nn,ncon,con,maxcon,totcon;
-  int *xadj,*adjncy,*vwgt,*adjwgt,wgtflag,*npart,**graph;
+  int *xadj,*adjncy,*vwgt,*adjwgt,wgtflag,*npart=NULL,**graph;
   int numflag,nparts,edgecut,maxconset;
   struct CRSType *dualgraph;
   idx_t options[METIS_NOPTIONS];
@@ -3831,12 +3832,12 @@ int SaveElmerInputPartitioned(struct FemType *data,struct BoundaryType *bound,
   int *neededtimes,*elempart,*elementsinpart,*sidesinpart;
   int maxneededtimes,bcneeded,trueparent,trueparent2,*ownerpart;
   int *sharednodes,*ownnodes,reorder,*order=NULL,*invorder=NULL;
-  int *bcnode,*bcnodedummy,*elementhalo,*neededtimes2;
+  int *bcnode,*bcnodedummy,*elementhalo,*neededtimes2,*edgehits;
   int partstart,partfin,filesetsize,nofile,nofile2,nobcnodes,hasbcnodes,halomode;
   int halobulkelems,halobcs,savethis,fail=0,cdstat,immersed,halocopies,anyparthalo;
   int totsides,singleprec;
   
-  FILE *out,*outfiles[MAXPARTITIONS+1];
+  FILE *out=NULL,*outfiles[MAXPARTITIONS+1];
   int sumelementsinpart,sumownnodes,sumsharednodes,sumsidesinpart;
 
 
@@ -3993,8 +3994,9 @@ int SaveElmerInputPartitioned(struct FemType *data,struct BoundaryType *bound,
   elementsinpart = Ivector(1,partitions);
   sidesinpart = Ivector(1,partitions);
   elementhalo = Ivector(1,partitions);
+  edgehits = Ivector(1,partitions);
   for(i=1;i<=partitions;i++)
-    elementsinpart[i] = sidesinpart[i] = elementhalo[i] = 0;
+    elementsinpart[i] = sidesinpart[i] = elementhalo[i] = edgehits[i] = 0;
 
   for(j=1;j<=partitions;j++)
     for(i=minelemtype;i<=maxelemtype;i++)
@@ -4064,7 +4066,7 @@ int SaveElmerInputPartitioned(struct FemType *data,struct BoundaryType *bound,
 
 
 
-    for( halomode = 1; halomode <= 4; halomode++) {
+    for( halomode = 1; halomode <= 5; halomode++) {
       
       if(!parthalo[halomode]) continue;
       
@@ -4184,6 +4186,36 @@ int SaveElmerInputPartitioned(struct FemType *data,struct BoundaryType *bound,
 	}
       }
       
+      /* Edge halo: the element is added to the halo of the other partition if at least
+	 two of its nodes belong to that partition. For simplices these two nodes
+	 always share an edge. This ensures that all elements that contribute to a matrix
+	 entry (i,j) used by a partition are present. This is needed e.g. by FCT in 3D where
+	 the face based halo above misses the elements attached by an edge only. */
+      if( halomode == 5 && otherpart >= 2 ) {
+	for(j=0;j < nodesd2;j++) {
+	  ind = data->topology[i][j];
+	  for(l=1;l<=neededtimes[ind];l++) {
+	    part2 = data->partitiontable[l][ind];
+	    if(part2 == part) continue;
+	    edgehits[part2] += 1;
+	  }
+	}
+	for(j=0;j < nodesd2;j++) {
+	  ind = data->topology[i][j];
+	  for(l=1;l<=neededtimes[ind];l++) {
+	    part2 = data->partitiontable[l][ind];
+	    if(part2 == part) continue;
+	    if( edgehits[part2] >= 2 && elementhalo[part2] != i &&
+		part2 >= partstart && part2 <= partfin ) {
+	      /* Remember that this element is saved for this partition */
+	      elementhalo[part2] = i;
+	      halocopies += 1;
+	    }
+	    edgehits[part2] = 0;
+	  }
+	}
+      }
+
       /* This greedy routine makes the halo even if there is just one node in the shared boundary. 
 	 Currently not active. */
       if( halomode == 4 && otherpart ) {	
@@ -4373,7 +4405,7 @@ int SaveElmerInputPartitioned(struct FemType *data,struct BoundaryType *bound,
 	double coords[3];
 	float scoords[3];
 	
-	fwrite(&ind,sizeof(int),1,out); 
+	fwrite(&ind,sizeof(int),1,outfiles[nofile]); 
 	/* Note that in binary format we don't save the obsolite "-1". */
 	if(singleprec) {
 	  /* We save the coordinates in single precidion format */
@@ -4533,11 +4565,11 @@ int SaveElmerInputPartitioned(struct FemType *data,struct BoundaryType *bound,
 	  if( parent && !trueparent ) {	  
 	    splitsides++;
 	    /* For halo elements also the 2nd true parent exists by construction. */
-	    if(!parthalo[1] && !parthalo[2] && !parthalo[4]) parent = 0;
+	    if(!parthalo[1] && !parthalo[2] && !parthalo[4] && !parthalo[5]) parent = 0;
 	  }
 	  else if( parent2 && !trueparent2 ) {
 	    splitsides++;
-	    if(!parthalo[1] && !parthalo[2] && !parthalo[4]) parent2 = 0;
+	    if(!parthalo[1] && !parthalo[2] && !parthalo[4] && !parthalo[5]) parent2 = 0;
 	  }
 	  saveelem = TRUE;
 	}

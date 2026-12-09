@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -209,7 +209,7 @@ direct numerical integration.
 24 Aug 1995
 
 *******************************************************************************/
-double LinearIntegrateDiffToArea( Geometry_t *GB,
+double LinearIntegrateDiffToArea( Geometry_t *GB, Cylinder_t *Cyl,
     double FX,double FY,double FZ, double NFX,double NFY,double NFZ )
 {
     double DX,DY,DZ,NTX,NTY,NTZ,U,V;
@@ -240,7 +240,7 @@ double LinearIntegrateDiffToArea( Geometry_t *GB,
     {
        U = U_Integ1d[i];
        V = 0.0;
-        
+
        DX = LinearValue(U,BX) - FX;
        DY = LinearValue(U,BY) - FY;
 
@@ -293,14 +293,14 @@ double LinearViewFactor( Geometry_t *GA, Geometry_t *GB )
   NFY = LinearValue(0.5,NAY);
   d = NFX*NFX + NFY*NFY;
   if ( ABS(1-d) > eps ) {
-    d = sqrt(d); NTX/=d; NTY/=d; 
+    d = sqrt(d); NTX/=d; NTY/=d;
   }
 
   NTX = LinearValue(0.5,NBX);
   NTY = LinearValue(0.5,NBY);
   d = NTX*NTX + NTY*NTY;
   if ( ABS(1-d) > eps ) {
-    d = sqrt(d); NTX/=d; NTY/=d; 
+    d = sqrt(d); NTX/=d; NTY/=d;
   }
 
   DX = LinearValue(0.5,BX)-FX;
@@ -348,7 +348,7 @@ view between the elements is resolved by ray tracing.
 *******************************************************************************/
 void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB)
 {
-    double R,FX,FY,FZ,DX,DY,DZ,U,V,Hit;
+    double R,FX,FY,FZ,DX,DY,DZ,U,V,Hit,W;
     double F,Fa,Fb,EA,PI=2*acos(0.0);
 
     double *X  = GA->Linear->PolyFactors[0];
@@ -361,13 +361,13 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
 
     int i,j;
 
-    if ( LevelA & 1 ) 
+    if ( LevelA & 1 )
     {
         Fa = 0; Fb = 1;
         goto subdivide;
     }
 
-    if ( (LevelB & 1) && (GB->GeometryType != GEOMETRY_TRIANGLE) ) 
+    if ( (LevelB & 1) && (GB->GeometryType != GEOMETRY_TRIANGLE) )
     {
         Fa = 1; Fb = 0;
         goto subdivide;
@@ -382,9 +382,9 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
     DY = LinearValue( U,NY );
     DZ = 0.0;
 
-    Fa = Fb = (*IntegrateDiffToArea[GB->GeometryType])( GB,FX,FY,FZ,DX,DY,DZ );
+    Fa = Fb = (*IntegrateDiffToArea[GB->GeometryType])( GB,NULL,FX,FY,FZ,DX,DY,DZ );
 
-    if ( GA != GB ) 
+    if ( GA != GB )
     {
        U = 0.5; V=0.0;
        if ( GB->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
@@ -397,27 +397,45 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
        DY = FunctionValue( GB,U,V,4 );
        DZ = 0.0;
 
-       Fb = LinearIntegrateDiffToArea( GA,FX,FY,FZ,DX,DY,DZ );
+       Fb = LinearIntegrateDiffToArea( GA,NULL,FX,FY,FZ,DX,DY,DZ );
     }
 
     if ( Fa < 1.0e-10 && Fb < 1.0e-10 ) return;
 
-    if ( (Fa<FactorEPS || GB->Area<AreaEPS) && (Fb<FactorEPS || GA->Area<AreaEPS) )
+    double R2 = RelAreaEPS > 0.0 ? PairDist2( GA,GB ) : 0.0;
+
+    if ( RelAreaEPS > 0.0 && !PairSeparated(GA,GB,R2) )
+    {
+        /* the centroid samples are not to be trusted here, see PairSeparated:
+           refuse the factor shortcut, and split the larger of the two */
+        if ( Fa < FactorEPS && Fb < FactorEPS )
+        {
+            Fa = Fb = FactorEPS;
+            if ( GB->Area > GA->Area ) Fa *= 2; else Fb *= 2;
+        } else
+        {
+            if ( Fa < FactorEPS ) Fa = FactorEPS;
+            if ( Fb < FactorEPS ) Fb = FactorEPS;
+        }
+    }
+
+    if ( (Fa<FactorEPS || PatchSmall(GB,LevelB,R2,1.0)) && (Fb<FactorEPS || PatchSmall(GA,LevelA,R2,1.0)) )
     {
        GeometryList_t *Link;
 
        Hit = Nrays;
        for( i=0; i<Nrays; i++ )
        {
-          U = drand48(); V = drand48();
+          U = vrand();
+          V = vrand();
 
           FX = LinearValue(U,X);
           FY = LinearValue(U,Y);
           FZ = 0.0;
 
-           U = drand48(); V = drand48();
+	   W = U; U = 1-V; V=1-W;
            if ( GB->GeometryType == GEOMETRY_TRIANGLE )
-               while( U+V>1 ) { U=drand48(); V=drand48(); }
+               while( U+V>1 ) { U=1-U; V=1-V;}
 
            DX = FunctionValue(GB,U,V,0)-FX;
            DY = FunctionValue(GB,U,V,1)-FY;
@@ -428,8 +446,8 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || ( ((Fa<FactorEPS/2 || GB->Area < AreaEPS/2) &&
-                 (Fb<FactorEPS/2 || GA->Area < AreaEPS/2) ) ))
+        if ( Hit == Nrays || ( ((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
+                 (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5)) ) ))
         {
             F = 0.0;
 #if 1
@@ -439,15 +457,15 @@ void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Level
               for( i=0; i<N_Integ1d; i++ )
               {
                   U = U_Integ1d[i]; V = 0.0;
-  
+
                   FX = LinearValue(U,X);
                   FY = LinearValue(U,Y);
                   FZ = 0.0;
-  
+
                   DX = LinearValue(U,NX);
                   DY = LinearValue(U,NY);
                   DZ = 0.0;
-  
+
                   EA = LinearEofA(U,V,X,Y,Z);
                   F += S_Integ1d[i] * EA *
                       (*IntegrateDiffToArea[GB->GeometryType])(GB,FX,FY,FZ,DX,DY,DZ);
@@ -508,7 +526,7 @@ subdivide:
         if ( !GB->Left ) (*Subdivide[GB->GeometryType])( GB,LevelB,1 );
 
         if ( GB->Flags & GEOMETRY_FLAG_LEAF )
-        {    
+        {
             GB->Flags &= ~GEOMETRY_FLAG_LEAF;
 
             GB->Left->Flags  |= GEOMETRY_FLAG_LEAF;
@@ -555,8 +573,8 @@ view between the elements is resolved by ray tracing.
 
 *******************************************************************************/
 void
-LinearComputeRadiatorFactors (Geometry_t * GA, double dx, double dy,
-         double dz, int LevelA)
+LinearComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double dy,
+         double dz, double nx, double ny, double nz, int LevelA)
 {
   double R, FX, FY, FZ, GX, GY, GZ, U, V, Hit;
   double F, Fa, Fb, EA, PI = 2 * acos (0.0);
@@ -574,18 +592,23 @@ LinearComputeRadiatorFactors (Geometry_t * GA, double dx, double dy,
         goto subdivide;
     }
 
-    Fa = Fb = LinearIntegrateDiffToArea( GA,dx,dy,dz,0.0,0.0,0.0);
+    Fa = Fb = LinearIntegrateDiffToArea( GA,NULL,dx,dy,dz,nx,ny,nz );
 
     if ( Fa < 1.0e-10 && Fb < 1.0e-10 ) return;
 
-    if ( Fa<FactorEPS || GA->Area<AreaEPS )
+    double R2 = RelAreaEPS <= 0.0 ? 0.0 : LineFlag ?
+
+        PatchDist2( GA,dx+nx/2,dy+ny/2,dz+nz/2 ) : PatchDist2( GA,dx,dy,dz );
+
+
+    if ( Fa<FactorEPS || PatchSmall(GA,LevelA,R2,1.0) )
     {
        GeometryList_t *Link;
 
        Hit = Nrays;
        for( i=0; i<Nrays; i++ )
        {
-          U = drand48();
+          U = vrand();
 
           FX = LinearValue(U,X);
           FY = LinearValue(U,Y);
@@ -600,7 +623,7 @@ LinearComputeRadiatorFactors (Geometry_t * GA, double dx, double dy,
 
         if ( Hit == 0 ) return;
 
-        if ( Hit == Nrays || Fa<FactorEPS/2 || GA->Area < AreaEPS/2 )
+        if ( Hit == Nrays || Fa<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5) )
         {
             F = Hit*Fa/(1.0*Nrays);
             Fa = Fb = F / GA->Area / PI;
@@ -633,6 +656,6 @@ subdivide:
             }
         }
 
-        LinearComputeRadiatorFactors( GA->Left,dx,dy,dz,LevelA+1 );
-        LinearComputeRadiatorFactors( GA->Right,dx,dy,dz,LevelA+1 );
+        LinearComputeRadiatorFactors( GA->Left,LineFlag, dx,dy,dz,nx,ny,nz,LevelA+1 );
+        LinearComputeRadiatorFactors( GA->Right,LineFlag, dx,dy,dz,nx,ny,nz,LevelA+1 );
 }

@@ -1,0 +1,117 @@
+! Per-body field variables of AdvectionDiffusion.
+!
+! Body 1 (x<1) names its own convection, temperature and potential fields
+! (V1, T1, P1). Body 2 (x>1) names none, so it must use the defaults:
+! 'Flow Solution' for the convection and, as there are no 'Temperature' and
+! 'Potential' variables, Reference Temperature and Reference EPotential.
+! Soret diffusion and ion migration make every one of these fields matter.
+!
+! The reference norm comes from the same case with body 2 naming the defaults
+! explicitly (Convection Field Variable = "Flow Solution", and constant fields
+! equal to the reference values for temperature and potential). Letting the
+! fields of body 1 carry over to body 2 gave 1.0538051 instead.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "mesh"
+End
+
+Simulation
+  Max Output Level = 3
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Output Intervals = 0
+End
+
+Constants
+  Unit Charge = Real 1.0
+  Boltzmann Constant = Real 1.0
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Body 2
+  Equation = 2
+  Material = 2
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  V1 1 = Real 1.0
+  V1 2 = Variable Coordinate 1
+    Real MATC "0.5*tx"
+  V1 3 = Real 5.0
+  Flow Solution 1 = Real 0.3
+  Flow Solution 2 = Variable Coordinate 2
+    Real MATC "-0.6*tx"
+  Flow Solution 3 = Real 7.0
+  T1 = Variable Coordinate
+    Real MATC "1+tx(0)+tx(1)"
+  P1 = Variable Coordinate 2
+    Real MATC "0.5*tx"
+End
+
+! Body 1 gives its fields in three different places, each read only since
+! the lookups of these keywords became the same: plain name in Equation,
+! species name in Equation, species name in Material.
+Equation 1
+  Active Solvers(1) = 1
+  Convection = Computed
+  Convection Field Variable = String "V1"
+  C EPotential Field Variable = String "P1"
+End
+
+Equation 2
+  Active Solvers(1) = 1
+  Convection = Computed
+End
+
+Solver 1
+  Equation = AdvDiff
+  Variable = C
+  Procedure = "AdvectionDiffusion" "AdvectionDiffusionSolver"
+  Bubbles = Logical False
+  Exported Variable 1 = -dofs 3 V1
+  Exported Variable 2 = -dofs 3 Flow Solution
+  Exported Variable 3 = T1
+  Exported Variable 4 = P1
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Nonlinear System Max Iterations = 1
+End
+
+Material 1
+  Density = Real 1.0
+  C Diffusivity = Real 0.05
+  C Soret Diffusivity = Real 0.02
+  C Ion Charge = Real 0.1
+  C Temperature Field Variable = String "T1"
+End
+
+Material 2
+  Density = Real 1.0
+  C Diffusivity = Real 0.05
+  C Soret Diffusivity = Real 0.02
+  C Ion Charge = Real 0.1
+  Reference Temperature = Real 2.0
+  Reference EPotential = Real 0.0
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  C = Real 1.0
+End
+
+Boundary Condition 2
+  Target Boundaries = 2
+  C = Real 0.0
+End
+
+Solver 1 :: Reference Norm = Real 0.93517802
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-7

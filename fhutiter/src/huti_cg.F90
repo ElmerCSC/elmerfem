@@ -291,6 +291,8 @@ contains
     double precision :: alpha, beta, rho, oldrho
     integer iter_count, i
     double precision :: residual, rhsnorm, precrhsnorm
+    double precision :: estresidual
+    logical :: checktrue
 
     !
     ! End of variable declarations
@@ -304,6 +306,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
 
     ! Norms of right-hand side vector are used in convergence tests
 
@@ -419,17 +423,43 @@ contains
 #endif
        residual = normfun( HUTI_NDIM, Z, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call matvecsubr( X, Z, ipar )
+       ! With a check interval the recursively updated residual R is used as
+       ! a cheap estimate. The true residual is computed every n:th iteration
+       ! and always before accepting convergence.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         estresidual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call matvecsubr( X, Z, ipar )
 #ifdef _OPENMP
-       !$OMP PARALLEL DO 
-       DO i=1,ndim
-         work(i,Z_ind) = work(i,Z_ind) - rhsvec(i)
-       END DO
-       !$OMP END PARALLEL DO 
+         !$OMP PARALLEL DO 
+         DO i=1,ndim
+           work(i,Z_ind) = work(i,Z_ind) - rhsvec(i)
+         END DO
+         !$OMP END PARALLEL DO 
 #else
-       Z = Z - B
+         Z = Z - B
 #endif
-       residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+         residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+         ! The recursive residual has drifted from the true one: replace it.
+         if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
+#ifdef _OPENMP
+           !$OMP PARALLEL DO 
+           DO i=1,ndim
+             work(i,R_ind) = -work(i,Z_ind)
+           END DO
+           !$OMP END PARALLEL DO 
+#else
+           R = -Z
+#endif
+         end if
+       end if
     case (HUTI_PSEUDORESIDUAL)
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_PRESID_SCALED_BYB)
@@ -468,7 +498,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E11.4, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
          WRITE (*, '(I8, E11.4)') iter_count, residual
          CALL FLUSH(6)
        end if
@@ -505,7 +542,11 @@ contains
 
 1000 continue
     IF ( HUTI_DBUGLVL .NE. HUTI_NO_DEBUG ) THEN
-      WRITE (*, '(I8, E11.4)') iter_count, residual
+      if ( checktrue .and. estresidual < huge( estresidual ) ) then
+        write (*, '(I8, E11.4, A)') iter_count, residual, ' *'
+      else
+        write (*, '(I8, E11.4)') iter_count, residual
+      end if
       CALL FLUSH(6)
     END IF
 
@@ -744,6 +785,8 @@ contains
     double complex :: alpha, beta, rho, oldrho
     integer iter_count
     double precision :: residual, rhsnorm, precrhsnorm
+    double precision :: estresidual
+    logical :: checktrue
 
     !
     ! End of variable declarations
@@ -757,6 +800,8 @@ contains
     !
 
     iter_count = 1
+    checktrue = .false.
+    estresidual = huge( estresidual )
 
     ! Norms of right-hand side vector are used in convergence tests
 
@@ -825,9 +870,24 @@ contains
        Z = Z - B
        residual = normfun( HUTI_NDIM, Z, 1 )
     case (HUTI_TRESID_SCALED_BYB)
-       call matvecsubr( X, Z, ipar )
-       Z = Z - B
-       residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+       ! See the double precision version for the check interval logic.
+       checktrue = .true.
+       estresidual = huge( estresidual )
+       if ( HUTI_RESCHECK_INTERVAL > 1 .or. HUTI_RESCHECK_INTERVAL < 0 ) then
+         estresidual = normfun( HUTI_NDIM, R, 1 ) / rhsnorm
+         checktrue = ( estresidual < HUTI_TOLERANCE )
+         if ( HUTI_RESCHECK_INTERVAL > 1 ) checktrue = checktrue .or. &
+             mod( iter_count, HUTI_RESCHECK_INTERVAL ) == 0
+         residual = estresidual
+       end if
+       if ( checktrue ) then
+         call matvecsubr( X, Z, ipar )
+         Z = Z - B
+         residual = normfun( HUTI_NDIM, Z, 1 ) / rhsnorm
+         if ( estresidual < HUTI_TOLERANCE .and. residual >= HUTI_TOLERANCE ) then
+           R = -Z
+         end if
+       end if
     case (HUTI_PSEUDORESIDUAL)
        residual = normfun( HUTI_NDIM, R, 1 )
     case (HUTI_PRESID_SCALED_BYB)
@@ -850,7 +910,14 @@ contains
     !
 
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-       if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
+       ! '*': a recomputed residual, shown whatever the output interval,
+       ! next to the estimate it was checked against
+       if ( checktrue .and. estresidual < huge( estresidual ) .and. &
+            HUTI_DBUGLVL .ne. huge( HUTI_DBUGLVL ) ) then
+          write (*, '(I8, E11.4, A, E11.4, A)') iter_count, residual, &
+              ' * (est', estresidual, ')'
+          CALL FLUSH(6)
+       else if ( mod(iter_count, HUTI_DBUGLVL) .eq. 0 ) then
          WRITE (*, '(I8, E11.4)') iter_count, residual
          call flush(6)
        end if
@@ -886,7 +953,11 @@ contains
 
 1000 continue
     if ( HUTI_DBUGLVL .ne. HUTI_NO_DEBUG ) then
-      WRITE (*, '(I8, E11.4)') iter_count, residual
+      if ( checktrue .and. estresidual < huge( estresidual ) ) then
+        write (*, '(I8, E11.4, A)') iter_count, residual, ' *'
+      else
+        write (*, '(I8, E11.4)') iter_count, residual
+      end if
       CALL FLUSH(6)
     end if
 

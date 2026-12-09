@@ -39,7 +39,8 @@ Solver 1
   Element = "p:2"
 
   Linear System Solver = "Direct"
-  Linear System Direct Method = UMFPack
+
+  Linear System Direct Method = Umfpack
   Steady State Convergence Tolerance = 1e-09
 End
 

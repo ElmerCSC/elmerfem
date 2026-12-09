@@ -26,13 +26,12 @@ jobs:
       fail-fast: false
 
       matrix:
-        os: [ubuntu-24.04]
         compiler: [gcc]
         fc: [gfortran]
         mpi: [with]
         openmp: [with]
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             compiler: gcc
             compiler-pkgs: "g++ gcc"
             cc: "gcc"
@@ -40,7 +39,7 @@ jobs:
             mpi: with
             openmp: with
             openmp-cmake-flags: "-DWITH_OpenMP=ON"
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             compiler: gcc
             compiler-pkgs: "g++ gcc"
             cc: "gcc"
@@ -48,7 +47,7 @@ jobs:
             mpi: without
             openmp: with
             openmp-cmake-flags: "-DWITH_OpenMP=ON"
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             compiler: gcc
             compiler-pkgs: "g++ gcc"
             cc: "gcc"
@@ -56,7 +55,7 @@ jobs:
             mpi: with
             openmp: without
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-26.04-arm
             compiler: gcc
             compiler-pkgs: "g++ gcc"
             cc: "gcc"
@@ -64,7 +63,7 @@ jobs:
             mpi: with
             openmp: without
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             compiler: clang
             compiler-pkgs: "clang"
             cc: "clang"
@@ -72,12 +71,12 @@ jobs:
             mpi: with
             openmp: without
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             compiler: flang
-            compiler-pkgs: "clang-20 flang-20"
-            cc: "clang-20"
-            cxx: "clang++-20"
-            fc: "flang-20"
+            compiler-pkgs: "clang-21 flang-21"
+            cc: "clang-21"
+            cxx: "clang++-21"
+            fc: "flang-21"
             mpi: without
             openmp: without
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
@@ -99,37 +98,82 @@ jobs:
         run: lscpu
 
       - name: checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: install dependencies
-        # OpenBLAS before version 0.3.29 shipped kernels for ?NRM2 on
-        # Neoverse N2 that was inaccurate or returned NaN.  Use the
-        # reference implementation for the Ubuntu on ARM runners to avoid
-        # that issue.
-        # Consider reverting to OpenBLAS for all runners once Ubuntu ships
-        # a new enough version.
         run: |
           sudo apt -qq update
           sudo apt install -y ${{ matrix.compiler-pkgs }} cmake gfortran \
-            $([ "${{ matrix.os }}" == "ubuntu-24.04-arm" ] && echo "libblas-dev liblapack-dev" || echo "libopenblas-dev") \
+            libopenblas-dev \
+            libarpack2-dev $([ "${{ matrix.mpi }}" == "with" ] && echo "libparpack2-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libhypre-dev") \
-            $([ "${{ matrix.mpi }}" == "with" ] && echo "libopenmpi-dev libmumps-dev libparmetis-dev") \
+            $([ "${{ matrix.mpi }}" == "with" ] && echo "libopenmpi-dev libmumps-dev") \
+            $([ "${{ matrix.compiler }}" == "gcc" ] && [ "${{ matrix.mpi }}" == "without" ] && echo "libmumps-seq-dev") \
             $([ "${{ matrix.compiler }}" == "gcc" ] && echo "libsuitesparse-dev") \
             $([ "${{ matrix.compiler }}" == "gcc" ] && [ "${{ matrix.mpi }}" == "with" ] && echo "librocalution-dev") \
-            libqwt-qt5-dev qtscript5-dev libqt5svg5-dev \
+            qt6-tools-dev qmake6 \
+            qt6-declarative-dev qt6-svg-dev \
             libvtk9-qt-dev libglvnd-dev \
             occt-misc libocct-data-exchange-dev libocct-draw-dev \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "trilinos-all-dev libptscotch-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libnetcdff-dev")
 
+      - name: restore Qwt 6.3.0 from cache
+        id: qwt-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: /usr/local/qwt-6.3.0
+          key: ${{ matrix.os }}-qwt-6.3.0-qt6
+
+      - name: build Qwt 6.3.0
+        if: steps.qwt-cache.outputs.cache-hit != 'true'
+        # Qwt 6.1.4 that is packaged by Ubuntu 26.04 is incompatible with Qt6.
+        # But the distributed VTK was built with Qt6.
+        # Build Qwt 6.3.0 with Qt6 to avoid compatibility issues.
+        # Consider installing libqwt-qt6-dev instead when updating to the next
+        # version of Ubuntu or if the newer version of Qwt is backported.
+        run: |
+          mkdir ${GITHUB_WORKSPACE}/Qwt6
+          cd ${GITHUB_WORKSPACE}/Qwt6
+          echo "::group::Download release tarball"
+          wget -O qwt-6.3.0.tar.bz2 "https://sourceforge.net/projects/qwt/files/qwt/6.3.0/qwt-6.3.0.tar.bz2/download"
+          # check download
+          echo "dcb085896c28aaec5518cbc08c0ee2b4e60ada7ac929d82639f6189851a6129a  qwt-6.3.0.tar.bz2" | sha256sum -c -
+          echo "::endgroup::"
+          echo "::group::Unpack release tarball"
+          tar -xjf qwt-6.3.0.tar.bz2
+          echo "::endgroup::"
+          echo "::group::Build Qwt6"
+          cd qwt-6.3.0
+          # Disable Designer plugin & examples to cut build time in half
+          sed -i 's/QWT_CONFIG     += QwtDesigner/# QWT_CONFIG     += QwtDesigner/' qwtconfig.pri
+          qmake6 qwt.pro
+          make -j$(nproc)
+          echo "::endgroup::"
+          echo "::group::Install Qwt6"
+          sudo make install
+          echo "::endgroup::"
+
+      - name: store Qwt 6.3.0 in cache
+        if: steps.qwt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /usr/local/qwt-6.3.0
+          key: ${{ steps.qwt-cache.outputs.cache-primary-key }}
+
+      - name: register Qwt 6.3.0 library path
+        run: |
+          echo "/usr/local/qwt-6.3.0/lib" | sudo tee /etc/ld.so.conf.d/qwt-qt6.conf
+          sudo ldconfig
+
       - name: configure
         # CHOLMOD and rocALUTION require a working OpenMP package. So, disable them for clang.
         run: |
-          # work around error in the rocALUTION CMake config file distributed by Ubuntu
-          if [ "${{ matrix.compiler }}" == "gcc" ] && [ "${{ matrix.mpi }}" == "with" ]; then
-            sudo sed -i '/find_dependency(HIP)/d' /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/cmake/rocalution/rocalution-config.cmake
+          # work around incomplete ARPKACK-ng CMake config files distributed by Ubuntu
+          if [ "${{ matrix.mpi }}" == "with" ]; then
+            sudo rm -f /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/cmake/arpack-ng/*.cmake
           fi
           mkdir ${GITHUB_WORKSPACE}/build
           cd ${GITHUB_WORKSPACE}/build
@@ -137,16 +181,19 @@ jobs:
             -DCMAKE_BUILD_TYPE="Release" \
             -DCMAKE_INSTALL_PREFIX="${GITHUB_WORKSPACE}/usr" \
             $([ "${{ matrix.compiler }}" == "flang" ] && echo "-DHAVE_QP=OFF" || echo "-DHAVE_QP=ON") \
-            $([ "${{ matrix.os }}" == "ubuntu-24.04-arm" ] && echo "-DBLA_VENDOR=Generic" || echo "-DBLA_VENDOR=OpenBLAS") \
+            $([ "${{ matrix.os }}" == "ubuntu-26.04-arm" ] && echo "-DBLA_VENDOR=Generic" || echo "-DBLA_VENDOR=OpenBLAS") \
             ${{ matrix.openmp-cmake-flags }} \
+            -DEXTERNAL_ARPACK=ON $([ "${{ matrix.mpi }}" == "with" ] && echo "-DEXTERNAL_PARPACK=ON") \
             -DWITH_LUA=ON \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_Zoltan=ON" || echo "-DWITH_Zoltan=OFF") \
-            $([ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_Mumps=ON" || echo "-DWITH_Mumps=OFF") \
+            $([ "${{ matrix.compiler }}" == "gcc" ] && echo "-DWITH_Mumps=ON" || echo "-DWITH_Mumps=OFF") \
             $([ "${{ matrix.compiler }}" == "gcc" ] && echo "-DWITH_CHOLMOD=ON" || echo "-DWITH_CHOLMOD=OFF") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_Hypre=ON -DHYPRE_INCLUDE_DIR=/usr/include/hypre" || echo "-DWITH_Hypre=OFF") \
             $([ "${{ matrix.compiler }}" == "gcc" ] && [ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_ROCALUTION=ON" || echo "-DWITH_ROCALUTION=OFF") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_ElmerIce=ON" || echo "-DWITH_ElmerIce=OFF") \
-            -DWITH_ELMERGUI=ON \
+            -DWITH_ELMERGUI=ON -DWITH_QT6=ON \
+            -DQWT_INCLUDE_DIR=/usr/local/qwt-6.3.0/include \
+            -DQWT_LIBRARY=/usr/local/qwt-6.3.0/lib/libqwt.so \
             -DWITH_VTK=ON \
             -DWITH_OCC=ON \
             -DWITH_MATC=ON \
@@ -173,10 +220,18 @@ jobs:
           CTEST_OUTPUT_ON_FAILURE: 1
         run: |
           cd ${GITHUB_WORKSPACE}/build
+          # -j2 instead of -j$(nproc) on the MPI+OpenMP job. The hosted runners
+          # have 4 vCPUs on 2 physical cores and the test macro derives
+          # OMP_NUM_THREADS from the physical core count, so -j$(nproc) ran
+          # 4 tests x 2 OpenMP threads on 4 vCPUs. Trying whether backing that
+          # 2x oversubscription off changes the intermittent SIGSEGVs seen
+          # inside PMIx during MPI init. The other entries keep -j$(nproc):
+          # all but one build without OpenMP, and the one that does (gcc,
+          # no MPI) has no MPI stack for oversubscription to destabilise.
           ctest . \
             -LE slow \
-            -j$(nproc) \
-            --timeout 300
+            -j$([ "${{ matrix.mpi }}" == "with" ] && [ "${{ matrix.openmp }}" == "with" ] && echo 2 || nproc) \
+            --timeout 600
 
       - name: Re-run tests
         if: always() && (steps.run-ctest.outcome == 'failure')
@@ -199,20 +254,16 @@ jobs:
             echo "::group::Content of ${test_root}/${test}"
             echo ---- Files ----
             ls -Rl ${test_root}/${test}
-            if [ -f ${test_root}/${test}/test-stderr*.log ]; then
-              err_logs=($(ls ${test_root}/${test}/test-stderr*.log))
-              for err_log in "${err_logs[@]}"; do
-                echo ---- Content of ${err_log} ----
-                cat ${err_log}
-              done
-            fi
-            if [ -f ${test_root}/${test}/test-stdout*.log ]; then
-              out_logs=($(ls ${test_root}/${test}/test-stdout*.log))
-              for out_log in "${out_logs[@]}"; do
-                echo ---- Content of ${out_log} ----
-                cat ${out_log}
-              done
-            fi
+            err_logs=($(ls ${test_root}/${test}/test-stderr*.log 2>/dev/null))
+            for err_log in "${err_logs[@]}"; do
+              echo ---- Content of ${err_log} ----
+              cat ${err_log}
+            done
+            out_logs=($(ls ${test_root}/${test}/test-stdout*.log 2>/dev/null))
+            for out_log in "${out_logs[@]}"; do
+              echo ---- Content of ${out_log} ----
+              cat ${out_log}
+            done
             echo "::endgroup::"
           done
           echo "::group::Re-run failing tests"

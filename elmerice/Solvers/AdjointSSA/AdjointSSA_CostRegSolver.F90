@@ -103,7 +103,7 @@ SUBROUTINE AdjointSSA_CostRegSolver( Model,Solver,dt,TransientSimulation )
 
   LOGICAL :: Apriori,Reset
 
-  CHARACTER*10 :: date,temps
+  CHARACTER(LEN=10) :: date,temps
 
   save Firsttime,Parallel 
   save SolverName,CostSolName,VarSolName,Lambda,CostFile
@@ -183,7 +183,7 @@ SUBROUTINE AdjointSSA_CostRegSolver( Model,Solver,dt,TransientSimulation )
 !!!!!!! Check for parallel run 
     Parallel = .FALSE.
     IF ( ASSOCIATED( Solver % Matrix % ParMatrix ) ) THEN
-            IF ( Solver %  Matrix % ParMatrix % ParEnv % PEs > 1 )  THEN
+            IF ( Solver %  ParEnv % PEs > 1 )  THEN
                     Parallel = .TRUE.
             END IF
     END IF
@@ -260,7 +260,7 @@ SUBROUTINE AdjointSSA_CostRegSolver( Model,Solver,dt,TransientSimulation )
                 'It is not possible to compute SSA problems with DOFs=',&
                 DIM, ' . Aborting'
            CALL Fatal( SolverName, Message)
-           STOP
+           ERROR STOP
         END IF
 
  ! Compute inetgrated cost
@@ -363,7 +363,7 @@ SUBROUTINE AdjointSSA_CostRegSolver( Model,Solver,dt,TransientSimulation )
                  CostVar % Values(1)=CostVar % Values(1)+Lambda*Cost_S
                Endif
           END IF
-         IF (Solver % Matrix % ParMatrix % ParEnv % MyPE == 0) then
+         IF (Solver % ParEnv % MyPE == 0) then
                  OPEN (12, FILE=CostFile,POSITION='APPEND')
                  write(12,'(e13.5,2x,e15.8)') TimeVar % Values(1),Cost_S
                  CLOSE(12)

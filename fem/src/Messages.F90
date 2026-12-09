@@ -311,7 +311,7 @@ CONTAINS
 
 !-----------------------------------------------------------------------
 
-     IF ( .NOT. OutputLevelMask(0) ) STOP EXIT_ERROR
+     IF ( .NOT. OutputLevelMask(0) ) ERROR STOP EXIT_ERROR
 
      nadv = .FALSE.
      IF ( PRESENT( noAdvance ) ) nadv = noAdvance
@@ -326,7 +326,7 @@ CONTAINS
         ELSE
            WRITE( InfoOutUnit, '(A)', ADVANCE='YES' ) TRIM(String)
         END IF
-        STOP EXIT_ERROR
+        ERROR STOP EXIT_ERROR
      END IF
      nadv1 = nadv
      CALL FLUSH(InfoOutUnit)
@@ -345,6 +345,26 @@ CONTAINS
 #endif
 !-----------------------------------------------------------------------
    END SUBROUTINE Fatal
+!-----------------------------------------------------------------------
+
+!-----------------------------------------------------------------------
+!> Terminate the program in the case of a user input error (missing file,
+!> bad keyword, ...). As Fatal, but uses plain STOP so that no runtime
+!> backtrace is printed. Use only where all MPI tasks fail alike, since
+!> plain STOP does not abort the other tasks.
+!-----------------------------------------------------------------------
+   SUBROUTINE FatalInput( Caller, String )
+!-----------------------------------------------------------------------
+     CHARACTER(LEN=*) :: Caller, String
+!-----------------------------------------------------------------------
+     IF ( .NOT. OutputLevelMask(0) ) STOP EXIT_ERROR
+
+     WRITE( InfoOutUnit, '(A,A,A,A)', ADVANCE='YES' ) &
+       'ERROR:: ', TRIM(Caller), ': ', TRIM(String)
+     CALL FLUSH(InfoOutUnit)
+     STOP EXIT_ERROR
+!-----------------------------------------------------------------------
+   END SUBROUTINE FatalInput
 !-----------------------------------------------------------------------
 
 !-----------------------------------------------------------------------
@@ -376,7 +396,7 @@ CONTAINS
      IF(.NOT.PRESENT(Caller)) CALL BACKTRACE
 #endif
 
-     STOP EXIT_ERROR
+     ERROR STOP EXIT_ERROR
 !-----------------------------------------------------------------------
    END SUBROUTINE Assert
 !-----------------------------------------------------------------------

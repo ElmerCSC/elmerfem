@@ -4,27 +4,27 @@ SET(WITH_ScatteredDataInterpolator FALSE CACHE BOOL "Include ElmerIce ScatteredD
 MARK_AS_ADVANCED(WITH_ScatteredDataInterpolator)
 
 # ---------------------- #
-# -- netCDF libraries -- #
+# -- NetCDF libraries -- #
 #----------------------- #
 MESSAGE(STATUS "------------------------------------------------")
-MESSAGE(STATUS "Elmer/Ice package: Looking for [netCDF] & [netCDF Fortran] libraries")
+MESSAGE(STATUS "Elmer/Ice package: Looking for [NetCDF] & [NetCDF Fortran] libraries")
 
-FIND_PACKAGE(NETCDF MODULE)
+FIND_PACKAGE(NetCDF)
 
-IF(NETCDF_FOUND)
+IF(NetCDF_FOUND)
 
   SET(HAVE_NETCDF TRUE)
   MARK_AS_ADVANCED(HAVE_NETCDF)
-  INCLUDE_DIRECTORIES(${NETCDF_INCLUDE_DIR})
+  INCLUDE_DIRECTORIES(${NetCDF_INCLUDE_DIR})
   ADD_DEFINITIONS(-DHAVE_NETCDF)
 
-  MESSAGE(STATUS "  netCDF:           " "${NETCDF_FOUND}")
-  MESSAGE(STATUS "  netCDF_INC:       " "${NETCDF_INCLUDE_DIR}")
-  MESSAGE(STATUS "  netCDF_LIBS:      " "${NETCDF_LIBRARIES}")
+  MESSAGE(STATUS "  NetCDF:           " "${NetCDF_FOUND}")
+  MESSAGE(STATUS "  NetCDF_INC:       " "${NetCDF_INCLUDE_DIR}")
+  MESSAGE(STATUS "  NetCDF_LIBS:     " "${NetCDF_LIBRARIES}")
 ELSE()
-  MESSAGE(STATUS "Library not found: netCDF ")
-  MESSAGE(WARNING "  \n Missing: <NETCDF_INCLUDE_DIR> , <NETCDF_LIBRARY>,  <NETCDFF_LIBRARY> \n some functionalities will be disabled")
-ENDIF()
+  MESSAGE(STATUS "Library not found: >NetCDF_FOUND< ")
+  MESSAGE(WARNING "  \n Missing: >NetCDF_INCLUDE_DIR< , >NetCDF_LIBRARY<,  >NetCDFF_LIBRARY< \n some functionalities will be disabled")
+ENDIF(NetCDF_FOUND)
 
 # ------------------- #
 # -- YAC libraries -- #
@@ -125,8 +125,8 @@ SET(ElmerIce_SRC ElmerIceUtils.F90 AIFlowSolve_nlD2.F90 AIFlowSolve_nlS2.F90
     CalvingFrontAdvance3D.F90 Emergence.F90 SSAmask.F90
     GlaDSCoupledSolver.F90 GlaDSchannelSolver.F90 Flotation.F90
     BasalMelt3D.F90 CalvingHydroInterp.F90 HydroRestart.F90
-    GMValid.F90 Scalar_OUTPUT_Glacier.F90 IcyMaskSolver.F90
-    Weertman2Coulomb.F90)
+    Scalar_OUTPUT_Glacier.F90 IcyMaskSolver.F90
+    Weertman2Coulomb.F90 ComputeGroundingLineFlux.F90)
 
 SET(ElmerIce_SRC ${ElmerIce_SRC} ./Covarianceutils/CovarianceUtils.F90 ./Covarianceutils/BackgroundErrorCostSolver.F90 ./Covarianceutils/CovarianceVectorMultiplySolver.F90 ./Covarianceutils/GaussianSimulationSolver.F90)
 
@@ -192,6 +192,15 @@ IF(HAVE_HDF5)
   TARGET_LINK_LIBRARIES(ElmerIceSolvers ${PHDF5_LIBRARIES})
 ENDIF()
 
+# NetCDF depends on HDF5 and has to be added before HDF5
+IF(HAVE_NETCDF)
+  TARGET_LINK_LIBRARIES(ElmerIceSolvers ${NETCDF_LIBRARIES})
+ENDIF()
+
+IF(HAVE_HDF5)
+  TARGET_LINK_LIBRARIES(ElmerIceSolvers ${PHDF5_LIBRARIES})
+ENDIF()
+
 # IF(HAVE_MMG)
 #   TARGET_LINK_LIBRARIES(ElmerIceSolvers ${MMG_LIBRARY})
 #   TARGET_LINK_LIBRARIES(ElmerIceSolvers ElmerIce_MeshAdapt3D)
@@ -204,8 +213,10 @@ IF(HAVE_PROJ)
   TARGET_LINK_LIBRARIES(ElmerIceSolvers ${FORTRANGIS_LIBRARY})
 ENDIF()
 
-INSTALL(TARGETS ElmerIceSolvers LIBRARY DESTINATION "share/elmersolver/lib"
-	    RUNTIME DESTINATION "share/elmersolver/lib")
+INSTALL(TARGETS ElmerIceSolvers
+  RUNTIME DESTINATION "share/elmersolver/lib"
+  LIBRARY DESTINATION "share/elmersolver/lib"
+  ARCHIVE DESTINATION "share/elmersolver/lib")
 
 IF(HAVE_NETCDF)
   ADD_SUBDIRECTORY(GridDataReader)

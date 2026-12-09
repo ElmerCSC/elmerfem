@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! * 
+! *
 ! *  This library is free software; you can redistribute it and/or
 ! *  modify it under the terms of the GNU Lesser General Public
 ! *  License as published by the Free Software Foundation; either
@@ -13,10 +13,10 @@
 ! *  but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! *  Lesser General Public License for more details.
-! * 
+! *
 ! *  You should have received a copy of the GNU Lesser General Public
-! *  License along with this library (in file ../LGPL-2.1); if not, write 
-! *  to the Free Software Foundation, Inc., 51 Franklin Street, 
+! *  License along with this library (in file ../LGPL-2.1); if not, write
+! *  to the Free Software Foundation, Inc., 51 Franklin Street,
 ! *  Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
@@ -38,11 +38,12 @@
 #include <math.h>
 #include <float.h>
 #include <limits.h>
+#include <stdint.h>
 #include "../../config.h"
 
-#ifdef WIN32
-double drand48();
-#endif
+double vrand();
+void vrand_seed( uint64_t key );
+uint64_t vrand_pair_key( int a, int b, int n );
 
 #include <sys/types.h>
 
@@ -72,15 +73,15 @@ double drand48();
 double Fvalue_4node( double *,double, double );
 double ElementOfArea_4node( double *,double *,double *,double, double );
 
-EXT double U_Integ1d[32],S_Integ1d[32],U_Integ[128],V_Integ[128],S_Integ[128];
+EXT double *U_Integ1d,*S_Integ1d,*U_Integ,*V_Integ,*S_Integ;
 EXT int N_Integ,N_Integ1d,N_Integ3;
 
 EXT double ShapeFunctionMatrix[16][16],ShapeFunctionMatrix4[4][4],
            ShapeFunctionMatrix3[3][3], ShapeFunctionMatrix2[2][2];
 
-EXT double U_Integ3[128],V_Integ3[128],S_Integ3[128];
+EXT double *U_Integ3,*V_Integ3,*S_Integ3;
 
-EXT double XMin,XMax,YMin,YMax,ZMin,ZMax; 
+EXT double XMin,XMax,YMin,YMax,ZMin,ZMax;
 EXT char str[512];
 
 typedef double Matrix_t[3][3];
@@ -104,7 +105,7 @@ typedef struct
 typedef struct
 {
     /*
-     * You can have a circle segment (area between RMin,RMax) 
+     * You can have a circle segment (area between RMin,RMax)
      */
     double RMin,RMax;
 
@@ -113,7 +114,7 @@ typedef struct
      * the point MUST be the centerpoint of the circle.
      */
     Point_t Axis;
-    Point_t CenterPoint; 
+    Point_t CenterPoint;
 
     int IdentMatrix;
     Matrix_t RotationMatrix;
@@ -232,7 +233,7 @@ typedef struct Geometry
     int Flags;
     int N;
     double Area,B,E,M;
-	
+
     GeometryList_t *Link;
     struct Geometry *Left,*Right;
 }  Geometry_t;
@@ -269,6 +270,7 @@ void InitVolumeBounds( int,int,Geometry_t * );
 
 void GetMatrixToRotateVectorToZAxis(double x,double y,double z,Matrix_t Matrix,int *Ident);
 void RotateVector(double *x,double *y,double *z,Matrix_t Matrix);
+void CylinderNormal(double,double,double,double,double,double,Cylinder_t *,double *,double *,double *);
 
 EXT Geometry_t *Geometry,*Elements,*RTElements;
 
@@ -290,7 +292,7 @@ void BiCubicBezierToMonomial(double *MonomialFactors,double *BezierFactors);
 double BiCubicEofA(double U,double V,double *X,double *Y,double *Z);
 double BiCubicArea(Geometry_t *);
 double BiCubicLength(Geometry_t *,int);
-double BiCubicIntegrateDiffToArea(Geometry_t *,double,double,double,double,double,double);
+double BiCubicIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void BiCubicSubdivide(Geometry_t *,int,int);
 int BiCubicIsAPlane(double *,double *,double *);
 void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int );
@@ -305,7 +307,7 @@ void BiQuadraticBezierToMonomial(double *MonomialFactors,double *BezierFactors);
 double BiQuadraticEofA(double U,double V,double *X,double *Y,double *Z);
 double BiQuadraticArea(Geometry_t *);
 double BiQuadraticLength(Geometry_t *,int);
-double BiQuadraticIntegrateDiffToArea(Geometry_t *,double,double,double,double,double,double);
+double BiQuadraticIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void BiQuadraticSubdivide(Geometry_t *,int,int);
 int BiQuadraticIsAPlane(double *,double *,double *);
 void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int );
@@ -317,7 +319,7 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int )
 double BiLinearEofA(double U,double V,double *X,double *Y,double *Z);
 double BiLinearArea(Geometry_t *);
 double BiLinearLength(Geometry_t *,int);
-double BiLinearIntegrateDiffToArea(Geometry_t *,double,double,double,double,double,double);
+double BiLinearIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void BiLinearSubdivide(Geometry_t *,int,int);
 void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
 
@@ -328,7 +330,7 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
 double TriangleEofA(double U,double V,double *X,double *Y,double *Z);
 double TriangleArea(Geometry_t *);
 double TriangleLength(Geometry_t *,int);
-double TriangleIntegrateDiffToArea(Geometry_t *,double,double,double,double,double,double);
+double TriangleIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void TriangleSubdivide(Geometry_t *,int,int);
 void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
 
@@ -338,14 +340,14 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
 double LinearEofA(double,double, double *,double *, double *);
 double LinearArea(Geometry_t *);
 double LinearLength(Geometry_t *,int);
-double LinearIntegrateDiffToArea(Geometry_t *,double,double,double,double,double,double);
+double LinearIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void LinearSubdivide(Geometry_t *,int,int);
 void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
-void LinearComputeRadiatorFactors(Geometry_t *GA,double, double, double, int );
-void BiLinearComputeRadiatorFactors(Geometry_t *GA,double, double, double, int );
-void TriangleComputeRadiatorFactors(Geometry_t *GA,double, double, double, int );
+void LinearComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
+void BiLinearComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
+void TriangleComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
 
-void elm_4node_quad_shape_functions(double B[4][4]); 
+void elm_4node_quad_shape_functions(double B[4][4]);
 
 static double FunctionValue( Geometry_t *Geom,double U,double V,int N )
 {
@@ -361,7 +363,7 @@ static double FunctionValue( Geometry_t *Geom,double U,double V,int N )
 		   return BiLinearValue(U,V,Geom->BiLinear->PolyFactors[N]);
 
   	   case GEOMETRY_BICUBIC:
-		   return BiCubicValue(U,V,Geom->BiCubic->PolyFactors[N]); 
+		   return BiCubicValue(U,V,Geom->BiCubic->PolyFactors[N]);
 
   	   case GEOMETRY_BIQUADRATIC:
 		   return BiQuadraticValue(U,V,Geom->BiQuadratic->PolyFactors[N]);
@@ -373,15 +375,174 @@ static double FunctionValue( Geometry_t *Geom,double U,double V,int N )
 
 EXT double (*AreaCompute[MAX_GEOMETRY_TYPES])(Geometry_t *);
 EXT void (*ViewFactorCompute[MAX_GEOMETRY_TYPES])(Geometry_t *,Geometry_t *,int, int);
-EXT void (*RadiatorFactorsCompute[MAX_GEOMETRY_TYPES])(Geometry_t *,double,double,double,int);
+EXT void (*RadiatorFactorsCompute[MAX_GEOMETRY_TYPES])(Geometry_t *,int,double,double,double,double,double,double,int);
 EXT void (*Subdivide[MAX_GEOMETRY_TYPES])(Geometry_t *,int,int);
-EXT double (*IntegrateDiffToArea[MAX_GEOMETRY_TYPES])(Geometry_t *,double,double,double,double,double,double);
+EXT double (*IntegrateDiffToArea[MAX_GEOMETRY_TYPES])(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 
 void OutputGeometry( Geometry_t *,int );
 void LinearSolveGaussSeidel( Geometry_t *,int,double *);
 
 EXT double AreaEPS,FactorEPS,RayEPS;
 EXT int hits, Nrays;
+
+/*
+ * Optional scale free replacement of the absolute area criterion.  With
+ * RelAreaEPS > 0 a patch counts as small when (size/distance)^2 < RelAreaEPS,
+ * size being sqrt(area) of a surface patch or the length of a line segment
+ * and distance the one between the centroids of the pair.  Patches that
+ * touch never satisfy that, so MaxSubLevel bounds the number of bisections
+ * of an original element instead; the pieces left there are integrated
+ * with the usual rule.
+ */
+EXT double RelAreaEPS;
+EXT int MaxSubLevel;
+
+static inline int PatchSmall( Geometry_t *G, int Level, double R2, double Frac )
+{
+    double S;
+
+    if ( RelAreaEPS <= 0.0 ) return G->Area < Frac*AreaEPS;
+    if ( Level >= MaxSubLevel ) return 1;
+
+    S = G->Area;
+    if ( G->GeometryType == GEOMETRY_LINE ) S *= S;
+    return S < Frac*RelAreaEPS*R2;
+}
+
+/*
+ * The factor criterion samples the point to area factor at a centroid only,
+ * which says nothing about the rest of a patch that is large against its
+ * distance to the other one: two facets across a thin gap barely see each
+ * other from their centroids, yet strongly near their common edge.  So in
+ * the relative mode the factor shortcut is only trusted for a pair that is
+ * well separated, i.e. (size_A+size_B)^2 < distance^2.
+ */
+static inline int PairSeparated( Geometry_t *GA, Geometry_t *GB, double R2 )
+{
+    double SA = GA->Area, SB = GB->Area;
+
+    if ( GA->GeometryType != GEOMETRY_LINE ) SA = sqrt(SA);
+    if ( GB->GeometryType != GEOMETRY_LINE ) SB = sqrt(SB);
+    return (SA+SB)*(SA+SB) < R2;
+}
+
+/* squared distance from a point to the centroid of a patch */
+static inline double PatchDist2( Geometry_t *G, double X, double Y, double Z )
+{
+    double U = 0.5, V = 0.5, D, R2 = 0.0;
+    double P[3];
+    int k;
+
+    if ( G->GeometryType == GEOMETRY_LINE ) V = 0.0;
+    if ( G->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
+
+    P[0] = X; P[1] = Y; P[2] = Z;
+    for( k=0; k<3; k++ )
+    {
+        D = FunctionValue( G,U,V,k ) - P[k];
+        R2 += D*D;
+    }
+    return R2;
+}
+
+/* squared distance between the centroids of two patches */
+static inline double PairDist2( Geometry_t *GA, Geometry_t *GB )
+{
+    double U = 0.5, V = 0.5;
+
+    if ( GA->GeometryType == GEOMETRY_LINE ) V = 0.0;
+    if ( GA->GeometryType == GEOMETRY_TRIANGLE ) U = V = 1.0/3.0;
+
+    return PatchDist2( GB, FunctionValue(GA,U,V,0),
+             FunctionValue(GA,U,V,1), FunctionValue(GA,U,V,2) );
+}
+
+/*
+ * Closed form ("contour formula") evaluation of the inner view factor
+ * integral, in place of the Gauss quadrature.  See ContourInteg.c.
+ *
+ * The target patch is prepared once per element pair into a caller owned
+ * ContourTarget_t and then evaluated once per source integration point.
+ * The prepared form lives on the caller's stack: nothing is cached in
+ * Geometry_t (which is copied per thread, so growing it would multiply the
+ * per thread footprint) and nothing is keyed on node addresses (which are
+ * recycled by FreeChilds after every row).
+ */
+typedef struct
+{
+    int    NV;              /* 3 or 4 corners                          */
+    double V[4][3];         /* corner coordinates                      */
+    double N[3];            /* unit normal, the geometric one          */
+} ContourTarget_t;
+
+EXT int ClosedFormInteg;
+
+/* Diagnostics.  One padded slot pair per thread, so counting cannot put a
+ * shared cache line in the middle of the element pair loop. */
+#define CF_STRIDE 8
+EXT long *ClosedFormCount;
+EXT int   ClosedFormNThreads;
+
+int  ContourPrepare( Geometry_t *, ContourTarget_t * );
+int  ContourPoly( double (*)[3], int, double *,
+                    double,double,double, double,double,double, double * );
+int  ContourEvaluate( ContourTarget_t *, double,double,double,
+                        double,double,double, double * );
+void ContourCountInit( void );
+void ContourCountSum( long *, long * );
+
+/*
+ * Shaft culling, see ShaftCull.c.  The shaft of a patch pair is the region
+ * every ray between them has to pass through; anything outside it cannot
+ * block the view.
+ */
+#define SH_MAXPLANE 24
+
+typedef struct
+{
+    BBox_t BBox;            /* combined box of the two patches          */
+    double N[SH_MAXPLANE][3],D[SH_MAXPLANE];   /* supporting hull planes */
+    int    NP;
+    double Tol;
+    ContourTarget_t A,B;    /* the two patches, for the per element tests */
+} Shaft_t;
+
+EXT BBox_t *RTElementBBox;  /* per shadow element boxes, built once    */
+EXT int     RTElementNof;
+
+void ShaftInitBoxes( int, Geometry_t * );
+int  ShaftInit( Shaft_t *, ContourTarget_t *, ContourTarget_t * );
+int  ShaftCandidates( Shaft_t *, int *, int );
+int  RayHitCandidates( int *, int, double,double,double, double,double,double );
+
+/* Diagnostics for the shaft cull: how many pairs need no visibility work at
+ * all, and how many candidate blockers the rest have.  Opt in, it costs a
+ * tree walk per pair on top of the normal ray casting. */
+#define SC_MAXCAND 256
+#define SC_NBUCKET 9
+EXT int   ShaftRayCull;   /* cull the rays of a pair to its candidates */
+EXT int   ShaftStats;
+EXT long *ShaftCount;       /* SC_NBUCKET padded slots per thread      */
+EXT int   ShaftNThreads;
+
+/* Visibility by clipping, see ClipShadow.c.  CL_MAXV bounds one fragment;
+ * a convex piece gains at most one vertex per half space it is clipped by. */
+#define CL_MAXV     24
+#define CL_MAXPIECE 64
+
+typedef struct
+{
+    int    n;
+    double V[CL_MAXV][3];
+} ClipPoly_t;
+
+EXT int ClipShadows;
+
+int ClipVisible( ContourTarget_t *, int *, int, double *, double *, double * );
+
+void ShaftCountInit( void );
+void ShaftCountAdd( int );
+void ShaftCountSum( long * );
 
 typedef struct CRSRows
 {

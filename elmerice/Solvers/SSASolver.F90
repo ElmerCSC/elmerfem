@@ -56,7 +56,7 @@
   USE DefUtils
   USE SSAMaterialModels
   USE ComputeFluxUtils
-  USE CutFEMUtils
+  USE SplitFEMUtils
   
   IMPLICIT NONE
   !------------------------------------------------------------------------------
@@ -71,14 +71,14 @@
   TYPE(Nodes_t)   :: ElementNodes
   TYPE(Element_t),POINTER :: CurrentElement, Element, ParentElement, BoundaryElement
   TYPE(Matrix_t),POINTER  :: StiffMatrix
-  TYPE(ValueList_t), POINTER :: SolverParams, BodyForce, Material, BC
-  TYPE(Variable_t), POINTER :: ZsSol, ZbSol, VeloSol,strbasemag,Ceff
+  TYPE(ValueList_t), POINTER :: SolverParams, BodyForce, Material, BC, Constants
+  TYPE(Variable_t), POINTER  :: PointerToVariable, ZsSol, ZbSol, VeloSol, strbasemag, Ceff, GMSol
 
   LOGICAL :: AllocationsDone = .FALSE., Found, GotIt, CalvingFront, UnFoundFatal=.TRUE.
   LOGICAL :: stat
   LOGICAL :: Newton, Converged
 
-  INTEGER :: i,j, n, m, t, istat, DIM, p, STDOFs
+  INTEGER :: i,j, n, m, t, istat, DIM, p, STDOFs, iLev
   INTEGER :: NonlinearIter, NewtonIter, iter, other_body_id
 
   INTEGER, POINTER :: Permutation(:), ZsPerm(:), ZbPerm(:), &
@@ -92,11 +92,12 @@
 
   REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), LOAD(:), FORCE(:), &
        NodalGravity(:), NodalViscosity(:), NodalDensity(:), &
-       NodalZs(:), NodalZb(:), NodalU(:), NodalV(:),Basis(:)
+       NodalZs(:), NodalZb(:), NodalU(:), NodalV(:),Basis(:), NodalGM(:)
 
   REAL(KIND=dp) :: DetJ,UnLimit,un,un_max,FillValue
-  CHARACTER(LEN=MAX_NAME_LEN) :: ZsName, ZbName
+  CHARACTER(LEN=MAX_NAME_LEN) :: ZsName, ZbName, MaskName
   REAL(KIND=dp) :: at, at0
+  LOGICAL :: PartlyGroundedElement
   LOGICAL :: SEP ! Sub-element parametrization for Grounding line
   INTEGER :: GLnIP ! number of Integ. Points for GL Sub-element parametrization
   CHARACTER(*), PARAMETER :: SolverName = 'SSASolver-SSABasalSolver'
@@ -104,18 +105,22 @@
   SAVE rhow
   SAVE STIFF, LOAD, FORCE, AllocationsDone, DIM, ElementNodes
   SAVE NodalGravity, NodalViscosity, NodalDensity, &
-       NodalZs, NodalZb, NodalU, NodalV, Basis
+       NodalZs, NodalZb, NodalU, NodalV, Basis, nodalGM
 
   !------------------------------------------------------------------------------
 
 
-  ! We need this early on since Solver % Variable structures will be affected by CutFEM stuff
+  ! We need this early on since Solver % Variable structures will be affected by SplitFEM stuff
   ! that is called within this slot. 
   CALL DefaultStart()
 
   VeloSol => Solver % Variable 
   STDOFs = VeloSol % DOfs
   VariableValues => VeloSol % Values
+
+  iLev = 4
+  IF(AllocationsDone) iLev=20
+
   
   !------------------------------------------------------------------------------
   !    Get variables needed for solution
@@ -129,9 +134,9 @@
 
   ZbName = GetString(SolverParams, 'Bottom Surface Name', GotIt)
   IF (GotIt) THEN
-    CALL INFO(SolverName, 'Bottom Surface Name found', level=4)            
+    CALL INFO(SolverName, 'Bottom Surface Name found: '//TRIM(ZbName), level=iLev)            
   ELSE
-    CALL INFO(SolverName, 'Bottom Surface Name not found - using default Zb', level=4) 
+    CALL INFO(SolverName, 'Bottom Surface Name not found - using default Zb', level=iLev) 
     WRITE(ZbName,'(A)') 'Zb'
   END IF
   ZbSol => VariableGet( Solver % Mesh % Variables, ZbName,UnFoundFatal=UnFoundFatal)
@@ -140,9 +145,9 @@
 
   ZsName = GetString(SolverParams, 'Top Surface Name', GotIt)
   IF (GotIt) THEN
-    CALL INFO(SolverName, 'Top Surface Name found', level=4)            
+    CALL INFO(SolverName, 'Top Surface Name found: '//TRIM(ZsName), level=iLev)            
   ELSE
-    CALL INFO(SolverName, 'Top Surface Name not found - using default Zs', level=4) 
+    CALL INFO(SolverName, 'Top Surface Name not found - using default Zs', level=iLev) 
     WRITE(ZsName,'(A)') 'Zs'
   END IF
   ZsSol => VariableGet( Solver % Mesh % Variables, ZsName,UnFoundFatal=UnFoundFatal)
@@ -150,16 +155,30 @@
   ZsPerm => ZsSol % Perm
 
 !  Sub - element GL parameterisation
-  SEP=GetLogical( Solver % Values, 'Sub-Element GL parameterization',GotIt)
+  SEP=GetLogical( SolverParams , 'Sub-Element GL parameterization',GotIt)
   IF (SEP) THEN
-    GLnIP=ListGetInteger( Solver % Values, &
+    GLnIP=ListGetInteger(SolverParams, &
         'GL integration points number',Found)
+  END IF
+  IF (SEP) THEN
+     IF (GLnIP == 0) THEN
+       IF (.NOT. ListCheckPrefix(SolverParams,'Adaptive Integration') ) THEN
+          CALL ListAddNewString(SolverParams,'Adaptive Integration Variable','haf0')
+          CALL ListAddNewLogical(SolverParams,'Adaptive Integration Split', .True.)
+          CALL ListAddConstReal(SolverParams,'Adaptive Integration Split Limit',0._dp)
+       END IF
+       CALL INFO(SolverName,'Using Sub-Element GL parameterization: SEP2',level=iLev)
+     ELSE
+       CALL INFO(SolverName,'Using Sub-Element GL parameterization: SEP3 with nIP='//I2S(GLnIP),level=iLev)
+     END IF
+  ELSE
+       CALL INFO(SolverName,'No Sub-Element GL parameterization')     
   END IF
 
   sealevel = ListGetCReal( Model % Constants, 'Sea Level', Found )
   IF (.NOT.Found) THEN
     WRITE(Message,'(A)') 'Constant >Sea Level< not found. Setting to zero.'
-    CALL INFO(SolverName, Message, level=20)
+    CALL INFO(SolverName, Message, level=iLev)
   END IF
 
   !--------------------------------------------------------------
@@ -172,7 +191,7 @@
     If (.NOT.Found) Then
       rhow = 1.03225e-18_dp
       WRITE(Message,*) 'Constant Water Density not found. Setting to: ',rhow
-      CALL INFO(SolverName, Message, level=20)
+      CALL INFO(SolverName, Message, level=iLev)
     End if
 
     ! Allocate
@@ -181,12 +200,13 @@
     M = Model % Mesh % NumberOfNodes
     IF (AllocationsDone) DEALLOCATE(FORCE, LOAD, STIFF, NodalGravity, &
          NodalViscosity, NodalDensity,  &
-         NodalZb, NodalZs, NodalU, NodalV, &
-         ElementNodes % x, ElementNodes % y, ElementNodes % z ,Basis)
+         NodalZb, NodalZs,  NodalU, NodalV, NodalGM, &
+         ElementNodes % x, &
+         ElementNodes % y, ElementNodes % z ,Basis)
 
     ALLOCATE( FORCE(STDOFs*N), LOAD(N), STIFF(STDOFs*N,STDOFs*N), &
          NodalGravity(N), NodalDensity(N), NodalViscosity(N), &
-         NodalZb(N), NodalZs(N), NodalU(N), NodalV(N), &
+         NodalZb(N), NodalZs(N), NodalU(N), NodalV(N), NodalGM(N), &
          ElementNodes % x(N), ElementNodes % y(N), ElementNodes % z(N), &
          Basis(N), &
          STAT=istat )
@@ -221,7 +241,6 @@
   if (.NOT.Gotit) NewtonIter = NonlinearIter + 1
 
   Newton=.FALSE.
-  
   !------------------------------------------------------------------------------
   DO iter=1,NonlinearIter
 
@@ -293,7 +312,7 @@
       NodalViscosity(1:n) = ListGetReal( Material, 'SSA Mean Viscosity',n, NodeIndexes,Found,&
            UnFoundFatal=UnFoundFatal)
 
-      ! Get the Nodal value of Zb and Zs. For CutFEM we need something special tricks. 
+      ! Get the Nodal value of Zb and Zs. For SplitFEM we need something special tricks. 
       CALL GetLocalSolution( NodalZb,UElement=Element,UVariable=ZbSol)
       CALL GetLocalSolution( NodalZs,UElement=Element,UVariable=ZsSol)
       
@@ -344,7 +363,6 @@
              'It is not possible to compute SSA with SSA var DOFs=',&
              STDOFs, '. Aborting'
         CALL Fatal( SolverName, Message)
-        STOP
       END IF
 
 
@@ -374,9 +392,9 @@
           ! Read the gravity in the Body Force Section 
           BodyForce => GetBodyForce(ParentElement)
         ELSE
-          ! This will happen in CutFEM!
-          IF( ASSOCIATED( Solver % CutInterp ) ) THEN
-            i = LIstGetInteger( SolverParams,'CutFEM inside body',Found )
+          ! This will happen in SplitFEM!
+          IF( Solver % SplitFEM ) THEN
+            i = LIstGetInteger( SolverParams,'SplitFEM inside body',Found )
             IF(.NOT. Found) i=1
             j = ListGetInteger( CurrentModel % Bodies(i) % Values,'Material')
             Material => CurrentModel % Materials(j) % Values
@@ -410,9 +428,9 @@
       END IF
     END DO
 
-    ! Tentative code for dealing with calving front using cutFEM. 
-    IF(DefaultCutFEM()) GOTO 200
-    
+    ! Tentative code for dealing with calving front using SplitFEM. 
+    IF(DefaultSplitFEM()) GOTO 200
+
     CALL DefaultFinishAssembly()
 
     ! Dirichlet 
@@ -424,7 +442,7 @@
     IF( DefaultLinesearch( Converged ) ) GOTO 100
     IF( Converged ) EXIT
 
-    
+
     !------------------------------------------------------------------------------
     !     Solve the system and check for convergence
     !------------------------------------------------------------------------------
@@ -533,10 +551,20 @@
           End do
           un = SQRT(un)
 
-          h = MAX(SUM(Basis(1:n)*(NodalZs(1:n)-NodalZb(1:n))),MinH)
+          PartlyGroundedElement = .FALSE.
+          IF (SEP) THEN
+             Constants => GetConstants()
+             MaskName = ListGetString(Constants,'Grounded Mask Variable Name',UnFoundFatal=.FALSE.,DefValue='GroundedMask')
+             GMSol => VariableGet( CurrentModel % Variables, MaskName, UnFoundFatal=.TRUE. )
+             CALL GetLocalSolution( NodalGM,UElement=Element,UVariable=GMSol)
+             PartlyGroundedElement=(ANY(NodalGM(1:n).GE.0._dp).AND.ANY(NodalGM(1:n).LT.0._dp))
+          END IF
+
+          h=MAX(SUM(Basis(1:n)*(NodalZs(1:n)-NodalZb(1:n))),MinH)
           Ceff%Values(Ceff%Perm(NodeIndexes(i)))=  &
-              SSAEffectiveFriction(Element,n,Basis,un,SEP,.TRUE.,h,SUM(NodalDensity(1:n)*Basis(1:n)),rhow,sealevel)
-        End do
+               SSAEffectiveFriction(Element,n,Basis,un,SEP,PartlyGroundedElement,h,SUM(NodalDensity(1:n)*Basis(1:n)),rhow,sealevel)
+!     SSAEffectiveFriction(Element,n,Basis,un,SEP,.TRUE.,h,SUM(NodalDensity(1:n)*Basis(1:n)),rhow,sealevel)
+       END DO
       End IF
 
     END DO
@@ -598,6 +626,8 @@ CONTAINS
     LOGICAL :: Stat, NewtonLin
     INTEGER :: i, j, t, p, q , dim
     TYPE(GaussIntegrationPoints_t) :: IP
+    CHARACTER(LEN=MAX_NAME_LEN) :: MaskName
+    TYPE(ValueList_t), POINTER :: Constants
 
     TYPE(Nodes_t) :: Nodes
     !------------------------------------------------------------------------------
@@ -610,22 +640,25 @@ CONTAINS
     ! Use Newton Linearisation
     NewtonLin = (Newton.AND.(cm /= 1.0_dp))
 
+    PartlyGroundedElement = .FALSE.
     IF (SEP) THEN
-      IF( GLnIP == 0 ) THEN
-        IP = GaussPointsAdapt( Element, Solver)
-      ELSE        
-        GMSol => VariableGet( CurrentModel % Variables, 'GroundedMask',UnFoundFatal=.TRUE. )
-        CALL GetLocalSolution( NodalGM,UElement=Element,UVariable=GMSol)
-        PartlyGroundedElement=(ANY(NodalGM(1:n) >= 0._dp) .AND. ANY(NodalGM(1:n) < 0._dp))
-        IF (PartlyGroundedElement) THEN
+     IF( GLnIP == 0 ) THEN
+       IP = GaussPointsAdapt( Element, Solver)
+     ELSE
+       Constants => GetConstants()
+       MaskName = ListGetString(Constants,'Grounded Mask Variable Name',UnFoundFatal=.FALSE.,DefValue='GroundedMask')
+       GMSol => VariableGet( CurrentModel % Variables, MaskName, UnFoundFatal=.TRUE. )
+       CALL GetLocalSolution( NodalGM,UElement=Element,UVariable=GMSol)
+       PartlyGroundedElement=(ANY(NodalGM(1:n).GE.0._dp).AND.ANY(NodalGM(1:n).LT.0._dp))
+       IF (PartlyGroundedElement) THEN
           IP = GaussPoints( Element , np=GLnIP )
-        ELSE
+       ELSE
           IP = GaussPoints( Element )
-        ENDIF
-      END IF
-    ELSE
-      IP = GaussPoints( Element )
-    ENDIF
+       ENDIF
+     ENDIF
+   ELSE
+     IP = GaussPoints( Element )
+   ENDIF
 
     DO t=1,IP % n
       stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
@@ -848,7 +881,6 @@ CONTAINS
     END IF
     !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrixBCSSA
-
 
   !------------------------------------------------------------------------------
 END SUBROUTINE SSABasalSolver

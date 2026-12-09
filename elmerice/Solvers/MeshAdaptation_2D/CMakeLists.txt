@@ -21,8 +21,10 @@ TARGET_LINK_LIBRARIES(ElmerIce_MeshAdapt2D Elmer::MPI_Fortran)
 SET_TARGET_PROPERTIES(ElmerIce_MeshAdapt2D PROPERTIES PREFIX "")
 SET_TARGET_PROPERTIES(ElmerIce_MeshAdapt2D PROPERTIES LINKER_LANGUAGE Fortran)
 IF(NOT(WIN32))
-    SET_TARGET_PROPERTIES(ElmerIce_MeshAdapt2D PROPERTIES 
-                          INSTALL_RPATH ${ELMERSOLVER_RPATH_STRING})
+    SET_TARGET_PROPERTIES(ElmerIce_MeshAdapt2D PROPERTIES
+                          INSTALL_RPATH "${ELMERSOLVER_RPATH_STRING};\$ORIGIN")
+    SET_TARGET_PROPERTIES(ElmerIce_MeshAdapt2D PROPERTIES
+                          INSTALL_RPATH_USE_LINK_PATH TRUE)
 ENDIF()
 
 IF(MMG_FOUND)
@@ -32,6 +34,7 @@ ELSE()
   TARGET_LINK_LIBRARIES(ElmerIce_MeshAdapt2D elmersolver)
 ENDIF()
 
-INSTALL(TARGETS ElmerIce_MeshAdapt2D LIBRARY DESTINATION "share/elmersolver/lib"
-	    RUNTIME DESTINATION "share/elmersolver/lib")
-
+INSTALL(TARGETS ElmerIce_MeshAdapt2D
+  RUNTIME DESTINATION "share/elmersolver/lib"
+  LIBRARY DESTINATION "share/elmersolver/lib"
+  ARCHIVE DESTINATION "share/elmersolver/lib")

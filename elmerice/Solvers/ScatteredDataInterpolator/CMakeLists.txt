@@ -3,7 +3,7 @@ SET(CMAKE_Fortran_MODULE_DIRECTORY
 
 # --------------------------------------------------------------------- #
 # -- Compilation Scattered2DDataInterpolator with external libraries -- #
-#                          NETCDF, CSA , NN 
+#                          NETCDF, CSA , NN
 # --------------------------------------------------------------------- #
 MESSAGE(STATUS "Elmer/Ice package: Looking for [NN] & [CSA] libraries")
 #FIND_PACKAGE(NETCDF)
@@ -81,5 +81,7 @@ SET_TARGET_PROPERTIES(${BASENAME3} PROPERTIES PREFIX "")
 SET_TARGET_PROPERTIES(${BASENAME3} PROPERTIES LINKER_LANGUAGE Fortran)
 
 #-- Install
-INSTALL(TARGETS ${BASENAME3} LIBRARY DESTINATION "share/elmersolver/lib"
-            RUNTIME DESTINATION "share/elmersolver/lib")
+INSTALL(TARGETS ${BASENAME3}
+  RUNTIME DESTINATION "share/elmersolver/lib"
+  LIBRARY DESTINATION "share/elmersolver/lib"
+  ARCHIVE DESTINATION "share/elmersolver/lib")

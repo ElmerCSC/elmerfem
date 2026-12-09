@@ -1,3 +1,5 @@
+! test normal-tangential bc
+
 check keywords warn
 
 Header

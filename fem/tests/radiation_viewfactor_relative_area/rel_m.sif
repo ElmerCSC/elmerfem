@@ -1,0 +1,48 @@
+! Thin slot (50 x 50 x 0.88 mm, 12.5 mm facets): view factors of large
+! facets close to each other.  See runtest.cmake for what is checked.
+!
+! The mesh is in millimetres; "Coordinate Scaling" runs it in metres.
+
+Header
+  Mesh DB "." "slot"
+End
+
+Simulation
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Max Output Level = 5
+  Coordinate Scaling = Real 1.0e-3
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Heat Conductivity = 1.0
+  Emissivity = 0.8
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+
+  Viewfactor Closed Form Integration = Logical True
+  Viewfactor Number Of Rays = Integer 1
+  Viewfactor Relative Area Tolerance = Real 0.01
+End
+
+! The boundary elements have no parents, so their node ordering gives the
+! radiating side (inwards, into the slot).  Open: the raw factors are only
+! symmetrized, not normalized, so their row sums show the integration error.
+Boundary Condition 1
+  Target Boundaries(3) = 1 2 3
+  Radiation = Diffuse Gray
+  Radiation Boundary Open = Logical True
+End

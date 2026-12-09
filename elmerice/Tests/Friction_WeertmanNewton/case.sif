@@ -35,7 +35,7 @@ Simulation
   Steady State Max Iterations = 1
 
 !  Post File = "case.vtu"
-  max output level = 3
+  Max Output Level = 5
 End
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -79,6 +79,9 @@ End
 Solver 2
   Equation = "Stokes-Vec"
   Procedure = "IncompressibleNSVec" "IncompressibleNSSolver"
+  Solver Timing = Logical True
+  Bulk Assembly Timing = Logical True
+  Linear System Timing = Logical True
 
   Stokes Flow = logical true
 
@@ -150,6 +153,8 @@ End
 Boundary Condition 4
   Target Boundaries = 4
 End
+! Re-pinned: Newton with bubbles now linearises the Picard problem (bubble
+! trial functions out of the Newton terms); old value 570.12040
 
-Solver 2 :: Reference Norm = 570.12040
+Solver 2 :: Reference Norm = 5.69958995E+02
 Solver 2 :: Reference Norm Tolerance = Real 1.0e-4
