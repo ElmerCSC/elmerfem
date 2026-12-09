@@ -8144,6 +8144,15 @@ CONTAINS
        RETURN
      END IF
      LoadValues => LoadVar % Values
+     IF( Var % TYPE == Variable_on_splitfem ) THEN
+       BLOCK
+         REAL(KIND=dp), POINTER, SAVE :: SplitLoads(:) => NULL()
+         IF( ASSOCIATED(SplitLoads) ) DEALLOCATE(SplitLoads)
+         ALLOCATE( SplitLoads(SIZE(Var % Values)) )
+         CALL CalculateLoads( Solver, Solver % Matrix, Var % Values, Var % DOFs, .FALSE., NodalValues=SplitLoads )
+         LoadValues => SplitLoads
+       END BLOCK
+     END IF
 
 
 
