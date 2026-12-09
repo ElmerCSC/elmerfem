@@ -86,10 +86,12 @@ END MODULE elmer_coupling_utils
 
 MODULE elmer_ebfm_coupling
 
-  USE yac, ONLY: yac_fdef_field, yac_fget_role_from_field_id, &
+  USE yac, ONLY: yac_fdef_field, yac_fdef_field_metadata, &
+    yac_fget_role_from_field_id, &
     yac_fget_field_datetime, yac_fget_field_role, yac_fget_field_timestep, &
     yac_ffield_has_metadata, yac_fget_field_metadata, yac_fget_points_size, &
     yac_fget_field_source, yac_fget, yac_fput, yac_fupdate, yac_fget_action, &
+    yac_fget_component_name, yac_fget_grid_name, &
     YAC_TIME_UNIT_ISO_FORMAT, &
     YAC_ACTION_COUPLING, YAC_ACTION_GET_FOR_RESTART, &
     YAC_ACTION_PUT_FOR_RESTART, YAC_ACTION_REDUCTION, YAC_ACTION_NONE, &
@@ -131,6 +133,11 @@ MODULE elmer_ebfm_coupling
   INTEGER, PARAMETER :: surface_height_collection_size = 1
   DOUBLE PRECISION, PUBLIC, ALLOCATABLE :: surface_height_field(:,:)
 
+  INTEGER :: ice_thickness_field_id = -1
+  CHARACTER(LEN=*), PARAMETER :: ice_thickness_field_name = "ice_thickness"
+  INTEGER, PARAMETER :: ice_thickness_collection_size = 1
+  DOUBLE PRECISION, PUBLIC, ALLOCATABLE :: ice_thickness_field(:,:)
+
 CONTAINS
 
   SUBROUTINE construct_elmer_ebfm_coupling( &
@@ -140,6 +147,10 @@ CONTAINS
     INTEGER, INTENT(IN) :: corner_point_id
     INTEGER, INTENT(IN) :: cell_point_id
     CHARACTER(LEN=*), INTENT(IN) :: iso8601_timestep
+    CHARACTER(LEN=*), PARAMETER :: surface_height_metadata = &
+      'Ice sheet surface elevation in m above sea level'
+    CHARACTER(LEN=*), PARAMETER :: ice_thickness_metadata = &
+      'Ice sheet thickness in m'
 
     INTEGER :: nbr_vertices, nbr_cells
 
@@ -177,10 +188,28 @@ CONTAINS
     CALL yac_fdef_field( &
       surface_height_field_name, comp_id, (/corner_point_id/), 1, surface_height_collection_size, &
       iso8601_timestep, YAC_TIME_UNIT_ISO_FORMAT, surface_height_field_id);
+    CALL yac_fdef_field_metadata( &
+      yac_fget_component_name(surface_height_field_id), &
+      yac_fget_grid_name(surface_height_field_id), &
+      surface_height_field_name, surface_height_metadata)
 
     ! allocate and initialise surface_height field buffer
     ALLOCATE(surface_height_field(nbr_vertices, surface_height_collection_size))
     surface_height_field = 42.0
+
+    ! register ice_thickness field in YAC (Elmer -> EBFM = SOURCE, vertex/nodal)
+    CALL yac_fdef_field( &
+      ice_thickness_field_name, comp_id, (/corner_point_id/), 1, &
+      ice_thickness_collection_size, iso8601_timestep, &
+      YAC_TIME_UNIT_ISO_FORMAT, ice_thickness_field_id)
+    CALL yac_fdef_field_metadata( &
+      yac_fget_component_name(ice_thickness_field_id), &
+      yac_fget_grid_name(ice_thickness_field_id), &
+      ice_thickness_field_name, ice_thickness_metadata)
+
+    ! allocate and initialise ice_thickness field buffer
+    ALLOCATE(ice_thickness_field(nbr_vertices, ice_thickness_collection_size))
+    ice_thickness_field = 0.0
 
   END SUBROUTINE construct_elmer_ebfm_coupling
 
@@ -200,6 +229,7 @@ CONTAINS
     CALL print_field_info(elmer_comp_name, elmer_grid_name, smb_field_name)
     CALL print_field_info(elmer_comp_name, elmer_grid_name, runoff_field_name)
     CALL print_field_info(elmer_comp_name, elmer_grid_name, surface_height_field_name)
+    CALL print_field_info(elmer_comp_name, elmer_grid_name, ice_thickness_field_name)
 
   CONTAINS
 
@@ -407,12 +437,44 @@ CONTAINS
       END IF
     END IF
 
+    ! checks whether the ice thickness field is defined as a source in a couple
+    IF (yac_fget_role_from_field_id(ice_thickness_field_id) == YAC_EXCHANGE_TYPE_SOURCE) THEN
+
+      CALL yac_fget_action(ice_thickness_field_id, info)
+
+      IF (is_root_rank) THEN
+
+        ! get the action executed by YAC in the next put operation called for
+        ! the ice_thickness field and print out some information
+        PRINT *, "ELMER: call put for field: ", TRIM(ice_thickness_field_name), &
+                 " datatime: ", TRIM(yac_fget_field_datetime(ice_thickness_field_id)), &
+                 " action: ", TRIM(yac_action_to_string(info))
+      END IF
+
+      ! if this was a coupling timestep
+      IF ((info == YAC_ACTION_COUPLING) .OR. &
+          (info == YAC_ACTION_PUT_FOR_RESTART) .OR. &
+          (info == YAC_ACTION_REDUCTION)) THEN
+
+        ! execute put operation for ice_thickness field
+        ! * if this is a coupling timestep, this will block until the data has
+        !   been received
+        ! * if this is not a coupling timestep, ice_thickness field buffer
+        !   is left untouched and routine will return immediately
+        CALL yac_fput( &
+          ice_thickness_field_id, SIZE(ice_thickness_field, 1), SIZE(ice_thickness_field, 2), &
+          ice_thickness_field, info, err)
+      ELSE IF (info == YAC_ACTION_NONE) THEN
+        CALL yac_fupdate(ice_thickness_field_id)
+      END IF
+    END IF
+
   END SUBROUTINE elmer_ebfm_interface
 
   SUBROUTINE destruct_elmer_ebfm_coupling()
 
     ! clean up
-    DEALLOCATE(t_ice_field, smb_field, runoff_field, surface_height_field)
+    DEALLOCATE(t_ice_field, smb_field, runoff_field, surface_height_field, ice_thickness_field)
 
   END SUBROUTINE destruct_elmer_ebfm_coupling
 
@@ -421,7 +483,8 @@ END MODULE elmer_ebfm_coupling
 
 MODULE elmer_icon_coupling
 
-  USE yac, ONLY: yac_fdef_field, yac_fdef_field_mask, yac_fget_role_from_field_id, &
+  USE yac, ONLY: yac_fdef_field, yac_fdef_field_metadata, yac_fdef_field_mask, &
+    yac_fget_role_from_field_id, &
     yac_fget_field_datetime, yac_fget_field_role, yac_fget_field_timestep, &
     yac_ffield_has_metadata, yac_fget_field_metadata, yac_fget_points_size, &
     yac_fget_field_source, yac_fget, yac_fput, yac_fexchange, &
