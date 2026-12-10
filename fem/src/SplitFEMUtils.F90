@@ -3246,7 +3246,9 @@ CONTAINS
       IF(.NOT. ALLOCATED(PolylineData)) THEN
         ALLOCATE(PolylineData(ParEnv % PEs))
       END IF
-      CALL PopulatePolyline()
+      ! The front before the move is only used for the signed distance: its cleanup
+      ! must not change the isoline mesh, whose nodes are moved next
+      CALL PopulatePolyline(.FALSE.)
 
       DO i=1, Mesh % NumberOfNodes
         j = PhiVar2D % Perm(i)
@@ -3340,7 +3342,7 @@ CONTAINS
     IF(.NOT. ALLOCATED(PolylineData)) THEN
       ALLOCATE(PolylineData(ParEnv % PEs))
     END IF
-    CALL PopulatePolyline()
+    CALL PopulatePolyline(.TRUE.)
 
     Trust = .FALSE.
     DO i=1, Mesh % NumberOfNodes
@@ -3511,8 +3513,9 @@ CONTAINS
     !------------------------------------------------------------------------------
     !> Computes the signed distance to zero levelset. 
     !------------------------------------------------------------------------------
-    SUBROUTINE PopulatePolyline()
+    SUBROUTINE PopulatePolyline(EditMesh)
       !------------------------------------------------------------------------------      
+      LOGICAL :: EditMesh
       REAL(KIND=dp) :: x0,y0,x1,y1,ss,TotLineLen,phi0,phi1
       INTEGER :: i,j,k,m,i0,i1,nCol,dofs,k2
       INTEGER, ALLOCATABLE :: PL_local(:,:),NodeToElem(:,:),NodeElemCount(:),RecvElems(:,:),&
@@ -3898,9 +3901,19 @@ CONTAINS
       ALLOCATE(RemoveLines(PEs, nMax))
       RemoveLines = .FALSE.
 
-      CALL RemoveFrontLoops(RemoveLines, PL_local)
+      CALL RemoveFrontLoops(RemoveLines)
 
-      CALL DeallocateMeshLines(IsoMesh, RemoveLines)
+      ! The isoline mesh follows the cleaned front: moved ends and removed segments
+      IF(EditMesh) THEN
+        DO m=1,PolylineData(MyPe) % nLines
+          IF(RemoveLines(MyPe,m)) CYCLE
+          IsoMesh % Nodes % x(PL_local(m,1)) = PolylineData(MyPe) % Vals(m,1)
+          IsoMesh % Nodes % y(PL_local(m,1)) = PolylineData(MyPe) % Vals(m,3)
+          IsoMesh % Nodes % x(PL_local(m,2)) = PolylineData(MyPe) % Vals(m,2)
+          IsoMesh % Nodes % y(PL_local(m,2)) = PolylineData(MyPe) % Vals(m,4)
+        END DO
+        CALL DeallocateMeshLines(IsoMesh, RemoveLines)
+      END IF
       CALL DeallocatePolyLines(RemoveLines, nCol)
 
       WRITE(Message,'(A,ES12.3)') 'SplitFEM isoline length:',TotLineLen
@@ -4079,9 +4092,8 @@ CONTAINS
     !> Crossings are found on the whole front (FrontCrossings) and done innermost
     !> first. Every partition holds the whole polyline, so all do the same.
     !------------------------------------------------------------------------------
-    SUBROUTINE RemoveFrontLoops(RemoveLines, PL_local)
+    SUBROUTINE RemoveFrontLoops(RemoveLines)
       LOGICAL :: RemoveLines(:,:)
-      INTEGER :: PL_local(:,:)
 
       INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
       INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt
@@ -4124,7 +4136,7 @@ CONTAINS
       ! through it, or extend an end that stops short of it
       nCut = 0; nExt = 0
       IF(Mesh % MeshDim == 2) THEN
-        CALL FrontToBoundary(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, PL_local, nCut, nExt)
+        CALL FrontToBoundary(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, nCut, nExt)
       ELSE IF(.NOT. Warned3D) THEN
         CALL Warn('RemoveFrontLoops','Front ends are not kept on the domain boundary in 3D: '// &
             'boundary edges are not checked')
@@ -4246,9 +4258,9 @@ CONTAINS
         ELSE
           ! The kept loop becomes a closed line of its own, closed at X
           g = Path(1,Keep)
-          CALL SetFrontPoint(PartOf(g), IdxOf(g), 1, Xp, PL_local)
+          CALL SetFrontPoint(PartOf(g), IdxOf(g), 1, Xp)
           j = Path(nP(Keep),Keep)
-          CALL SetFrontPoint(PartOf(j), IdxOf(j), 2, Xp, PL_local)
+          CALL SetFrontPoint(PartOf(j), IdxOf(j), 2, Xp)
           GNext(j) = g
           GPrev(g) = j
           nKept = nKept + 1
@@ -4257,8 +4269,8 @@ CONTAINS
 
         ! The crossing segment the loop started from now ends at X and goes on to the other one
         g = gS(lp); j = gS(3-lp)
-        CALL SetFrontPoint(PartOf(g), IdxOf(g), 2, Xp, PL_local)
-        CALL SetFrontPoint(PartOf(j), IdxOf(j), 1, Xp, PL_local)
+        CALL SetFrontPoint(PartOf(g), IdxOf(g), 2, Xp)
+        CALL SetFrontPoint(PartOf(j), IdxOf(j), 1, Xp)
         GNext(g) = j
         GPrev(j) = g
       END DO
@@ -4282,7 +4294,7 @@ CONTAINS
             IF(i > 0 .AND. i /= j) THEN
               Xp(1) = PolylineData(PartOf(j)) % Vals(IdxOf(j),1)
               Xp(2) = PolylineData(PartOf(j)) % Vals(IdxOf(j),3)
-              CALL SetFrontPoint(PartOf(i), IdxOf(i), 2, Xp, PL_local)
+              CALL SetFrontPoint(PartOf(i), IdxOf(i), 2, Xp)
               GNext(i) = j
               GPrev(j) = i
             ELSE
@@ -4295,7 +4307,7 @@ CONTAINS
             RemoveLines(PartOf(j), IdxOf(j)) = .TRUE.
             Xp(1) = PolylineData(PartOf(j)) % Vals(IdxOf(j),2)
             Xp(2) = PolylineData(PartOf(j)) % Vals(IdxOf(j),4)
-            CALL SetFrontPoint(PartOf(g), IdxOf(g), 2, Xp, PL_local)
+            CALL SetFrontPoint(PartOf(g), IdxOf(g), 2, Xp)
             IF(i > 0 .AND. i /= g) THEN
               GNext(g) = i
               GPrev(i) = g
@@ -4368,15 +4380,11 @@ CONTAINS
 
 
     !> Move the start (e=1) or end (e=2) of segment i of partition k to p.
-    SUBROUTINE SetFrontPoint(k, i, e, p, PL_local)
-      INTEGER :: k, i, e, PL_local(:,:)
+    SUBROUTINE SetFrontPoint(k, i, e, p)
+      INTEGER :: k, i, e
       REAL(KIND=dp) :: p(2)
       PolylineData(k) % Vals(i,e) = p(1)
       PolylineData(k) % Vals(i,e+2) = p(2)
-      IF(k == ParEnv % MyPe + 1) THEN
-        IsoMesh % Nodes % x(PL_local(i,e)) = p(1)
-        IsoMesh % Nodes % y(PL_local(i,e)) = p(2)
-      END IF
     END SUBROUTINE SetFrontPoint
 
 
@@ -4438,8 +4446,8 @@ CONTAINS
     !> extended along its last segment. Lines split by the boundary away from their
     !> ends are not handled.
     !------------------------------------------------------------------------------
-    SUBROUTINE FrontToBoundary(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, PL_local, nCut, nExt)
-      INTEGER :: nTot, PartOf(:), IdxOf(:), GNext(:), GPrev(:), PL_local(:,:), nCut, nExt
+    SUBROUTINE FrontToBoundary(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, nCut, nExt)
+      INTEGER :: nTot, PartOf(:), IdxOf(:), GNext(:), GPrev(:), nCut, nExt
       LOGICAL :: OnFront(:), RemoveLines(:,:)
       INTEGER :: g, e, k, j, b, nW, kc, nB, Walk(20)
       REAL(KIND=dp) :: pe(2), pin(2), q0(2), q1(2), r(2), w(2), den, s, u, sc, Xc(2), dir(2), &
@@ -4519,7 +4527,7 @@ CONTAINS
               RemoveLines(PartOf(Walk(k)), IdxOf(Walk(k))) = .TRUE.
             END DO
             j = Walk(kc)
-            CALL SetFrontPoint(PartOf(j), IdxOf(j), e, Xc, PL_local)
+            CALL SetFrontPoint(PartOf(j), IdxOf(j), e, Xc)
             IF(e == 1) THEN
               GPrev(j) = 0
             ELSE
@@ -4546,7 +4554,7 @@ CONTAINS
             END DO
             IF(best <= 3.0_dp * Lmean) THEN
               Xc = pe + best * dir
-              CALL SetFrontPoint(PartOf(g), IdxOf(g), e, Xc, PL_local)
+              CALL SetFrontPoint(PartOf(g), IdxOf(g), e, Xc)
               nExt = nExt + 1
             END IF
           END IF
