@@ -226,6 +226,10 @@ IF("${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
   ENDIF()
 ENDIF()
 
+IF("${CMAKE_Fortran_COMPILER_ID}" MATCHES "^Intel" AND NOT WIN32)
+  SET(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -allow nofpp_comments")
+ENDIF()
+
 
 # Import targets with information for using MPI or the MPI stub
 ADD_LIBRARY(Elmer::MPI_Fortran INTERFACE IMPORTED)
