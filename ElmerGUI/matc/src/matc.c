@@ -243,7 +243,7 @@ void mtc_init( FILE *input_file, FILE *output_file, FILE *error_file )
   return;   /* done */
 }
 
-char * mtc_domath( char *str )
+char * mtc_domath( const char *str )
 {
   VARIABLE *headsave;            /* this should not be here */
 
@@ -895,7 +895,12 @@ VARIABLE *com_apply(VARIABLE *ptr)
 
   FREEMEM(q);
 
-  return res;
+  /*
+      The result of doit() is a named VARIABLE (typically "ans"), which
+      the caller's put_result() may delete before using it: return a
+      detached temporary copy instead.
+  */
+  return var_temp_copy(res);
 }
 
 void mem_free(void *mem)

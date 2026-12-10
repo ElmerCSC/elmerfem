@@ -1418,10 +1418,13 @@ void free_clause(CLAUSE *root)
     FREEMEM((char *)root);
 }
 
-VARIABLE *doit(char *line)
+VARIABLE *doit(const char *line)
 {
   CLAUSE *ptr, *root;
   VARIABLE *res;
+
+  if ( strlen(line) >= sizeof(buf) )
+    error( "Input line too long (max %d characters).\n", (int)sizeof(buf)-1 );
 
   str = buf;
   strcpy( str, line );

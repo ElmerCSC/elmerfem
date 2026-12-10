@@ -245,7 +245,18 @@ void mtc_init( FILE *input_file, FILE *output_file, FILE *error_file )
   return;   /* done */
 }
 
-char * mtc_domath( char *str )
+/* Set when a quit/exit command was executed by mtc_domath(). */
+static int mtc_quit_flag = 0;
+
+int mtc_quit_requested( void )
+{
+  int flag;
+#pragma omp atomic read
+  flag = mtc_quit_flag;
+  return flag;
+}
+
+char * mtc_domath( const char *str )
 {
   setlocale(LC_NUMERIC, "C");
 
@@ -299,6 +310,8 @@ char * mtc_domath( char *str )
       break;
 
       case 3:
+#pragma omp atomic write
+        mtc_quit_flag = 1;
       break;
     }
   }
@@ -905,7 +918,12 @@ VARIABLE *com_apply(VARIABLE *ptr)
 
   FREEMEM(q);
 
-  return res;
+  /*
+      The result of doit() is a named VARIABLE (typically "ans"), which
+      the caller's put_result() may delete before using it: return a
+      detached temporary copy instead.
+  */
+  return var_temp_copy(res);
 }
 
 typedef struct {

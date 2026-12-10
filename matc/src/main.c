@@ -40,18 +40,33 @@
 #endif 
 
 /* prototype */
-char *mtc_domath(char *);
+char *mtc_domath(const char *);
 void mtc_init( FILE *, FILE *, FILE *);
+int mtc_quit_requested( void );
 
 int main( int argc, char **argv )
 {
   char strt[2000];
   char *str;
   char *ioptr;
-  
+  FILE *in = stdin;
 
+  /*
+   *  "matc script" reads its input from the given file instead of stdin,
+   *  as "matc < script" would.
+   */
+  if ( argc > 2 )
+  {
+    fprintf( stderr, "usage: %s [script]\n", argv[0] );
+    return 1;
+  }
+  if ( argc == 2 && (in = fopen( argv[1], "r" )) == NULL )
+  {
+    fprintf( stderr, "%s: can't open file: %s\n", argv[0], argv[1] );
+    return 1;
+  }
 
-  (void)mtc_init( stdin, stdout, stderr );
+  (void)mtc_init( in, stdout, stderr );
   str = mtc_domath( "source(\"mc.ini\")" );
 
   signal( SIGINT, SIG_IGN );
@@ -59,15 +74,21 @@ int main( int argc, char **argv )
   while( 1 )
   {
 #ifdef USE_READLINE
+    if ( in == stdin )
+    {
       str = readline ("MATC> ");
+      if ( !str ) break;   /* EOF */
       /* add to history */
-      if (str && *str)
+      if (*str)
 	add_history (str);
-
-#else
-      ioptr = fgets( strt,  2000 , stdin);
-      str = strt;      
+    }
+    else
 #endif
+    {
+      ioptr = fgets( strt,  2000 , in);
+      if ( !ioptr ) break;   /* EOF or read error */
+      str = strt;
+    }
       
 /* kludge to enable exit. */
 #if defined(WIN32) || defined(MINGW32)
@@ -78,13 +99,17 @@ int main( int argc, char **argv )
           strcasecmp(str,"exit\n") == 0  || strcasecmp(str,"quit\n") == 0 )
 #endif
       {
-	return 0;
+	break;
       }
       if ( *str ) fprintf( stdout, "%s\n", mtc_domath( str ) );
       
 #ifdef USE_READLINE
-      free(str);
+      if ( in == stdin ) free(str);
 #endif
+      /* quit/exit executed as a statement, e.g. "x = 1; quit" */
+      if ( mtc_quit_requested() ) break;
     }  
+
+    if ( in != stdin ) fclose( in );
     return 0;
 }

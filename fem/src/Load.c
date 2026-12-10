@@ -683,7 +683,7 @@ int STDCALLBULL FC_FUNC(execlinsolveprocs,EXECLINSOLVEPROCS)
     Model, Solver, Matrix, b, x, n, DOFs, Norm );
 }
 
-char *mtc_domath(char *);
+char *mtc_domath(const char *);
 void mtc_init(FILE *,FILE *, FILE *);
 void *mtc_compile(char *);
 char *mtc_eval(void *);
