@@ -73,8 +73,19 @@ Solver 1
   Angular Frequency = $wref
   Use Piola Transform = True
 
+  ! A direct solver: in parallel the direct method is switched to MUMPS automatically.
   Linear System Solver = "Direct"
-  Linear System Direct Method = Umfpack ! use mumps if available
+  Linear System Direct Method = Umfpack
+
+  ! An alternative iterative solver which needs no MUMPS in parallel. To use it,
+  ! replace the two "Linear System Solver" lines (here and for "post:") by:
+  !   Linear System Solver = "Iterative"
+  !   post: Linear System Solver = "Iterative"
+  Linear System Iterative Method = GCR
+  Linear System GCR Restart = 200
+  Linear System Preconditioning = ILU0
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Max Iterations = 3000
 
 !  Eigen System Shift = -1.0
 !  Eigen System Shift Im = Real 0
@@ -91,8 +102,12 @@ Solver 1
 !  Eigen System Max Iterations = 1
 
   Calculate Nodal Field = Logical True
-  post: linear system solver = direct
-  post: linear system direct method = umfpack
+  post: Linear System Solver = "Direct"
+  post: Linear System Direct Method = Umfpack
+  post: Linear System Iterative Method = CG
+  post: Linear System Preconditioning = ILU0
+  post: Linear System Convergence Tolerance = 1.0e-10
+  post: Linear System Max Iterations = 2000
 End
 
 
@@ -144,6 +159,9 @@ Solver 2
 
   Steady State Convergence Tolerance = 1e-9
   Linear System Residual Output = 10
+
+  ! Count each DOF once in parallel so that the norm does not depend on the partitioning:
+  Nonlinear System Consistent Norm = True
 End
 
 Solver 3
@@ -154,7 +172,7 @@ Solver 3
   Calculate Elemental Fields = Logical False
   Calculate Magnetic Field Strength = Logical False
   Calculate Magnetic Flux Density = Logical False
-  Calculate Poynting vector = Logical False
+  Calculate Poynting vector = Logical True
   Calculate Electric field = Logical True
 
   Steady State Convergence Tolerance = 1
@@ -178,15 +196,18 @@ Solver 4
   Eigen Analysis = False
 End
 
+! The time-averaged power through the ports. The power of the incident port mode is
+! normalized to 1 and the guide is lossless, so the transmitted power through port 2
+! (value 2) should be close to 1. This gives a check which is independent of the norm
+! computation. Unlike a check of the eigenvalue of the port model, this works also
+! in parallel when some partitions have no elements of the port model.
 Solver 5
-  Equation = "SaveScalars"
-!  Filename = f.dat
-
+  Equation = "PortPower"
   Procedure = "SaveData" "SaveScalars"
-  Save EigenValues = True
-
-! Compare the 1st (sorted) eigenvalue
-  Show Norm Index = 1 
+  Parallel Reduce = Logical True
+  Variable 1 = Poynting vector re 3
+  Operator 1 = boundary int
+  Show Norm Index = 2
 End
 
 Boundary Condition 1
@@ -207,6 +228,7 @@ Boundary Condition 2
 
   ! If we are doing lumping, then "Constraint Mode" works also instead of "Port Index"
   Port Index = Integer 1
+  Save Scalars = True
 End
 
 Boundary Condition 3
@@ -216,7 +238,8 @@ Boundary Condition 3
   Port Type = "eigenmode"
   Port Index = Integer 2
   Port Passive = Logical True
+  Save Scalars = True
 End
 
 Solver 2 :: Reference Norm = 3.55562262E-02
-Solver 5 :: Reference Norm = 1.46479527E+01
+Solver 5 :: Reference Norm = 9.99911447E-01
