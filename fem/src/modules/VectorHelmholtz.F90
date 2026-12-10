@@ -397,9 +397,6 @@ SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
   UseGaussLaw = GetLogical(SolverParams, 'Use Gauss Law', Found)
   ChargeConservation = GetLogical(SolverParams, 'Apply Conservation of Charge', Found)
   ModeProjection = GetLogical(SolverParams, 'Port Mode Projection', Found)
-  IF (ModeProjection .AND. ParEnv % PEs > 1) THEN
-    CALL Fatal(Caller, '"Port Mode Projection" is not yet available in parallel')
-  END IF
 
   ! Resolve internal nonlinearities, if requested:
   ! ----------------------------------------------
@@ -1140,11 +1137,16 @@ CONTAINS
 !> direct solvers. The scaling does not affect c whose values may be obtained by
 !> giving "Export Lagrange Multiplier = True".
 !>
+!> In parallel the amplitudes are global unknowns shared by all partitions (as the
+!> circuit unknowns). Each partition adds its own contributions to the rows and
+!> columns of the amplitudes and these are summed by the parallel matrix. Hence the
+!> scaling of the amplitude equation must be the same in all partitions.
+!>
 !> Otherwise the rank-one term -Gv Qv^T / D is written into the matrix itself. Then
 !> the sparsity pattern of the matrix is first extended (Assemble = .FALSE.) and the
 !> coupling is added after the standard boundary assembly (Assemble = .TRUE.).
 !> This couples all DOFs of the port and the solution of the linear system may be
-!> expensive.
+!> expensive. This alternative is available in serial only.
 !------------------------------------------------------------------------------
   SUBROUTINE PortModeProjection(Assemble)
 !------------------------------------------------------------------------------
@@ -1160,16 +1162,18 @@ CONTAINS
     INTEGER, ALLOCATABLE :: PortKey(:), Keys(:), Loc(:), PortDofs(:), Indexes(:), ColInd(:), ColPos(:)
     INTEGER, SAVE :: ExtendedNnz = -1
     INTEGER :: bc_id, nkeys, port, ndp, Active, t, i, j, k, ip_ind, m, n, nd, np, ndofs, p, q, r, s, c, &
-        n0, e
+        n0, e, ndpTot
     REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:), WBasis(:,:), RotWBasis(:,:), RowVals(:,:)
     REAL(KIND=dp) :: DetJ, weight, scl
     COMPLEX(KIND=dp), ALLOCATABLE :: Gv(:), Qv(:)
-    COMPLEX(KIND=dp) :: B, L(3), Et(3), Etil(3), mur, muinv, Nrm, val
+    COMPLEX(KIND=dp) :: B, L(3), Et(3), Etil(3), mur, muinv, Nrm, NrmTot, val
     LOGICAL :: Found, GotPort, stat, Augmented
 !------------------------------------------------------------------------------
     A => Solver % Matrix
     Augmented = ListGetLogical(SolverParams, 'Port Mode Projection Augmented', Found)
     IF (.NOT. Found) Augmented = .TRUE.
+    IF (.NOT. Augmented .AND. ParEnv % PEs > 1) CALL Fatal(Caller, &
+        '"Port Mode Projection Augmented = False" is not available in parallel')
 
     IF (.NOT. Assemble) THEN
       ! With the additional amplitude unknowns the matrix structure need not be extended
@@ -1212,6 +1216,11 @@ CONTAINS
         ! Add the extreme entry first since otherwise the ListMatrix operations may be slow:
         CALL List_AddToMatrixElement(AM % ListMatrix, n0 + 2*nkeys, n0 + 2*nkeys, 0.0_dp)
         ALLOCATE(RowVals(A % NumberOfRows+2,0:1))
+        ! The partitions owning the rows of the amplitudes, cf. SetupExtraDOFs
+        IF (ParEnv % PEs > 1) THEN
+          ALLOCATE(AM % RowOwner(n0 + 2*nkeys))
+          AM % RowOwner = ParEnv % MyPE
+        END IF
       END IF
     ELSE
       CALL Info(Caller, 'Extending the matrix structure for coupling port DOFs', Level=6)
@@ -1291,9 +1300,14 @@ CONTAINS
       END DO
 
       IF (Assemble) THEN
-        IF (ABS(Nrm) < TINY(1.0_dp)) CALL Fatal(Caller, 'Port mode with vanishing norm')
-        WRITE(Message,'(A,I0,A,I0,A,2ES12.4)') 'Port ', Keys(port), ' with ', ndp, &
-            ' DOFs coupled by modal projection, norm: ', REAL(Nrm), AIMAG(Nrm)
+        ! In parallel Nrm is the contribution of this partition while NrmTot is
+        ! the norm of the whole port:
+        NrmTot = ParallelReduction(Nrm)
+        IF (ABS(NrmTot) < TINY(1.0_dp)) CALL Fatal(Caller, 'Port mode with vanishing norm')
+        ! The DOFs on the interfaces of the partitions are counted more than once:
+        ndpTot = ParallelReduction(ndp)
+        WRITE(Message,'(A,I0,A,I0,A,2ES12.4)') 'Port ', Keys(port), ' with ', ndpTot, &
+            ' DOFs coupled by modal projection, norm: ', REAL(NrmTot), AIMAG(NrmTot)
         CALL Info(Caller, Message, Level=6)
       END IF
 
@@ -1328,13 +1342,16 @@ CONTAINS
         ! with those of the column and the direct solver (UMFPACK) may resort to pivoting
         ! that causes a lot of fill-in. The columns are in increasing order so that each
         ! row can be added at one go.
+        ! In parallel the partitions add their own contributions to the same row,
+        ! so the scaling factor must be the same in all partitions.
         scl = 0.0_dp
         DO p=1,ndp
           r = 2*PortDofs(p)-1
           IF (A % Diag(r) > 0) scl = MAX(scl, ABS(A % Values(A % Diag(r))))
         END DO
+        scl = ParallelReduction(scl, 2)
         IF (scl > 0.0_dp) THEN
-          scl = scl / ABS(Nrm)
+          scl = scl / ABS(NrmTot)
         ELSE
           scl = 1.0_dp
         END IF
@@ -1361,6 +1378,16 @@ CONTAINS
           CALL List_AddMatrixRow(AM % ListMatrix, e+s, 2*ndp+2, ColInd(1:2*ndp+2), &
               RowVals(1:2*ndp+2,s), SortedInput=.TRUE.)
         END DO
+
+        ! In parallel the rows of the amplitude are owned by the partition of the
+        ! lowest rank having DOFs on the port:
+        IF (ParEnv % PEs > 1) THEN
+          k = ParEnv % PEs
+          IF (ndp > 0) k = ParEnv % MyPE
+          k = ParallelReduction(k, 1)
+          IF (k >= ParEnv % PEs) k = ParEnv % PEs - 1
+          AM % RowOwner(e:e+1) = k
+        END IF
       ELSE IF (.NOT. Assemble) THEN
         ! Merge the sorted column list into the rows at once. Adding the entries one by
         ! one would traverse the linked list of the row each time, giving O(ndp^3) cost.
@@ -1382,7 +1409,7 @@ CONTAINS
               IF (A % Cols(k) /= ColInd(c)) CALL Fatal(Caller, &
                   'Matrix structure does not contain the port coupling')
               q = (ColPos(c)+1)/2
-              val = -Gv(p) * Qv(q) / Nrm
+              val = -Gv(p) * Qv(q) / NrmTot
               IF (MOD(ColPos(c),2) == 1) THEN
                 ! The column of the real part
                 IF (s == 0) THEN
