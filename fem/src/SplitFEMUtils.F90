@@ -94,7 +94,7 @@ MODULE SplitFemUtils
   TYPE(SplitFEMExported_t), ALLOCATABLE :: SplitExp(:)
   INTEGER :: nSplitExp = 0
   REAL(KIND=dp), PARAMETER :: FrontTol = 1.0e6_dp * AEPS
-  REAL(KIND=dp), PARAMETER :: FrontInsideOffset = 1.0e-3_dp, FrontFoldCos = -0.9_dp
+  REAL(KIND=dp), PARAMETER :: FrontInsideOffset = 1.0e-3_dp, FrontFoldCos = -0.9_dp, FrontNormalMin = 0.1_dp
 
 #define DEBUG_ORIENT 0
 #if DEBUG_ORIENT
@@ -3406,19 +3406,21 @@ CONTAINS
     !------------------------------------------------------------------------------
     SUBROUTINE LevelsetNormalMove()
       !------------------------------------------------------------------------------      
-      REAL(KIND=dp) :: x0,y0,x1,y1,ss,phi0,phi1,Normal(2),wei
+      REAL(KIND=dp) :: x0,y0,x1,y1,ss,phi0,phi1,Normal(2),wei,c
       INTEGER :: i,n,i0,i1
       
-      REAL(KIND=dp), ALLOCATABLE :: dx(:), dy(:), NodeWeight(:)
+      REAL(KIND=dp), ALLOCATABLE :: dx(:), dy(:), NodeWeight(:), nx(:), ny(:)
       
       n = SIZE(PhiVar1D % Values)
-      ALLOCATE(dx(n),dy(n),NodeWeight(n))
+      ALLOCATE(dx(n),dy(n),NodeWeight(n),nx(n),ny(n))
 
       ! Allocate temporal space since we cannot make the computation in-place since the
       ! coordinates and levelset will be needed more than one times. 
       dx = 0.0_dp
       dy = 0.0_dp
       NodeWeight = 0.0_dp
+      nx = 0.0_dp
+      ny = 0.0_dp
             
       DO i=1,IsoMesh % NumberOfBulkElements        
         i0 = IsoMesh % Elements(i) % NodeIndexes(1)
@@ -3448,6 +3450,9 @@ CONTAINS
         dx(i1) = dx(i1) + Normal(1) * phi1          
         dy(i1) = dy(i1) + Normal(2) * phi1          
         NodeWeight(i1) = NodeWeight(i1) + wei
+
+        nx(i0) = nx(i0) + Normal(1); ny(i0) = ny(i0) + Normal(2)
+        nx(i1) = nx(i1) + Normal(1); ny(i1) = ny(i1) + Normal(2)
       END DO
 
       ! A node shared by partitions gets contributions from each: add them up so
@@ -3461,19 +3466,25 @@ CONTAINS
             CALL ParallelSumNodalVector(IsoMesh, dx, IdPerm)
             CALL ParallelSumNodalVector(IsoMesh, dy, IdPerm)
             CALL ParallelSumNodalVector(IsoMesh, NodeWeight, IdPerm)
+            CALL ParallelSumNodalVector(IsoMesh, nx, IdPerm)
+            CALL ParallelSumNodalVector(IsoMesh, ny, IdPerm)
             DEALLOCATE(IdPerm)
           END BLOCK
         END IF
       END IF
 
       ! Finally move the coordinates to the direction of the averaged normal.
-      WHERE(NodeWeight > EPSILON(wei))      
-        x = x + dx / NodeWeight
-        y = y + dy / NodeWeight 
-      END WHERE
+      ! Where the segments nearly reverse (c < FrontNormalMin) the direction is unreliable.
+      DO i=1,n
+        IF(NodeWeight(i) <= EPSILON(wei)) CYCLE
+        c = SQRT(nx(i)**2 + ny(i)**2) / NodeWeight(i)
+        IF(c < FrontNormalMin) c = 1.0_dp
+        x(i) = x(i) + dx(i) / (NodeWeight(i) * c)
+        y(i) = y(i) + dy(i) / (NodeWeight(i) * c)
+      END DO
       PhiVar1D % Values = 0.0_dp
       
-      DEALLOCATE(dx,dy,NodeWeight)
+      DEALLOCATE(dx,dy,NodeWeight,nx,ny)
 
     END SUBROUTINE LevelsetNormalMove
 
