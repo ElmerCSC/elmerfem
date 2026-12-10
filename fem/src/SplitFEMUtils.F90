@@ -4169,39 +4169,20 @@ CONTAINS
       LOGICAL :: RemoveLines(:,:)
       INTEGER :: nCol
       !------------------------------
-      INTEGER :: i,j,k,n,PEs,nMax,counter,nLines,NNeighbours,MyPE
+      INTEGER :: i,j,k,n,PEs,nMax,counter,nLines,MyPE
       REAL(KIND=dp), ALLOCATABLE :: Vals(:,:)
-      INTEGER, ALLOCATABLE :: WorkInt(:,:), WorkInt2(:,:),PToN(:),Neighbours(:),ns(:)
+      INTEGER, ALLOCATABLE :: WorkInt(:,:), WorkInt2(:,:),ns(:)
       LOGICAL, ALLOCATABLE :: WorkLogical(:)
 
       PEs = ParEnv % PEs
       MyPE = ParEnv % MyPE + 1
 
-      IF(PEs > 1) THEN
-        ParEnv % IsNeighbour(MyPE) = .TRUE.
-        Neighbours = PACK( (/ (i,i=1,PEs) /), ParEnv % IsNeighbour)
-        ParEnv % IsNeighbour(MyPE) = .FALSE.
-      ELSE
-        ALLOCATE(Neighbours(1))
-        Neighbours = MyPE
-      END IF
-
-      NNeighbours = SIZE(Neighbours)
-
-
-      ALLOCATE(PToN(PEs), Ns(PEs))
-      PToN = 0
+      ALLOCATE(Ns(PEs))
 
       nMax = 0
       DO i=1, PEs
         IF(nMax < PolylineData(i) % nLines) nMax = PolylineData(i) % nLines
         ns(i) = COUNT(.NOT. RemoveLines(i, :PolylineData(i) % nLines))
-        DO j=1,NNeighbours
-          IF(i == Neighbours(j)) THEN
-            PToN(i) = j
-            EXIT
-          END IF
-        END DO
       END DO
 
       ALLOCATE(Vals(nMax,nCol), WorkInt(nMax,2), WorkLogical(nMax), &
