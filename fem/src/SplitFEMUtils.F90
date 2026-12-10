@@ -3138,7 +3138,8 @@ CONTAINS
     TYPE(Variable_t), POINTER :: PhiVar1D, PhiVar2D, pVar
     TYPE(Mesh_t), POINTER :: IsoMesh => NULL()
     REAL(KIND=dp), POINTER :: x(:), y(:)
-    REAL(KIND=dp) :: val, Vx, Vy, dt, VPhi, PhiMax, BW, cosphi0
+    REAL(KIND=dp) :: val, Vx, Vy, dt, VPhi, PhiMax, BW, cosphi0, FrontMove
+    REAL(KIND=dp), ALLOCATABLE :: xOld(:), yOld(:)
     REAL(KIND=dp), ALLOCATABLE :: NodeDiff(:)
     CHARACTER(:), ALLOCATABLE :: str       
     LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive, CheckLS
@@ -3155,6 +3156,7 @@ CONTAINS
       REAL(KIND=dp) :: MeshBB(4)
     END TYPE PolylineData_t
     TYPE(PolylineData_t),  ALLOCATABLE, TARGET, SAVE :: PolylineData(:)
+    REAL(KIND=dp), ALLOCATABLE, SAVE :: BndEdges(:,:)
 
 
 
@@ -3246,6 +3248,9 @@ CONTAINS
       END DO
     END IF
 
+    ! calculate max displacement to restrict the FrontToBoundary search
+    xOld = x; yOld = y
+
     ! This assumes constant levelset convection. Mainly for testing.
     Vx = ListGetCReal( Params,'Levelset Velocity 1',Found )
     IF(Found) THEN
@@ -3300,6 +3305,15 @@ CONTAINS
     IF(NormalMove .OR. NonZero) THEN
       CALL LevelsetNormalMove()
       NonZero = .FALSE.
+    END IF
+
+    FrontMove = 0.0_dp
+    IF(SIZE(x) > 0) FrontMove = MAXVAL(SQRT((x-xOld)**2 + (y-yOld)**2))
+    IF(ParEnv % PEs > 1) THEN
+      BLOCK
+        INTEGER :: ierr
+        CALL MPI_ALLREDUCE(MPI_IN_PLACE, FrontMove, 1, MPI_DOUBLE_PRECISION, MPI_MAX, Solver % Matrix % Comm, ierr)
+      END BLOCK
     END IF
 
     IF(.NOT. ALLOCATED(PolylineData)) THEN
@@ -4288,13 +4302,14 @@ CONTAINS
       INTEGER :: PL_local(:,:)
 
       INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
-      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst
+      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt
       INTEGER, ALLOCATABLE :: Off(:), PartOf(:), IdxOf(:), GNext(:), GPrev(:), CrossA(:), CrossB(:), &
           Key(:), Order(:), Path(:,:)
       REAL(KIND=dp), ALLOCATABLE :: CrossX(:,:), P(:,:), Seg(:,:)
       LOGICAL, ALLOCATABLE :: OnFront(:)
       LOGICAL :: ok(2), IsReal(2), IsBay(2), Stays(2), FillBays, Found, Inside
       REAL(KIND=dp) :: Xp(2), Len(2), Area, Q(2), val, Buf(2)
+      LOGICAL, SAVE :: Warned3D = .FALSE.
 
       PEs = ParEnv % PEs
       MyPe = ParEnv % MyPe + 1
@@ -4322,6 +4337,17 @@ CONTAINS
         END DO
       END DO
       OnFront = .TRUE.
+
+      ! Open ends must stay on the domain boundary: cut where the moved front leaves
+      ! through it, or extend an end that stops short of it
+      nCut = 0; nExt = 0
+      IF(Mesh % MeshDim == 2) THEN
+        CALL FrontToBoundary(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, PL_local, nCut, nExt)
+      ELSE IF(.NOT. Warned3D) THEN
+        CALL Warn('RemoveFrontLoops','Front ends are not kept on the domain boundary in 3D: '// &
+            'boundary edges are not checked')
+        Warned3D = .TRUE.
+      END IF
 
       nDel = 0; nBay = 0; nKept = 0; nSkip = 0; nUnknown = 0; nFold = 0; nAgain = 0; nFirst = 0; nPass = 0
 
@@ -4526,7 +4552,8 @@ CONTAINS
           ' (enclosed bays ',nBay,'), loops kept: ',nKept,', skipped: ',nSkip,', inside unknown: ',nUnknown, &
           ', folds removed: ',nFold
       CALL Info('RemoveFrontLoops',Message,Level=6)
-      WRITE(Message,'(A,I0,A,I0)') 'Rounds: ',nPass,', crossings found again after removal: ',nAgain
+      WRITE(Message,'(A,I0,A,I0,A,I0,A,I0)') 'Rounds: ',nPass,', crossings found again after removal: ',nAgain, &
+          ', ends cut at the boundary: ',nCut,', ends extended to it: ',nExt
       CALL Info('RemoveFrontLoops',Message,Level=6)
 
     END SUBROUTINE RemoveFrontLoops
@@ -4569,6 +4596,193 @@ CONTAINS
         IsoMesh % Nodes % y(PL_local(i,e)) = p(2)
       END IF
     END SUBROUTINE SetFrontPoint
+
+
+    !------------------------------------------------------------------------------
+    !> Domain boundary edges (2D boundary elements, not internal boundaries) of all
+    !> partitions, gathered to every partition once: every partition holds the
+    !> whole front and needs the boundary near its ends.
+    !------------------------------------------------------------------------------
+    SUBROUTINE GetBoundaryEdges()
+      INTEGER :: t, n, nLoc, k, ierr
+      INTEGER, ALLOCATABLE :: Cnt(:), Disp(:)
+      REAL(KIND=dp), ALLOCATABLE :: Loc(:), All(:)
+      TYPE(Element_t), POINTER :: Ele
+
+      ALLOCATE(Loc(4*MAX(1,Mesh % NumberOfBoundaryElements)))
+      nLoc = 0
+      DO t = Mesh % NumberOfBulkElements + 1, Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
+        Ele => Mesh % Elements(t)
+        IF(Ele % TYPE % ElementCode / 100 /= 2) CYCLE
+        IF(ASSOCIATED(Ele % BoundaryInfo)) THEN
+          IF(ASSOCIATED(Ele % BoundaryInfo % Left) .AND. ASSOCIATED(Ele % BoundaryInfo % Right)) CYCLE
+        END IF
+        Loc(4*nLoc+1) = Mesh % Nodes % x(Ele % NodeIndexes(1))
+        Loc(4*nLoc+2) = Mesh % Nodes % y(Ele % NodeIndexes(1))
+        Loc(4*nLoc+3) = Mesh % Nodes % x(Ele % NodeIndexes(2))
+        Loc(4*nLoc+4) = Mesh % Nodes % y(Ele % NodeIndexes(2))
+        nLoc = nLoc + 1
+      END DO
+
+      IF(ParEnv % PEs > 1) THEN
+        ALLOCATE(Cnt(ParEnv % PEs), Disp(ParEnv % PEs))
+        CALL MPI_ALLGATHER(4*nLoc, 1, MPI_INTEGER, Cnt, 1, MPI_INTEGER, Solver % Matrix % Comm, ierr)
+        Disp(1) = 0
+        DO k=2,ParEnv % PEs
+          Disp(k) = Disp(k-1) + Cnt(k-1)
+        END DO
+        ALLOCATE(All(MAX(1,SUM(Cnt))))
+        CALL MPI_ALLGATHERV(Loc, 4*nLoc, MPI_DOUBLE_PRECISION, All, Cnt, Disp, MPI_DOUBLE_PRECISION, &
+            Solver % Matrix % Comm, ierr)
+        n = SUM(Cnt) / 4
+      ELSE
+        ALLOCATE(All(4*MAX(1,nLoc)))
+        All(1:4*nLoc) = Loc(1:4*nLoc)
+        n = nLoc
+      END IF
+
+      ALLOCATE(BndEdges(n,4))
+      DO k=1,n
+        BndEdges(k,:) = All(4*k-3:4*k)
+      END DO
+      CALL Info('FrontToBoundary','Domain boundary edges: '//I2S(n),Level=8)
+    END SUBROUTINE GetBoundaryEdges
+
+
+    !------------------------------------------------------------------------------
+    !> Keep the open ends of the moved front on the domain boundary. Near each end
+    !> (within about this step's move) the front is cut where it last crosses the
+    !> boundary and the part beyond is removed; an end short of the boundary is
+    !> extended along its last segment. Lines split by the boundary away from their
+    !> ends are not handled.
+    !------------------------------------------------------------------------------
+    SUBROUTINE FrontToBoundary(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, PL_local, nCut, nExt)
+      INTEGER :: nTot, PartOf(:), IdxOf(:), GNext(:), GPrev(:), PL_local(:,:), nCut, nExt
+      LOGICAL :: OnFront(:), RemoveLines(:,:)
+      INTEGER :: g, e, k, j, b, nW, kc, nB, Walk(20)
+      REAL(KIND=dp) :: pe(2), pin(2), q0(2), q1(2), r(2), w(2), den, s, u, sc, Xc(2), dir(2), &
+          lam, best, Lmean, tol, dmin
+
+      IF(.NOT. ALLOCATED(BndEdges)) CALL GetBoundaryEdges()
+      nB = SIZE(BndEdges,1)
+      IF(nB == 0) RETURN
+
+      DO g=1,nTot
+        IF(.NOT. OnFront(g)) CYCLE
+        DO e=1,2
+          ! e = 1: g starts an open line, walk along GNext; e = 2: g ends one, walk along GPrev
+          IF(e == 1 .AND. GPrev(g) /= 0) CYCLE
+          IF(e == 2 .AND. GNext(g) /= 0) CYCLE
+          IF(.NOT. OnFront(g)) CYCLE
+
+          nW = 0; j = g
+          DO WHILE(j > 0 .AND. nW < SIZE(Walk))
+            IF(.NOT. OnFront(j)) EXIT
+            nW = nW + 1; Walk(nW) = j
+            IF(e == 1) THEN
+              j = GNext(j)
+            ELSE
+              j = GPrev(j)
+            END IF
+            IF(j == g) EXIT
+          END DO
+
+          ! Only ends near the boundary: a link broken inside the front (e.g. at a node
+          ! shared by more than two segments) also looks like an open end
+          Lmean = 0.0_dp
+          DO k=1,nW
+            CALL EndSidePoints(PartOf(Walk(k)), IdxOf(Walk(k)), e, pe, pin)
+            Lmean = Lmean + SQRT(SUM((pin-pe)**2))
+          END DO
+          Lmean = Lmean / MAX(1,nW)
+          CALL EndSidePoints(PartOf(g), IdxOf(g), e, pe, pin)
+          dmin = HUGE(dmin)
+          DO b=1,nB
+            q0 = BndEdges(b,1:2); w = BndEdges(b,3:4) - q0
+            u = MIN(1.0_dp, MAX(0.0_dp, SUM((pe-q0)*w) / MAX(SUM(w**2), TINY(u))))
+            dmin = MIN(dmin, SQRT(SUM((pe - q0 - u*w)**2)))
+          END DO
+          IF(dmin > 2.0_dp * FrontMove + 3.0_dp * Lmean) CYCLE
+
+          ! Crossings with the boundary, walking inwards over about the size of the move;
+          ! keep the one farthest from the end
+          kc = 0; sc = 0.0_dp; lam = 0.0_dp
+          DO k=1,nW
+            CALL EndSidePoints(PartOf(Walk(k)), IdxOf(Walk(k)), e, pe, pin)
+            r = pin - pe
+            IF(lam > 4.0_dp * FrontMove + 3.0_dp * Lmean) EXIT
+            lam = lam + SQRT(SUM(r**2))
+            tol = FrontTol * MAX(1.0_dp, ABS(pe(1)), ABS(pe(2)))
+            DO b=1,nB
+              q0 = BndEdges(b,1:2); q1 = BndEdges(b,3:4); w = q1 - q0
+              den = r(1)*w(2) - r(2)*w(1)
+              IF(ABS(den) < TINY(den)) CYCLE
+              s = ((q0(1)-pe(1))*w(2) - (q0(2)-pe(2))*w(1)) / den
+              u = ((q0(1)-pe(1))*r(2) - (q0(2)-pe(2))*r(1)) / den
+              IF(s < -FrontTol .OR. s > 1.0_dp + FrontTol .OR. u < -FrontTol .OR. u > 1.0_dp + FrontTol) CYCLE
+              ! the open end itself lying on the boundary is not a crossing
+              IF(k == 1 .AND. s * SQRT(SUM(r**2)) < tol) CYCLE
+              IF(k > kc .OR. (k == kc .AND. s > sc)) THEN
+                kc = k; sc = s; Xc = pe + s * r
+              END IF
+            END DO
+          END DO
+
+          IF(kc > 0) THEN
+            ! Remove the part beyond the crossing; a crossing at the inner end of its
+            ! segment removes that segment too
+            IF(sc >= 1.0_dp - FrontTol .AND. kc < nW) kc = kc + 1
+            DO k=1,kc-1
+              OnFront(Walk(k)) = .FALSE.
+              RemoveLines(PartOf(Walk(k)), IdxOf(Walk(k))) = .TRUE.
+            END DO
+            j = Walk(kc)
+            CALL SetFrontPoint(PartOf(j), IdxOf(j), e, Xc, PL_local)
+            IF(e == 1) THEN
+              GPrev(j) = 0
+            ELSE
+              GNext(j) = 0
+            END IF
+            nCut = nCut + 1
+          ELSE
+            ! No crossing: extend an end that is not on the boundary along its last segment
+            CALL EndSidePoints(PartOf(g), IdxOf(g), e, pe, pin)
+            tol = FrontTol * MAX(1.0_dp, ABS(pe(1)), ABS(pe(2)))
+            IF(dmin <= tol) CYCLE
+            dir = pe - pin
+            IF(SUM(dir**2) < TINY(lam)) CYCLE
+            dir = dir / SQRT(SUM(dir**2))
+            best = HUGE(best)
+            DO b=1,nB
+              q0 = BndEdges(b,1:2); w = BndEdges(b,3:4) - q0
+              den = dir(1)*w(2) - dir(2)*w(1)
+              IF(ABS(den) < TINY(den)) CYCLE
+              lam = ((q0(1)-pe(1))*w(2) - (q0(2)-pe(2))*w(1)) / den
+              u = ((q0(1)-pe(1))*dir(2) - (q0(2)-pe(2))*dir(1)) / den
+              IF(lam <= 0.0_dp .OR. u < -FrontTol .OR. u > 1.0_dp + FrontTol) CYCLE
+              best = MIN(best, lam)
+            END DO
+            IF(best <= 3.0_dp * Lmean) THEN
+              Xc = pe + best * dir
+              CALL SetFrontPoint(PartOf(g), IdxOf(g), e, Xc, PL_local)
+              nExt = nExt + 1
+            END IF
+          END IF
+        END DO
+      END DO
+
+    END SUBROUTINE FrontToBoundary
+
+
+    !> Point of segment i of partition k at the open-end side e (pe) and at the other side (pin)
+    SUBROUTINE EndSidePoints(k, i, e, pe, pin)
+      INTEGER :: k, i, e
+      REAL(KIND=dp) :: pe(2), pin(2)
+      pe(1) = PolylineData(k) % Vals(i,e)
+      pe(2) = PolylineData(k) % Vals(i,e+2)
+      pin(1) = PolylineData(k) % Vals(i,3-e)
+      pin(2) = PolylineData(k) % Vals(i,5-e)
+    END SUBROUTINE EndSidePoints
 
 
     ! use old ls field to determine which direction to remove
