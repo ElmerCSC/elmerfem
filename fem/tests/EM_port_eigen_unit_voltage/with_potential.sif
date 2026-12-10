@@ -66,10 +66,12 @@ Solver 1
 !  Quadratic Approximation = True
   Steady State Convergence Tolerance = 1e-09
 
-  Linear System Solver = "Direct"
-  Linear System Direct Method = umfpack
+! An iterative method is used so that the case can be run also in parallel
+! without a parallel direct solver:
+!  Linear System Solver = "Direct"
+!  Linear System Direct Method = umfpack
 
-!  Linear System Solver = Iterative
+  Linear System Solver = Iterative
   Linear System Convergence Tolerance = 1e-6
   Linear System Iterative Method = GCR ! BiCGStabl
   BiCGStabl Polynomial Degree = 2
@@ -80,7 +82,7 @@ Solver 1
   Linear System GCR Restart = 200
 
   Eigen Analysis = True
-  Eigen System Values = 10
+  Eigen System Values = 3
   Eigen System Convergence Tolerance = Real 1.0e-10
   Eigen System Compute Residuals = True
 !  Eigen System Max Iterations = 1
