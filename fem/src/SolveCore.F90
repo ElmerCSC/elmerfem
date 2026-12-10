@@ -2039,6 +2039,10 @@ CONTAINS
     TYPE(AMGXCollection_t), POINTER :: AC
     INTEGER :: ng
 
+    TYPE SendStuff_t
+      INTEGER, ALLOCATABLE :: Size(:), Rows(:)
+    END TYPE SendStuff_t
+
     ! The collection of the partition-local matrices into whole owned rows below
     ! is plain Elmer + MPI: it needs no AMGX. Its correctness can therefore be
     ! checked on any machine, GPU or not, which is what 'AMGX Verify Gather'
@@ -2089,9 +2093,6 @@ CONTAINS
         REAL(KIND=dp), ALLOCATABLE :: vBuf(:)
         INTEGER :: status(MPI_STATUS_SIZE),ierr,i,j,k,l,lrow,you,rcnt,proc,totcnt,totnnz
 
-        TYPE SendStuff_t
-          INTEGER, ALLOCATABLE :: Size(:), Rows(:)
-        END TYPE SendStuff_t
         TYPE(SendStuff_t), ALLOCATABLE :: SendStuff(:)
 
         ! Received (Bm row, global column) per entry, in the order the values
