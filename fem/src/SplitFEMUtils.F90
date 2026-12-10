@@ -1758,6 +1758,28 @@ CONTAINS
       RETURN
     END IF
 
+    ! A segment between two cut nodes lies on an element edge and is found by both
+    ! elements sharing it. Now the element on the negative side keeps it.
+    IF(.NOT. Failed .AND. pElement % TYPE % ElementCode == 202) THEN
+      IF(LocalInds(1) > 0 .AND. LocalInds(1) <= n .AND. LocalInds(2) > 0 .AND. LocalInds(2) <= n) THEN
+        BLOCK
+          REAL(KIND=dp) :: hsum
+          INTEGER :: i, j
+          hsum = 0.0_dp
+          DO i=1,n
+            IF(i == LocalInds(1) .OR. i == LocalInds(2)) CYCLE
+            j = XiPerm(nIndexes(i))
+            IF(j > 0) hsum = hsum + PhiValues(j)
+          END DO
+          IF(hsum > 0.0_dp) THEN
+            IsCut = .FALSE.
+            pElement => NULL()
+            IsMore = .FALSE.
+            RETURN
+          END IF
+        END BLOCK
+      END IF
+    END IF
 
     IF(.NOT. Failed ) THEN      
       IF( Element % TYPE % ElementCode /= 504 ) THEN
