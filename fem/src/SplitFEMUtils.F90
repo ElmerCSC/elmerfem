@@ -3164,10 +3164,10 @@ CONTAINS
     REAL(KIND=dp), ALLOCATABLE :: xOld(:), yOld(:)
     REAL(KIND=dp), ALLOCATABLE :: NodeDiff(:)
     CHARACTER(:), ALLOCATABLE :: str       
-    LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive, CheckLS
-    LOGICAL, ALLOCATABLE :: Trust(:), DoesElemIntersect(:)
-    INTEGER :: nVar,i,j,l,iAvoid,counter,NNeighbours,MyPE
-    INTEGER, ALLOCATABLE :: LocalPerm(:),Neighbours(:),nSend(:),nRecv(:)
+    LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive
+    LOGICAL, ALLOCATABLE :: Trust(:)
+    INTEGER :: nVar,i,j,l,iAvoid,NNeighbours
+    INTEGER, ALLOCATABLE :: Neighbours(:),nSend(:),nRecv(:)
     INTEGER, POINTER :: NodeIndexes(:)
     TYPE(ValueList_t), POINTER :: Params
     
@@ -3239,7 +3239,6 @@ CONTAINS
     Nonzero = ListGetLogical( Params,'SplitFEM signed distance nonzero',Found )
     NormalMove = ListGetLogical( Params,'SplitFEM normal move',Found )
     NodeHistory = ListGetLogical( Params,'SplitFEM node history',Found )
-    CheckLS = ListGetLogical( Params,'SplitFEM check ls field',Found )
     
     ALLOCATE(NodeDiff(Mesh % NumberOfNodes), Trust(Mesh % NumberOfNodes))
     NodeDiff = 0.0_dp; Trust = .FALSE.
@@ -3365,8 +3364,6 @@ CONTAINS
         PhiVar2D % Values(j) = val
       END IF
     END DO
-
-    IF(CheckLS) CALL CheckLSField()
 
     IF(NodeHistory) THEN
       PhiVar2D % Values(PhiVar2D % Perm) = PhiVar2D % Values(PhiVar2D % Perm) + NodeDiff
@@ -3510,254 +3507,6 @@ CONTAINS
 
     END SUBROUTINE LevelsetNormalMove
 
-
-! post processing for errors when line segs intersect either at nodes or arbitrary
-! here we assume if previous elem was all +ve or all -ve then no intersection
-! therefore any node that has a different sign to remaining nodes this a dir error
-! modify to use bounding box for triangle-polyline intersects
-
-    SUBROUTINE CheckLSField()
-
-      ALLOCATE(DoesElemIntersect(Mesh % NumberOfBulkElements))
-      CALL GetElemIntersectLogical(DoesElemIntersect)
-
-      DO i=1, Mesh % NumberOfNodes
-        IF(Trust(i)) CYCLE
-
-        FOund = .FALSE.
-        DO j=1, Mesh % NumberOfBulkElements
-          NodeIndexes => Mesh % Elements(j) % NodeIndexes
-          IF(.NOT. ANY(NodeIndexes == i)) CYCLE
-          IF(DoesElemIntersect(j)) CYCLE
-          Found=.TRUE.
-          EXIT
-        END DO
-
-        IF(.NOT. Found) Trust(i) = .TRUE. ! we have no choice but to trust
-      END DO
-
-      counter = 0
-
-      ! allocate boundary nodes
-
-      IF(ParEnv % PEs > 1) THEN
-        NNeighbours = COUNT(ParEnv % IsNeighbour)
-        Neighbours = PACK( (/ (i,i=1,ParEnv % PEs) /), ParEnv % IsNeighbour)
-
-        ALLOCATE(nSend(NNeighbours), nRecv(NNeighbours))
-        MyPE = ParEnv % MyPE + 1
-        ALLOCATE(LocalPerm( MAXVAL(Mesh % ParallelInfo % GlobalDOFs)))
-
-        !local perm gdof>local
-        DO i=1, Mesh % NumberOfNodes
-          LocalPerm(Mesh % ParallelInfo % GlobalDOFs(i)) = i
-        END DO
-      END IF
-
-      ! all reduce trust here
-
-      DO WHILE(.TRUE.)
-
-        IF(ALL(Trust) .AND. ParEnv % PEs == 1) EXIT
-
-        DO i=1, Mesh % NumberOfBulkElements
-          IF(DoesElemIntersect(i)) CYCLE
-
-          NodeIndexes => Mesh % Elements(i) % NodeIndexes
-          !loop elems cycle if intersect
-
-          IF(COUNT(.NOT. Trust(NodeIndexes)) /= 1) CYCLE ! can only correct one at a time
-
-          ! all same signs so we must trust all nodes
-          ! only elems with some trusted nodes make it this for so ok
-          IF(ALL(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) > 0.0_dp) .OR. &
-            ALL(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) < 0.0_dp)) THEN
-              Trust(NodeIndexes) = .TRUE.
-          END IF
-
-          Positive = .FALSE.
-          IF(COUNT(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) > 0.0_dp) > 1) Positive =.TRUE.
-          DO l=1, Mesh % Elements(i) % TYPE % NumberOfNodes
-            IF(Positive .AND. PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) < 0 .AND. &
-                    .NOT. Trust(NodeIndexes(l))) THEN
-              PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) = &
-                    -1*PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l)))
-              Trust(NodeIndexes(l)) = .TRUE.
-            END IF
-            IF(.NOT. Positive .AND. PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) > 0 .AND. &
-                    .NOT. Trust(NodeIndexes(l))) THEN
-              PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) = &
-                    -1*PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l)))
-              Trust(NodeIndexes(l)) = .TRUE.
-            END IF
-          END DO
-        END DO
-
-
-        IF(ParEnv % PEs > 1) THEN
-          !parcomm
-          BLOCK
-            INTEGER, ALLOCATABLE :: SendIndices(:,:),PTrustGDOFs(:)
-            REAL(KIND=dp), ALLOCATABLE :: Pvals(:)
-            INTEGER :: comm, ierr, status(MPI_STATUS_SIZE),Phase,cnt
-            LOGICAL :: Finish
-
-            comm = Solver % Matrix % Comm
-
-            ! all trust reduce here
-            Finish = ALL(Trust)
-            CALL MPI_ALLREDUCE(MPI_IN_PLACE, Finish, 1, MPI_LOGICAL, MPI_LAND, comm, ierr)
- 
-            IF(Finish) EXIT
-
-            CALL MPI_BARRIER(comm, ierr)
-
-            DO Phase=0,1
-              nSend = 0
-              DO i=1, Mesh % NumberOfNodes
-                IF(.NOT. Trust(i)) CYCLE
-                DO j=1, NNeighbours
-                  IF(ANY(Mesh % ParallelInfo % NeighbourList(i) % Neighbours == Neighbours(j)-1)) THEN
-                    nSend(j) = nSend(j) + 1
-                    IF(Phase == 1) SendIndices(j, nSend(j)) = i
-                  END IF
-                END DO
-              END DO
-
-              IF(Phase == 0) ALLOCATE(SendIndices(NNeighbours, MAXVAL(nSend)))
-            END DO
-
-            DO i=1,NNeighbours
-              j = Neighbours(i)
-
-              CALL MPI_BSEND( nSend(i), 1, MPI_INTEGER,j-1, &
-                1001, comm, ierr )
-
-              IF(nSend(i) == 0) CYCLE
-
-              CALL MPI_BSEND( Mesh % ParallelInfo % GlobalDOFS(SendIndices(i, : nSend(i))), nSend(i), MPI_INTEGER,j-1, &
-                1002, comm, ierr )
-              CALL MPI_BSEND( PhiVar2D % Values(PhiVar2D % Perm(SendIndices(i, : nSend(i)))), nSend(i), MPI_DOUBLE_PRECISION,j-1, &
-                1003, comm, ierr )
-
-            END DO
-
-            DO i=1,NNeighbours
-              j = Neighbours(i)
-
-              CALL MPI_RECV( nRecv(i), 1, MPI_INTEGER,j-1, &
-                1001, comm, status, ierr )
-            END DO
-
-            ALLOCATE(PTrustGDOFs(SUM(nRecv)), Pvals(SUM(nRecv)))
-
-            cnt = 0
-            DO i=1,NNeighbours
-              j = Neighbours(i)
-              IF(nRecv(i) == 0) CYCLE
-
-              CALL MPI_RECV( PTrustGDOFs(cnt+1:cnt+nRecv(i)), nRecv(i), MPI_INTEGER,j-1, &
-                1002, comm, status, ierr )
-              CALL MPI_RECV( Pvals(cnt+1:cnt+nRecv(i)), nRecv(i), MPI_DOUBLE_PRECISION,j-1, &
-                1003, comm, status, ierr )
-              cnt = cnt + nRecv(i)
-            END DO
-
-
-            CALL MPI_BARRIER( comm, ierr )
-
-            Trust(LocalPerm(PTrustGDOFs)) = .TRUE.
-            PhiVar2D % Values(PhiVar2D % Perm(LocalPerm(PTrustGDOFs))) = Pvals
-
-            DEALLOCATE(PTrustGDOFs,Pvals,SendIndices)
-
-          END BLOCK
-        END IF
-
-        counter = counter + 1
-        IF(counter > 10 ) CALL FATAL('CheckLSField','Stuck in loop')
-      END DO
-
-    END SUBROUTINE CheckLSField
-
-    ! strategy loop through all and mark elem/polyline intersections
-    ! use dir to get whether inside
-    ! remove all until next intersection
-    !-----------------------------------------------------------------
-    SUBROUTINE GetElemIntersectLogical(DoesElemIntersect)
-      !------------------------------------------------------------------------------
-      !TYPE(Mesh_t), POINTER :: Mesh
-      !TYPE(Variable_t), POINTER :: PhiVar2D
-      !TYPE(PolylineData_t), POINTER :: PolylineData
-      LOGICAL :: DoesElemIntersect(:)
-      !------------------------------------------------------------------------------
-      INTEGER :: i,j,k
-      INTEGER, POINTER :: NodeIndexes(:)
-      REAL(KIND=dp) :: xmin_tri,xmax_tri,ymin_tri,ymax_tri,xmin_seg,xmax_seg,ymin_seg,ymax_seg,&
-        a1(2),a2(2),intersect_p(2),x0,x1,y0,y1
-      LOGICAL :: intersect
-
-      DoesElemIntersect = .FALSE.
-      DO i=1,Mesh % NumberOfBulkElements
-        NodeIndexes => Mesh % Elements(i) % NodeIndexes
-
-        xmin_tri = MINVAL(Mesh % Nodes % x(NodeIndexes))
-        xmax_tri = MAXVAL(Mesh % Nodes % x(NodeIndexes))
-        ymin_tri = MINVAL(Mesh % Nodes % y(NodeIndexes))
-        ymax_tri = MAXVAL(Mesh % Nodes % y(NodeIndexes))
-
-        IF(ALL(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) > 0.0_dp)) CYCLE
-        IF(ALL(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) < 0.0_dp)) CYCLE
-
-        ! can speed this up using local polylines rather than global
-        Intersect = .FALSE.
-        DO k=1,ParEnv % PEs
-          DO j=1, PolylineData(k) % nLines
-
-            x0 = PolylineData(k) % Vals(j,1)
-            x1 = PolylineData(k) % Vals(j,2)
-            y0 = PolylineData(k) % Vals(j,3)
-            y1 = PolylineData(k) % Vals(j,4)
-
-            xmin_seg = MIN(x0, x1)
-            xmax_seg = MAX(x0, x1)
-            ymin_seg = MIN(y0, y1)
-            ymax_seg = MAX(y0, y1)
-
-            ! Quick rejection
-            IF(xmax_seg < xmin_tri .OR. xmax_tri < xmin_seg) CYCLE
-            IF(ymax_seg < ymin_tri .OR. ymax_tri < ymin_seg) CYCLE
-
-            ! do we actually intersect?
-            a1(1) = Mesh % Nodes % x(NodeIndexes(1))
-            a1(2) = Mesh % Nodes % y(NodeIndexes(1))
-            a2(1) = Mesh % Nodes % x(NodeIndexes(2))
-            a2(2) = Mesh % Nodes % y(NodeIndexes(2))
-            CALL LineSegmentsIntersect(a1,a2,(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-
-            IF(.NOT. intersect) THEN !1,3
-              a2(1) = Mesh % Nodes % x(NodeIndexes(3))
-              a2(2) = Mesh % Nodes % y(NodeIndexes(3))
-              CALL LineSegmentsIntersect(a1,a2,(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-            END IF
-
-            IF(.NOT. intersect) THEN !2,3
-              a1(1) = Mesh % Nodes % x(NodeIndexes(2))
-              a1(2) = Mesh % Nodes % y(NodeIndexes(2))
-              CALL LineSegmentsIntersect(a1,a2,(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-            END IF
-
-            IF(Intersect) THEN
-              DoesElemIntersect(i) = .TRUE.
-              EXIT
-            END IF
-
-          END DO
-          IF(Intersect) EXIT
-        END DO
-      END DO
-
-    END SUBROUTINE GetElemIntersectLogical
 
     !------------------------------------------------------------------------------
     !> Computes the signed distance to zero levelset. 
