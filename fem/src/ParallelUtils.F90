@@ -528,12 +528,23 @@ CONTAINS
       TYPE(Element_t), POINTER :: Element
       INTEGER :: i, j, k, l, m, n, bdofs
       INTEGER :: maxnode, maxedge, maxface, fdofs, maxfdofs, &
-                 edofs, maxedofs, maxbdofs, l_beg, g_beg
+                 edofs, maxedofs, maxbdofs, l_beg, g_beg, &
+                 ndofs, maxndofs, p
       LOGICAL :: Found
 
       Mesh => Solver % Mesh
       ! Default parallel numbering, not SplitFEM or Discontinuous Galerkin!
       !--------------------------------------------------------------------
+
+      ! The number of nodal DOFs per node defined as "n:k ..." .
+      ! mGetElementDOFs numbers nodal DOF p of node i as ndofs*(i-1)+p and
+      ! starts the edge DOFs at ndofs*NumberOfNodes.
+      ! The global numbering must follow the same layout. A value of zero is
+      ! treated as one, which retains the numbering used before n:k with k>1
+      ! was correctly accounted for here.
+      ndofs = MAX(1, Mesh % MaxNDOFs)
+      IF (SIZE(Perm) < ndofs * Mesh % NumberOfNodes) ndofs = 1
+      maxndofs = ParallelReduction(ndofs,2)
 
       n = Matrix % NumberOfRows
       ALLOCATE( Matrix % ParallelInfo % NeighbourList(n) )
@@ -547,39 +558,42 @@ CONTAINS
       END DO
 
       DO i=1,Mesh % NumberOfNodes
-        DO j=1,DOFs
-           k = Matrix % Perm((i-1)*DOFs+j)
-           IF ( k<=0 ) CYCLE
-           IF (k > SIZE(Matrix % ParallelInfo % GlobalDOFs)) THEN
-             CALL Fatal('MatrixParallelInfoDefault','Matrix % ParallelInfo % GlobalDOFs bounds error.'//&
-                 ' Matrix vs Solver perm scope conflict is a possible cause.')
-           END IF
+        DO p=1,ndofs
+          DO j=1,DOFs
+            k = Matrix % Perm(DOFs*(ndofs*(i-1)+p-1)+j)
+            IF ( k<=0 ) CYCLE
+            IF (k > SIZE(Matrix % ParallelInfo % GlobalDOFs)) THEN
+              CALL Fatal('MatrixParallelInfoDefault','Matrix % ParallelInfo % GlobalDOFs bounds error.'//&
+                  ' Matrix vs Solver perm scope conflict is a possible cause.')
+            END IF
 
-           Matrix % ParallelInfo % GlobalDOFs(k) = &
-             DOFs*(Mesh % ParallelInfo % GlobalDOFs(i)-1)+j
+            Matrix % ParallelInfo % GlobalDOFs(k) = &
+                DOFs*(maxndofs*(Mesh % ParallelInfo % GlobalDOFs(i)-1)+p-1)+j
 
-           Matrix % ParallelInfo % GInterface(k) = &
-             Mesh % ParallelInfo % GInterface(i)
+            Matrix % ParallelInfo % GInterface(k) = &
+                Mesh % ParallelInfo % GInterface(i)
 
-           IF( ASSOCIATED( Mesh % ParallelInfo % NeighbourList(i) % Neighbours ) ) THEN
-             ALLOCATE( Matrix % ParallelInfo % NeighbourList(k) % Neighbours(SIZE( &
-                 Mesh % ParallelInfo % NeighbourList(i) % Neighbours)) )
+            IF( ASSOCIATED( Mesh % ParallelInfo % NeighbourList(i) % Neighbours ) ) THEN
+              ALLOCATE( Matrix % ParallelInfo % NeighbourList(k) % Neighbours(SIZE( &
+                  Mesh % ParallelInfo % NeighbourList(i) % Neighbours)) )
 
-             Matrix % ParallelInfo % NeighbourList(k) % Neighbours = &
-                 Mesh % ParallelInfo % NeighbourList(i) % Neighbours
-           END IF
+              Matrix % ParallelInfo % NeighbourList(k) % Neighbours = &
+                  Mesh % ParallelInfo % NeighbourList(i) % Neighbours
+            END IF
+          END DO
         END DO
       END DO
 
+      ! The global index space reserved for the nodal DOFs:
       maxnode = MAXVAL(Mesh % ParallelInfo % GlobalDOFs)
-      maxnode = ParallelReduction(maxnode,2)
+      maxnode = maxndofs * ParallelReduction(maxnode,2)
 
       edofs = 0; fdofs = 0; maxedofs = 0; maxfdofs = 0
       maxedge = 0; maxface = 0
 
       IF ( ASSOCIATED(Mesh % Edges) ) THEN
         g_beg = maxnode
-        l_beg = Mesh % NumberOfNodes
+        l_beg = ndofs * Mesh % NumberOfNodes
 
         n = Mesh % NumberOfEdges
         edofs = Mesh % MaxEdgeDOFS
@@ -614,7 +628,7 @@ CONTAINS
 
       IF ( ASSOCIATED(Mesh % Faces) ) THEN
         g_beg = maxnode + maxedofs*maxedge
-        l_beg = Mesh % NumberOfNodes + &
+        l_beg = ndofs*Mesh % NumberOfNodes + &
                 Mesh % NumberOfEdges*Mesh % MaxEdgeDOFs
 
         n = Mesh % NumberOfFaces
@@ -649,7 +663,7 @@ CONTAINS
       END IF
 
       IF ( Solver % GlobalBubbles ) THEN
-        l_beg = Mesh % NumberOfNodes + &
+        l_beg = ndofs*Mesh % NumberOfNodes + &
                 Mesh % NumberOfEdges*Mesh % MaxEdgeDOFs + &
                 Mesh % NumberOfFaces*Mesh % MaxFaceDOFs
 
