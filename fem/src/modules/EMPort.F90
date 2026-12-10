@@ -235,6 +235,14 @@ SUBROUTINE EMPortSolver(Model, Solver, dt, Transient)
   INTEGER, ALLOCATABLE :: SavePerm(:)
   CHARACTER(*), PARAMETER :: Caller = 'EMPortSolver'
 
+  ! The parallel state given to this solver: when some partitions have no elements of
+  ! the port model, they do not call this solver at all, so that all the collective
+  ! operations here must be over ParentComm instead of ELMER_COMM_WORLD. PortComm is
+  ! the communicator of the partitions which take part in the solution of a single port.
+  INTEGER :: ParentComm, ParentOutputPE, PortComm
+  LOGICAL :: HasPortComm
+  LOGICAL, ALLOCATABLE :: ParentActive(:)
+
   ! Let contained routines use the same handles for material parameters:
   TYPE(ValueHandle_t), SAVE :: EpsCoeff_h, NuCoeff_h
 
@@ -253,6 +261,18 @@ SUBROUTINE EMPortSolver(Model, Solver, dt, Transient)
   SolverPtr => Solver
   Mesh => GetMesh()
   Params => GetSolverParams()
+
+  HasPortComm = .FALSE.
+  IF (ParEnv % PEs > 1) THEN
+    ParentComm = ParEnv % ActiveComm
+    ParentOutputPE = OutputPE
+    ALLOCATE(ParentActive(ParEnv % PEs))
+    IF (ASSOCIATED(ParEnv % Active)) THEN
+      ParentActive = ParEnv % Active
+    ELSE
+      ParentActive = .TRUE.
+    END IF
+  END IF
 
   IF ( CurrentCoordinateSystem() /= Cartesian ) THEN
     CALL Fatal(Caller,'Implemented only for Cartesian problems!')
@@ -680,7 +700,21 @@ SUBROUTINE EMPortSolver(Model, Solver, dt, Transient)
 !    CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
   END DO PORTWISE_SOLUTION
 
-  IF(ParEnv % PEs > 1) CALL ParallelActive(.TRUE.)
+  ! Restore the parallel state of the partitions which called this solver. Note that
+  ! ParallelActive(.TRUE.) cannot be used here: it is collective over ELMER_COMM_WORLD,
+  ! so it would deadlock if some partitions have no elements of the port model.
+  IF (ParEnv % PEs > 1) THEN
+    ! FreeMatrix applied to a port matrix may have released ParEnv % Active:
+    IF (.NOT. ASSOCIATED(ParEnv % Active)) ALLOCATE(ParEnv % Active(ParEnv % PEs))
+    ParEnv % Active = ParentActive
+    ParEnv % ActiveComm = ParentComm
+    OutputPE = ParentOutputPE
+    IF (HasPortComm) THEN
+      CALL MPI_Comm_free(PortComm, ierr)
+      HasPortComm = .FALSE.
+    END IF
+    DEALLOCATE(ParentActive)
+  END IF
 
 
   CALL DefaultFinish()
@@ -703,39 +737,50 @@ SUBROUTINE EMPortSolver(Model, Solver, dt, Transient)
 CONTAINS
 
 
+  !-----------------------------------------------------------------------------
+  !> Set the partitions which take part in the solution of the current port active
+  !> and create a communicator for them. Only the partitions of ParentComm call
+  !> this solver (a partition without contributing to the port model is skipped by the
+  !> solver framework), so all the collective operations are over ParentComm.
+  !-----------------------------------------------------------------------------
   SUBROUTINE ParallelActiveSubset(MeActive)
 
     LOGICAL :: MeActive
-    INTEGER :: n
-    INTEGER, ALLOCATABLE :: memb(:)
+    INTEGER :: n, nparent, color, comm_active, ierr
+    LOGICAL, ALLOCATABLE :: MyActive(:)
     TYPE(Matrix_t), POINTER :: M
-    INTEGER :: comm_active, group_active, group_world, ierr
 
     IF(ParEnv % PEs == 1 ) RETURN
 
-    CALL ParallelActive(MeActive)
+    ! The communicator of the previous port is not needed any more:
+    IF (HasPortComm) THEN
+      CALL MPI_Comm_free(PortComm, ierr)
+      HasPortComm = .FALSE.
+    END IF
+
+    IF (.NOT. ASSOCIATED(ParEnv % Active)) ALLOCATE(ParEnv % Active(ParEnv % PEs))
+    ALLOCATE(MyActive(ParEnv % PEs))
+    MyActive = .FALSE.
+    MyActive(ParEnv % MyPE+1) = MeActive
+    CALL MPI_ALLREDUCE(MyActive, ParEnv % Active, ParEnv % PEs, MPI_LOGICAL, &
+        MPI_LOR, ParentComm, ierr)
+    DEALLOCATE(MyActive)
+
     n = COUNT( ParEnv % Active )
+    CALL MPI_Comm_size(ParentComm, nparent, ierr)
 
-    M => Solver % Matrix
+    IF ( n>0 .AND. n<nparent ) THEN
+      ! The partitions without this port get a communicator of their own, which
+      ! is never used (avoids MPI_UNDEFINED that the serial MPI stubs lack):
+      color = MERGE(1, 0, MeActive)
+      CALL MPI_Comm_split(ParentComm, color, ParEnv % MyPE, PortComm, ierr)
+      HasPortComm = .TRUE.
 
-    IF ( n>0 .AND. n<ParEnv % PEs ) THEN
-      IF ( ASSOCIATED(Solver % Matrix) ) THEN
-        IF ( Solver % Matrix % Comm /= ELMER_COMM_WORLD .AND. Solver % Matrix % Comm /= MPI_COMM_NULL ) &
-            CALL MPI_Comm_Free( Solver % Matrix % Comm, ierr )
+      IF (MeActive) THEN
+        comm_active = PortComm
+      ELSE
+        comm_active = ParentComm
       END IF
-
-      CALL MPI_Comm_group( ELMER_COMM_WORLD, group_world, ierr )
-      ALLOCATE(memb(n))
-      n = 0
-      DO i=1,ParEnv % PEs
-        IF ( ParEnv % Active(i) ) THEN
-          n=n+1
-          memb(n)=i-1
-        END IF
-      END DO
-      CALL MPI_Group_incl( group_world, n, memb, group_active, ierr)
-      DEALLOCATE(memb)
-      CALL MPI_Comm_create( ELMER_COMM_WORLD, group_active, comm_active, ierr)
 
       M => Solver % Matrix
       DO WHILE(ASSOCIATED(M))
@@ -768,21 +813,16 @@ CONTAINS
         END IF
       END IF
     ELSE
+      ! All the partitions of ParentComm (or none of them) take part:
       M => Solver % Matrix
       DO WHILE( ASSOCIATED(M) )
-        M % Comm = ELMER_COMM_WORLD
+        M % Comm = ParentComm
         M => M % Parent
       END DO
+      ParEnv % ActiveComm = ParentComm
 
-      IF(.NOT.ASSOCIATED(Solver % Matrix)) ParEnv % Active = .TRUE.
-
-      ! Here set the default partitions active.
-      IF( ParEnv % MyPe >= MinOutputPE .AND. &
-          ParEnv % MyPe <= MaxOutputPE ) THEN
-        OutputPE = ParEnv % MyPE
-      ELSE
-        OutputPE = -1
-      END IF
+       IF (n == 0) ParEnv % Active = ParentActive
+      OutputPE = ParentOutputPE
     END IF
 
     IF ( ASSOCIATED(Solver % Matrix) ) THEN
