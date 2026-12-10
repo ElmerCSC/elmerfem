@@ -51,6 +51,7 @@ MODULE SplitFemUtils
   USE MeshBasics, ONLY : AllocateMesh, FindMeshEdges, MeshStabParams, SetCurrentMesh
   USE ModelDescription, ONLY : FreeMesh
   USE SolverBasics, ONLY : GaussPointsAdapt, VectorValuesRange
+  USE SParIterComm, ONLY : CheckBuffer
   USE SolveCore, ONLY : SolveLinearSystem
   USE ParallelUtils
   USE MeshBasics, ONLY : PointInMesh, TransferCoordAndTime
@@ -92,6 +93,8 @@ MODULE SplitFemUtils
   END TYPE SplitFEMExported_t
   TYPE(SplitFEMExported_t), ALLOCATABLE :: SplitExp(:)
   INTEGER :: nSplitExp = 0
+  REAL(KIND=dp), PARAMETER :: FrontTol = 1.0e6_dp * AEPS
+  REAL(KIND=dp), PARAMETER :: FrontInsideOffset = 1.0e-3_dp, FrontFoldCos = -0.9_dp
 
 #define DEBUG_ORIENT 0
 #if DEBUG_ORIENT
@@ -3149,18 +3152,10 @@ CONTAINS
       INTEGER :: nLines = 0, nNodes = 0
       REAL(KIND=dp), ALLOCATABLE :: Vals(:,:)
       INTEGER, ALLOCATABLE :: Prev(:,:), Next(:,:)
-      LOGICAL, ALLOCATABLE :: Intersect(:)
-      REAL(KIND=dp) :: IsoLineBB(4), MeshBB(4)
+      REAL(KIND=dp) :: MeshBB(4)
     END TYPE PolylineData_t
     TYPE(PolylineData_t),  ALLOCATABLE, TARGET, SAVE :: PolylineData(:)
 
-    TYPE Intersects_t
-      INTEGER :: nIntersects = 0, Size = 0
-      REAL(KIND=dp), ALLOCATABLE :: Intersection(:,:), LS(:,:)
-      INTEGER, ALLOCATABLE :: Elements(:,:)
-      LOGICAL, ALLOCATABLE :: Found(:,:)
-    END TYPE Intersects_t
-    TYPE(Intersects_t),  ALLOCATABLE, TARGET, SAVE :: Intersects(:)
 
 
     ! The isoline mesh and the polyline based levelset update work in the xy-plane.
@@ -3245,11 +3240,9 @@ CONTAINS
 
       ! Deallocate data, next time this will be different.
       DO i=1,ParEnv % PEs
-        IF(PolylineData(i) % nLines > 0 .OR. i==ParEnv % MyPE+1) THEN
-          DEALLOCATE(PolylineData(i) % Vals)
-          DEALLOCATE(PolylineData(i) % Prev, &
-              PolylineData(i) % Next)
-        END IF
+        IF(ALLOCATED(PolylineData(i) % Vals)) DEALLOCATE(PolylineData(i) % Vals)
+        IF(ALLOCATED(PolylineData(i) % Prev)) DEALLOCATE(PolylineData(i) % Prev)
+        IF(ALLOCATED(PolylineData(i) % Next)) DEALLOCATE(PolylineData(i) % Next)
       END DO
     END IF
 
@@ -3386,11 +3379,9 @@ CONTAINS
 
     ! Deallocate data, next time this will be different.
     DO i=1,ParEnv % PEs 
-      IF(PolylineData(i) % nLines > 0 .OR. i==ParEnv % MyPE+1) THEN
-        DEALLOCATE(PolylineData(i) % Vals)
-        DEALLOCATE(PolylineData(i) % Prev, &
-              PolylineData(i) % Next)
-      END IF
+      IF(ALLOCATED(PolylineData(i) % Vals)) DEALLOCATE(PolylineData(i) % Vals)
+      IF(ALLOCATED(PolylineData(i) % Prev)) DEALLOCATE(PolylineData(i) % Prev)
+      IF(ALLOCATED(PolylineData(i) % Next)) DEALLOCATE(PolylineData(i) % Next)
     END DO
     
   CONTAINS
@@ -3444,6 +3435,22 @@ CONTAINS
         dy(i1) = dy(i1) + Normal(2) * phi1          
         NodeWeight(i1) = NodeWeight(i1) + wei
       END DO
+
+      ! A node shared by partitions gets contributions from each: add them up so
+      ! that all copies move the same way.
+      IF(ParEnv % PEs > 1) THEN
+        IF(ASSOCIATED(IsoMesh % ParallelInfo % GInterface)) THEN
+          BLOCK
+            INTEGER, POINTER :: IdPerm(:)
+            ALLOCATE(IdPerm(n))
+            IdPerm = [(i, i=1,n)]
+            CALL ParallelSumNodalVector(IsoMesh, dx, IdPerm)
+            CALL ParallelSumNodalVector(IsoMesh, dy, IdPerm)
+            CALL ParallelSumNodalVector(IsoMesh, NodeWeight, IdPerm)
+            DEALLOCATE(IdPerm)
+          END BLOCK
+        END IF
+      END IF
 
       ! Finally move the coordinates to the direction of the averaged normal.
       WHERE(NodeWeight > EPSILON(wei))      
@@ -3710,15 +3717,13 @@ CONTAINS
     !------------------------------------------------------------------------------
     SUBROUTINE PopulatePolyline()
       !------------------------------------------------------------------------------      
-      REAL(KIND=dp) :: x0,y0,x1,y1,ss,TotLineLen,phi0,phi1,&
-        x2,x3,y2,y3,xmin0,xmax0,ymin0,ymax0,xmin1,xmax1,ymin1,ymax1,intersect_p(2)
-      INTEGER :: i,j,k,n,m,i0,i1,nCol,dofs,k2,m2,i2,i3,NNeighbours,neighbour,p0,p1
+      REAL(KIND=dp) :: x0,y0,x1,y1,ss,TotLineLen,phi0,phi1
+      INTEGER :: i,j,k,m,i0,i1,nCol,dofs,k2
       INTEGER, ALLOCATABLE :: PL_local(:,:),NodeToElem(:,:),NodeElemCount(:),RecvElems(:,:),&
-        rdisps(:),RecvFrom(:),Neighbours(:)
+        rdisps(:),RecvFrom(:)
       TYPE(Variable_t), POINTER :: Var1D => NULL()
-      INTEGER :: MyPe,PEs,Phase,nLines,Next,counter,NInter,SharedCount,NextP,nMax,NPInter,Nexts(2)
+      INTEGER :: MyPe,PEs,Phase,counter,SharedCount,nMax
       LOGICAL, ALLOCATABLE :: Skip(:),RemoveLines(:,:)
-      LOGICAL :: intersect
       TYPE(ValueList_t), POINTER :: Params
       !------------------------------------------------------------------------------
 
@@ -3854,12 +3859,6 @@ CONTAINS
         END BLOCK
       END IF
 
-      ! We may find use for bounding boxes later on. 
-
-      PolylineData(MyPe) % IsoLineBB(1) = MINVAL(IsoMesh % Nodes % x)
-      PolylineData(MyPe) % IsoLineBB(2) = MAXVAL(IsoMesh % Nodes % x)
-      PolylineData(MyPe) % IsoLineBB(3) = MINVAL(IsoMesh % Nodes % y)
-      PolylineData(MyPe) % IsoLineBB(4) = MAXVAL(IsoMesh % Nodes % y)
 #if 0
       PolylineData(MyPe) % MeshBB(1) = MINVAL(Mesh % Nodes % x)
       PolylineData(MyPe) % MeshBB(2) = MAXVAL(Mesh % Nodes % x)
@@ -3870,13 +3869,8 @@ CONTAINS
       ALLOCATE(Skip(IsoMesh % NumberOfBulkElements), &
         NodeToElem(IsoMesh % NumberOfNodes,2), NodeElemCount(IsoMesh % NumberOfNodes))
 
-      IF(.NOT. ALLOCATED(Intersects)) &
-        ALLOCATE(Intersects(PEs))
-      CALL InitialiseIntersects(10)
-
       Skip = .FALSE.
       NodeToElem = 0; NodeElemCount = 0
-      NInter = 0
       DO Phase=0,1
         m = 0
         DO i=1,IsoMesh % NumberOfBulkElements        
@@ -3991,71 +3985,6 @@ CONTAINS
           PolylineData(MyPe) % Vals(m,5) = phi0
           PolylineData(MyPe) % Vals(m,6) = phi1
 
-
-          ! min/max for bounds check
-          xmax0 = MAX(x0,x1); xmin0 = MIN(x0,x1)
-          ymax0 = MAX(y0,y1); ymin0 = MIN(y0,y1)
-
-          ! check and mark intersections
-          m2 = m
-          DO j=i+1, IsoMesh % NumberOfBulkElements
-            IF(Skip(j)) CYCLE
-            m2 = m2 + 1
-
-            i2 = IsoMesh % Elements(j) % NodeIndexes(1)
-            i3 = IsoMesh % Elements(j) % NodeIndexes(2)
-
-            IF(i2==i0 .OR. i2==i1 .OR. i3==i0 .OR. i3==i1) CYCLE ! share node
-
-            x2 = x(i2); y2 = y(i2)
-            x3 = x(i3); y3 = y(i3)
-
-            xmax1 = MAX(x2,x3); xmin1 = MIN(x2,x3)
-            ymax1 = MAX(y2,y3); ymin1 = MIN(y2,y3)
-
-            ! bounds check can we intersect
-            IF(xmax1 < xmin0 .OR. xmax0 < xmin1) CYCLE
-            IF(ymax1 < ymin0 .OR. ymax0 < ymin1) CYCLE
-
-            ! do we actually intersect?
-            CALL LineSegmentsIntersect((/x2,y2/),(/x3,y3/),(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-
-            IF(Intersect) THEN
-
-              Intersects(MyPE) % nIntersects = Intersects(MyPE) % nIntersects + 1
-              NInter = Intersects(MyPE) % nIntersects
-
-              IF(NInter > Intersects(MyPE) % Size) &
-                  CALL DoubleIntersectsAllocation()
-
-              Intersects(MyPE) % Elements(NInter,1) = m
-              Intersects(MyPE) % Elements(NInter,2) = m2
-              Intersects(MyPE) % Elements(NInter,3) = MyPE
-              Intersects(MyPE) % Elements(NInter,4) = MyPE
-
-              Intersects(MyPE) % Intersection(NInter,1) = intersect_p(1)
-              Intersects(MyPE) % Intersection(NInter,2) = intersect_p(2)
-
-              Found = GetPointLevelset((/x0,y0,0.0_dp/), val)
-              Intersects(MyPE) % Found(NInter,1) = Found
-              IF(Found) Intersects(MyPE) % LS(NInter,1) = val
-
-              Found = GetPointLevelset((/x1,y1,0.0_dp/), val)
-              Intersects(MyPE) % Found(NInter,2) = Found
-              IF(Found) Intersects(MyPE) % LS(NInter,2) = val
-
-              Found = GetPointLevelset((/x2,y2,0.0_dp/), val)
-              Intersects(MyPE) % Found(NInter,3) = Found
-              IF(Found) Intersects(MyPE) % LS(NInter,3) = val
-
-              Found = GetPointLevelset((/x3,y3,0.0_dp/), val)
-              Intersects(MyPE) % Found(NInter,4) = Found
-              IF(Found) Intersects(MyPE) % LS(NInter,4) = val
-
-              EXIT ! assumption is that each line can only have one intersection
-            END IF
-          END DO
-
           j = 7
 
           DO k = 1,nVar
@@ -4122,6 +4051,9 @@ CONTAINS
             END DO
           END IF
 
+          ! The whole polyline goes to every partition: make sure the send buffer is big enough
+          CALL CheckBuffer(PEs*(PolylineData(MyPe) % nLines*(2*nCol+4) + 3*MPI_BSEND_OVERHEAD))
+
           DO i=1,PEs
             IF(i==MyPe) CYCLE              
             IF(PolylineData(MyPe) % nLines == 0 .OR. PolylineData(i) % nNodes == 0 ) CYCLE
@@ -4154,11 +4086,6 @@ CONTAINS
 
           CALL MPI_BARRIER( comm, ierr )
 
-          !comm local intersects
-          nPar = 0
-          nPar(MyPE) = NInter
-          CALL MPI_ALLREDUCE(MPI_IN_PLACE, nPar, PEs, MPI_INTEGER, MPI_MAX, comm, ierr)
-
           k = SUM( PolylineData(1:PEs) % nLines ) 
           CALL Info('LevelSetUpdate','Number of line segments in parallel system: '//I2S(k),Level=7)
           
@@ -4166,367 +4093,16 @@ CONTAINS
         END BLOCK
       END IF
 
-      ! find local-parallel intersects
-      IF(PEs > 1) THEN
-        ! could instead search through isomesh and get neighbours?
-        NNeighbours = COUNT(ParEnv % IsNeighbour)
-        Neighbours = PACK( (/ (i,i=1,PEs) /), ParEnv % IsNeighbour)
-
-        ! only local to parallel intersections
-        ! then store if smaller part store intersect info
-        ! store intersect direction of local line
-        nLines = PolylineData(MyPE) % nLines
-
-        NPInter = 0
-
-        nLines = PolylineData(MyPE) % nLines
-
-        DO i=1,nLines
-          x0 = PolylineData(MyPE) % Vals(i,1)
-          x1 = PolylineData(MyPE) % Vals(i,2)
-          y0 = PolylineData(MyPE) % Vals(i,3)
-          y1 = PolylineData(MyPE) % Vals(i,4)
-
-          xmax0 = MAX(x0,x1); xmin0 = MIN(x0,x1)
-          ymax0 = MAX(y0,y1); ymin0 = MIN(y0,y1)
-
-          Intersect = .FALSE.
-          DO neighbour = 1, NNeighbours
-
-            IF(MyPE > Neighbours(neighbour)) CYCLE ! only confirm on lowest part
-
-            k = neighbours(neighbour)
-
-            ! part not in BB
-            IF(PolylineData(k) % IsoLineBB(2) < xmin0 .OR. &
-                xmax0 < PolylineData(k) % IsoLineBB(1)) CYCLE
-            IF(PolylineData(k) % IsoLineBB(4) < ymin0 .OR. &
-                ymax0 < PolylineData(k) % IsoLineBB(3)) CYCLE
-
-            DO j=1, PolylineData(k) % NLines
-
-              x2 = PolylineData(k) % Vals(j,1)
-              x3 = PolylineData(k) % Vals(j,2)
-              y2 = PolylineData(k) % Vals(j,3)
-              y3 = PolylineData(k) % Vals(j,4)
-
-              ! need to discount if either node is the same
-              ! Note: there was ">" before!
-              IF(ABS(x0-x2) < AEPS .OR. ABS(x0-x3) <  AEPS) CYCLE
-              IF(ABS(x1-x2) < AEPS .OR. ABS(x1-x3) <  AEPS) CYCLE
-              IF(ABS(y0-y2) < AEPS .OR. ABS(y0-y3) <  AEPS) CYCLE
-              IF(ABS(y1-y2) < AEPS .OR. ABS(y1-y3) <  AEPS) CYCLE
-
-              xmax1 = MAX(x2,x3); xmin1 = MIN(x2,x3)
-              ymax1 = MAX(y2,y3); ymin1 = MIN(y2,y3)
-
-              ! bounds check can we intersect
-              IF(xmax1 < xmin0 .OR. xmax0 < xmin1) CYCLE
-              IF(ymax1 < ymin0 .OR. ymax0 < ymin1) CYCLE
-
-              ! do we actually intersect?
-              CALL LineSegmentsIntersect((/x2,y2/),(/x3,y3/),(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-
-              IF(Intersect) THEN
-
-                Intersects(MyPE) % nIntersects = Intersects(MyPE) % nIntersects + 1
-                NInter = Intersects(MyPE) % nIntersects
-
-                IF(NInter > Intersects(MyPE) % Size) &
-                  CALL DoubleIntersectsAllocation()
-
-                Intersects(MyPE) % Elements(NInter,1) = i
-                Intersects(MyPE) % Elements(NInter,2) = j
-                Intersects(MyPE) % Elements(NInter,3) = MyPE
-                Intersects(MyPE) % Elements(NInter,4) = k
-
-                Intersects(MyPE) % Intersection(NInter,1) = intersect_p(1)
-                Intersects(MyPE) % Intersection(NInter,2) = intersect_p(2)
-
-                Found = GetPointLevelset((/x0,y0,0.0_dp/), val)
-                Intersects(MyPE) % Found(NInter,1) = Found
-                IF(Found) Intersects(MyPE) % LS(NInter,1) = val
-
-                Found = GetPointLevelset((/x1,y1,0.0_dp/), val)
-                Intersects(MyPE) % Found(NInter,2) = Found
-                IF(Found) Intersects(MyPE) % LS(NInter,2) = val
-
-                Found = GetPointLevelset((/x2,y2,0.0_dp/), val)
-                Intersects(MyPE) % Found(NInter,3) = Found
-                IF(Found) Intersects(MyPE) % LS(NInter,3) = val
-
-                Found = GetPointLevelset((/x3,y3,0.0_dp/), val)
-                Intersects(MyPE) % Found(NInter,4) = Found
-                IF(Found) Intersects(MyPE) % LS(NInter,4) = val
-
-                EXIT
-              END IF
-            END DO
-
-            IF(Intersect) EXIT
-          END DO
-        END DO
-      END IF ! PES > 1
-
-      CALL ReduceLocalIntersectMemory()
-
-      ! this block breaks complier
-      IF(PEs > 1) THEN
-        !parallel comm
-        ! share intersects_t
-        BLOCK
-          INTEGER, ALLOCATABLE :: nPar(:),UpdateIndices(:,:),AllUpdateIndices(:)
-          REAL(KIND=dp), ALLOCATABLE :: UpdateVals(:),AllUpdateVals(:)
-          INTEGER :: comm, ierr, status(MPI_STATUS_SIZE), Updates
-
-          ALLOCATE(nPar(PEs))
-          comm = Solver % Matrix % Comm
-
-          nPar = 0
-          nPar(MyPe) = Intersects(MyPe) % nIntersects
-          CALL MPI_ALLREDUCE(MPI_IN_PLACE, nPar, PEs, MPI_INTEGER, MPI_MAX, comm, ierr)
-          DO i=1,PEs
-            Intersects(i) % nIntersects = nPar(i)
-          END DO
-
-          IF( PolylineData(MyPe) % nNodes > 1) THEN
-            DO i=1,PEs
-              IF(i==MyPe) CYCLE
-              m = Intersects(i) % nIntersects
-              IF(m>0) ALLOCATE(Intersects(i) % Intersection(m,2), &
-                  Intersects(i) % Elements(m,4), Intersects(i) % Found(m,4), &
-                  Intersects(i) % LS(m,4))
-            END DO
-          END IF
-
-          DO i=1,PEs
-            IF(i==MyPe) CYCLE
-            IF(Intersects(MyPe) % nIntersects == 0 .OR. PolylineData(i) % nNodes == 0 ) CYCLE
-
-            ! Sent data from partition MyPe to i
-            k = Intersects(MyPe) % nIntersects * 2
-            CALL MPI_BSEND( Intersects(MyPe) % Intersection, k, MPI_DOUBLE_PRECISION,i-1, &
-                1004, comm, ierr )
-
-            k = Intersects(MyPe) % nIntersects * 4
-            CALL MPI_BSEND( Intersects(MyPe) % Elements, k, MPI_INTEGER,i-1, &
-                1005, comm, ierr )
-            CALL MPI_BSEND( Intersects(MyPe) % Found, k, MPI_LOGICAL,i-1, &
-                1006, comm, ierr )
-            CALL MPI_BSEND( Intersects(MyPe) % LS, k, MPI_DOUBLE_PRECISION,i-1, &
-                1007, comm, ierr )
-          END DO
-
-          DO i=1,PEs
-            IF(i==MyPe) CYCLE
-            IF(Intersects(i) % nIntersects == 0 .OR. PolylineData(MyPe) % nNodes == 0 ) CYCLE
-
-            ! Receive data from partition i to MyPe
-            k = Intersects(i) % nIntersects * 2
-            CALL MPI_RECV( Intersects(i) % Intersection, k, MPI_DOUBLE_PRECISION,i-1, &
-                1004, comm, status, ierr )
-
-            k = Intersects(i) % nIntersects * 4
-            CALL MPI_RECV( Intersects(i) % Elements, k, MPI_INTEGER,i-1, &
-                1005, comm, status, ierr )
-            CALL MPI_RECV( Intersects(i) % Found, k, MPI_LOGICAL,i-1, &
-                1006, comm, status, ierr )
-            CALL MPI_RECV( Intersects(i) % LS, k, MPI_DOUBLE_PRECISION,i-1, &
-                1007, comm, status, ierr )
-          END DO
-
-          CALL MPI_BARRIER( comm, ierr )
-
-
-          !once parcomm over loop through unfound on neighbours
-          nMax = SUM(Intersects(Neighbours) % nIntersects) ! should be low
-          ALLOCATE(UpdateIndices(nMax,3),UpdateVals(nMax))
-          Updates = 0
-          DO neighbour = 1, NNeighbours
-            k = neighbours(neighbour)
-
-            nInter = Intersects(k) % nIntersects
-
-            IF(nInter == 0) CYCLE
-
-            DO i=1, nInter
-
-              IF(ALL(Intersects(k) % Found(i,:))) CYCLE
-
-              i0 = Intersects(k) % Elements(i,1)
-              p0 = Intersects(k) % Elements(i,3)
-              i1 = Intersects(k) % Elements(i,2)
-              p1 = Intersects(k) % Elements(i,4)
-
-              DO j=1,4
-                IF(Intersects(k) % Found(i,j)) CYCLE
-
-                IF(j > 2) THEN
-                  i0=i1; p0=p1
-                END IF
-
-                IF(j==1 .OR. j==3) THEN
-                  x0 = PolylineData(p0) % vals(i0,1)
-                  y0 = PolylineData(p0) % vals(i0,3)
-                ELSE
-                  x0 = PolylineData(p0) % vals(i0,2)
-                  y0 = PolylineData(p0) % vals(i0,4)
-                END IF
-
-                Found = GetPointLevelset((/x0,y0,0.0_dp/), val)
-
-                IF(Found) THEN
-                  Intersects(k) % Found(i,j) = Found
-                  Intersects(k) % LS(i,j) = val
-
-                  Updates = Updates + 1
-                  UpdateIndices(Updates,1) = k
-                  UpdateIndices(Updates,2) = i
-                  UpdateIndices(Updates,3) = j
-                  UpdateVals(Updates) = val
-
-                  ! need to comm this?
-                END IF
-              END DO
-            END DO
-          END DO
-
-          nPar = 0
-          nPar(MyPE) = Updates
-          CALL MPI_ALLREDUCE(MPI_IN_PLACE, nPar, PEs, MPI_INTEGER, MPI_MAX, comm, ierr)
-
-          rdisps(1) = 0
-          DO i=2,PEs
-            rdisps(i) = rdisps(i-1) + nPar(i-1)
-          END DO
-
-          Updates = SUM(nPar)
-          ALLOCATE(AllUpdateVals(Updates),AllUpdateIndices(Updates*3))
-          CALL MPI_ALLGATHERV(UpdateVals, nPar(MyPE), MPI_DOUBLE_PRECISION, &
-                AllUpdateVals, nPar, rdisps, MPI_DOUBLE_PRECISION, comm, ierr)
-
-          CALL MPI_ALLGATHERV(UpdateIndices, nPar(MyPE)*3, MPI_INTEGER, &
-                AllUpdateIndices, nPar*3, rdisps*3, MPI_INTEGER, comm, ierr)
-
-          CALL MPI_BARRIER(comm, ierr)
-
-          ! update values
-          DO n=1,Updates
-            k = AllUpdateIndices((n-1)*3 + 1)
-            i = AllUpdateIndices((n-1)*3 + 2)
-            j = AllUpdateIndices((n-1)*3 + 3)
-            Intersects(k) % LS(i,j) = AllUpdateVals(n)
-          END DO
-
-        END BLOCK
-      END IF ! parallel
 
       nMax = 0
       DO i=1,PEs
-        nLines = PolylineData(i) % nLines
-        ALLOCATE(PolylineData(i) % Intersect(nLines))
-        PolylineData(i) % Intersect = .FALSE.
-        IF(nMax < PolylineData(i) % nLines) nMax = PolylineData(i) % nLines
-      END DO
-
-      DO i=1,PEs
-        nInter = Intersects(i) % nIntersects
-        IF(nInter == 0) CYCLE
-        DO j=1,Ninter
-          i0 = Intersects(i) % Elements(j,1)
-          p0 = Intersects(i) % Elements(j,3)
-          i1 = Intersects(i) % Elements(j,2)
-          p1 = Intersects(i) % Elements(j,4)
-
-          PolylineData(p0) % Intersect(i0) = .TRUE.
-          PolylineData(p1) % Intersect(i1) = .TRUE.
-        END DO
+        nMax = MAX(nMax, PolylineData(i) % nLines)
       END DO
 
       ALLOCATE(RemoveLines(PEs, nMax))
       RemoveLines = .FALSE.
-      ! find intersections
-      DO k = 1, ParEnv % PEs
-        nInter = Intersects(k) % nIntersects
-        IF(nInter == 0) CYCLE
 
-        DO i = 1, nInter
-
-          DO phase=1,2
-
-            IF(Phase == 1) THEN
-              i0 = Intersects(k) % Elements(i,1)
-              p0 = Intersects(k) % Elements(i,3)
-              Positive = Intersects(k) % LS(i,1) > Intersects(k) % LS(i,2)
-            ELSE
-              i0 = Intersects(k) % Elements(i,2)
-              p0 = Intersects(k) % Elements(i,4)
-              Positive = Intersects(k) % LS(i,3) > Intersects(k) % LS(i,4)
-            END IF
-
-            IF(Positive) THEN
-              next = PolylineData(p0) % Next(i0,1)
-              nextp = PolylineData(p0) % Next(i0,2)
-              counter = 0
-              DO WHILE(.TRUE.)
-                ! if part of an intersect? hashmap?
-                IF(PolylineData(NextP) % Next(Next,1) > 0 .AND. .NOT. PolylineData(NextP) % Intersect(Next)) THEN
-                  RemoveLines(NextP, Next) = .TRUE.
-                  Nexts = PolylineData(NextP) % Next(Next,:)
-                  !NextP = PolylineData(NextP) % Next(Next,2)
-                  Next = Nexts(1)
-                  NextP = Nexts(2)
-                ELSE
-                  EXIT
-                END IF
-                counter =counter+1
-                IF(counter>10) CALL FATAL('SplitFEM', 'stuck in loop')
-              END DO
-
-              ! adjust node
-              PolylineData(p0) % Vals(i0,2) = Intersects(k) % Intersection(i,1)
-              PolylineData(p0) % Vals(i0,4) = Intersects(k) % Intersection(i,2)
-
-              ! adjust mesh for if we want to save
-              ! this shared node could present on multiple parts?
-              IF(p0==MyPe) THEN
-                IsoMesh % Nodes % x(PL_local(i0,2)) = Intersects(k) % Intersection(i,1)
-                IsoMesh % Nodes % y(PL_local(i0,2)) = Intersects(k) % Intersection(i,2)
-              END IF
-
-            ELSE ! negative
-
-              next = PolylineData(p0) % Prev(i0,1)
-              nextp = PolylineData(p0) % Prev(i0,2)
-              !RemoveLines(NextP,Next) = .TRUE.
-              DO WHILE(.TRUE.)
-                IF(PolylineData(NextP) % Prev(Next,1) > 0 .AND. .NOT. PolylineData(NextP) % Intersect(Next)) THEN
-                  RemoveLines(NextP,Next) = .TRUE.
-                  Nexts = PolylineData(NextP) % Prev(Next,:)
-                  ! this is changing as Next changes
-                  !NextP = PolylineData(NextP) % Prev(Next,2)
-                  Next = Nexts(1)
-                  NextP = Nexts(2)
-                ELSE
-                  EXIT
-                END IF
-              END DO
-
-              ! adjust node
-              PolylineData(p0) % Vals(i0,1) = Intersects(k) % Intersection(i,1)
-              PolylineData(p0) % Vals(i0,3) = Intersects(k) % Intersection(i,2)
-
-              ! adjust mesh for if we want to save
-              ! what about shared nodes?
-              IF(p0==MyPe) THEN
-                IsoMesh % Nodes % x(PL_local(i0,1)) = Intersects(k) % Intersection(i,1)
-                IsoMesh % Nodes % y(PL_local(i0,1)) = Intersects(k) % Intersection(i,2)
-              END IF
-
-            END IF
-          END DO
-        END DO
-      END DO
+      CALL RemoveFrontLoops(RemoveLines, PL_local)
 
       CALL DeallocateMeshLines(IsoMesh, RemoveLines)
       CALL DeallocatePolyLines(RemoveLines, nCol)
@@ -4536,24 +4112,6 @@ CONTAINS
 
       CALL ListAddConstReal(CurrentModel % Simulation,'res: splitfem isoline length',TotLineLen )
       
-      IF(ALLOCATED(Intersects)) THEN
-        DO i=1,PEs
-          IF(ALLOCATED(Intersects(i) % Intersection)) &
-            DEALLOCATE(Intersects(i) % Intersection)
-          IF(ALLOCATED(Intersects(i) % Elements)) &
-            DEALLOCATE(Intersects(i) % Elements)
-          IF(ALLOCATED(Intersects(i) % Found)) &
-            DEALLOCATE(Intersects(i) % Found)
-          IF(ALLOCATED(Intersects(i) % LS)) &
-            DEALLOCATE(Intersects(i) % LS)
-        END DO
-      END IF
-
-      DO i=1, PEs
-        IF(ALLOCATED(PolylineData(i) % Intersect)) &
-          DEALLOCATE(PolylineData(i) % Intersect)
-      END DO
-
       IF(InfoActive(25)) THEN
         CALL Info('LevelSetUpdate','Polyline interval for Isoline variables')
 
@@ -4572,107 +4130,6 @@ CONTAINS
     END SUBROUTINE PopulatePolyline
     !------------------------------------------------------------------------------
 
-    !initialise local intersects
-    SUBROUTINE InitialiseIntersects(Size)
-      INTEGER :: Size
-      !-----------------------------
-      INTEGER :: MyPE
-
-      MyPE = ParEnv % MyPE + 1
-
-      ALLOCATE(Intersects(MyPE) % Intersection(Size,2), &
-              Intersects(MyPE) % Elements(Size,4), &
-              Intersects(MyPE) % Found(Size,4), &
-              Intersects(MyPE) % LS(Size,4))
-
-      Intersects(MyPE) % nIntersects = 0
-      Intersects(MyPE) % Size = Size
-      Intersects(MyPE) % Found = .FALSE.
-    END SUBROUTINE InitialiseIntersects
-
-    ! double local intersect memmory on the fly
-    SUBROUTINE DoubleIntersectsAllocation()
-      !-----------------------------
-      REAL(KIND=dp), ALLOCATABLE :: WorkReal(:,:)
-      LOGICAL, ALLOCATABLE :: WorkLog(:,:)
-      INTEGER, ALLOCATABLE :: WorkInt(:,:)
-      INTEGER :: Size,Size2,MyPE
-
-      MyPE = ParEnv % MyPE + 1
-      Size = Intersects(MyPE) % Size
-      Size2 = Size*2
-
-      ALLOCATE(WorkReal(Size,4))
-      WorkReal = Intersects(MyPE) % LS
-      DEALLOCATE(Intersects(MyPE) % LS)
-      ALLOCATE(Intersects(myPE) % LS(Size2,4))
-      Intersects(MyPE) % LS(:Size,:) = WorkReal
-
-      WorkReal(:,1:2) = Intersects(MyPE) % Intersection
-      DEALLOCATE(Intersects(MyPE) % Intersection)
-      ALLOCATE(Intersects(MyPE) % Intersection(Size2,2))
-      Intersects(MyPE) % Intersection(:Size,:) = WorkReal(:,1:2)
-      DEALLOCATE(WorkReal)
-
-      ALLOCATE(WorkLog(Size,4))
-      WorkLog = Intersects(MyPE) % Found
-      DEALLOCATE(Intersects(MyPE) % Found)
-      ALLOCATE(Intersects(myPE) % Found(Size2,4))
-      Intersects(MyPE) % Found(1:Size,:) = WorkLog
-      DEALLOCATE(WorkLog)
-
-      ALLOCATE(WorkInt(Size,4))
-      WorkInt = Intersects(MyPE) % Elements
-      DEALLOCATE(Intersects(MyPE) % Elements)
-      ALLOCATE(Intersects(MyPE) % Elements(Size2,4))
-      Intersects(MyPE) % Elements(1:Size,:) = WorkInt
-      DEALLOCATE(WorkInt)
-
-      Intersects(MyPE) % Size = Size2
-
-    END SUBROUTINE DoubleIntersectsAllocation
-
-    ! double local intersect memmory on the fly
-    SUBROUTINE ReduceLocalIntersectMemory()
-      !-----------------------------
-      REAL(KIND=dp), ALLOCATABLE :: WorkReal(:,:)
-      LOGICAL, ALLOCATABLE :: WorkLog(:,:)
-      INTEGER, ALLOCATABLE :: WorkInt(:,:)
-      INTEGER :: Size,Size2,MyPE
-
-      MyPE = ParEnv % MyPE + 1
-      Size = Intersects(MyPE) % Size
-      Size2 = Intersects(MyPE) % nIntersects
-
-      ALLOCATE(WorkReal(Size2,4))
-      WorkReal = Intersects(MyPE) % LS(1:Size2,:)
-      DEALLOCATE(Intersects(MyPE) % LS)
-      ALLOCATE(Intersects(myPE) % LS(Size2,4))
-      Intersects(MyPE) % LS = WorkReal
-
-      WorkReal(:,1:2) = Intersects(MyPE) % Intersection(1:Size2,:)
-      DEALLOCATE(Intersects(MyPE) % Intersection)
-      ALLOCATE(Intersects(MyPE) % Intersection(Size2,2))
-      Intersects(MyPE) % Intersection = WorkReal(:,1:2)
-      DEALLOCATE(WorkReal)
-
-      ALLOCATE(WorkLog(Size2,4))
-      WorkLog = Intersects(MyPE) % Found(1:Size2,:)
-      DEALLOCATE(Intersects(MyPE) % Found)
-      ALLOCATE(Intersects(myPE) % Found(Size2,4))
-      Intersects(MyPE) % Found = WorkLog
-      DEALLOCATE(WorkLog)
-
-      ALLOCATE(WorkInt(Size2,4))
-      WorkInt = Intersects(MyPE) % Elements(1:Size2,:)
-      DEALLOCATE(Intersects(MyPE) % Elements)
-      ALLOCATE(Intersects(MyPE) % Elements(Size2,4))
-      Intersects(MyPE) % Elements = WorkInt
-      DEALLOCATE(WorkInt)
-
-      Intersects(MyPE) % Size = Size2
-
-    END SUBROUTINE ReduceLocalIntersectMemory
 
     SUBROUTINE DeallocateMeshLines(Mesh, RemoveLines)
       TYPE(Mesh_t), TARGET :: Mesh
@@ -4768,13 +4225,14 @@ CONTAINS
         n = Ns(i)
 
         IF(ALL(.NOT. RemoveLines(i,:nLines))) THEN
+          ! Nothing removed here, but links may point to partitions where lines were removed
           DO j=1, n
-            IF (PolylineData(i) % Prev(j,1) > ns(PolylineData(i) % Prev(j,2)) ) &
-              PolylineData(i) % Prev(j,1) = 0
-            IF (PolylineData(i) % Next(j,1) > ns(PolylineData(i) % Next(j,2)) ) &
-              PolylineData(i) % Next(j,1) = 0
+            IF(PolylineData(i) % Prev(j,1) > 0) PolylineData(i) % Prev(j,1) = &
+                WorkInt2(PolylineData(i) % Prev(j,2), PolylineData(i) % Prev(j,1))
+            IF(PolylineData(i) % Next(j,1) > 0) PolylineData(i) % Next(j,1) = &
+                WorkInt2(PolylineData(i) % Next(j,2), PolylineData(i) % Next(j,1))
           END DO
-          CYCLE ! no change
+          CYCLE
         END IF
 
         counter = 0
@@ -4824,10 +4282,312 @@ CONTAINS
 
             PolylineData(i) % nLines = n
           END IF
+        ELSE
+          ! Every line of this partition was removed
+          PolylineData(i) % nLines = 0
         END IF
       END DO
 
     END SUBROUTINE DeallocatePolyLines
+
+
+    !------------------------------------------------------------------------------
+    !> Remove the loops that form where the moved front crosses itself.
+    !> At a crossing of segments A and B the line splits into the part outside the
+    !> crossing and a closed loop: the segments between A and B along the line.
+    !> The loop is removed unless what its orientation encloses
+    !> (ice is on the right of the line) is what its inside was before the move;
+    !> then it is kept as a closed line of its own. An enclosed bay (a kept loop of
+    !> water) is deleted if "SplitFEM Remove Enclosed Bays" is True.
+    !> Crossings are found on the whole front (FrontCrossings) and done innermost
+    !> first. Every partition holds the whole polyline, so all do the same.
+    !------------------------------------------------------------------------------
+    SUBROUTINE RemoveFrontLoops(RemoveLines, PL_local)
+      LOGICAL :: RemoveLines(:,:)
+      INTEGER :: PL_local(:,:)
+
+      INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
+      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst
+      INTEGER, ALLOCATABLE :: Off(:), PartOf(:), IdxOf(:), GNext(:), GPrev(:), CrossA(:), CrossB(:), &
+          Key(:), Order(:), Path(:,:)
+      REAL(KIND=dp), ALLOCATABLE :: CrossX(:,:), P(:,:), Seg(:,:)
+      LOGICAL, ALLOCATABLE :: OnFront(:)
+      LOGICAL :: ok(2), IsReal(2), IsBay(2), Stays(2), FillBays, Found, Inside
+      REAL(KIND=dp) :: Xp(2), Len(2), Area, Q(2), val, Buf(2)
+
+      PEs = ParEnv % PEs
+      MyPe = ParEnv % MyPe + 1
+
+      FillBays = ListGetLogical(CurrentModel % Simulation,'SplitFEM Remove Enclosed Bays',Found)
+
+      ! Global numbering of the segments of all partitions
+      ALLOCATE(Off(PEs))
+      nTot = 0
+      DO k=1,PEs
+        Off(k) = nTot
+        nTot = nTot + PolylineData(k) % nLines
+      END DO
+      IF(nTot == 0) RETURN
+      ALLOCATE(PartOf(nTot), IdxOf(nTot), GNext(nTot), GPrev(nTot), OnFront(nTot), Path(nTot,2), P(nTot+2,2), Seg(nTot,4))
+      DO k=1,PEs
+        DO i=1,PolylineData(k) % nLines
+          g = Off(k) + i
+          PartOf(g) = k
+          IdxOf(g) = i
+          GNext(g) = 0
+          GPrev(g) = 0
+          IF(PolylineData(k) % Next(i,1) > 0) GNext(g) = Off(PolylineData(k) % Next(i,2)) + PolylineData(k) % Next(i,1)
+          IF(PolylineData(k) % Prev(i,1) > 0) GPrev(g) = Off(PolylineData(k) % Prev(i,2)) + PolylineData(k) % Prev(i,1)
+        END DO
+      END DO
+      OnFront = .TRUE.
+
+      nDel = 0; nBay = 0; nKept = 0; nSkip = 0; nUnknown = 0; nFold = 0; nAgain = 0; nFirst = 0; nPass = 0
+
+      ! Rounds: search the whole front for crossings and remove their loops and the folds,
+      ! then search again, since removing loops and folds can leave or make crossings.
+      DO pass=1,20
+      DO g=1,nTot
+        Seg(g,:) = PolylineData(PartOf(g)) % Vals(IdxOf(g),1:4)
+      END DO
+      CALL FrontCrossings(Seg, OnFront, GNext, GPrev, nCross, CrossA, CrossB, CrossX)
+      IF(pass == 1) THEN
+        nFirst = nCross
+      ELSE
+        IF(nCross == 0) EXIT
+        nAgain = nAgain + nCross
+      END IF
+      nPass = pass
+      ALLOCATE(Key(nCross), Order(nCross))
+
+      ! Innermost first: order by the number of segments between the two
+      DO c=1,nCross
+        CALL FrontWalk(GNext, CrossA(c), CrossB(c), Path(:,1), nP(1), ok(1))
+        CALL FrontWalk(GNext, CrossB(c), CrossA(c), Path(:,2), nP(2), ok(2))
+        Key(c) = nTot + 1
+        IF(ok(1)) Key(c) = nP(1)
+        IF(ok(2)) Key(c) = MIN(Key(c), nP(2))
+        Order(c) = c
+      END DO
+      CALL SortI(nCross, Key, Order)
+
+      DO k=1,nCross
+        c = Order(k)
+        gA = CrossA(c); gB = CrossB(c); Xp = CrossX(c,:)
+        IF(.NOT. (OnFront(gA) .AND. OnFront(gB))) THEN
+          nSkip = nSkip + 1
+          CYCLE
+        END IF
+        gS = (/ gA, gB /)
+        CALL FrontWalk(GNext, gA, gB, Path(:,1), nP(1), ok(1))
+        CALL FrontWalk(GNext, gB, gA, Path(:,2), nP(2), ok(2))
+        IF(.NOT. ANY(ok)) THEN
+          nSkip = nSkip + 1
+          CYCLE
+        END IF
+
+        ! Judge each loop: X -> end of the crossing segment -> ends of the path -> X
+        IsReal = .FALSE.; IsBay = .FALSE.; Len = HUGE(val)
+        DO lp=1,2
+          IF(.NOT. ok(lp)) CYCLE
+          m = nP(lp) + 2
+          P(1,:) = Xp
+          P(2,1) = PolylineData(PartOf(gS(lp))) % Vals(IdxOf(gS(lp)),2)
+          P(2,2) = PolylineData(PartOf(gS(lp))) % Vals(IdxOf(gS(lp)),4)
+          DO j=1,nP(lp)
+            g = Path(j,lp)
+            P(j+2,1) = PolylineData(PartOf(g)) % Vals(IdxOf(g),2)
+            P(j+2,2) = PolylineData(PartOf(g)) % Vals(IdxOf(g),4)
+          END DO
+          CALL FrontLoopShape(P(1:m,:), m, Area, Q, Inside, Len(lp))
+          IF(Area == 0.0_dp) CYCLE
+
+          ! Old levelset inside the loop; the point may be on another partition
+          Buf = 0.0_dp
+          IF(Inside) THEN
+            IF(GetPointLevelset((/Q(1),Q(2),0.0_dp/), val)) Buf = (/ val, 1.0_dp /)
+          END IF
+          IF(PEs > 1) CALL MPI_ALLREDUCE(MPI_IN_PLACE, Buf, 2, MPI_DOUBLE_PRECISION, MPI_SUM, &
+              Solver % Matrix % Comm, i)
+          IF(Buf(2) < 0.5_dp) THEN
+            nUnknown = nUnknown + 1
+            CYCLE
+          END IF
+          IsReal(lp) = ( (Area < 0.0_dp) .EQV. (Buf(1)/Buf(2) < 0.0_dp) )
+          IsBay(lp) = IsReal(lp) .AND. Area > 0.0_dp
+        END DO
+        IF(ANY(IsBay) .AND. .NOT. Found) CALL Fatal('RemoveFrontLoops', &
+            'An enclosed bay has formed: set "SplitFEM Remove Enclosed Bays" in Simulation to True '// &
+            '(fill it with ice) or False (keep it as a closed water line)')
+        Stays = IsReal .AND. .NOT. (IsBay .AND. FillBays)
+
+        ! Decide which loop goes and whether the other one stays as a closed line
+        Drop = 0; Keep = 0
+        IF(ok(1) .AND. ok(2)) THEN
+          IF(Stays(1) .AND. Stays(2)) THEN
+            Keep = 1
+          ELSE IF(Stays(2)) THEN
+            Drop = 1
+          ELSE IF(Stays(1)) THEN
+            Drop = 2
+          ELSE IF(Len(1) <= Len(2)) THEN
+            Drop = 1
+          ELSE
+            Drop = 2
+          END IF
+        ELSE
+          lp = 1
+          IF(ok(2)) lp = 2
+          IF(Stays(lp) .AND. nP(lp) > 2) THEN
+            Keep = lp
+          ELSE
+            Drop = lp
+          END IF
+        END IF
+
+        IF(Drop > 0) THEN
+          DO j=1,nP(Drop)
+            g = Path(j,Drop)
+            OnFront(g) = .FALSE.
+            RemoveLines(PartOf(g), IdxOf(g)) = .TRUE.
+          END DO
+          nDel = nDel + 1
+          IF(IsBay(Drop)) nBay = nBay + 1
+          lp = Drop
+        ELSE
+          ! The kept loop becomes a closed line of its own, closed at X
+          g = Path(1,Keep)
+          CALL SetFrontPoint(PartOf(g), IdxOf(g), 1, Xp, PL_local)
+          j = Path(nP(Keep),Keep)
+          CALL SetFrontPoint(PartOf(j), IdxOf(j), 2, Xp, PL_local)
+          GNext(j) = g
+          GPrev(g) = j
+          nKept = nKept + 1
+          lp = Keep
+        END IF
+
+        ! The crossing segment the loop started from now ends at X and goes on to the other one
+        g = gS(lp); j = gS(3-lp)
+        CALL SetFrontPoint(PartOf(g), IdxOf(g), 2, Xp, PL_local)
+        CALL SetFrontPoint(PartOf(j), IdxOf(j), 1, Xp, PL_local)
+        GNext(g) = j
+        GPrev(j) = g
+      END DO
+
+      ! Folds: where the line turns back on itself (consecutive segments reversing) it
+      ! folds without a proper crossing, which loop detection misses. Remove the shorter
+      ! of the two segments and join the ends; repeat until no fold is left.
+      DO lp=1,1000
+        m = 0
+        DO g=1,nTot
+          IF(.NOT. OnFront(g)) CYCLE
+          j = GNext(g)
+          IF(j <= 0 .OR. j == g) CYCLE
+          IF(.NOT. OnFront(j)) CYCLE
+          IF(FrontTurn(PartOf(g),IdxOf(g),PartOf(j),IdxOf(j)) > FrontFoldCos) CYCLE
+          IF(FrontSegLen(PartOf(g),IdxOf(g)) <= FrontSegLen(PartOf(j),IdxOf(j))) THEN
+            ! drop g: its predecessor now ends where j starts
+            i = GPrev(g)
+            OnFront(g) = .FALSE.
+            RemoveLines(PartOf(g), IdxOf(g)) = .TRUE.
+            IF(i > 0 .AND. i /= j) THEN
+              Xp(1) = PolylineData(PartOf(j)) % Vals(IdxOf(j),1)
+              Xp(2) = PolylineData(PartOf(j)) % Vals(IdxOf(j),3)
+              CALL SetFrontPoint(PartOf(i), IdxOf(i), 2, Xp, PL_local)
+              GNext(i) = j
+              GPrev(j) = i
+            ELSE
+              GPrev(j) = 0
+            END IF
+          ELSE
+            ! drop j: g now ends where j ended
+            i = GNext(j)
+            OnFront(j) = .FALSE.
+            RemoveLines(PartOf(j), IdxOf(j)) = .TRUE.
+            Xp(1) = PolylineData(PartOf(j)) % Vals(IdxOf(j),2)
+            Xp(2) = PolylineData(PartOf(j)) % Vals(IdxOf(j),4)
+            CALL SetFrontPoint(PartOf(g), IdxOf(g), 2, Xp, PL_local)
+            IF(i > 0 .AND. i /= g) THEN
+              GNext(g) = i
+              GPrev(i) = g
+            ELSE
+              GNext(g) = 0
+            END IF
+          END IF
+          m = m + 1
+        END DO
+        nFold = nFold + m
+        IF(m == 0) EXIT
+      END DO
+
+      DEALLOCATE(CrossA, CrossB, CrossX, Key, Order)
+      END DO
+
+      ! Write the new links back
+      DO g=1,nTot
+        IF(.NOT. OnFront(g)) CYCLE
+        i = IdxOf(g); k = PartOf(g)
+        IF(GNext(g) > 0) THEN
+          PolylineData(k) % Next(i,1) = IdxOf(GNext(g))
+          PolylineData(k) % Next(i,2) = PartOf(GNext(g))
+        ELSE IF(PolylineData(k) % Next(i,1) > 0) THEN
+          PolylineData(k) % Next(i,1) = 0
+        END IF
+        IF(GPrev(g) > 0) THEN
+          PolylineData(k) % Prev(i,1) = IdxOf(GPrev(g))
+          PolylineData(k) % Prev(i,2) = PartOf(GPrev(g))
+        ELSE IF(PolylineData(k) % Prev(i,1) > 0) THEN
+          PolylineData(k) % Prev(i,1) = 0
+        END IF
+      END DO
+
+      WRITE(Message,'(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') 'Front crossings: ',nFirst,', loops deleted: ',nDel, &
+          ' (enclosed bays ',nBay,'), loops kept: ',nKept,', skipped: ',nSkip,', inside unknown: ',nUnknown, &
+          ', folds removed: ',nFold
+      CALL Info('RemoveFrontLoops',Message,Level=6)
+      WRITE(Message,'(A,I0,A,I0)') 'Rounds: ',nPass,', crossings found again after removal: ',nAgain
+      CALL Info('RemoveFrontLoops',Message,Level=6)
+
+    END SUBROUTINE RemoveFrontLoops
+
+
+    !> Cosine of the angle between the directions of segment i1 of partition k1 and i2 of k2.
+    FUNCTION FrontTurn(k1, i1, k2, i2) RESULT(c)
+      INTEGER :: k1, i1, k2, i2
+      REAL(KIND=dp) :: c, a(2), b(2)
+      a(1) = PolylineData(k1) % Vals(i1,2) - PolylineData(k1) % Vals(i1,1)
+      a(2) = PolylineData(k1) % Vals(i1,4) - PolylineData(k1) % Vals(i1,3)
+      b(1) = PolylineData(k2) % Vals(i2,2) - PolylineData(k2) % Vals(i2,1)
+      b(2) = PolylineData(k2) % Vals(i2,4) - PolylineData(k2) % Vals(i2,3)
+      c = SQRT(SUM(a**2)*SUM(b**2))
+      IF(c < TINY(c)) THEN
+        c = 1.0_dp
+      ELSE
+        c = SUM(a*b) / c
+      END IF
+    END FUNCTION FrontTurn
+
+
+    !> Length of segment i of partition k.
+    FUNCTION FrontSegLen(k, i) RESULT(l)
+      INTEGER :: k, i
+      REAL(KIND=dp) :: l
+      l = SQRT((PolylineData(k) % Vals(i,2)-PolylineData(k) % Vals(i,1))**2 + &
+          (PolylineData(k) % Vals(i,4)-PolylineData(k) % Vals(i,3))**2)
+    END FUNCTION FrontSegLen
+
+
+    !> Move the start (e=1) or end (e=2) of segment i of partition k to p.
+    SUBROUTINE SetFrontPoint(k, i, e, p, PL_local)
+      INTEGER :: k, i, e, PL_local(:,:)
+      REAL(KIND=dp) :: p(2)
+      PolylineData(k) % Vals(i,e) = p(1)
+      PolylineData(k) % Vals(i,e+2) = p(2)
+      IF(k == ParEnv % MyPe + 1) THEN
+        IsoMesh % Nodes % x(PL_local(i,e)) = p(1)
+        IsoMesh % Nodes % y(PL_local(i,e)) = p(2)
+      END IF
+    END SUBROUTINE SetFrontPoint
 
 
     ! use old ls field to determine which direction to remove
@@ -4971,6 +4731,56 @@ CONTAINS
         END DO
       END DO
         
+      ! Nearest point at a corner: the two segments there may disagree on the side (LS sign).
+      ! Then the side follows the turn of the line (ice is on the right): a left turn
+      ! has ice on its outside, a right turn water. The other segment at the corner is
+      ! found by its coordinates, as links between partitions are not reliable.
+      IF(m > 0 .AND. (smin <= 0.0_dp .OR. smin >= 1.0_dp)) THEN
+        IF(smin <= 0.0_dp) THEN
+          xm = PolylineData(kmin) % Vals(imin,1); ym = PolylineData(kmin) % Vals(imin,3)
+        ELSE
+          xm = PolylineData(kmin) % Vals(imin,2); ym = PolylineData(kmin) % Vals(imin,4)
+        END IF
+        a = FrontTol * MAX(1.0_dp, ABS(xm), ABS(ym))
+        next = 0
+        DO k = 1, ParEnv % PEs
+          DO i = 1, PolylineData(k) % nLines
+            IF(k == kmin .AND. i == imin) CYCLE
+            IF(smin <= 0.0_dp) THEN
+              ! the segment ending at the corner
+              IF(ABS(PolylineData(k) % Vals(i,2)-xm) < a .AND. ABS(PolylineData(k) % Vals(i,4)-ym) < a) THEN
+                next = i; nextp = k
+              END IF
+            ELSE
+              ! the segment starting at the corner
+              IF(ABS(PolylineData(k) % Vals(i,1)-xm) < a .AND. ABS(PolylineData(k) % Vals(i,3)-ym) < a) THEN
+                next = i; nextp = k
+              END IF
+            END IF
+            IF(next > 0) EXIT
+          END DO
+          IF(next > 0) EXIT
+        END DO
+        IF(next > 0) THEN
+          x0 = PolylineData(nextp) % Vals(next,1); x1 = PolylineData(nextp) % Vals(next,2)
+          y0 = PolylineData(nextp) % Vals(next,3); y1 = PolylineData(nextp) % Vals(next,4)
+          dir0 = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
+          IF(SIGN(1.0_dp, dir0) /= SIGN(1.0_dp, dir_final)) THEN
+            a = PolylineData(kmin) % Vals(imin,2) - PolylineData(kmin) % Vals(imin,1)
+            c = PolylineData(kmin) % Vals(imin,4) - PolylineData(kmin) % Vals(imin,3)
+            ! d > 0: the line turns left at the corner
+            d = a * (y1-y0) - c * (x1-x0)
+            IF(smin <= 0.0_dp) d = -d
+            IF(d > 0.0_dp) THEN
+              sgn = -1
+            ELSE
+              sgn = 1
+            END IF
+            IF(nonzero) mindist = sgn * ABS(mindist)
+          END IF
+        END IF
+      END IF
+
       IF(nonzero) THEN
         phip = mindist        
       ELSE
@@ -5110,6 +4920,155 @@ CONTAINS
     END FUNCTION VecCross2D
 
   END SUBROUTINE SplitFEMLevelsetUpdate
+
+
+  !------------------------------------------------------------------------------
+  !> Segments strictly between gFrom and gTo following the Next links;
+  !> ok if gTo is reached.
+  !------------------------------------------------------------------------------
+  SUBROUTINE FrontWalk(GNext, gFrom, gTo, Path, n, ok)
+    INTEGER :: GNext(:), gFrom, gTo, Path(:), n
+    LOGICAL :: ok
+    INTEGER :: h
+    n = 0
+    ok = .FALSE.
+    h = GNext(gFrom)
+    DO WHILE(h > 0 .AND. n < SIZE(GNext))
+      IF(h == gTo) THEN
+        ok = .TRUE.
+        RETURN
+      END IF
+      IF(h == gFrom) RETURN
+      n = n + 1
+      Path(n) = h
+      h = GNext(h)
+    END DO
+  END SUBROUTINE FrontWalk
+
+
+  !------------------------------------------------------------------------------
+  !> Proper crossings between the live segments Seg(g,:) = (x0,x1,y0,y1), skipping
+  !> linked neighbours and segments sharing an end. Sort by x and sweep.
+  !------------------------------------------------------------------------------
+  SUBROUTINE FrontCrossings(Seg, OnFront, GNext, GPrev, n, CA, CB, CX)
+    REAL(KIND=dp) :: Seg(:,:)
+    LOGICAL :: OnFront(:)
+    INTEGER :: GNext(:), GPrev(:), n
+    INTEGER, ALLOCATABLE :: CA(:), CB(:)
+    REAL(KIND=dp), ALLOCATABLE :: CX(:,:)
+    INTEGER :: nTot, m, a, b, i, j
+    INTEGER, ALLOCATABLE :: Ord(:), TA(:), TB(:)
+    REAL(KIND=dp), ALLOCATABLE :: Xmin(:), TX(:,:)
+    REAL(KIND=dp) :: p(2), r(2), q(2), w(2), den, t, u, tol
+
+    nTot = SIZE(Seg,1)
+    m = COUNT(OnFront)
+    ALLOCATE(Ord(m), Xmin(m))
+    m = 0
+    DO i=1,nTot
+      IF(.NOT. OnFront(i)) CYCLE
+      m = m + 1
+      Ord(m) = i
+      Xmin(m) = MIN(Seg(i,1), Seg(i,2))
+    END DO
+    CALL SortD(m, Xmin, Ord)
+
+    n = 0
+    ALLOCATE(CA(16), CB(16), CX(16,2))
+    DO a=1,m
+      i = Ord(a)
+      DO b=a+1,m
+        j = Ord(b)
+        IF(Xmin(b) > MAX(Seg(i,1), Seg(i,2))) EXIT
+        IF(MAX(Seg(j,3), Seg(j,4)) < MIN(Seg(i,3), Seg(i,4))) CYCLE
+        IF(MIN(Seg(j,3), Seg(j,4)) > MAX(Seg(i,3), Seg(i,4))) CYCLE
+        IF(GNext(i) == j .OR. GPrev(i) == j) CYCLE
+        tol = FrontTol * MAX(1.0_dp, ABS(Seg(i,1)), ABS(Seg(i,3)))
+        IF(ABS(Seg(i,1)-Seg(j,1)) < tol .AND. ABS(Seg(i,3)-Seg(j,3)) < tol) CYCLE
+        IF(ABS(Seg(i,1)-Seg(j,2)) < tol .AND. ABS(Seg(i,3)-Seg(j,4)) < tol) CYCLE
+        IF(ABS(Seg(i,2)-Seg(j,1)) < tol .AND. ABS(Seg(i,4)-Seg(j,3)) < tol) CYCLE
+        IF(ABS(Seg(i,2)-Seg(j,2)) < tol .AND. ABS(Seg(i,4)-Seg(j,4)) < tol) CYCLE
+        p = (/ Seg(i,1), Seg(i,3) /); r = (/ Seg(i,2)-Seg(i,1), Seg(i,4)-Seg(i,3) /)
+        q = (/ Seg(j,1), Seg(j,3) /); w = (/ Seg(j,2)-Seg(j,1), Seg(j,4)-Seg(j,3) /)
+        den = r(1)*w(2) - r(2)*w(1)
+        IF(ABS(den) < TINY(den)) CYCLE
+        t = ((q(1)-p(1))*w(2) - (q(2)-p(2))*w(1)) / den
+        u = ((q(1)-p(1))*r(2) - (q(2)-p(2))*r(1)) / den
+        IF(t <= FrontTol .OR. t >= 1.0_dp-FrontTol) CYCLE
+        IF(u <= FrontTol .OR. u >= 1.0_dp-FrontTol) CYCLE
+        n = n + 1
+        IF(n > SIZE(CA)) THEN
+          ALLOCATE(TA(2*n), TB(2*n), TX(2*n,2))
+          TA(1:n-1) = CA(1:n-1); TB(1:n-1) = CB(1:n-1); TX(1:n-1,:) = CX(1:n-1,:)
+          CALL MOVE_ALLOC(TA, CA); CALL MOVE_ALLOC(TB, CB); CALL MOVE_ALLOC(TX, CX)
+        END IF
+        CA(n) = i; CB(n) = j
+        CX(n,:) = p + t*r
+      END DO
+    END DO
+  END SUBROUTINE FrontCrossings
+
+
+  !------------------------------------------------------------------------------
+  !> Signed area, length and a point inside the closed polygon P(1:m,:).
+  !> Area and centroid are summed relative to P(1,:), so rounding scales with the
+  !> size of the loop, not with the coordinates. Area is zero for a degenerate loop.
+  !------------------------------------------------------------------------------
+  SUBROUTINE FrontLoopShape(P, m, Area, Q, Inside, LoopLen)
+    INTEGER :: m
+    REAL(KIND=dp) :: P(:,:), Area, Q(2), LoopLen
+    LOGICAL :: Inside
+    REAL(KIND=dp) :: C(2), t(2), d, O(2), p0(2), p1(2)
+    INTEGER :: j
+
+    Area = 0.0_dp; C = 0.0_dp; LoopLen = 0.0_dp
+    O = P(1,:)
+    DO j=1,m
+      p0 = P(j,:) - O
+      p1 = P(MOD(j,m)+1,:) - O
+      d = p0(1)*p1(2) - p1(1)*p0(2)
+      Area = Area + d
+      C = C + (p0 + p1) * d
+      LoopLen = LoopLen + SQRT(SUM((p1-p0)**2))
+    END DO
+    Area = 0.5_dp * Area
+    Inside = .FALSE.
+    Q = 0.0_dp
+    ! Zero area: below the rounding of the sum (FrontTol is relative)
+    IF(ABS(Area) <= FrontTol * LoopLen**2) THEN
+      Area = 0.0_dp
+      RETURN
+    END IF
+
+    ! The centroid, else a point just inside one of the segments
+    ! (offset FrontInsideOffset times the segment length)
+    Q = O + C / (6.0_dp * Area)
+    Inside = InPolygon(Q)
+    j = 0
+    DO WHILE(.NOT. Inside .AND. j < m)
+      j = j + 1
+      t = P(MOD(j,m)+1,:) - P(j,:)
+      d = SQRT(SUM(t**2))
+      IF(d < TINY(d)) CYCLE
+      Q = 0.5_dp*(P(j,:) + P(MOD(j,m)+1,:)) + SIGN(FrontInsideOffset, Area) * (/ -t(2), t(1) /)
+      Inside = InPolygon(Q)
+    END DO
+
+  CONTAINS
+
+    LOGICAL FUNCTION InPolygon(R)
+      REAL(KIND=dp) :: R(2)
+      INTEGER :: a, b
+      InPolygon = .FALSE.
+      DO a=1,m
+        b = MOD(a,m)+1
+        IF((P(a,2) > R(2)) .NEQV. (P(b,2) > R(2))) THEN
+          IF(R(1) < P(a,1) + (R(2)-P(a,2))*(P(b,1)-P(a,1))/(P(b,2)-P(a,2))) InPolygon = .NOT. InPolygon
+        END IF
+      END DO
+    END FUNCTION InPolygon
+
+  END SUBROUTINE FrontLoopShape
 
 
   ! This either saves the SplitFEM result in a visualization mesh, or
