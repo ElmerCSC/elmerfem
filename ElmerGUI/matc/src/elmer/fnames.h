@@ -6,6 +6,9 @@
 
 /* matc.c  */
 
+void  mtc_init( FILE *input_file, FILE *output_file, FILE *error_file );
+char *mtc_domath( const char *str );
+
 char *doread( void );
 VARIABLE *com_quit( void );
 
@@ -181,7 +184,7 @@ void free_treeentry( TREEENTRY *);
 void free_tree( TREE *);
 void free_clause( CLAUSE *);
 
-VARIABLE *doit( char *);
+VARIABLE *doit( const char *);
 
 /* printclause.c */
 

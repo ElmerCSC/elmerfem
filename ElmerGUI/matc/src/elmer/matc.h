@@ -236,7 +236,7 @@ typedef enum symbols {
   plus, minus, reduction,  transpose, eq, neq, lt, gt, le, ge, and, or, not,
   assignsym, apply, resize, vector, statemend, argsep, name, number, string,
   funcsym, import, export, ifsym, thensym, elsesym, whilesym, forsym,
-  beginsym, endsym, breaksym, comment, systemcall
+  beginsym, endsym, comment, systemcall
 } SYMTYPE;
 
 #ifdef MODULE_MATC
@@ -260,12 +260,12 @@ char csymbols[] = {
 
 char *reswords[] = {
   "function", "import", "export", "if", "then", "else", "while", "for",
-  "begin", "end", "break", NULL
+  "begin", "end", NULL
 };
 
 SYMTYPE rsymbols[] = {
   funcsym, import, export, ifsym, thensym, elsesym, whilesym, forsym,
-  beginsym, endsym, breaksym
+  beginsym, endsym
 };
 
 /*--------------------------------------------------------------------*/
