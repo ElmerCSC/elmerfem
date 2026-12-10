@@ -78,6 +78,7 @@ jobs:
             boost:p
             cgns:p
             cli11:p
+            conduit:p
             eigen3:p
             exprtk:p
             fast_float:p
