@@ -4162,7 +4162,7 @@ CONTAINS
           k = SUM( PolylineData(1:PEs) % nLines ) 
           CALL Info('LevelSetUpdate','Number of line segments in parallel system: '//I2S(k),Level=7)
           
-          CALL MPI_ALLREDUCE(MPI_IN_PLACE, TotLineLen, PEs, MPI_DOUBLE_PRECISION, MPI_SUM, comm, ierr)                
+          CALL MPI_ALLREDUCE(MPI_IN_PLACE, TotLineLen, 1, MPI_DOUBLE_PRECISION, MPI_SUM, comm, ierr)
         END BLOCK
       END IF
 
