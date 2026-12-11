@@ -4240,7 +4240,8 @@ CONTAINS
       REAL(KIND=dp) :: OldArea(:,:)
 
       INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
-      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt, nFlip, g0, nCancel
+      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt, nFlip, g0, nCancel, nMerge, nMergeT
+      LOGICAL, ALLOCATABLE :: Done(:)
       INTEGER, ALLOCATABLE :: Off(:), PartOf(:), IdxOf(:), GNext(:), GPrev(:), CrossA(:), CrossB(:), &
           Key(:), Order(:), Path(:,:)
       REAL(KIND=dp), ALLOCATABLE :: CrossX(:,:), P(:,:), Seg(:,:)
@@ -4332,6 +4333,7 @@ CONTAINS
         Warned3D = .TRUE.
       END IF
 
+      nMergeT = 0
       nDel = 0; nBay = 0; nKept = 0; nSkip = 0; nUnknown = 0; nFold = 0; nAgain = 0; nFirst = 0; nPass = 0
 
       ! Rounds: search the whole front for crossings and remove their loops and the folds,
@@ -4348,7 +4350,13 @@ CONTAINS
         nAgain = nAgain + nCross
       END IF
       nPass = pass
-      ALLOCATE(Key(nCross), Order(nCross))
+      ALLOCATE(Key(nCross), Order(nCross), Done(nCross))
+      Done = .FALSE.
+
+      ! Crossings between two different lines (e.g. a hole or an island reaching the front)
+      CALL MergeCrossingLines(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, nCross, &
+          CrossA, CrossB, CrossX, Done, nMerge)
+      nMergeT = nMergeT + nMerge
 
       ! Innermost first: order by the number of segments between the two
       DO c=1,nCross
@@ -4363,6 +4371,7 @@ CONTAINS
 
       DO k=1,nCross
         c = Order(k)
+        IF(Done(c)) CYCLE
         gA = CrossA(c); gB = CrossB(c); Xp = CrossX(c,:)
         IF(.NOT. (OnFront(gA) .AND. OnFront(gB))) THEN
           nSkip = nSkip + 1
@@ -4522,7 +4531,7 @@ CONTAINS
         IF(m == 0) EXIT
       END DO
 
-      DEALLOCATE(CrossA, CrossB, CrossX, Key, Order)
+      DEALLOCATE(CrossA, CrossB, CrossX, Key, Order, Done)
       END DO
 
       ! Write the new links back
@@ -4547,6 +4556,7 @@ CONTAINS
           ' (enclosed bays ',nBay,'), loops kept: ',nKept,', skipped: ',nSkip,', inside unknown: ',nUnknown, &
           ', folds removed: ',nFold,', reversed closed lines removed: ',nFlip
       CALL Info('RemoveFrontLoops','Coincident opposite segments removed: '//I2S(nCancel),Level=8)
+      CALL Info('RemoveFrontLoops','Crossing lines merged (crossing pairs): '//I2S(nMergeT),Level=8)
       CALL Info('RemoveFrontLoops',Message,Level=8)
       WRITE(Message,'(A,I0,A,I0,A,I0,A,I0)') 'Rounds: ',nPass,', crossings found again after removal: ',nAgain, &
           ', ends cut at the boundary: ',nCut,', ends extended to it: ',nExt
@@ -4639,6 +4649,123 @@ CONTAINS
       END DO
       CALL Info('FrontToBoundary','Domain boundary edges: '//I2S(n),Level=8)
     END SUBROUTINE GetBoundaryEdges
+
+    !------------------------------------------------------------------------------
+    !> Merge an open line A (front) crossing a closed line B (hole or island): for each
+    !> pair of crossings X1, X2 along A, follow A to X1, B to X2, then A. The overlap
+    !> between the crossings is removed.
+    !------------------------------------------------------------------------------
+    SUBROUTINE MergeCrossingLines(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, nCross, &
+        CrossA, CrossB, CrossX, Done, nMerge)
+      INTEGER :: nTot, PartOf(:), IdxOf(:), GNext(:), GPrev(:), nCross, CrossA(:), CrossB(:), nMerge
+      LOGICAL :: OnFront(:), RemoveLines(:,:), Done(:)
+      REAL(KIND=dp) :: CrossX(:,:)
+      INTEGER, ALLOCATABLE :: LineOf(:), PosOnLine(:), LineStart(:), LineEnd(:), Order(:), CrossId(:), SegA(:), SegB(:)
+      REAL(KIND=dp), ALLOCATABLE :: PosA(:)
+      LOGICAL, ALLOCATABLE :: LineClosed(:)
+      INTEGER :: g, j, m, nFrontLines, c, k, n, LineA, LineB, a1, a2, b1, b2
+      REAL(KIND=dp) :: v(4), L
+      LOGICAL :: ok
+
+      nMerge = 0
+      IF(nCross < 2) RETURN
+      ALLOCATE(LineOf(nTot), PosOnLine(nTot), LineStart(nTot), LineEnd(nTot), LineClosed(nTot), &
+          Order(nCross), CrossId(nCross), SegA(nCross), SegB(nCross), PosA(nCross))
+
+      ! 1. Label the lines: line number and position along it of every segment
+      LineOf = 0; PosOnLine = 0; nFrontLines = 0
+      DO g=1,nTot
+        IF(.NOT. OnFront(g) .OR. LineOf(g) > 0) CYCLE
+        nFrontLines = nFrontLines + 1
+        ! back to the start of an open line (a closed one is entered anywhere)
+        j = g; m = 0
+        DO WHILE(GPrev(j) > 0 .AND. m < nTot)
+          IF(GPrev(j) == g .OR. .NOT. OnFront(GPrev(j))) EXIT
+          j = GPrev(j); m = m + 1
+        END DO
+        LineStart(nFrontLines) = j; m = 0
+        DO WHILE(j > 0 .AND. m < nTot)
+          IF(.NOT. OnFront(j) .OR. LineOf(j) > 0) EXIT
+          m = m + 1
+          LineOf(j) = nFrontLines; PosOnLine(j) = m; LineEnd(nFrontLines) = j
+          j = GNext(j)
+        END DO
+        LineClosed(nFrontLines) = (GNext(LineEnd(nFrontLines)) == LineStart(nFrontLines))
+      END DO
+
+      DO c=1,nCross
+        IF(Done(c)) CYCLE
+        IF(.NOT. (OnFront(CrossA(c)) .AND. OnFront(CrossB(c)))) CYCLE
+        LineA = LineOf(CrossA(c)); LineB = LineOf(CrossB(c))
+        IF(LineA == LineB .OR. LineA == 0 .OR. LineB == 0) CYCLE
+        IF(LineClosed(LineA) .EQV. LineClosed(LineB)) CYCLE
+        IF(LineClosed(LineA)) THEN
+          k = LineA; LineA = LineB; LineB = k
+        END IF
+
+        ! 2. All crossings between A and B: their segment on A and on B, and position along A
+        n = 0
+        DO k=1,nCross
+          IF(Done(k)) CYCLE
+          IF(LineOf(CrossA(k)) == LineA .AND. LineOf(CrossB(k)) == LineB) THEN
+            n = n + 1; SegA(n) = CrossA(k); SegB(n) = CrossB(k)
+          ELSE IF(LineOf(CrossA(k)) == LineB .AND. LineOf(CrossB(k)) == LineA) THEN
+            n = n + 1; SegA(n) = CrossB(k); SegB(n) = CrossA(k)
+          ELSE
+            CYCLE
+          END IF
+          CrossId(n) = k; Order(n) = n
+          v = PolylineData(PartOf(SegA(n))) % Vals(IdxOf(SegA(n)),1:4)
+          L = MAX(SQRT((v(2)-v(1))**2 + (v(4)-v(3))**2), TINY(L))
+          PosA(n) = PosOnLine(SegA(n)) + SQRT((CrossX(k,1)-v(1))**2 + (CrossX(k,2)-v(3))**2) / L
+        END DO
+        IF(MOD(n,2) /= 0) CYCLE
+        CALL SortD(n, PosA(1:n), Order(1:n))
+
+        ! a pair with both crossings on one segment would need a new segment: leave A and B
+        ok = .TRUE.
+        DO k=1,n-1,2
+          IF(SegA(Order(k)) == SegA(Order(k+1)) .OR. SegB(Order(k)) == SegB(Order(k+1))) ok = .FALSE.
+        END DO
+        IF(.NOT. ok) CYCLE
+
+        ! 3. Merge each pair: A to X1, B from X1 to X2, A from X2
+        DO k=1,n-1,2
+          a1 = SegA(Order(k)); b1 = SegB(Order(k))
+          a2 = SegA(Order(k+1)); b2 = SegB(Order(k+1))
+          CALL RemoveRun(GNext(a1), a2, nTot, PartOf, IdxOf, GNext, OnFront, RemoveLines)
+          CALL RemoveRun(GNext(b2), b1, nTot, PartOf, IdxOf, GNext, OnFront, RemoveLines)
+          CALL SetFrontPoint(PartOf(a1), IdxOf(a1), 2, CrossX(CrossId(Order(k)),:))
+          CALL SetFrontPoint(PartOf(b1), IdxOf(b1), 1, CrossX(CrossId(Order(k)),:))
+          GNext(a1) = b1; GPrev(b1) = a1
+          CALL SetFrontPoint(PartOf(b2), IdxOf(b2), 2, CrossX(CrossId(Order(k+1)),:))
+          CALL SetFrontPoint(PartOf(a2), IdxOf(a2), 1, CrossX(CrossId(Order(k+1)),:))
+          GNext(b2) = a2; GPrev(a2) = b2
+          Done(CrossId(Order(k))) = .TRUE.; Done(CrossId(Order(k+1))) = .TRUE.
+          nMerge = nMerge + 1
+        END DO
+
+        ! the line labels of A and B are now stale: their other crossings wait for the next round
+        DO k=1,nCross
+          IF(ANY(LineOf((/CrossA(k), CrossB(k)/)) == LineA) .OR. &
+              ANY(LineOf((/CrossA(k), CrossB(k)/)) == LineB)) Done(k) = .TRUE.
+        END DO
+      END DO
+
+    END SUBROUTINE MergeCrossingLines
+
+    !> Remove the front segments from j0 along the line up to (not including) jStop
+    SUBROUTINE RemoveRun(j0, jStop, nTot, PartOf, IdxOf, GNext, OnFront, RemoveLines)
+      INTEGER :: j0, jStop, nTot, PartOf(:), IdxOf(:), GNext(:)
+      LOGICAL :: OnFront(:), RemoveLines(:,:)
+      INTEGER :: j, cnt
+      j = j0; cnt = 0
+      DO WHILE(j > 0 .AND. j /= jStop .AND. cnt < nTot)
+        OnFront(j) = .FALSE.
+        RemoveLines(PartOf(j), IdxOf(j)) = .TRUE.
+        j = GNext(j); cnt = cnt + 1
+      END DO
+    END SUBROUTINE RemoveRun
 
     !------------------------------------------------------------------------------
     !> Remove front segments that lie on another segment of opposite direction (a zero-width
