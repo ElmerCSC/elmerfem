@@ -3523,6 +3523,7 @@ CONTAINS
       TYPE(Variable_t), POINTER :: Var1D => NULL()
       INTEGER :: MyPe,PEs,Phase,counter,SharedCount,nMax
       LOGICAL, ALLOCATABLE :: Skip(:),RemoveLines(:,:)
+      REAL(KIND=dp), ALLOCATABLE :: OldArea(:)
       TYPE(ValueList_t), POINTER :: Params
       !------------------------------------------------------------------------------
 
@@ -3902,7 +3903,10 @@ CONTAINS
       RemoveLines = .FALSE.
 
       ! only clean up the polyline if we are moving it
-      IF(EditMesh) CALL RemoveFrontLoops(RemoveLines)
+      IF(EditMesh) THEN
+        CALL FrontOldArea(PL_local, OldArea)
+        CALL RemoveFrontLoops(RemoveLines, OldArea)
+      END IF
 
       ! The isoline mesh follows the cleaned front: moved ends and removed segments
       IF(EditMesh) THEN
@@ -4083,6 +4087,52 @@ CONTAINS
 
 
     !------------------------------------------------------------------------------
+    !> Signed area term (x0 y1 - x1 y0)/2 of every segment before the move, from the
+    !> isoline mesh coordinates kept in xOld, yOld, in the global segment order.
+    SUBROUTINE FrontOldArea(PL_local, OldArea)
+      INTEGER :: PL_local(:,:)
+      REAL(KIND=dp), ALLOCATABLE :: OldArea(:)
+
+      INTEGER :: k, m, n, PEs, MyPe, ierr
+      INTEGER, ALLOCATABLE :: Cnt(:), Dsp(:)
+      REAL(KIND=dp), ALLOCATABLE :: Loc(:)
+
+      PEs = ParEnv % PEs
+      MyPe = ParEnv % MyPe + 1
+      ALLOCATE(Cnt(PEs), Dsp(PEs))
+      DO k=1,PEs
+        Cnt(k) = PolylineData(k) % nLines
+      END DO
+      Dsp(1) = 0
+      DO k=2,PEs
+        Dsp(k) = Dsp(k-1) + Cnt(k-1)
+      END DO
+      ALLOCATE(OldArea(MAX(1,SUM(Cnt))))
+      OldArea = 0.0_dp
+
+      n = PolylineData(MyPe) % nLines
+      ALLOCATE(Loc(MAX(1,n)))
+      Loc = 0.0_dp
+      IF(ALLOCATED(xOld)) THEN
+        IF(SIZE(xOld) == SIZE(x)) THEN
+          DO m=1,n
+            Loc(m) = 0.5_dp * (xOld(PL_local(m,1)) * yOld(PL_local(m,2)) - &
+                xOld(PL_local(m,2)) * yOld(PL_local(m,1)))
+          END DO
+        END IF
+      END IF
+
+      IF(PEs > 1) THEN
+        CALL MPI_ALLGATHERV(Loc, n, MPI_DOUBLE_PRECISION, OldArea, Cnt, Dsp, &
+            MPI_DOUBLE_PRECISION, Solver % Matrix % Comm, ierr)
+      ELSE
+        OldArea(1:n) = Loc(1:n)
+      END IF
+
+    END SUBROUTINE FrontOldArea
+
+
+    !------------------------------------------------------------------------------
     !> Remove the loops that form where the moved front crosses itself.
     !> At a crossing of segments A and B the line splits into the part outside the
     !> crossing and a closed loop: the segments between A and B along the line.
@@ -4093,15 +4143,18 @@ CONTAINS
     !> Crossings are found on the whole front (FrontCrossings) and done innermost
     !> first. Every partition holds the whole polyline, so all do the same.
     !------------------------------------------------------------------------------
-    SUBROUTINE RemoveFrontLoops(RemoveLines)
+    SUBROUTINE RemoveFrontLoops(RemoveLines, OldArea)
       LOGICAL :: RemoveLines(:,:)
+      REAL(KIND=dp) :: OldArea(:)
 
       INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
-      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt
+      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt, nFlip, g0
       INTEGER, ALLOCATABLE :: Off(:), PartOf(:), IdxOf(:), GNext(:), GPrev(:), CrossA(:), CrossB(:), &
           Key(:), Order(:), Path(:,:)
       REAL(KIND=dp), ALLOCATABLE :: CrossX(:,:), P(:,:), Seg(:,:)
-      LOGICAL, ALLOCATABLE :: OnFront(:)
+      LOGICAL, ALLOCATABLE :: OnFront(:), Visited(:)
+      LOGICAL :: Closed
+      REAL(KIND=dp) :: A0, A1, v(4)
       LOGICAL :: ok(2), IsReal(2), IsBay(2), Stays(2), FillBays, Found, Inside
       REAL(KIND=dp) :: Xp(2), Len(2), Area, Q(2), val, Buf(2)
       LOGICAL, SAVE :: Warned3D = .FALSE.
@@ -4132,6 +4185,40 @@ CONTAINS
         END DO
       END DO
       OnFront = .TRUE.
+
+      ! A closed line whose orientation reversed in the move has shrunk through itself
+      ! (a hole or island narrower than the move): remove it
+      nFlip = 0
+      ALLOCATE(Visited(nTot))
+      Visited = .FALSE.
+      DO g0=1,nTot
+        IF(Visited(g0)) CYCLE
+        g = g0; m = 0; A0 = 0.0_dp; A1 = 0.0_dp; Closed = .FALSE.
+        DO
+          Visited(g) = .TRUE.
+          m = m + 1
+          v = PolylineData(PartOf(g)) % Vals(IdxOf(g),1:4)
+          A0 = A0 + OldArea(g)
+          A1 = A1 + 0.5_dp * (v(1)*v(4) - v(2)*v(3))
+          g = GNext(g)
+          IF(g <= 0) EXIT
+          IF(g == g0) THEN
+            Closed = .TRUE.
+            EXIT
+          END IF
+          IF(Visited(g) .OR. m > nTot) EXIT
+        END DO
+        IF(.NOT. Closed .OR. A0 * A1 >= 0.0_dp) CYCLE
+        g = g0
+        DO
+          OnFront(g) = .FALSE.
+          RemoveLines(PartOf(g), IdxOf(g)) = .TRUE.
+          g = GNext(g)
+          IF(g == g0) EXIT
+        END DO
+        nFlip = nFlip + 1
+      END DO
+      DEALLOCATE(Visited)
 
       ! Open ends must stay on the domain boundary: cut where the moved front leaves
       ! through it, or extend an end that stops short of it
@@ -4343,9 +4430,9 @@ CONTAINS
         END IF
       END DO
 
-      WRITE(Message,'(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') 'Front crossings: ',nFirst,', loops deleted: ',nDel, &
+      WRITE(Message,'(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') 'Front crossings: ',nFirst,', loops deleted: ',nDel, &
           ' (enclosed bays ',nBay,'), loops kept: ',nKept,', skipped: ',nSkip,', inside unknown: ',nUnknown, &
-          ', folds removed: ',nFold
+          ', folds removed: ',nFold,', reversed closed lines removed: ',nFlip
       CALL Info('RemoveFrontLoops',Message,Level=6)
       WRITE(Message,'(A,I0,A,I0,A,I0,A,I0)') 'Rounds: ',nPass,', crossings found again after removal: ',nAgain, &
           ', ends cut at the boundary: ',nCut,', ends extended to it: ',nExt
