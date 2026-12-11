@@ -62,7 +62,7 @@
                 "ElmerWorkflows"
                 "fem"
                 "fhutiter"
-                "license_texts"
+                "LICENSES"
                 "matc"
                 "mathlibs"
                 "meshgen2d"

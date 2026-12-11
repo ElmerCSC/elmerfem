@@ -32,7 +32,7 @@ Bundled code that is not written by the Elmer developers keeps its own license a
 
 ## Licenses
 
-The license of every file is given in its header as an `SPDX-License-Identifier`. In short, the ElmerSolver library, MATC, HUTIter and ElmerGrid are under the LGPL, most solver modules and ElmerGUI under the GPL; see [LICENSE.md](LICENSE.md) and `license_texts/ElmerLicensePolicy.md`.
+The license of every file is given in its header as an `SPDX-License-Identifier`. In short, the ElmerSolver library, MATC, HUTIter and ElmerGrid are under the LGPL, most solver modules and ElmerGUI under the GPL; see [LICENSE.md](LICENSE.md) and `LICENSES/ElmerLicensePolicy.md`.
 
 ## Being listed
 

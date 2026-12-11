@@ -16,11 +16,11 @@ way legally binding, or does not add anything to the existing license terms.
 Licences used
 -------------
 The code under LGPL license include the ElmerSolver main library (libelmersolver, codewise /fem/src/*.F90),
-as well as the libraries matc and fhutiter and the mesh utility ElmerGrid. Some physical modules are also available under LGPL. ElmerSolver
-library also depends on iso_varying_string that is already published under LGPL. 
+as well as the libraries matc and fhutiter and the mesh utility ElmerGrid. Most physical modules are also available under LGPL.
+ElmerSolver library also depends on iso_varying_string that is already published under LGPL. 
 
 The parts of Elmer project still under the more restrictive GPL license include ElmerGUI 
-and most of the existing physical modules a.k.a. solvers of Elmer (codewise /fem/src/modules/*).
+and some of the existing physical modules a.k.a. solvers of Elmer (codewise /fem/src/modules/*).
 
 Upon building or running ElmerSolver may also utilize other libraries that are compatible with LGPL. These include Umfpack
 (LGPL up to version 5.1.), Hypre (LGPL) and (P)Arpack (Free BSD). Note that if you build Elmer utilizing some more

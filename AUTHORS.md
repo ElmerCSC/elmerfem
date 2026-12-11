@@ -40,4 +40,4 @@ Across the components the main developers are, in alphabetical order, Juha Ruoko
 
 ## Contributing
 
-Elmer is open source and contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Non-trivial contributions to the library and the modules are made under the Elmer Contributor License Agreement, see `license_texts/ElmerLicensePolicy.md`. Contributors are added to the author files from the git history; to be listed in `CREDITS.md` with a role, mention it in your pull request.
+Elmer is open source and contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Non-trivial contributions to the library and the modules are made under the Elmer Contributor License Agreement, see `LICENSES/ElmerLicensePolicy.md`. Contributors are added to the author files from the git history; to be listed in `CREDITS.md` with a role, mention it in your pull request.
