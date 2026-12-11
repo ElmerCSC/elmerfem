@@ -3901,7 +3901,8 @@ CONTAINS
       ALLOCATE(RemoveLines(PEs, nMax))
       RemoveLines = .FALSE.
 
-      CALL RemoveFrontLoops(RemoveLines)
+      ! only clean up the polyline if we are moving it
+      IF(EditMesh) CALL RemoveFrontLoops(RemoveLines)
 
       ! The isoline mesh follows the cleaned front: moved ends and removed segments
       IF(EditMesh) THEN
@@ -4772,43 +4773,8 @@ CONTAINS
         phip = sgn * SQRT(mindist2)
       END IF
 
-      trusted = .TRUE.
-#if 1
-      ! need to have think about how this works for parallel
-      IF(PolylineData(kmin) % Prev(imin,1) > 0) THEN
-        next = PolylineData(kmin) % Prev(imin,1)
-        nextp = PolylineData(kmin) % Prev(imin,2)
-
-        x0 = PolylineData(nextp) % Vals(next,1)
-        x1 = PolylineData(nextp) % Vals(next,2)
-        y0 = PolylineData(nextp) % Vals(next,3)
-        y1 = PolylineData(nextp) % Vals(next,4)
-        dir0 = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
-
-        ! are the signs different?
-        IF (SIGN(1.0_dp, dir0) /= SIGN(1.0_dp, dir_final)) trusted = .FALSE.
-      ELSE
-        trusted = .FALSE.
-      END IF
-
-      IF(trusted) THEN
-        IF(PolylineData(kmin) % Next(imin,1) > 0) THEN
-          next = PolylineData(kmin) % Next(imin,1)
-          nextp = PolylineData(kmin) % Next(imin,2)
-
-          x0 = PolylineData(nextp) % Vals(next,1)
-          x1 = PolylineData(nextp) % Vals(next,2)
-          y0 = PolylineData(nextp) % Vals(next,3)
-          y1 = PolylineData(nextp) % Vals(next,4)
-          dir0 = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
-
-          ! are the signs different?
-          IF (SIGN(1.0_dp, dir0) /= SIGN(1.0_dp, dir_final)) trusted = .FALSE.
-        ELSE
-          trusted = .FALSE.
-        END IF
-      END IF
-#endif
+      ! only nodes nearest to a segment at an open end are not trusted.
+      trusted = PolylineData(kmin) % Prev(imin,1) > 0 .AND. PolylineData(kmin) % Next(imin,1) > 0
 
       ! We can carry the fields with the zero levelset. This is like pure advection.
       ! We should make this less laborious my fetching the pointers first...
