@@ -3162,7 +3162,9 @@ CONTAINS
     REAL(KIND=dp), POINTER :: x(:), y(:)
     REAL(KIND=dp) :: val, Vx, Vy, dt, VPhi, PhiMax, BW, cosphi0, FrontMove
     REAL(KIND=dp), ALLOCATABLE :: xOld(:), yOld(:)
-    REAL(KIND=dp), ALLOCATABLE :: NodeDiff(:)
+    REAL(KIND=dp), ALLOCATABLE :: NodeDiff(:), LSOld(:), BayPts(:,:), DistOld(:)
+    INTEGER, ALLOCATABLE :: BayOff(:)
+    INTEGER :: nBays, nKeepSign
     CHARACTER(:), ALLOCATABLE :: str       
     LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive
     LOGICAL, ALLOCATABLE :: Trust(:)
@@ -3242,6 +3244,8 @@ CONTAINS
     
     ALLOCATE(NodeDiff(Mesh % NumberOfNodes), Trust(Mesh % NumberOfNodes))
     NodeDiff = 0.0_dp; Trust = .FALSE.
+    ALLOCATE(DistOld(Mesh % NumberOfNodes))
+    DistOld = -1.0_dp
     IF(NodeHistory) THEN
       IF(.NOT. ALLOCATED(PolylineData)) THEN
         ALLOCATE(PolylineData(ParEnv % PEs))
@@ -3255,6 +3259,7 @@ CONTAINS
         IF(j==0 .AND. .NOT. NonZero) CYCLE
 
         val = SignedDistance(i, Trust(i))
+        DistOld(i) = ABS(val)
 
         IF(Trust(i)) THEN
           NodeDiff(i) = PhiVar2D % Values(j) - val
@@ -3342,8 +3347,10 @@ CONTAINS
     IF(.NOT. ALLOCATED(PolylineData)) THEN
       ALLOCATE(PolylineData(ParEnv % PEs))
     END IF
+    nBays = 0
     CALL PopulatePolyline(.TRUE.)
 
+    LSOld = PhiVar2D % Values
     Trust = .FALSE.
     DO i=1, Mesh % NumberOfNodes
       j = PhiVar2D % Perm(i)
@@ -3369,6 +3376,27 @@ CONTAINS
 
     IF(NodeHistory) THEN
       PhiVar2D % Values(PhiVar2D % Perm) = PhiVar2D % Values(PhiVar2D % Perm) + NodeDiff
+    END IF
+
+    ! A node farther from the old front than the front moved cannot change side: keep
+    ! its old sign, unless it is in an enclosed bay that was filled with ice. 
+    ! Both the old levelset and NodeDiff must be larger than the move.
+    nKeepSign = 0
+    IF(MovingLevelset) THEN
+      DO i=1, Mesh % NumberOfNodes
+        j = PhiVar2D % Perm(i)
+        IF(j==0) CYCLE
+        val = ABS(LSOld(j))
+        IF(DistOld(i) >= 0.0_dp) val = MIN(val, DistOld(i))
+        IF(val <= FrontMove + FrontTol * MAX(1.0_dp, val)) CYCLE
+        IF((LSOld(j) < 0.0_dp) .EQV. (PhiVar2D % Values(j) < 0.0_dp)) CYCLE
+        IF(LSOld(j) > 0.0_dp .AND. nBays > 0) THEN
+          IF(InFilledBay(Mesh % Nodes % x(i), Mesh % Nodes % y(i))) CYCLE
+        END IF
+        PhiVar2D % Values(j) = SIGN(ABS(PhiVar2D % Values(j)), LSOld(j))
+        nKeepSign = nKeepSign + 1
+      END DO
+      CALL Info('LevelSetUpdate','Nodes far from the front that kept their sign: '//I2S(nKeepSign),Level=18)
     END IF
 
     ! Keep the front for the next timestep, see CreateSplitFEMVariable.
@@ -4087,6 +4115,57 @@ CONTAINS
 
 
     !------------------------------------------------------------------------------
+    !> Keep the outline of an enclosed bay filled with ice in this update.
+    SUBROUTINE AddFilledBay(Q, m)
+      INTEGER :: m
+      REAL(KIND=dp) :: Q(:,:)
+
+      REAL(KIND=dp), ALLOCATABLE :: WP(:,:)
+      INTEGER, ALLOCATABLE :: WO(:)
+      INTEGER :: n
+
+      IF(nBays == 0) THEN
+        IF(ALLOCATED(BayPts)) DEALLOCATE(BayPts)
+        IF(ALLOCATED(BayOff)) DEALLOCATE(BayOff)
+        ALLOCATE(BayPts(0,2), BayOff(1))
+        BayOff(1) = 0
+      END IF
+      n = BayOff(nBays+1)
+      ALLOCATE(WP(n+m,2), WO(nBays+2))
+      IF(n > 0) WP(1:n,:) = BayPts(1:n,:)
+      WP(n+1:n+m,:) = Q(1:m,1:2)
+      WO(1:nBays+1) = BayOff(1:nBays+1)
+      WO(nBays+2) = n + m
+      CALL MOVE_ALLOC(WP, BayPts)
+      CALL MOVE_ALLOC(WO, BayOff)
+      nBays = nBays + 1
+    END SUBROUTINE AddFilledBay
+
+    !> Is the point inside one of the bays filled in this update (even-odd rule)?
+    FUNCTION InFilledBay(xq, yq) RESULT(Inside)
+      REAL(KIND=dp) :: xq, yq
+      LOGICAL :: Inside
+
+      INTEGER :: b, i, j
+      REAL(KIND=dp) :: xi, yi, xj, yj
+
+      Inside = .FALSE.
+      DO b=1,nBays
+        j = BayOff(b+1)
+        DO i=BayOff(b)+1,BayOff(b+1)
+          xi = BayPts(i,1); yi = BayPts(i,2)
+          xj = BayPts(j,1); yj = BayPts(j,2)
+          IF((yi > yq) .NEQV. (yj > yq)) THEN
+            IF(xq < xi + (yq - yi) * (xj - xi) / (yj - yi)) Inside = .NOT. Inside
+          END IF
+          j = i
+        END DO
+        IF(Inside) RETURN
+      END DO
+    END FUNCTION InFilledBay
+
+
+    !------------------------------------------------------------------------------
     !> Signed area term (x0 y1 - x1 y0)/2 of every segment before the move, from the
     !> isoline mesh coordinates kept in xOld, yOld, in the global segment order.
     SUBROUTINE FrontOldArea(PL_local, OldArea)
@@ -4341,7 +4420,19 @@ CONTAINS
             RemoveLines(PartOf(g), IdxOf(g)) = .TRUE.
           END DO
           nDel = nDel + 1
-          IF(IsBay(Drop)) nBay = nBay + 1
+          IF(IsBay(Drop)) THEN
+            nBay = nBay + 1
+            m = nP(Drop) + 2
+            P(1,:) = Xp
+            P(2,1) = PolylineData(PartOf(gS(Drop))) % Vals(IdxOf(gS(Drop)),2)
+            P(2,2) = PolylineData(PartOf(gS(Drop))) % Vals(IdxOf(gS(Drop)),4)
+            DO j=1,nP(Drop)
+              g = Path(j,Drop)
+              P(j+2,1) = PolylineData(PartOf(g)) % Vals(IdxOf(g),2)
+              P(j+2,2) = PolylineData(PartOf(g)) % Vals(IdxOf(g),4)
+            END DO
+            CALL AddFilledBay(P(1:m,:), m)
+          END IF
           lp = Drop
         ELSE
           ! The kept loop becomes a closed line of its own, closed at X
