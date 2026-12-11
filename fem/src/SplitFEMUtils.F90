@@ -3550,7 +3550,8 @@ CONTAINS
         rdisps(:),RecvFrom(:)
       TYPE(Variable_t), POINTER :: Var1D => NULL()
       INTEGER :: MyPe,PEs,Phase,counter,SharedCount,nMax
-      LOGICAL, ALLOCATABLE :: Skip(:),RemoveLines(:,:)
+      LOGICAL, ALLOCATABLE :: Skip(:),RemoveLines(:,:),RemoveElems(:,:)
+      INTEGER, ALLOCATABLE :: ElemOfLine(:)
       REAL(KIND=dp), ALLOCATABLE :: OldArea(:)
       TYPE(ValueList_t), POINTER :: Params
       !------------------------------------------------------------------------------
@@ -3760,13 +3761,13 @@ CONTAINS
           IF(Phase==0) CYCLE
 
           !assign neigbours
-          IF(NodeToElem(i0,1) == i) THEN
+          IF(NodeToElem(i0,1) == m) THEN
             PolylineData(MyPe) % Prev(m,1) = NodeToElem(i0,2)
           ELSE
             PolylineData(MyPe) % Prev(m,1) = NodeToElem(i0,1)
           END IF
 
-          IF(NodeToElem(i1,1) == i) THEN
+          IF(NodeToElem(i1,1) == m) THEN
             PolylineData(MyPe) % Next(m,1) = NodeToElem(i1,2)
           ELSE
             PolylineData(MyPe) % Next(m,1) = NodeToElem(i1,1)
@@ -3796,6 +3797,7 @@ CONTAINS
           !    'indices', i0, i1
 
           PL_local(m,1) = i0
+          ElemOfLine(m) = i
           PL_local(m,2) = i1
 
           TotLineLen = TotLineLen + SQRT(ss)
@@ -3836,7 +3838,7 @@ CONTAINS
           PolylineData(MyPe) % nLines = m
           PolylineData(MyPe) % nNodes = Mesh % NumberOfNodes
           ALLOCATE(PolylineData(MyPe) % Vals(m,nCol), PolylineData(MyPe) % Next(m,2),&
-              PolylineData(MyPE) % Prev(m,2), PL_local(m,2))
+              PolylineData(MyPE) % Prev(m,2), PL_local(m,2), ElemOfLine(MAX(1,m)))
           PolylineData(MyPe) % Vals = 0.0_dp
           PolylineData(MyPe) % Next(:,1) = 0
           PolylineData(MyPe) % Prev(:,1) = 0
@@ -3945,7 +3947,16 @@ CONTAINS
           IsoMesh % Nodes % x(PL_local(m,2)) = PolylineData(MyPe) % Vals(m,2)
           IsoMesh % Nodes % y(PL_local(m,2)) = PolylineData(MyPe) % Vals(m,4)
         END DO
-        CALL DeallocateMeshLines(IsoMesh, RemoveLines)
+
+        ! RemoveLines is per polyline line; skipped (zero-length) elements have no line
+        ALLOCATE(RemoveElems(PEs, MAX(1,IsoMesh % NumberOfBulkElements)))
+        RemoveElems = .FALSE.
+        DO m=1,PolylineData(MyPe) % nLines
+          RemoveElems(MyPe, ElemOfLine(m)) = RemoveLines(MyPe, m)
+        END DO
+        CALL DeallocateMeshLines(IsoMesh, RemoveElems)
+        DEALLOCATE(RemoveElems)
+
       END IF
       CALL DeallocatePolyLines(RemoveLines, nCol)
 
@@ -4227,7 +4238,7 @@ CONTAINS
       REAL(KIND=dp) :: OldArea(:)
 
       INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
-      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt, nFlip, g0
+      INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt, nFlip, g0, nCancel
       INTEGER, ALLOCATABLE :: Off(:), PartOf(:), IdxOf(:), GNext(:), GPrev(:), CrossA(:), CrossB(:), &
           Key(:), Order(:), Path(:,:)
       REAL(KIND=dp), ALLOCATABLE :: CrossX(:,:), P(:,:), Seg(:,:)
@@ -4298,6 +4309,10 @@ CONTAINS
         nFlip = nFlip + 1
       END DO
       DEALLOCATE(Visited)
+
+      ! Coincident segments of opposite direction (two sides of the front met exactly, e.g. a
+      ! neck that closes in this step) enclose nothing: remove them and join the ends
+      CALL RemoveCoincident(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, nCancel)
 
       ! Open ends must stay on the domain boundary: cut where the moved front leaves
       ! through it, or extend an end that stops short of it
@@ -4524,10 +4539,11 @@ CONTAINS
       WRITE(Message,'(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') 'Front crossings: ',nFirst,', loops deleted: ',nDel, &
           ' (enclosed bays ',nBay,'), loops kept: ',nKept,', skipped: ',nSkip,', inside unknown: ',nUnknown, &
           ', folds removed: ',nFold,', reversed closed lines removed: ',nFlip
-      CALL Info('RemoveFrontLoops',Message,Level=6)
+      CALL Info('RemoveFrontLoops','Coincident opposite segments removed: '//I2S(nCancel),Level=8)
+      CALL Info('RemoveFrontLoops',Message,Level=8)
       WRITE(Message,'(A,I0,A,I0,A,I0,A,I0)') 'Rounds: ',nPass,', crossings found again after removal: ',nAgain, &
           ', ends cut at the boundary: ',nCut,', ends extended to it: ',nExt
-      CALL Info('RemoveFrontLoops',Message,Level=6)
+      CALL Info('RemoveFrontLoops',Message,Level=8)
 
     END SUBROUTINE RemoveFrontLoops
 
@@ -4617,6 +4633,141 @@ CONTAINS
       CALL Info('FrontToBoundary','Domain boundary edges: '//I2S(n),Level=8)
     END SUBROUTINE GetBoundaryEdges
 
+    !------------------------------------------------------------------------------
+    !> Remove front segments that lie on another segment of opposite direction (a zero-width
+    !> part of the front) and rejoin neighbouring segments
+    !------------------------------------------------------------------------------
+    SUBROUTINE RemoveCoincident(nTot, PartOf, IdxOf, GNext, GPrev, OnFront, RemoveLines, nCancel)
+      INTEGER :: nTot, PartOf(:), IdxOf(:), GNext(:), GPrev(:), nCancel
+      LOGICAL :: OnFront(:), RemoveLines(:,:)
+      INTEGER :: a, b, g, w, wb
+      REAL(KIND=dp) :: pa(4), pb(4), ua(2), ub(2), La, Lb, tol, m(2), t, d0, d1, best, pe(2), Lg
+      LOGICAL, ALLOCATABLE :: Gone(:), Used(:)
+      LOGICAL :: InEnd, OutStart
+
+      nCancel = 0
+      ALLOCATE(Gone(nTot), Used(nTot))
+      Gone = .FALSE.; Used = .FALSE.
+      DO a=1,nTot
+        IF(.NOT. OnFront(a)) CYCLE
+        CALL CCSeg(a, PartOf, IdxOf, pa, ua, La)
+        IF(La < TINY(La)) CYCLE
+        m = 0.5_dp * (/ pa(1)+pa(2), pa(3)+pa(4) /)
+
+        DO b=1,nTot
+          IF(b == a .OR. .NOT. OnFront(b)) CYCLE
+          CALL CCSeg(b, PartOf, IdxOf, pb, ub, Lb)
+          IF(Lb < TINY(Lb)) CYCLE
+
+          ! numerical coincidence: a small fraction of the segment length
+          tol = 1.0e-3_dp * MIN(La, Lb) + FrontTol * MAX(1.0_dp, MAXVAL(ABS(pa)))
+          IF(MIN(pa(1),pa(2)) > MAX(pb(1),pb(2)) + tol .OR. MAX(pa(1),pa(2)) < MIN(pb(1),pb(2)) - tol) CYCLE
+          IF(MIN(pa(3),pa(4)) > MAX(pb(3),pb(4)) + tol .OR. MAX(pa(3),pa(4)) < MIN(pb(3),pb(4)) - tol) CYCLE
+          IF(SUM(ua*ub) > -1.0_dp + 1.0e-6_dp) CYCLE
+
+          ! both ends of a on the line of b, and the midpoint of a inside b
+          d0 = ABS((pa(1)-pb(1))*ub(2) - (pa(3)-pb(3))*ub(1))
+          d1 = ABS((pa(2)-pb(1))*ub(2) - (pa(4)-pb(3))*ub(1))
+          IF(MAX(d0,d1) > tol) CYCLE
+          t = (m(1)-pb(1))*ub(1) + (m(2)-pb(3))*ub(2)
+          IF(t < -tol .OR. t > Lb + tol) CYCLE
+
+          Gone(a) = .TRUE.
+          EXIT
+        END DO
+      END DO
+      IF(.NOT. ANY(Gone)) RETURN
+
+      ! Join: a kept segment ending at a removed stretch (link to a removed segment, or an
+      ! open end at one, e.g. a link broken at a node shared by more segments) to the nearest
+      ! kept segment starting at one
+      DO g=1,nTot
+        IF(.NOT. OnFront(g) .OR. Gone(g)) CYCLE
+        InEnd = .FALSE.
+
+        IF(GNext(g) > 0) THEN
+          InEnd = Gone(GNext(g))
+        ELSE IF(GNext(g) == 0) THEN
+          pe = (/ PolylineData(PartOf(g)) % Vals(IdxOf(g),2), PolylineData(PartOf(g)) % Vals(IdxOf(g),4) /)
+          InEnd = CCNear(pe, Gone, nTot, PartOf, IdxOf, Lg)
+        END IF
+
+        IF(.NOT. InEnd) CYCLE
+        pe = (/ PolylineData(PartOf(g)) % Vals(IdxOf(g),2), PolylineData(PartOf(g)) % Vals(IdxOf(g),4) /)
+        IF(.NOT. CCNear(pe, Gone, nTot, PartOf, IdxOf, Lg)) Lg = 0.0_dp
+
+        best = HUGE(best); wb = 0
+        DO w=1,nTot
+          IF(.NOT. OnFront(w) .OR. Gone(w) .OR. Used(w) .OR. w == g) CYCLE
+          OutStart = .FALSE.
+          pb(1:2) = (/ PolylineData(PartOf(w)) % Vals(IdxOf(w),1), PolylineData(PartOf(w)) % Vals(IdxOf(w),3) /)
+          IF(GPrev(w) > 0) THEN
+            OutStart = Gone(GPrev(w))
+          ELSE IF(GPrev(w) == 0) THEN
+            OutStart = CCNear(pb(1:2), Gone, nTot, PartOf, IdxOf, d1)
+          END IF
+          IF(.NOT. OutStart) CYCLE
+          d0 = SQRT(SUM((pb(1:2)-pe)**2))
+          IF(d0 < best) THEN
+            best = d0; wb = w
+          END IF
+        END DO
+
+        IF(wb == 0) CYCLE
+        IF(best > 2.0_dp * MAX(Lg, 1.0e-3_dp) + FrontTol * MAX(1.0_dp, MAXVAL(ABS(pe)))) CYCLE
+
+        CALL SetFrontPoint(PartOf(wb), IdxOf(wb), 1, pe)
+        GNext(g) = wb; GPrev(wb) = g; Used(wb) = .TRUE.
+      END DO
+
+      DO g=1,nTot
+        IF(.NOT. Gone(g)) CYCLE
+        OnFront(g) = .FALSE.
+        RemoveLines(PartOf(g), IdxOf(g)) = .TRUE.
+        nCancel = nCancel + 1
+      END DO
+
+      ! kept segments still pointing at removed ones become open ends
+      DO g=1,nTot
+        IF(.NOT. OnFront(g)) CYCLE
+        IF(GNext(g) > 0) THEN
+          IF(Gone(GNext(g))) GNext(g) = 0
+        END IF
+        IF(GPrev(g) > 0) THEN
+          IF(Gone(GPrev(g))) GPrev(g) = 0
+        END IF
+      END DO
+
+    END SUBROUTINE RemoveCoincident
+
+    SUBROUTINE CCSeg(k, PartOf, IdxOf, p, u, L)
+      INTEGER :: k, PartOf(:), IdxOf(:)
+      REAL(KIND=dp) :: p(4), u(2), L
+
+      p = PolylineData(PartOf(k)) % Vals(IdxOf(k),1:4)
+      u = (/ p(2)-p(1), p(4)-p(3) /); L = SQRT(SUM(u**2))
+      IF(L > TINY(L)) u = u / L
+    END SUBROUTINE CCSeg
+
+    !> Is q at an end point of a removed segment (Gone)? Lr: the longest such segment
+    FUNCTION CCNear(q, Gone, nTot, PartOf, IdxOf, Lr) RESULT(Near)
+      REAL(KIND=dp) :: q(2), Lr
+      LOGICAL :: Gone(:)
+      INTEGER :: nTot, PartOf(:), IdxOf(:)
+      LOGICAL :: Near
+      INTEGER :: k
+      REAL(KIND=dp) :: p(4), u(2), L, tolE
+
+      Near = .FALSE.; Lr = 0.0_dp
+      DO k=1,nTot
+        IF(.NOT. Gone(k)) CYCLE
+        CALL CCSeg(k, PartOf, IdxOf, p, u, L)
+        tolE = 1.0e-3_dp * L + FrontTol * MAX(1.0_dp, MAXVAL(ABS(q)))
+        IF(SQRT((p(1)-q(1))**2 + (p(3)-q(2))**2) <= tolE .OR. SQRT((p(2)-q(1))**2 + (p(4)-q(2))**2) <= tolE) THEN
+          Near = .TRUE.; Lr = MAX(Lr, L)
+        END IF
+      END DO
+    END FUNCTION CCNear
 
     !------------------------------------------------------------------------------
     !> Keep the open ends of the moved front on the domain boundary. Near each end
