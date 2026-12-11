@@ -3552,7 +3552,7 @@ CONTAINS
       INTEGER :: MyPe,PEs,Phase,counter,SharedCount,nMax
       LOGICAL, ALLOCATABLE :: Skip(:),RemoveLines(:,:),RemoveElems(:,:)
       INTEGER, ALLOCATABLE :: ElemOfLine(:)
-      REAL(KIND=dp), ALLOCATABLE :: OldArea(:)
+      REAL(KIND=dp), ALLOCATABLE :: OldArea(:,:)
       TYPE(ValueList_t), POINTER :: Params
       !------------------------------------------------------------------------------
 
@@ -4181,42 +4181,44 @@ CONTAINS
     !> isoline mesh coordinates kept in xOld, yOld, in the global segment order.
     SUBROUTINE FrontOldArea(PL_local, OldArea)
       INTEGER :: PL_local(:,:)
-      REAL(KIND=dp), ALLOCATABLE :: OldArea(:)
+      REAL(KIND=dp), ALLOCATABLE :: OldArea(:,:)
 
       INTEGER :: k, m, n, PEs, MyPe, ierr
       INTEGER, ALLOCATABLE :: Cnt(:), Dsp(:)
-      REAL(KIND=dp), ALLOCATABLE :: Loc(:)
+      REAL(KIND=dp), ALLOCATABLE :: Loc(:,:)
 
       PEs = ParEnv % PEs
       MyPe = ParEnv % MyPe + 1
       ALLOCATE(Cnt(PEs), Dsp(PEs))
       DO k=1,PEs
-        Cnt(k) = PolylineData(k) % nLines
+        Cnt(k) = 3 * PolylineData(k) % nLines
       END DO
       Dsp(1) = 0
       DO k=2,PEs
         Dsp(k) = Dsp(k-1) + Cnt(k-1)
       END DO
-      ALLOCATE(OldArea(MAX(1,SUM(Cnt))))
+      ALLOCATE(OldArea(3, MAX(1,SUM(Cnt)/3)))
       OldArea = 0.0_dp
 
       n = PolylineData(MyPe) % nLines
-      ALLOCATE(Loc(MAX(1,n)))
+      ALLOCATE(Loc(3, MAX(1,n)))
       Loc = 0.0_dp
       IF(ALLOCATED(xOld)) THEN
         IF(SIZE(xOld) == SIZE(x)) THEN
           DO m=1,n
-            Loc(m) = 0.5_dp * (xOld(PL_local(m,1)) * yOld(PL_local(m,2)) - &
+            Loc(1,m) = 0.5_dp * (xOld(PL_local(m,1)) * yOld(PL_local(m,2)) - &
                 xOld(PL_local(m,2)) * yOld(PL_local(m,1)))
+            Loc(2,m) = xOld(PL_local(m,2)) - xOld(PL_local(m,1))
+            Loc(3,m) = yOld(PL_local(m,2)) - yOld(PL_local(m,1))
           END DO
         END IF
       END IF
 
       IF(PEs > 1) THEN
-        CALL MPI_ALLGATHERV(Loc, n, MPI_DOUBLE_PRECISION, OldArea, Cnt, Dsp, &
+        CALL MPI_ALLGATHERV(Loc, 3*n, MPI_DOUBLE_PRECISION, OldArea, Cnt, Dsp, &
             MPI_DOUBLE_PRECISION, Solver % Matrix % Comm, ierr)
       ELSE
-        OldArea(1:n) = Loc(1:n)
+        OldArea(:,1:n) = Loc(:,1:n)
       END IF
 
     END SUBROUTINE FrontOldArea
@@ -4235,7 +4237,7 @@ CONTAINS
     !------------------------------------------------------------------------------
     SUBROUTINE RemoveFrontLoops(RemoveLines, OldArea)
       LOGICAL :: RemoveLines(:,:)
-      REAL(KIND=dp) :: OldArea(:)
+      REAL(KIND=dp) :: OldArea(:,:)
 
       INTEGER :: PEs, MyPe, nTot, nCross, c, k, i, j, g, gA, gB, lp, m, nDel, nBay, nKept, nSkip, nUnknown
       INTEGER :: Drop, Keep, nP(2), gS(2), nFold, pass, nPass, nAgain, nFirst, nCut, nExt, nFlip, g0, nCancel
@@ -4244,7 +4246,7 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE :: CrossX(:,:), P(:,:), Seg(:,:)
       LOGICAL, ALLOCATABLE :: OnFront(:), Visited(:)
       LOGICAL :: Closed
-      REAL(KIND=dp) :: A0, A1, v(4)
+      REAL(KIND=dp) :: A0, A1, P1, Lo, v(4)
       LOGICAL :: ok(2), IsReal(2), IsBay(2), Stays(2), FillBays, Found, Inside
       REAL(KIND=dp) :: Xp(2), Len(2), Area, Q(2), val, Buf(2)
       LOGICAL, SAVE :: Warned3D = .FALSE.
@@ -4277,19 +4279,23 @@ CONTAINS
       OnFront = .TRUE.
 
       ! A closed line whose orientation reversed in the move has shrunk through itself
-      ! (a hole or island narrower than the move): remove it
+      ! (a hole or island narrower than the move): remove it. Orientation is checked
+      ! globally (signed area) and locally (signed perimeter: the new segments projected on
+      ! the old directions), as a line moved through its own centre keeps its area sign.
       nFlip = 0
       ALLOCATE(Visited(nTot))
       Visited = .FALSE.
       DO g0=1,nTot
         IF(Visited(g0)) CYCLE
-        g = g0; m = 0; A0 = 0.0_dp; A1 = 0.0_dp; Closed = .FALSE.
+        g = g0; m = 0; A0 = 0.0_dp; A1 = 0.0_dp; P1 = 0.0_dp; Closed = .FALSE.
         DO
           Visited(g) = .TRUE.
           m = m + 1
           v = PolylineData(PartOf(g)) % Vals(IdxOf(g),1:4)
-          A0 = A0 + OldArea(g)
+          A0 = A0 + OldArea(1,g)
           A1 = A1 + 0.5_dp * (v(1)*v(4) - v(2)*v(3))
+          Lo = SQRT(OldArea(2,g)**2 + OldArea(3,g)**2)
+          IF(Lo > TINY(Lo)) P1 = P1 + ((v(2)-v(1)) * OldArea(2,g) + (v(4)-v(3)) * OldArea(3,g)) / Lo
           g = GNext(g)
           IF(g <= 0) EXIT
           IF(g == g0) THEN
@@ -4298,7 +4304,8 @@ CONTAINS
           END IF
           IF(Visited(g) .OR. m > nTot) EXIT
         END DO
-        IF(.NOT. Closed .OR. A0 * A1 >= 0.0_dp) CYCLE
+        IF(.NOT. Closed) CYCLE
+        IF(A0 * A1 >= 0.0_dp .AND. P1 >= 0.0_dp) CYCLE
         g = g0
         DO
           OnFront(g) = .FALSE.
