@@ -26,7 +26,7 @@
 ! *  Email:   Thomas.Zwinger@csc.fi
 ! *  Web:      http://elmerice.elmerfem.org
 ! *  Address: CSC - Scientific Computing Ltd.
-! *           Keilaranta 14
+! *           Keilalahdentie 1, P.O. Box 405
 ! *           02101 Espoo, Finland 
 ! *
 ! *  Original Date: 

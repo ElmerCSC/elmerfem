@@ -26,7 +26,7 @@
 ! *  Email:   Thomas.Zwinger@csc.fi, Juha.Ruokolainen@csc.fi 
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - Scientific Computing Ltd.
-! *           Keilaranta 14
+! *           Keilalahdentie 1, P.O. Box 405
 ! *           02101 Espoo, Finland 
 ! *
 ! *  Original Date: 14 May 2007

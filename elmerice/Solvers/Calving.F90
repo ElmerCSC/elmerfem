@@ -36,7 +36,7 @@
 ! *  Email:   jat39@st-andrews.ac.uk
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
-! *           Keilaranta 14
+! *           Keilalahdentie 1, P.O. Box 405
 ! *           02101 Espoo, Finland 
 ! *
 ! *  Original Date: 10.11.2014

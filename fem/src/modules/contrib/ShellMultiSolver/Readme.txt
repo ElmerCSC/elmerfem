@@ -4,7 +4,7 @@ ORIGINAL SOLVER: 2000-2001
 THE REISSNER-MINDLIN FACET SHELL SOLVER MODULE FOR COMPOSITE LAMINATES
 Mikko Lyly
 CSC - IT Center for Science Ltd.
-Keilaranta 14, P.O. BOX 405
+Keilalahdentie 1, P.O. Box 405
 02101 Espoo, Finland
 EMail: elmeradm@csc.fi
 

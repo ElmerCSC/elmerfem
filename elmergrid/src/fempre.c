@@ -1,26 +1,10 @@
 /*  
    ElmerGrid - A simple mesh generation and manipulation utility  
-   Copyright (C) 1995- , CSC - IT Center for Science Ltd.   
+   SPDX-FileCopyrightText: 1995- CSC - IT Center for Science Ltd.
 
    Author: Peter Raback
-   Email: elmeradm@csc.fi
-   Address: CSC - IT Center for Science Ltd.
-            Keilaranta 14
-            02101 Espoo, Finland
 
-   This program is free software; you can redistribute it and/or
-   modify it under the terms of the GNU General Public License
-   as published by the Free Software Foundation; either version 2
-   of the License, or (at your option) any later version.
-
-   This program is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-   GNU General Public License for more details.
-
-   You should have received a copy of the GNU General Public License
-   along with this program; if not, write to the Free Software
-   Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+   SPDX-License-Identifier: LGPL-2.1-or-later
 */
 
 /****************************************************************************
@@ -91,7 +75,7 @@ int main(int argc, char *argv[])
   printf("Version: %s (Rev: NA, Compiled: NA)\n",ELMER_FEM_VERSION);
 #endif
 #endif
-  printf("This program is free software licensed under GPL\n");
+  printf("This program is free software licensed under LGPL\n");
   printf("==================================================================\n");
   
   InitParameters(&eg);

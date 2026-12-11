@@ -7,7 +7,7 @@
 //  Authors: thomas Zwinger, Thorsten Malm
 //  Email: Thomas.Zwinger@csc.fi
 //  Address: CSC - IT Center for Science Ltd.
-//  Keilaranta 14
+//  Keilalahdentie 1, P.O. Box 405
 //  02101 Espoo, Finland
 //
 //  This program is free software; you can redistribute it and/or

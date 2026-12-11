@@ -1,6 +1,14 @@
+!/*****************************************************************************/
+! *
+! *  Elmer, A Finite Element Software for Multiphysical Problems
+! *
+! *  SPDX-FileCopyrightText: 1995- CSC - IT Center for Science Ltd.
+! *
+! *  SPDX-License-Identifier: LGPL-2.1-or-later
+! *
+! *****************************************************************************/
 !
 ! *  Authors: Mika Malinen
-! *  Email:   mika.malinen@csc.fi
 ! *  Original Date: March 8, 2019
 !  
 ! Adds plastic behviour models plastic (small strain) and fplastic (large strain)

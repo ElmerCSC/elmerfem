@@ -21,23 +21,8 @@ implied. See the License for the specific language governing
 permissions and limitations under the License.
 
 
-elmergrid GPL Exception v. 1.0
-==============================
+Optional libraries
+------------------
 
-Additional rights granted by the copyright holder, beyond GPL version 2.
--------------------------------------------------------------------------
-
-As an exception to the conditions of Gnu General Public Licence version 2
-(GPL-2), CSC - IT Center for Science Ltd., the copyright holder of
-elmergrid, hereby grants you the right to link the source code within this
-directory against any versions of the libraries
-
-"METIS" by Regents of the University of Minnesota
-"Scotch" by François Pellegrini
-
-You may also link ElmerGUI against any later versions of METIS or Scotch,
-provided that the license permits such usage. The license terms for the
-METIS library are above, and the CeCILL-C license terms for the Scotch
-library can be found from
-
-http://www.labri.fr/perso/pelegrin/scotch/
+ElmerGrid may optionally be linked against the Scotch library by Francois Pellegrini,
+released under the CeCILL-C license, see http://www.labri.fr/perso/pelegrin/scotch/

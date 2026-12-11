@@ -26,7 +26,7 @@
 ! *  Email:   olivier.gagliardini@ujf-grenoble.fr, m_werder@sfu.ca 
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - Scientific Computing Ltd.
-! *           Keilaranta 14
+! *           Keilalahdentie 1, P.O. Box 405
 ! *           02101 Espoo, Finland 
 ! *
 ! *  Original Date: 15 February 2013

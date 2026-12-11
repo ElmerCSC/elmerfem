@@ -13,18 +13,7 @@
 ! *
 ! *                    Author:       Juha Ruokolainen
 ! *
-! *                 Address: CSC - IT Center for Science Ltd.
-! *                        Keilaranta 14, P.O. BOX 405
-! *                          02101 Espoo, Finland
-! *                          Tel. +358 0 457 2723
-! *                        Telefax: +358 0 457 2302
-! *                      EMail: Juha.Ruokolainen@csc.fi
-! *
 ! *                       Date: 04 Oct 2000
-! *
-! *                Modified by:
-! *
-! *       Date of modification:
 ! *
 ! ****************************************************************************/
 

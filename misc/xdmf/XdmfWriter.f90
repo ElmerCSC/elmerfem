@@ -34,7 +34,7 @@
 ! *  Email:   Juha.Ruokolainen@csc.fi
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
-! *           Keilaranta 14
+! *           Keilalahdentie 1, P.O. Box 405
 ! *           02101 Espoo, Finland 
 ! *
 ! *  Original Date: 11 Feb 2011

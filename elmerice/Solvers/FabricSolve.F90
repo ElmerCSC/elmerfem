@@ -26,7 +26,7 @@
 ! *  Email:   Juha.Ruokolainen@csc.fi
 ! *  Web:     http://elmerice.elmerfem.org
 ! *  Address: CSC - IT Center for Science Ltd.
-! *           Keilaranta 14
+! *           Keilalahdentie 1, P.O. Box 405
 ! *           02101 Espoo, Finland 
 ! *
 ! *       Date of modification: 03/05

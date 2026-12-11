@@ -1,6 +1,5 @@
 !
 ! *  Authors: Mika Malinen
-! *  Email:   mika.malinen@csc.fi
 ! *  Original Date: March 8, 2019
 !
 !------------------------------------------------------------------------------
