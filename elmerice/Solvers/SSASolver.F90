@@ -97,6 +97,11 @@
   REAL(KIND=dp) :: DetJ,UnLimit,un,un_max,FillValue
 
   INTEGER :: pass, OrigIndex
+  TYPE(Variable_t), POINTER :: ESol
+  LOGICAL :: UseStrain, StrainNow
+  INTEGER :: nnOrig
+  REAL(KIND=dp), ALLOCATABLE :: LagE(:)
+  CHARACTER(LEN=MAX_NAME_LEN) :: LagName
   REAL(KIND=dp) :: PieceArea, PieceVal
   REAL(KIND=dp), ALLOCATABLE :: SplitSum(:), SplitArea(:)
   TYPE(Mesh_t), POINTER :: PostOrigMesh
@@ -168,6 +173,27 @@
     IF( ASSOCIATED(HSol) ) THEN
       IF( HSol % TYPE /= Variable_on_splitfem .OR. .NOT. ASSOCIATED(HSol % PrevValues) ) NULLIFY( HSol )
     END IF
+  END IF
+
+  ! Lagged strain rate: last converged nodal strain rate, used in the first nonlinear iteration for new nodes
+  NULLIFY( ESol )
+  LagName = ListGetString( SolverParams, 'SSA Lagged Strain Rate Variable', UseStrain )
+  IF( UseStrain .AND. .NOT. (Solver % SplitFEM .AND. &
+      ListGetLogical( Model % Simulation, 'SplitFEM Polyline History', Found )) ) THEN
+    CALL Warn( SolverName, 'SSA Lagged Strain Rate needs SplitFEM and SplitFEM Polyline History, ignoring it' )
+    UseStrain = .FALSE.
+  END IF
+  IF( UseStrain ) THEN
+    IF( STDOFs /= 2 ) CALL Fatal( SolverName, 'SSA Lagged Strain Rate is only implemented for 2D SSA' )
+    ESol => VariableGet( Solver % Mesh % Variables, TRIM(LagName), UnFoundFatal=.TRUE. )
+    ! SplitFEM only carries the field to newly covered points if it is an isoline variable
+    DO i=1,100
+      IF( ListGetString( Model % Simulation, 'Isoline Variable '//I2S(i), Found) == TRIM(LagName) ) EXIT
+      IF( .NOT. Found ) CALL Fatal( SolverName, &
+          TRIM(LagName)//' should be an >Isoline Variable< when using the SSA lagged strain rate')
+    END DO
+    nnOrig = SIZE( ESol % Perm )
+    ALLOCATE( LagE(Solver % Mesh % MaxElementNodes) )
   END IF
 
 !  Sub - element GL parameterisation
@@ -348,10 +374,20 @@
       NodalV = 0.0_dp
       IF (STDOFs == 2) NodalV(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+2)
 
-      CALL LocalMatrixUVSSA (  STIFF, FORCE, Element, n, ElementNodes, NodalGravity, &
-           NodalDensity, NodalViscosity, NodalZb, NodalZs, NodalU, NodalV, &
-           SEP,rhow, &
-           cn, MinSRInv, MinH , STDOFs, Newton)
+      StrainNow = .FALSE.
+      IF( UseStrain .AND. iter == 1 ) StrainNow = GetLaggedStrainRate( NodeIndexes, n )
+
+      IF( StrainNow ) THEN
+        CALL LocalMatrixUVSSA (  STIFF, FORCE, Element, n, ElementNodes, NodalGravity, &
+             NodalDensity, NodalViscosity, NodalZb, NodalZs, NodalU, NodalV, &
+             SEP,rhow, &
+             cn, MinSRInv, MinH , STDOFs, Newton, LagE(1:n))
+      ELSE
+        CALL LocalMatrixUVSSA (  STIFF, FORCE, Element, n, ElementNodes, NodalGravity, &
+             NodalDensity, NodalViscosity, NodalZb, NodalZs, NodalU, NodalV, &
+             SEP,rhow, &
+             cn, MinSRInv, MinH , STDOFs, Newton)
+      END IF
 
       CALL DefaultUpdateEquations( STIFF, FORCE )
 
@@ -485,6 +521,8 @@
     !------------------------------------------------------------------------------
 
   END DO ! Loop Non-Linear Iterations
+
+  IF( UseStrain ) CALL SaveStrainRate()
 
   !!!! some post-processing... compute:
   !!  - element mean friction
@@ -673,6 +711,111 @@
 
   
 CONTAINS
+  !------------------------------------------------------------------------------------------
+  ! Lagged strain rate at the nodes of an element, only where the front has advanced over it
+  ! since the last timestep. Cut points interpolate it along their edge.
+  !------------------------------------------------------------------------------------------
+  FUNCTION GetLaggedStrainRate( Indexes, n ) RESULT( Got )
+    INTEGER :: Indexes(:), n
+    LOGICAL :: Got
+    INTEGER :: i, j, ia, ib
+    REAL(KIND=dp) :: r
+
+    Got = .FALSE.
+    IF( ANY( Indexes(1:n) <= 0 ) ) RETURN
+    DO i=1,n
+      IF( SplitFEMNewlyCovered( Solver % Mesh, nnOrig, Indexes(i) ) ) EXIT
+    END DO
+    IF( i > n ) RETURN
+
+    DO i=1,n
+      j = Indexes(i)
+      IF( j <= 0 ) RETURN
+      IF( j <= nnOrig ) THEN
+        IF( ESol % Perm(j) == 0 ) RETURN
+        LagE(i) = ESol % Values(ESol % Perm(j))
+      ELSE
+        ia = Solver % Mesh % Edges(j-nnOrig) % NodeIndexes(1)
+        ib = Solver % Mesh % Edges(j-nnOrig) % NodeIndexes(2)
+        IF( ESol % Perm(ia) == 0 .OR. ESol % Perm(ib) == 0 ) RETURN
+        r = Model % CutInterp(j-nnOrig)
+        LagE(i) = r * ESol % Values(ESol % Perm(ia)) + (1-r) * ESol % Values(ESol % Perm(ib))
+      END IF
+    END DO
+    Got = ALL( LagE(1:n) > 0.0_dp )
+  END FUNCTION GetLaggedStrainRate
+
+  !------------------------------------------------------------------------------------------
+  ! Save the converged strain rate at the nodes, area weighted over the elements and
+  ! the ice covered SplitFEM pieces.
+  !------------------------------------------------------------------------------------------
+  SUBROUTINE SaveStrainRate()
+    REAL(KIND=dp), ALLOCATABLE :: EAcc(:), EW(:)
+    REAL(KIND=dp) :: EeEl, AEl
+    INTEGER :: i, j, t, n, pass
+
+    ALLOCATE( EAcc(nnOrig), EW(nnOrig) )
+    EAcc = 0.0_dp
+    EW = 0.0_dp
+    DO pass=1,2
+      IF( pass == 2 ) THEN
+        IF( .NOT. (Solver % SplitFEM .AND. Solver % SplitFEMActive) ) EXIT
+        CALL SplitFEMSetAddMesh(Solver)
+      END IF
+      DO t=1,Solver % NumberOfActiveElements
+        Element => GetActiveElement(t)
+        n = GetElementNOFNodes()
+        NodeIndexes => Element % NodeIndexes
+        ElementNodes % x(1:n) = Solver % Mesh % Nodes % x(NodeIndexes)
+        ElementNodes % y(1:n) = Solver % Mesh % Nodes % y(NodeIndexes)
+        ElementNodes % z(1:n) = 0.0_dp
+        NodalU(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+1)
+        NodalV(1:n) = VeloSol % Values(STDOFs*(VeloSol % Perm(NodeIndexes(1:n))-1)+2)
+        CALL ElementStrainRate( Element, n, ElementNodes, NodalU, NodalV, EeEl, AEl )
+        DO i=1,n
+          j = NodeIndexes(i)
+          IF( j > nnOrig ) CYCLE
+          EAcc(j) = EAcc(j) + EeEl * AEl
+          EW(j) = EW(j) + AEl
+        END DO
+      END DO
+      IF( pass == 2 ) CALL SplitFEMSetOrigMesh(Solver)
+    END DO
+    DO j=1,nnOrig
+      IF( EW(j) > 0.0_dp .AND. ESol % Perm(j) > 0 ) ESol % Values(ESol % Perm(j)) = EAcc(j) / EW(j)
+    END DO
+    DEALLOCATE( EAcc, EW )
+  END SUBROUTINE SaveStrainRate
+
+  !------------------------------------------------------------------------------------------
+  ! Element mean of the strain rate invariant Ee used in LocalMatrixUVSSA, and the element area.
+  !------------------------------------------------------------------------------------------
+  SUBROUTINE ElementStrainRate( Element, n, Nodes, LU, LV, EeEl, AEl )
+    TYPE(Element_t), POINTER :: Element
+    INTEGER :: n
+    TYPE(Nodes_t) :: Nodes
+    REAL(KIND=dp) :: LU(:), LV(:), EeEl, AEl
+    TYPE(GaussIntegrationPoints_t) :: IPs
+    REAL(KIND=dp) :: B(n), dB(n,3), dJ, ex, ey, ez, exy
+    LOGICAL :: st
+    INTEGER :: k
+
+    IPs = GaussPoints( Element )
+    EeEl = 0.0_dp
+    AEl = 0.0_dp
+    DO k=1,IPs % n
+      st = ElementInfo( Element, Nodes, IPs % U(k), IPs % V(k), IPs % W(k), dJ, B, dB )
+      ex = SUM(LU(1:n)*dB(1:n,1))
+      ey = SUM(LV(1:n)*dB(1:n,2))
+      ez = -ex-ey
+      exy = 0.5_dp*(SUM(LU(1:n)*dB(1:n,2)) + SUM(LV(1:n)*dB(1:n,1)))
+      EeEl = EeEl + (0.5_dp*(ex*ex+ey*ey+ez*ez) + exy*exy) * dJ * IPs % s(k)
+      AEl = AEl + dJ * IPs % s(k)
+    END DO
+    IF( AEl > 0.0_dp ) EeEl = EeEl / AEl
+  END SUBROUTINE ElementStrainRate
+
+  !------------------------------------------------------------------------------------------
   ! SplitFEM: Zs and Zb are only known at the mesh nodes. For the nodes on the front get them
   ! from the thickness there: the previous one, or the one that was solved in this timestep.
   !------------------------------------------------------------------------------------------
@@ -706,8 +849,9 @@ CONTAINS
   SUBROUTINE LocalMatrixUVSSA(  STIFF, FORCE, Element, n, Nodes, gravity, &
        Density, Viscosity, LocalZb, LocalZs, LocalU, LocalV, &
        SEP,rhow, &
-       cm, MinSRInv, MinH, STDOFs , Newton )
+       cm, MinSRInv, MinH, STDOFs , Newton, LagE )
     !------------------------------------------------------------------------------
+    REAL(KIND=dp), OPTIONAL :: LagE(:)
     REAL(KIND=dp) :: STIFF(:,:), FORCE(:), gravity(:), Density(:), &
          Viscosity(:), LocalZb(:), LocalZs(:), &
          LocalU(:), LocalV(:)
@@ -798,6 +942,10 @@ CONTAINS
         ELSE
           Ee = Exx*Exx
         END IF
+
+        ! use last timestep's strain rate if present
+        IF( PRESENT(LagE) ) Ee = SUM( LagE(1:n) * Basis(1:n) )
+
         muder = eta * 0.5_dp * (2.0_dp**cm) * ((cm-1.0_dp)/2.0_dp) *  Ee**((cm-1.0_dp)/2.0_dp - 1.0_dp)
         IF (sqrt(Ee) < MinSRInv) THEN
           Ee = MinSRInv*MinSRInv

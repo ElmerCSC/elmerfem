@@ -106,7 +106,7 @@ MODULE SplitFemUtils
       SplitFEMVariableExtrapolate, SplitFEMSetOrigMesh, SplitFEMSetAddMesh, SplitFEMLevelSetUpdate, &
       CutInterfaceBC, CutInterfaceBulk, CutInterfaceCheck, CreateSplitFEMVariable, &
       SplitFEMRevert, SetSplitFEMBodies, SplitFEMOutput, SplitFEMEnrichVariable, &
-      SplitFEMSetBodies, SplitFEMRevertBodies, SplitFEMSwapVariables
+      SplitFEMSetBodies, SplitFEMRevertBodies, SplitFEMSwapVariables, SplitFEMNewlyCovered
 
   PUBLIC :: CutInterp, AddMeshOrigElement
   
@@ -1261,6 +1261,50 @@ CONTAINS
     Col = 0
 
   END FUNCTION GetPolylineColumn
+
+
+  ! Was this node (i <= nn) or cut point (i = nn + edge) outside the ice of the previous timestep?
+  ! Same test as in CreateSplitFEMVariable. False when the previous front is not known.
+  !---------------------------------------------------------------------------------
+  FUNCTION SplitFEMNewlyCovered(Mesh, nn, i) RESULT(New)
+    TYPE(Mesh_t) :: Mesh
+    INTEGER :: nn, i
+    LOGICAL :: New
+
+    INTEGER :: e, n1, n2
+    REAL(KIND=dp) :: r, s, s0
+
+    New = .FALSE.
+    IF(.NOT. ALLOCATED(PrevPolylineInside) .OR. .NOT. ALLOCATED(PrevPolylineInterp)) RETURN
+    IF(SIZE(PrevPolylineInside) /= nn) RETURN
+
+    IF(i <= nn) THEN
+      New = .NOT. PrevPolylineInside(i)
+      RETURN
+    END IF
+
+    e = i - nn
+    IF(e > SIZE(PrevPolylineInterp)) RETURN
+    n1 = Mesh % Edges(e) % NodeIndexes(1)
+    n2 = Mesh % Edges(e) % NodeIndexes(2)
+    IF(PrevPolylineInside(n1) .AND. PrevPolylineInside(n2)) RETURN
+
+    ! Distance of the new (s) and old (s0) front from the ice node, relative to the edge length.
+    r = CutInterp(e)
+    s = 1.0_dp
+    s0 = 0.0_dp
+    IF(PrevPolylineInterp(e) >= 0.0_dp) THEN
+      IF(PrevPolylineInside(n1)) THEN
+        s = 1-r
+        s0 = 1-PrevPolylineInterp(e)
+      ELSE
+        s = r
+        s0 = PrevPolylineInterp(e)
+      END IF
+    END IF
+    New = .NOT. (s0 > 0.0_dp .AND. s <= s0 * (1.0_dp + 1.0e-6_dp))
+
+  END FUNCTION SplitFEMNewlyCovered
 
 
   ! Value at the point of the previous front that is closest to (xp,yp).
