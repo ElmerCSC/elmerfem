@@ -169,6 +169,7 @@ CONTAINS
      IF ( ASSOCIATED( Matrix % FCT_W ) ) DEALLOCATE( Matrix % FCT_W )
 
      IF ( ASSOCIATED( Matrix % ILUValues ) )   DEALLOCATE( Matrix % ILUValues )
+     IF ( ASSOCIATED( Matrix % ILUValues4 ) )  DEALLOCATE( Matrix % ILUValues4 )
      IF ( ASSOCIATED( Matrix % ILURows ) )     DEALLOCATE( Matrix % ILURows )
      IF ( ASSOCIATED( Matrix % ILUCols ) )     DEALLOCATE( Matrix % ILUCols )
      IF ( ASSOCIATED( Matrix % ILUDiag ) )     DEALLOCATE( Matrix % ILUDiag )
@@ -178,6 +179,7 @@ CONTAINS
 
      IF ( ASSOCIATED( Matrix % CValues ) )     DEALLOCATE( Matrix % CValues )
      IF ( ASSOCIATED( Matrix % CILUValues ) )  DEALLOCATE( Matrix % CILUValues )
+     IF ( ASSOCIATED( Matrix % CILUValues4 ) ) DEALLOCATE( Matrix % CILUValues4 )
 
      ! Parallel collection state of the AMGX interface, see AMGXCollection_t.
      ! Allocatable components go with it.
