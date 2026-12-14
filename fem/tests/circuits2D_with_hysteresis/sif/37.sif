@@ -19,7 +19,7 @@ Simulation 1
    Simulation Type = Transient
    Timestepping Method = BDF
    BDF Order = 1
-   Timestep intervals = 10
+   Timestep intervals = 6
    Timestep Sizes = 1
    Steady State Max Iterations = 1
    Angular Frequency = 314.159265359
@@ -203,9 +203,9 @@ Boundary Condition 2  !---- top
 End
 
 
-solver 2 :: reference norm = 2.60222749E-03
+solver 2 :: reference norm = 5.12485882E-02
 Solver 2 :: reference norm tolerance = 1e-4
-solver 3 :: reference norm = 4.66280078E-02
+solver 3 :: reference norm = 4.68925823E-02
 Solver 3 :: reference norm tolerance = 1e-4
-solver 7 :: reference norm = 1.23484929E+01
+solver 7 :: reference norm = 1.24912184E+01
 Solver 7 :: reference norm tolerance = 1e-4

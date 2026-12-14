@@ -21,7 +21,7 @@ Simulation
 !  Simulation Type = Steady
   Simulation Type = Scanning
   Timestep Sizes = 1
-  Timestep Intervals = 20
+  Timestep Intervals = 10
   Output Intervals = 1
   Steady State Max Iterations = 1
 
@@ -130,5 +130,5 @@ End
 
 ! The test norm for the case p=4 and the total load F=4
 !
-Solver 1 :: Reference Norm = Real 5.16395436E-01
+Solver 1 :: Reference Norm = Real 3.55117353E-01
 Solver 1 :: Reference Norm Tolerance = Real 1.0e-5

@@ -16,7 +16,7 @@ Simulation
   Simulation Type = Steady State
   Steady State Max Iterations = 1
 
-  Max Output Level = 8
+  Max Output Level = 7
 !  Coordinate Scaling = 2e-2
 !  Coordinate Scaling = 50e-6
 End

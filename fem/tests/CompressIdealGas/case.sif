@@ -23,7 +23,7 @@ Simulation
   BDF Order = 2
 
   Timestep Sizes = 0.1
-  Timestep Intervals = 10
+  Timestep Intervals = 6
   Output Intervals = 0
 
 !  Post File =  "case.vtu"

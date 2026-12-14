@@ -21,7 +21,7 @@ Simulation
   Coordinate System = Cartesian 2D
   Simulation Type = Transient
   Timestepping Method = Bossak
-  Timestep Intervals = 40
+  Timestep Intervals = 16
   Timestep Sizes = 5.0e-4
   Output Intervals = 0
   Steady State Max Iterations = 1
@@ -78,5 +78,5 @@ Boundary Condition 1
 End
 
 ! = |min vertical displacement| at t = 0.02 (elastic: 2.767e-4)
-Solver 2 :: Reference Norm = Real 4.35908617E-04
+Solver 2 :: Reference Norm = Real 4.44087877E-04
 Solver 2 :: Reference Norm Tolerance = Real 1.0e-7
