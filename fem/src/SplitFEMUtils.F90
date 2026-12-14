@@ -3166,7 +3166,8 @@ CONTAINS
     INTEGER, ALLOCATABLE :: BayOff(:)
     INTEGER :: nBays, nKeepSign
     CHARACTER(:), ALLOCATABLE :: str       
-    LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive
+    LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive, Huygens, TrustH, SpeedMove
+    REAL(KIND=dp) :: valH
     LOGICAL, ALLOCATABLE :: Trust(:)
     INTEGER :: nVar,i,j,l,iAvoid,NNeighbours
     INTEGER, ALLOCATABLE :: Neighbours(:),nSend(:),nRecv(:)
@@ -3179,8 +3180,10 @@ CONTAINS
       INTEGER, ALLOCATABLE :: Prev(:,:), Next(:,:)
       REAL(KIND=dp) :: MeshBB(4)
     END TYPE PolylineData_t
-    TYPE(PolylineData_t),  ALLOCATABLE, TARGET, SAVE :: PolylineData(:)
+    TYPE(PolylineData_t),  ALLOCATABLE, TARGET, SAVE :: PolylineData(:), HuyData(:)
     REAL(KIND=dp), ALLOCATABLE, SAVE :: BndEdges(:,:)
+    INTEGER :: SDkmin = 0, SDimin = 0
+    LOGICAL, ALLOCATABLE :: BaySeg(:,:)
 
 
 
@@ -3240,12 +3243,25 @@ CONTAINS
     
     Nonzero = ListGetLogical( Params,'SplitFEM signed distance nonzero',Found )
     NormalMove = ListGetLogical( Params,'SplitFEM normal move',Found )
+    ! Huygens applies to a normal move only. The speed keywords that give one are read below,
+    ! after the pre-move block that already needs this flag, so they are checked here as well.
+    Huygens = ListGetLogical( Params,'SplitFEM Huygens',Found )
+    IF(Huygens) THEN
+      VPhi = ListGetCReal( Params,'Levelset Speed',Found )
+      SpeedMove = Found .AND. ABS(VPhi) > EPSILON(VPhi)
+      Huygens = NormalMove .OR. NonZero .OR. SpeedMove .OR. ListCheckPresent( Params,'Levelset Speed Variable' )
+    END IF
     NodeHistory = ListGetLogical( Params,'SplitFEM node history',Found )
     
     ALLOCATE(NodeDiff(Mesh % NumberOfNodes), Trust(Mesh % NumberOfNodes))
     NodeDiff = 0.0_dp; Trust = .FALSE.
     ALLOCATE(DistOld(Mesh % NumberOfNodes))
     DistOld = -1.0_dp
+    IF(Mesh % MeshDim == 3 .AND. ListGetLogical( Params,'SplitFEM Huygens',Found )) THEN
+      CALL Fatal('SplitFEMLevelsetUpdate','"SplitFEM Huygens" has not been tested in 3D')
+    END IF
+    ! Huygens: collective (all partitions), build the boundary edges before the node loop uses them
+    IF(Mesh % MeshDim == 2 .AND. .NOT. ALLOCATED(BndEdges) .AND. Huygens) CALL GetBoundaryEdges()
     IF(NodeHistory) THEN
       IF(.NOT. ALLOCATED(PolylineData)) THEN
         ALLOCATE(PolylineData(ParEnv % PEs))
@@ -3260,6 +3276,8 @@ CONTAINS
 
         val = SignedDistance(i, Trust(i))
         DistOld(i) = ABS(val)
+        ! Huygens: an open end on the domain boundary has no outside within the domain
+        IF(.NOT. Trust(i) .AND. Huygens) Trust(i) = OpenEndsOnBoundary(SDkmin, SDimin)
 
         IF(Trust(i)) THEN
           NodeDiff(i) = PhiVar2D % Values(j) - val
@@ -3330,6 +3348,15 @@ CONTAINS
     PhiMax = MAXVAL(ABS(PhiVar1D % Values)) 
     PhiMax = 1.01 * ( PhiMax + SQRT(Vx**2+Vy**2)*dt )
     
+    ! Huygens: keep the advected front and the normal move phi, the levelset is
+    ! then the envelope of circles of radius phi from it (see HuygensLevelset)
+    IF(Huygens) THEN
+      IF(.NOT. ALLOCATED(PolylineData)) ALLOCATE(PolylineData(ParEnv % PEs))
+      IF(.NOT. ALLOCATED(HuyData)) ALLOCATE(HuyData(ParEnv % PEs))
+      CALL PopulatePolyline(.FALSE.)
+      CALL SwapHuygensFront()
+    END IF
+
     IF(NormalMove .OR. NonZero) THEN
       CALL LevelsetNormalMove()
       NonZero = .FALSE.
@@ -3368,6 +3395,17 @@ CONTAINS
 #else
       val = SignedDistance(i, Trust(i))
 #endif
+
+      ! Huygens levelset from the advected front, except next to open ends
+      ! (wall ends), where the moved front is used
+      IF(Huygens) THEN
+        CALL SwapHuygensFront()
+        valH = HuygensLevelset(i, TrustH)
+        CALL SwapHuygensFront()
+        ! inside a filled bay: the moved front, where the bay is already ice
+        IF(TrustH .AND. nBays > 0) TrustH = .NOT. InFilledBay(Mesh % Nodes % x(i), Mesh % Nodes % y(i))
+        IF(TrustH) val = valH
+      END IF
 
       IF(MovingLevelset) THEN
         PhiVar2D % Values(j) = val
@@ -3440,12 +3478,24 @@ CONTAINS
       END DO
     END IF
 
+    ! Huygens: the front kept for the initial guesses is the LS = 0 line of the new
+    ! levelset, not the moved polyline, so that both agree at corners
+    IF(Huygens .AND. ALLOCATED(PrevPolyline)) CALL HuygensPrevFront()
+
     ! Deallocate data, next time this will be different.
     DO i=1,ParEnv % PEs 
       IF(ALLOCATED(PolylineData(i) % Vals)) DEALLOCATE(PolylineData(i) % Vals)
       IF(ALLOCATED(PolylineData(i) % Prev)) DEALLOCATE(PolylineData(i) % Prev)
       IF(ALLOCATED(PolylineData(i) % Next)) DEALLOCATE(PolylineData(i) % Next)
     END DO
+    IF(ALLOCATED(HuyData)) THEN
+      DO i=1,ParEnv % PEs
+        IF(ALLOCATED(HuyData(i) % Vals)) DEALLOCATE(HuyData(i) % Vals)
+        IF(ALLOCATED(HuyData(i) % Prev)) DEALLOCATE(HuyData(i) % Prev)
+        IF(ALLOCATED(HuyData(i) % Next)) DEALLOCATE(HuyData(i) % Next)
+        HuyData(i) % nLines = 0
+      END DO
+    END IF
     
   CONTAINS
 
@@ -3536,6 +3586,214 @@ CONTAINS
       DEALLOCATE(dx,dy,NodeWeight,nx,ny)
 
     END SUBROUTINE LevelsetNormalMove
+
+
+    !> Swap the front in PolylineData with the advected front kept in HuyData.
+    SUBROUTINE SwapHuygensFront()
+      INTEGER :: k, n
+      REAL(KIND=dp), ALLOCATABLE :: rTmp(:,:)
+      INTEGER, ALLOCATABLE :: iTmp(:,:)
+      REAL(KIND=dp) :: bb(4)
+      DO k=1,ParEnv % PEs
+        CALL MOVE_ALLOC(PolylineData(k) % Vals, rTmp)
+        CALL MOVE_ALLOC(HuyData(k) % Vals, PolylineData(k) % Vals)
+        CALL MOVE_ALLOC(rTmp, HuyData(k) % Vals)
+        CALL MOVE_ALLOC(PolylineData(k) % Prev, iTmp)
+        CALL MOVE_ALLOC(HuyData(k) % Prev, PolylineData(k) % Prev)
+        CALL MOVE_ALLOC(iTmp, HuyData(k) % Prev)
+        CALL MOVE_ALLOC(PolylineData(k) % Next, iTmp)
+        CALL MOVE_ALLOC(HuyData(k) % Next, PolylineData(k) % Next)
+        CALL MOVE_ALLOC(iTmp, HuyData(k) % Next)
+        n = PolylineData(k) % nLines; PolylineData(k) % nLines = HuyData(k) % nLines; HuyData(k) % nLines = n
+        n = PolylineData(k) % nNodes; PolylineData(k) % nNodes = HuyData(k) % nNodes; HuyData(k) % nNodes = n
+        bb = PolylineData(k) % MeshBB; PolylineData(k) % MeshBB = HuyData(k) % MeshBB; HuyData(k) % MeshBB = bb
+      END DO
+    END SUBROUTINE SwapHuygensFront
+
+
+    !> Huygens levelset at a node from the front in PolylineData (the advected front, with
+    !> the normal move phi in columns 5-6, positive into the ice). The new front is the
+    !> envelope of circles of radius |phi| from the old one: on the water side
+    !> LS = min (|p-s| + phi(s)), on the ice side LS = -min (|p-s| - phi(s)), over all front
+    !> points s. The side and the open-end flag come from SignedDistance, which also
+    !> extrapolates the isoline variables from this front.
+    FUNCTION HuygensLevelset(node, trusted) RESULT(phip)
+      INTEGER :: node
+      LOGICAL :: trusted
+      REAL(KIND=dp) :: phip
+      REAL(KIND=dp) :: xp, yp, sd, sig, best, qx, qy, ux, uy, L, along, perp, kk, s0, g, f0, f1, ph0, ph1
+      INTEGER :: k, i
+      REAL(KIND=dp) :: best0
+      LOGICAL :: BayBest
+
+      sd = SignedDistance(node, trusted)
+      ! the circles around an open end on the domain boundary give the front at the wall
+
+      IF(.NOT. trusted) trusted = OpenEndsOnBoundary(SDkmin, SDimin)
+      sig = 1.0_dp
+      IF(sd < 0.0_dp) sig = -1.0_dp
+
+      xp = Mesh % Nodes % x(node)
+      yp = Mesh % Nodes % y(node)
+      best = HUGE(best)
+      BayBest = .FALSE.
+      DO k = 1, ParEnv % PEs
+        DO i = 1, PolylineData(k) % nLines
+
+          best0 = best
+          ph0 = sig * PolylineData(k) % Vals(i,5)
+          ph1 = sig * PolylineData(k) % Vals(i,6)
+          qx = xp - PolylineData(k) % Vals(i,1)
+          qy = yp - PolylineData(k) % Vals(i,3)
+          ux = PolylineData(k) % Vals(i,2) - PolylineData(k) % Vals(i,1)
+          uy = PolylineData(k) % Vals(i,4) - PolylineData(k) % Vals(i,3)
+          L = SQRT(ux**2 + uy**2)
+          f0 = SQRT(qx**2 + qy**2) + ph0
+
+          IF(L < EPSILON(L)) THEN
+            best = MIN(best, f0)
+            CYCLE
+          END IF
+
+          ux = ux / L; uy = uy / L
+          along = qx*ux + qy*uy
+          perp = ABS(qx*uy - qy*ux)
+          f1 = SQRT((L-along)**2 + perp**2) + ph1
+          best = MIN(best, f0, f1)
+
+          ! interior minimum of |p-s| + phi(s), phi linear along the segment
+          kk = (ph1 - ph0) / L
+          IF(ABS(kk) < 1.0_dp) THEN
+            s0 = along - kk * perp / SQRT(1.0_dp - kk**2)
+            IF(s0 > 0.0_dp .AND. s0 < L) THEN
+              g = SQRT((s0-along)**2 + perp**2) + ph0 + kk * s0
+              best = MIN(best, g)
+            END IF
+          END IF
+
+          ! the front of an enclosed bay filled with ice in this update
+          IF(best < best0 .AND. nBays > 0 .AND. ALLOCATED(BaySeg)) THEN
+            BayBest = .FALSE.
+            IF(k <= SIZE(BaySeg,1) .AND. i <= SIZE(BaySeg,2)) BayBest = BaySeg(k,i)
+          END IF
+        END DO
+      END DO
+
+      phip = sig * best
+
+      ! nearest to a filled bay: the moved front, where the bay is already ice
+      IF(BayBest) trusted = .FALSE.
+    END FUNCTION HuygensLevelset
+
+
+    !> Replace PrevPolyline by the LS = 0 line of the new levelset: one segment per element
+    !> cut on two of its edges, gathered from all partitions. The isoline variables at the
+    !> segment ends are taken from the nearest point of the advected front (HuyData), which
+    !> carried them; the levelset columns are zero.
+    SUBROUTINE HuygensPrevFront()
+      INTEGER :: e, n, a, b, c, k, nc, nl, nSeg, ierr
+      INTEGER, POINTER :: Ind(:)
+      INTEGER, ALLOCATABLE :: cnt(:), disp(:)
+      REAL(KIND=dp) :: ls(4), px(2), py(2), r
+      REAL(KIND=dp), ALLOCATABLE :: Seg(:,:), Buf(:), AllBuf(:)
+
+      nc = SIZE(PrevPolyline,2)
+      DO k=1,ParEnv % PEs
+        IF(HuyData(k) % nLines == 0) CYCLE
+        IF(SIZE(HuyData(k) % Vals,2) /= nc) RETURN
+      END DO
+
+      ALLOCATE(Seg(MAX(1,Mesh % NumberOfBulkElements), nc))
+      Seg = 0.0_dp
+      nl = 0
+      DO e=1,Mesh % NumberOfBulkElements
+        Ind => Mesh % Elements(e) % NodeIndexes
+        n = Mesh % Elements(e) % TYPE % ElementCode / 100
+        IF(n < 3 .OR. n > 4) CYCLE
+        IF(ANY(PhiVar2D % Perm(Ind(1:n)) == 0)) CYCLE
+        ls(1:n) = PhiVar2D % Values(PhiVar2D % Perm(Ind(1:n)))
+
+        c = 0
+        DO a=1,n
+          b = MOD(a,n) + 1
+          IF((ls(a) < 0.0_dp) .NEQV. (ls(b) < 0.0_dp)) THEN
+            c = c + 1
+            IF(c > 2) EXIT
+            r = ls(a) / (ls(a) - ls(b))
+            px(c) = (1-r) * Mesh % Nodes % x(Ind(a)) + r * Mesh % Nodes % x(Ind(b))
+            py(c) = (1-r) * Mesh % Nodes % y(Ind(a)) + r * Mesh % Nodes % y(Ind(b))
+          END IF
+        END DO
+
+        IF(c /= 2) CYCLE
+        nl = nl + 1
+        Seg(nl,1) = px(1); Seg(nl,2) = px(2); Seg(nl,3) = py(1); Seg(nl,4) = py(2)
+        DO k=1,2
+          CALL NearestHuygensValues(px(k), py(k), k, Seg(nl,:))
+        END DO
+      END DO
+
+      nSeg = nl
+      IF(ParEnv % PEs > 1) THEN
+        ALLOCATE(cnt(ParEnv % PEs), disp(ParEnv % PEs), Buf(MAX(1,nl*nc)))
+        CALL MPI_ALLGATHER(nl, 1, MPI_INTEGER, cnt, 1, MPI_INTEGER, Solver % Matrix % Comm, ierr)
+        nSeg = SUM(cnt)
+        cnt = cnt * nc
+        disp(1) = 0
+
+        DO k=2,ParEnv % PEs
+          disp(k) = disp(k-1) + cnt(k-1)
+        END DO
+        DO k=1,nl
+          Buf((k-1)*nc+1:k*nc) = Seg(k,:)
+        END DO
+
+        ALLOCATE(AllBuf(MAX(1,nSeg*nc)))
+        CALL MPI_ALLGATHERV(Buf, nl*nc, MPI_DOUBLE_PRECISION, AllBuf, cnt, disp, &
+            MPI_DOUBLE_PRECISION, Solver % Matrix % Comm, ierr)
+      END IF
+      IF(nSeg == 0) RETURN
+
+      DEALLOCATE(PrevPolyline)
+      ALLOCATE(PrevPolyline(nSeg,nc))
+      IF(ParEnv % PEs > 1) THEN
+        DO k=1,nSeg
+          PrevPolyline(k,:) = AllBuf((k-1)*nc+1:k*nc)
+        END DO
+      ELSE
+        PrevPolyline(1:nSeg,:) = Seg(1:nSeg,:)
+      END IF
+    END SUBROUTINE HuygensPrevFront
+
+
+    !> Isoline variables at (xq,yq) from the nearest point of the advected front, stored
+    !> in the columns of segment end e (1 or 2) of Row.
+    SUBROUTINE NearestHuygensValues(xq, yq, e, Row)
+      REAL(KIND=dp) :: xq, yq, Row(:)
+      INTEGER :: e
+      INTEGER :: k, i, j, kmin, imin
+      REAL(KIND=dp) :: dx, dy, s, d2, dmin, smin
+
+      dmin = HUGE(dmin); kmin = 0; imin = 0; smin = 0.0_dp
+      DO k=1,ParEnv % PEs
+        DO i=1,HuyData(k) % nLines
+          dx = HuyData(k) % Vals(i,2) - HuyData(k) % Vals(i,1)
+          dy = HuyData(k) % Vals(i,4) - HuyData(k) % Vals(i,3)
+          s = 0.0_dp
+          IF(dx**2 + dy**2 > TINY(dx)) s = ((xq-HuyData(k) % Vals(i,1))*dx + (yq-HuyData(k) % Vals(i,3))*dy) / (dx**2 + dy**2)
+          s = MIN(MAX(s, 0.0_dp), 1.0_dp)
+          d2 = (xq-HuyData(k) % Vals(i,1)-s*dx)**2 + (yq-HuyData(k) % Vals(i,3)-s*dy)**2
+          IF(d2 < dmin) THEN
+            dmin = d2; kmin = k; imin = i; smin = s
+          END IF
+        END DO
+      END DO
+
+      IF(kmin == 0) RETURN
+      DO j=7,SIZE(Row)-1,2
+        Row(j+e-1) = (1-smin) * HuyData(kmin) % Vals(imin,j) + smin * HuyData(kmin) % Vals(imin,j+1)
+      END DO
+    END SUBROUTINE NearestHuygensValues
 
 
     !------------------------------------------------------------------------------
@@ -3931,6 +4189,11 @@ CONTAINS
 
       ALLOCATE(RemoveLines(PEs, nMax))
       RemoveLines = .FALSE.
+      IF(EditMesh) THEN
+        IF(ALLOCATED(BaySeg)) DEALLOCATE(BaySeg)
+        ALLOCATE(BaySeg(PEs, nMax))
+        BaySeg = .FALSE.
+      END IF
 
       ! only clean up the polyline if we are moving it
       IF(EditMesh) THEN
@@ -4461,6 +4724,7 @@ CONTAINS
               g = Path(j,Drop)
               P(j+2,1) = PolylineData(PartOf(g)) % Vals(IdxOf(g),2)
               P(j+2,2) = PolylineData(PartOf(g)) % Vals(IdxOf(g),4)
+              BaySeg(PartOf(g), IdxOf(g)) = .TRUE.
             END DO
             CALL AddFilledBay(P(1:m,:), m)
           END IF
@@ -4599,6 +4863,45 @@ CONTAINS
       PolylineData(k) % Vals(i,e+2) = p(2)
     END SUBROUTINE SetFrontPoint
 
+    !------------------------------------------------------------------------------
+    !> Are all open ends of polyline segment (k,i) on the domain boundary? A shared-node
+    !> link (-1) is not an open end and makes the answer false.
+    !------------------------------------------------------------------------------
+    FUNCTION OpenEndsOnBoundary(k, i) RESULT(OnB)
+      INTEGER :: k, i
+      LOGICAL :: OnB
+      INTEGER :: e, b
+      REAL(KIND=dp) :: p(2), q0(2), w(2), u, tol
+
+      OnB = .FALSE.
+      IF(k <= 0 .OR. i <= 0 .OR. Mesh % MeshDim /= 2) RETURN
+      IF(PolylineData(k) % Prev(i,1) < 0 .OR. PolylineData(k) % Next(i,1) < 0) RETURN
+      IF(.NOT. ALLOCATED(BndEdges)) CALL GetBoundaryEdges()
+      DO e=1,2
+
+        IF(e == 1) THEN
+          IF(PolylineData(k) % Prev(i,1) > 0) CYCLE
+          p = (/ PolylineData(k) % Vals(i,1), PolylineData(k) % Vals(i,3) /)
+        ELSE
+          IF(PolylineData(k) % Next(i,1) > 0) CYCLE
+          p = (/ PolylineData(k) % Vals(i,2), PolylineData(k) % Vals(i,4) /)
+        END IF
+
+        tol = 10.0_dp * FrontTol * MAX(1.0_dp, ABS(p(1)), ABS(p(2)))
+        OnB = .FALSE.
+        DO b=1,SIZE(BndEdges,1)
+          q0 = BndEdges(b,1:2); w = BndEdges(b,3:4) - q0
+          IF(SUM(w**2) < TINY(u)) CYCLE
+          u = MIN(1.0_dp, MAX(0.0_dp, SUM((p-q0)*w) / SUM(w**2)))
+          IF(SQRT(SUM((p-q0-u*w)**2)) <= tol) THEN
+            OnB = .TRUE.
+            EXIT
+          END IF
+        END DO
+
+        IF(.NOT. OnB) RETURN
+      END DO
+    END FUNCTION OpenEndsOnBoundary
 
     !------------------------------------------------------------------------------
     !> Domain boundary edges (2D boundary elements, not internal boundaries) of all
@@ -5238,6 +5541,7 @@ CONTAINS
 
       ! only nodes nearest to a segment at an open end are not trusted.
       trusted = PolylineData(kmin) % Prev(imin,1) > 0 .AND. PolylineData(kmin) % Next(imin,1) > 0
+      SDkmin = kmin; SDimin = imin
 
       ! We can carry the fields with the zero levelset. This is like pure advection.
       ! We should make this less laborious my fetching the pointers first...
