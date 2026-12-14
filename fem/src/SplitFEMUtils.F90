@@ -3456,7 +3456,7 @@ CONTAINS
       END IF
     END DO
 
-    IF(NodeHistory) THEN
+    IF(NodeHistory .AND. MovingLevelset) THEN
       PhiVar2D % Values(PhiVar2D % Perm) = PhiVar2D % Values(PhiVar2D % Perm) + NodeDiff
     END IF
 
