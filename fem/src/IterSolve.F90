@@ -1199,6 +1199,7 @@ END FUNCTION MaskedNorm
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
                   IF(ASSOCIATED(A % ILUDiag)) DEALLOCATE(A % ILUDiag)
                   IF(ASSOCIATED(A % CILUValues)) DEALLOCATE(A % CILUValues)
+                  IF(ASSOCIATED(A % CILUValues4)) DEALLOCATE(A % CILUValues4)
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
@@ -1250,12 +1251,13 @@ END FUNCTION MaskedNorm
                   END DO
 
                   CALL List_ToCRSMatrix(PrecMat)
-                  Condition = CRS_ComplexIncompleteLU(PrecMat,ILUn)
+                  Condition = CRS_ComplexIncompleteLU(PrecMat,ILUn,Params)
 
                   A % ILURows => PrecMat % IluRows
                   A % ILUCols => PrecMat % IluCols
                   A % ILUDiag => PrecMat % IluDiag
                   A % CILUvalues => PrecMat % CIluValues
+                  A % CILUValues4 => PrecMat % CILUValues4
 
                   DEALLOCATE(PrecMat % Values)
                   IF(.NOT.ASSOCIATED(A % ILURows,PrecMat % Rows)) DEALLOCATE(PrecMat % Rows)
@@ -1263,7 +1265,7 @@ END FUNCTION MaskedNorm
                   IF(.NOT.ASSOCIATED(A % ILUDiag,PrecMat % Diag)) DEALLOCATE(PrecMat % Diag)
                   DEALLOCATE(PrecMat)
                 ELSE
-                  Condition = CRS_ComplexIncompleteLU(A,ILUn)
+                  Condition = CRS_ComplexIncompleteLU(A,ILUn,Params)
                 END IF
               ELSE IF ( PCondType == PRECOND_ILUT ) THEN
                 Condition = CRS_ComplexILUT( A,ILUT_TOL )
@@ -1283,6 +1285,7 @@ END FUNCTION MaskedNorm
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
                   IF(ASSOCIATED(A % ILUDiag)) DEALLOCATE(A % ILUDiag)
                   IF(ASSOCIATED(A % ILUValues)) DEALLOCATE(A % ILUValues)
+                  IF(ASSOCIATED(A % ILUValues4)) DEALLOCATE(A % ILUValues4)
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
@@ -1324,6 +1327,9 @@ END FUNCTION MaskedNorm
                   A % ILUCols => PrecMat % IluCols
                   A % ILUDiag => PrecMat % IluDiag
                   A % ILUvalues => PrecMat % IluValues
+                  A % ILUValues4 => PrecMat % ILUValues4
+                  IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
+                  IF(ALLOCATED(PrecMat % ILUBlocks)) CALL MOVE_ALLOC(PrecMat % ILUBlocks, A % ILUBlocks)
 
                   DEALLOCATE(PrecMat % Values)
                   IF(.NOT.ASSOCIATED(A % ILURows,PrecMat % Rows)) DEALLOCATE(PrecMat % Rows)
@@ -1347,6 +1353,9 @@ END FUNCTION MaskedNorm
                     A % ILURows   => Adiag % ILURows
                     A % ILUCols   => Adiag % ILUCols
                     A % ILUValues => Adiag % ILUValues
+                    A % ILUValues4 => Adiag % ILUValues4
+                    IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
+                    IF(ALLOCATED(Adiag % ILUBlocks)) CALL MOVE_ALLOC(Adiag % ILUBlocks, A % ILUBlocks)
                     A % ILUDiag   => Adiag % ILUDiag
                     IF (ILUn > 0) THEN
                       DEALLOCATE(Adiag % Rows,Adiag % Cols, Adiag % Diag, Adiag % Values)

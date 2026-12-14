@@ -103,6 +103,7 @@ CONTAINS
 !------------------------------------------------------------------------------
     TYPE(ValueList_t), POINTER :: Params
     LOGICAL :: Found, Parallel
+    INTEGER :: k
     CHARACTER(:), ALLOCATABLE :: str
 !------------------------------------------------------------------------------
 
@@ -210,14 +211,25 @@ CONTAINS
         CALL Fatal('CheckLinearSolverOptions','Trilinos implementation was obsolite and has been romoved!')
       END IF
 
-      ! Naming replacement: 'cholesky' for 'symmetric ILU'
+      ! Naming replacement: 'cholesky[n]' or 'ic[n]' for 'symmetric ILU[n]'
       str = ListGetString(Params, 'Linear System Preconditioning', Found)
+      k = 0
       IF ( LEN_TRIM(str) >= 8 ) THEN
-        IF( str(1:8) == 'cholesky') THEN
-          CALL ListAddString(Params, 'Linear System Preconditioning', 'ilu'//TRIM(str(9:)) )
-          CALL ListAddLogical(Params, 'Linear System Symmetric', .TRUE.)
-          CALL ListAddLogical(Params, 'Linear System Symmetric ILU', .TRUE.)
+        IF( str(1:8) == 'cholesky') k = 8
+      END IF
+      IF ( k == 0 .AND. LEN_TRIM(str) >= 2 ) THEN
+        IF( str(1:2) == 'ic' ) THEN
+          IF( LEN_TRIM(str) == 2 ) THEN
+            k = 2
+          ELSE IF( VERIFY(TRIM(str(3:)), '0123456789') == 0 ) THEN
+            k = 2
+          END IF
         END IF
+      END IF
+      IF ( k > 0 ) THEN
+        CALL ListAddString(Params, 'Linear System Preconditioning', 'ilu'//TRIM(str(k+1:)) )
+        CALL ListAddLogical(Params, 'Linear System Symmetric', .TRUE.)
+        CALL ListAddLogical(Params, 'Linear System Symmetric ILU', .TRUE.)
       END IF
 
     END IF

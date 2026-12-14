@@ -1860,6 +1860,8 @@ CONTAINS
            DEALLOCATE(A % ILUCols, A % ILURows, A % ILUDiag)
        DEALLOCATE(A % ILUValues)
      END IF
+     IF( ASSOCIATED(A % ILUValues4) ) DEALLOCATE(A % ILUValues4)
+     IF( ALLOCATED(A % ILUBlocks) ) DEALLOCATE(A % ILUBlocks)
 
      ! Multigrid solver / preconditioner
      IF( Solver % MultigridLevel > 0 ) THEN

@@ -323,6 +323,9 @@ MODULE Types
 
     REAL(KIND=dp),  POINTER CONTIG :: Values(:)=>NULL(), ILUValues(:)=>NULL(), &
                DiagScaling(:) => NULL(), TValues(:) => NULL(), Values_im(:) => NULL()
+    ! Optional single precision copy of ILUValues used in the triangular solves
+    ! ('Linear System ILU Single Precision'):
+    REAL(KIND=4),  POINTER CONTIG :: ILUValues4(:)=>NULL()
 
     REAL(KIND=dp), ALLOCATABLE :: extraVals(:)
     REAL(KIND=dp) :: RhsScaling=1.0_dp, AveScaling=1.0_dp
@@ -383,11 +386,16 @@ MODULE Types
     TYPE(C_FUNPTR) :: MatVecSubr = C_NULL_FUNPTR
 
     INTEGER, POINTER CONTIG :: ILURows(:)=>NULL(),ILUCols(:)=>NULL(),ILUDiag(:)=>NULL()
+    ! Row ranges ILUBlocks(k):ILUBlocks(k+1)-1 of a block diagonal incomplete factorization
+    ! ('Linear System ILU Blocks'); the triangular solves then run the blocks in parallel.
+    INTEGER, ALLOCATABLE :: ILUBlocks(:)
 
 !   For Complex systems, not used yet!:
 !   -----------------------------------
     COMPLEX(KIND=dp), POINTER :: CRHS(:)=>NULL(),CForce(:,:)=>NULL()
     COMPLEX(KIND=dp),  POINTER :: CValues(:)=>NULL(),CILUValues(:)=>NULL()
+    ! Optional single precision copy of CILUValues ('Linear System ILU Single Precision'):
+    COMPLEX(KIND=4),  POINTER :: CILUValues4(:)=>NULL()
     COMPLEX(KIND=dp),  POINTER :: CMassValues(:)=>NULL(),CDampValues(:)=>NULL()
 
 !   Optional block CRS view of a complex matrix: NumberOfRows/2 block rows and
