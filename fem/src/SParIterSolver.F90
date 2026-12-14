@@ -5142,7 +5142,7 @@ SUBROUTINE SParRASSetup( SourceMatrix, ParallelInfo, Solver, C, schw )
     IF( UseILUT ) THEN
       Stat = CRS_ComplexILUT( AL, tol )
     ELSE
-      Stat = CRS_ComplexIncompleteLU( AL, ILUn )
+      Stat = CRS_ComplexIncompleteLU( AL, ILUn, Params )
     END IF
   ELSE IF( UseILUT ) THEN
     Stat = CRS_ILUT( AL, tol )
@@ -5641,7 +5641,10 @@ SUBROUTINE SParCoarseFree( Coarse )
   IF( ASSOCIATED( Coarse % AL ) ) THEN
     ASSOCIATE( AL => Coarse % AL )
       IF( ASSOCIATED( AL % ILUValues ) ) DEALLOCATE( AL % ILUValues )
+      IF( ASSOCIATED( AL % ILUValues4 ) ) DEALLOCATE( AL % ILUValues4 )
+      IF( ALLOCATED( AL % ILUBlocks ) ) DEALLOCATE( AL % ILUBlocks )
       IF( ASSOCIATED( AL % CILUValues ) ) DEALLOCATE( AL % CILUValues )
+      IF( ASSOCIATED( AL % CILUValues4 ) ) DEALLOCATE( AL % CILUValues4 )
       IF( ASSOCIATED( AL % ILURows ) .AND. .NOT. ASSOCIATED( AL % ILURows, AL % Rows ) ) &
           DEALLOCATE( AL % ILURows )
       IF( ASSOCIATED( AL % ILUCols ) .AND. .NOT. ASSOCIATED( AL % ILUCols, AL % Cols ) ) &

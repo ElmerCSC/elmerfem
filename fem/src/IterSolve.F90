@@ -673,6 +673,7 @@ END FUNCTION MaskedNorm
     INTEGER :: nScalarVals
     REAL(KIND=dp), ALLOCATABLE :: SaveVals(:)
     LOGICAL :: Internal, NullEdges
+    LOGICAL, SAVE :: CholeskyToLUInfo = .FALSE.
     LOGICAL :: ComponentwiseStopC, NormwiseStopC, RowEquilibration
     LOGICAL :: Condition,GotIt, Refactorize,Found,GotDiagFactor,Robust
     LOGICAL :: ComplexSystem, PseudoComplexSystem, DoFatal, LeftOriented
@@ -1152,6 +1153,22 @@ END FUNCTION MaskedNorm
         CALL Warn( 'IterSolve', 'Unknown preconditioner type: '//TRIM(str)//', feature disabled.' )
       END IF
 
+      ! Constraints (Lagrange multipliers, either merged into the matrix as extra
+      ! rows or kept as a separate constraint matrix) and other extra dofs, such as
+      ! circuits, make the system indefinite or nonsymmetric, so that incomplete
+      ! Cholesky has no positive pivots: use ILU instead. Decided on every call, as
+      ! the factors may be reused without refactorization.
+      IF ( A % Cholesky .AND. ( A % ExtraDOFs > 0 .OR. ASSOCIATED( A % ConstraintMatrix ) ) ) THEN
+        IF ( PCondType == PRECOND_ILUn .OR. PCondType == PRECOND_Circuit ) THEN
+          A % Cholesky = .FALSE.
+          IF ( .NOT. CholeskyToLUInfo ) THEN
+            CALL Info( 'IterSolve', 'System with constraints or extra dofs (e.g. circuits): '//&
+                'using ILU instead of the requested incomplete Cholesky (IC) preconditioner', Level=3 )
+            CholeskyToLUInfo = .TRUE.
+          END IF
+        END IF
+      END IF
+
       ! The direct preconditioner decides itself when to refactorize.
       IF ( PCondType == PRECOND_Direct ) THEN
         CALL ResetTimer("Prec-"//TRIM(str))
@@ -1199,9 +1216,12 @@ END FUNCTION MaskedNorm
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
                   IF(ASSOCIATED(A % ILUDiag)) DEALLOCATE(A % ILUDiag)
                   IF(ASSOCIATED(A % CILUValues)) DEALLOCATE(A % CILUValues)
+                  IF(ASSOCIATED(A % CILUValues4)) DEALLOCATE(A % CILUValues4)
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
+                  ! Factorize the way the solve will use the factors:
+                  PrecMat % Cholesky = A % Cholesky
                   PrecMat % CIluValues => NULL()
 
                   IF(ASSOCIATED(CM)) THEN
@@ -1250,12 +1270,13 @@ END FUNCTION MaskedNorm
                   END DO
 
                   CALL List_ToCRSMatrix(PrecMat)
-                  Condition = CRS_ComplexIncompleteLU(PrecMat,ILUn)
+                  Condition = CRS_ComplexIncompleteLU(PrecMat,ILUn,Params)
 
                   A % ILURows => PrecMat % IluRows
                   A % ILUCols => PrecMat % IluCols
                   A % ILUDiag => PrecMat % IluDiag
                   A % CILUvalues => PrecMat % CIluValues
+                  A % CILUValues4 => PrecMat % CILUValues4
 
                   DEALLOCATE(PrecMat % Values)
                   IF(.NOT.ASSOCIATED(A % ILURows,PrecMat % Rows)) DEALLOCATE(PrecMat % Rows)
@@ -1263,7 +1284,7 @@ END FUNCTION MaskedNorm
                   IF(.NOT.ASSOCIATED(A % ILUDiag,PrecMat % Diag)) DEALLOCATE(PrecMat % Diag)
                   DEALLOCATE(PrecMat)
                 ELSE
-                  Condition = CRS_ComplexIncompleteLU(A,ILUn)
+                  Condition = CRS_ComplexIncompleteLU(A,ILUn,Params)
                 END IF
               ELSE IF ( PCondType == PRECOND_ILUT ) THEN
                 Condition = CRS_ComplexILUT( A,ILUT_TOL )
@@ -1283,9 +1304,12 @@ END FUNCTION MaskedNorm
                   IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
                   IF(ASSOCIATED(A % ILUDiag)) DEALLOCATE(A % ILUDiag)
                   IF(ASSOCIATED(A % ILUValues)) DEALLOCATE(A % ILUValues)
+                  IF(ASSOCIATED(A % ILUValues4)) DEALLOCATE(A % ILUValues4)
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
+                  ! Factorize the way the solve will use the factors:
+                  PrecMat % Cholesky = A % Cholesky
 
                   IF(ASSOCIATED(CM)) THEN
                     DO i=CM % NumberOfRows,1,-1
@@ -1324,6 +1348,9 @@ END FUNCTION MaskedNorm
                   A % ILUCols => PrecMat % IluCols
                   A % ILUDiag => PrecMat % IluDiag
                   A % ILUvalues => PrecMat % IluValues
+                  A % ILUValues4 => PrecMat % ILUValues4
+                  IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
+                  IF(ALLOCATED(PrecMat % ILUBlocks)) CALL MOVE_ALLOC(PrecMat % ILUBlocks, A % ILUBlocks)
 
                   DEALLOCATE(PrecMat % Values)
                   IF(.NOT.ASSOCIATED(A % ILURows,PrecMat % Rows)) DEALLOCATE(PrecMat % Rows)
@@ -1347,6 +1374,9 @@ END FUNCTION MaskedNorm
                     A % ILURows   => Adiag % ILURows
                     A % ILUCols   => Adiag % ILUCols
                     A % ILUValues => Adiag % ILUValues
+                    A % ILUValues4 => Adiag % ILUValues4
+                    IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
+                    IF(ALLOCATED(Adiag % ILUBlocks)) CALL MOVE_ALLOC(Adiag % ILUBlocks, A % ILUBlocks)
                     A % ILUDiag   => Adiag % ILUDiag
                     IF (ILUn > 0) THEN
                       DEALLOCATE(Adiag % Rows,Adiag % Cols, Adiag % Diag, Adiag % Values)

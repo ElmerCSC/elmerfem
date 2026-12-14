@@ -253,7 +253,7 @@ CONTAINS
    END SUBROUTINE InitializeMesh
 
 
-   !------------------------------------------------------------------------------
+!------------------------------------------------------------------------------
   SUBROUTINE ReleaseMesh( Mesh )
 !------------------------------------------------------------------------------
     TYPE(Mesh_t), TARGET :: Mesh
@@ -304,7 +304,7 @@ CONTAINS
         DEALLOCATE( Mesh % ParallelInfo % EdgeInterface )
 
     IF ( ASSOCIATED( Mesh % ParallelInfo % EdgeNeighbourList ) ) THEN
-      DO i=1,Mesh % NumberOfNodes
+      DO i=1,SIZE( Mesh % ParallelInfo % EdgeNeighbourList )
         IF(ASSOCIATED( Mesh % ParallelInfo % EdgeNeighbourList(i) % Neighbours ) ) &
             DEALLOCATE( Mesh % ParallelInfo % EdgeNeighbourList(i) % Neighbours )
       END DO
@@ -315,19 +315,11 @@ CONTAINS
         DEALLOCATE( Mesh % ParallelInfo % FaceInterface )
 
     IF ( ASSOCIATED( Mesh % ParallelInfo % FaceNeighbourList ) ) THEN
-      DO i=1,Mesh % NumberOfNodes
+      DO i=1,SIZE( Mesh % ParallelInfo % FaceNeighbourList )
         IF(ASSOCIATED( Mesh % ParallelInfo % FaceNeighbourList(i) % Neighbours ) ) &
             DEALLOCATE( Mesh % ParallelInfo % FaceNeighbourList(i) % Neighbours )
       END DO
       DEALLOCATE( Mesh % ParallelInfo % FaceNeighbourList )
-    END IF
-
-    IF ( ASSOCIATED( Mesh % ParallelInfo % EdgeNeighbourList ) ) THEN
-      DO i=1,Mesh % NumberOfNodes
-        IF(ASSOCIATED( Mesh % ParallelInfo % EdgeNeighbourList(i) % Neighbours ) ) &
-           DEALLOCATE( Mesh % ParallelInfo % EdgeNeighbourList(i) % Neighbours )
-      END DO
-      DEALLOCATE( Mesh % ParallelInfo % EdgeNeighbourList )
     END IF
 
     IF ( ASSOCIATED( Mesh % Edges ) ) THEN

@@ -1,0 +1,10 @@
+Linear System Solver = Iterative
+Linear System Symmetric = True
+Linear System Iterative Method = "CG"
+Linear System Max Iterations = 1000
+Linear System Convergence Tolerance = 1.0E-08
+Linear System Abort Not Converged = True
+Linear System Residual Output = 20
+! Incomplete Cholesky, factors stored in single precision for the triangular solves
+Linear System Preconditioning = "IC"
+Linear System ILU Single Precision = Logical True

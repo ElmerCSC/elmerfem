@@ -187,8 +187,9 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
   LOGICAL :: SlicesReduce, TimesReduce, DoIt
   INTEGER :: PrevComm, CommRank, CommSize, nSlices, nTimes
   REAL(KIND=dp) :: Vals(100)
-  LOGICAL :: GotEigen, GotEdge
-  INTEGER :: NoVals, nImported
+  LOGICAL :: GotEigen, GotEdge, EigenActive
+  INTEGER :: NoVals, nImported, nEigenActive
+  COMPLEX(KIND=dp) :: EigVal
   CHARACTER(LEN=MAX_NAME_LEN), ALLOCATABLE :: ImportedNames(:)
   CHARACTER(*), PARAMETER :: Caller = 'SaveScalars'
 
@@ -962,16 +963,39 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
       IF( ListGetLogical( Model % Solvers(i) % Values,'Linear System Solver Disabled',GotIt ) ) CYCLE
 
       IF ( Model % Solvers(i) % NOFEigenValues > 0 ) THEN
+
+        ! In parallel the eigen solver may not have been active in all partitions
+        ! (e.g. when it is solved over a subset of the mesh). The eigenvalues are then
+        ! left zero in such partitions, so take them from those which were active.
+        ! Otherwise the values (and the norm) would depend on the partition.
+        ! The solver's matrix cannot tell the active partitions since it may have
+        ! been freed already (e.g. by EMPort), so check for nonzero eigenvalues.
+        EigenActive = .FALSE.
+        nEigenActive = 1
+        IF( ParEnv % PEs > 1 ) THEN
+          EigenActive = ANY( ABS( Model % Solvers(i) % Variable % EigenValues( &
+              1:Model % Solvers(i) % NOFEigenValues ) ) > 0.0_dp )
+          nEigenActive = 0
+          IF( EigenActive ) nEigenActive = 1
+          nEigenActive = ParallelReduction( nEigenActive )
+        END IF
+
         DO k = 1, Model % Solvers(i) % NOFEigenValues
 
-          Val = REAL( Model % Solvers(i) % Variable % EigenValues(k) )
+          EigVal = Model % Solvers(i) % Variable % EigenValues(k)
+          IF( ParEnv % PEs > 1 .AND. nEigenActive > 0 ) THEN
+            IF( .NOT. EigenActive ) EigVal = CMPLX( 0.0_dp, 0.0_dp, KIND=dp )
+            EigVal = ParallelReduction( EigVal ) / nEigenActive
+          END IF
+
+          Val = REAL( EigVal )
           l = l + 1
 
           IF ( SaveEigenValue ) THEN
             WRITE( Name, '("eigen: Re value ", I0)' ) k
             CALL AddToSaveList(TRIM(Name), Val)
             IF( ComplexEigenValues ) THEN
-              Val2 = AIMAG( Model % Solvers(i) % Variable % EigenValues(k) )
+              Val2 = AIMAG( EigVal )
               WRITE( Name, '("eigen: Im value ", I0)' ) k
               CALL AddToSaveList(TRIM(Name), Val2)
             END IF
