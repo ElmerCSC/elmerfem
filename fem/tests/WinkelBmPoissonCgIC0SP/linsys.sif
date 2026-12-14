@@ -1,4 +1,5 @@
 Linear System Solver = Iterative
+Linear System Symmetric = True
 Linear System Iterative Method = "CG"
 Linear System Max Iterations = 1000
 Linear System Convergence Tolerance = 1.0E-08
