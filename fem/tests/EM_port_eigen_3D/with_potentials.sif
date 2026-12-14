@@ -145,6 +145,7 @@ Solver 2
 
   Steady State Convergence Tolerance = 1e-9
   Linear System Residual Output = 10
+  Nonlinear System Consistent Norm = True
 End
 
 Solver 3
