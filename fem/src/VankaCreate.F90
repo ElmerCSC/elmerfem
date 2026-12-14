@@ -606,6 +606,8 @@
        PRINT *,'Fill ratio for Vanka:',1.0_dp * SIZE(B % Values) / SIZE(A % Values)
 
        IF(ASSOCIATED(A % ILUValues)) DEALLOCATE(A % ILUValues)
+       IF(ASSOCIATED(A % ILUValues4)) DEALLOCATE(A % ILUValues4)
+       IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
        IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
        IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
 
