@@ -4183,6 +4183,53 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 
 !------------------------------------------------------------------------------
+!> Incomplete Cholesky only uses the lower triangle (and the diagonal) of the
+!> factor, both in the factorization and in the solves. Replace the ILU pattern
+!> of A (n rows) by its lower triangular part, so that the solves need not stream
+!> over the unused upper part. Call before the factor values are allocated.
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_CompactLowerILUPattern( A, n )
+!------------------------------------------------------------------------------
+    TYPE(Matrix_t) :: A
+    INTEGER, INTENT(IN) :: n
+!------------------------------------------------------------------------------
+    INTEGER :: i,k,m,istat
+    INTEGER, POINTER :: LRows(:),LCols(:),LDiag(:)
+!------------------------------------------------------------------------------
+    m = 0
+    DO i=1,n
+      m = m + A % ILUDiag(i) - A % ILURows(i) + 1
+    END DO
+    ALLOCATE( LRows(n+1), LCols(m), LDiag(n), STAT=istat )
+    IF ( istat /= 0 ) CALL Fatal( 'CRS_CompactLowerILUPattern', 'Memory allocation error.' )
+
+    m = 0
+    LRows(1) = 1
+    DO i=1,n
+      DO k=A % ILURows(i), A % ILUDiag(i)
+        m = m + 1
+        LCols(m) = A % ILUCols(k)
+      END DO
+      LDiag(i) = m
+      LRows(i+1) = m+1
+    END DO
+
+    ! The ILU0 pattern of a real matrix is that of the matrix itself:
+    IF ( .NOT. ASSOCIATED( A % ILURows, A % Rows ) ) DEALLOCATE( A % ILURows )
+    IF ( .NOT. ASSOCIATED( A % ILUCols, A % Cols ) ) DEALLOCATE( A % ILUCols )
+    IF ( .NOT. ASSOCIATED( A % ILUDiag, A % Diag ) ) DEALLOCATE( A % ILUDiag )
+    A % ILURows => LRows
+    A % ILUCols => LCols
+    A % ILUDiag => LDiag
+
+    CALL Info('CRS_CompactLowerILUPattern','Lower triangular pattern for incomplete Cholesky, nonzeros: '&
+        //I2S(m),Level=10)
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_CompactLowerILUPattern
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !>    Builds an incomplete (ILU(n)) factorization for a iterative solver
 !>    preconditioner. Real matrix version.
 !------------------------------------------------------------------------------
@@ -4333,6 +4380,12 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
              DEALLOCATE(A1)
           END IF
        END IF
+
+       ! Incomplete Cholesky only uses the lower triangle (and the diagonal) of
+       ! the factor, both in the factorization and in the solves. Compact the
+       ! pattern so that the solves need not stream over the unused upper part:
+       ! ------------------------------------------------------------------------
+       IF ( A % Cholesky ) CALL CRS_CompactLowerILUPattern( A, n )
 
        m = A % ILURows(N+1)-1
        ALLOCATE( A % ILUValues(A % ILURows(N+1)-1), STAT=istat )
@@ -4792,6 +4845,9 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
           DEALLOCATE(A1)
        END IF
+
+       ! Incomplete Cholesky only needs the lower triangle of the factor:
+       IF ( A % Cholesky ) CALL CRS_CompactLowerILUPattern( A, n/2 )
 
        ALLOCATE( A % CILUValues(A % ILURows(N/2+1)),STAT=istat )
 
