@@ -82,7 +82,7 @@ Simulation
 
   Simulation Type = Transient
   Timestep size = 1
-  Timestep Intervals = 10
+  Timestep Intervals = 20
   Timestepping Method = BDF
 
 End
@@ -168,4 +168,4 @@ Boundary Condition 3
   d 2 = Real 0
 End
 
-Solver 1 :: Reference Norm = Real 1.00012526E+00
+Solver 1 :: Reference Norm = Real 0.99709605
