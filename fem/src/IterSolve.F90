@@ -673,6 +673,7 @@ END FUNCTION MaskedNorm
     INTEGER :: nScalarVals
     REAL(KIND=dp), ALLOCATABLE :: SaveVals(:)
     LOGICAL :: Internal, NullEdges
+    LOGICAL, SAVE :: CholeskyToLUInfo = .FALSE.
     LOGICAL :: ComponentwiseStopC, NormwiseStopC, RowEquilibration
     LOGICAL :: Condition,GotIt, Refactorize,Found,GotDiagFactor,Robust
     LOGICAL :: ComplexSystem, PseudoComplexSystem, DoFatal, LeftOriented
@@ -1152,6 +1153,22 @@ END FUNCTION MaskedNorm
         CALL Warn( 'IterSolve', 'Unknown preconditioner type: '//TRIM(str)//', feature disabled.' )
       END IF
 
+      ! Constraints (Lagrange multipliers, either merged into the matrix as extra
+      ! rows or kept as a separate constraint matrix) and other extra dofs, such as
+      ! circuits, make the system indefinite or nonsymmetric, so that incomplete
+      ! Cholesky has no positive pivots: use ILU instead. Decided on every call, as
+      ! the factors may be reused without refactorization.
+      IF ( A % Cholesky .AND. ( A % ExtraDOFs > 0 .OR. ASSOCIATED( A % ConstraintMatrix ) ) ) THEN
+        IF ( PCondType == PRECOND_ILUn .OR. PCondType == PRECOND_Circuit ) THEN
+          A % Cholesky = .FALSE.
+          IF ( .NOT. CholeskyToLUInfo ) THEN
+            CALL Info( 'IterSolve', 'System with constraints or extra dofs (e.g. circuits): '//&
+                'using ILU instead of the requested incomplete Cholesky (IC) preconditioner', Level=3 )
+            CholeskyToLUInfo = .TRUE.
+          END IF
+        END IF
+      END IF
+
       ! The direct preconditioner decides itself when to refactorize.
       IF ( PCondType == PRECOND_Direct ) THEN
         CALL ResetTimer("Prec-"//TRIM(str))
@@ -1203,6 +1220,8 @@ END FUNCTION MaskedNorm
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
+                  ! Factorize the way the solve will use the factors:
+                  PrecMat % Cholesky = A % Cholesky
                   PrecMat % CIluValues => NULL()
 
                   IF(ASSOCIATED(CM)) THEN
@@ -1289,6 +1308,8 @@ END FUNCTION MaskedNorm
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
+                  ! Factorize the way the solve will use the factors:
+                  PrecMat % Cholesky = A % Cholesky
 
                   IF(ASSOCIATED(CM)) THEN
                     DO i=CM % NumberOfRows,1,-1
