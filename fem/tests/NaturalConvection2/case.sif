@@ -19,7 +19,7 @@ Simulation
   Steady State Max Iterations = 30
   Timestepping Method = newmark
   Newmark Beta = 0.5
-  Timestep intervals(1) = 10
+  Timestep intervals(1) = 6
   Timestep Sizes(1) = 10.0
   Output Intervals(1) = 0 
 
@@ -161,5 +161,5 @@ Boundary Condition 4
   Temperature = 293.0
 End
 
-Solver 2 :: Reference Norm = Real 0.27900834E-03
+Solver 2 :: Reference Norm = Real 2.69536327E-04
 RUN

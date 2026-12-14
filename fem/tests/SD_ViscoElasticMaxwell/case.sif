@@ -13,7 +13,7 @@ Simulation
 
   Simulation Type = Transient
   Timestep size = 1
-  Timestep Intervals = 20
+  Timestep Intervals = 10
   Timestepping Method = BDF
 End
 

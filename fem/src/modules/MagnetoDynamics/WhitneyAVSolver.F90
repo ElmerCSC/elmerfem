@@ -1673,6 +1673,13 @@ END BLOCK
      HaveRange = .TRUE.
    ELSE
      rmean = ListGetConstReal( CurrentModel % Simulation,'Rotor Radius',CalcTorque)
+     ! The keyword may be added to the Simulation list at runtime only by those
+     ! partitions that own part of the rotational interface. Make the decision
+     ! consistent among all partitions as it leads to collective operations.
+     IF( ParEnv % PEs > 1 ) THEN
+       rmean = ParallelReduction(rmean,2)
+       CalcTorque = ( rmean > 0.0_dp )
+     END IF
      rdiff = ListGetConstReal( CurrentModel % Simulation,'Rotor Air Gap Width',Found)
      IF(.NOT. Found ) rdiff = 1.0d-3 * rmean
      HaveRange = .FALSE.
@@ -2531,8 +2538,10 @@ END SUBROUTINE LocalConstraintMatrix
              DO j=1,nd-np
                q = j+np
 #ifndef __INTEL_COMPILER
-               STIFF(p,q) = STIFF(p,q) - &
-                   SUM(MATMUL(C,CrossProduct(velo, RotWBasis(j,:)))*dBasisdx(p,:))*detJ*IP % s(t)
+               ! Copy the row to a contiguous array to avoid an array temporary
+               RotWJ(1:3) = RotWBasis(j,1:3)
+               CVelo(1:3) = MATMUL(C,CrossProduct(velo, RotWJ))
+               STIFF(p,q) = STIFF(p,q) - SUM(CVelo(1:3)*dBasisdx(p,1:3))*detJ*IP % s(t)
 #else
                ! Ifort workaround
                RotWJ(1:3) = RotWBasis(j,1:3)
@@ -2554,8 +2563,9 @@ END SUBROUTINE LocalConstraintMatrix
              p = i+np
              DO j = 1,nd-np
                q = j+np
-               STIFF(p,q) = STIFF(p,q) - &
-                   SUM(WBasis(i,:)*MATMUL(C,CrossProduct(velo, RotWBasis(j,:))))*detJ*IP%s(t)
+               RotWJ(1:3) = RotWBasis(j,1:3)
+               CVelo(1:3) = MATMUL(C,CrossProduct(velo, RotWJ))
+               STIFF(p,q) = STIFF(p,q) - SUM(WBasis(i,1:3)*CVelo(1:3))*detJ*IP%s(t)
              END DO
            END DO
 
@@ -2806,7 +2816,7 @@ END SUBROUTINE LocalConstraintMatrix
     LOGICAL :: PiolaVersion, SecondOrder
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3)
-    REAL(KIND=dp) :: Basis(n),dBasisdx(n,3),DetJ, L(3), JFixPot(nd)
+    REAL(KIND=dp) :: Basis(n),dBasisdx(n,3),DetJ, L(3), JFixPot(n)
     LOGICAL :: Stat
     INTEGER :: t, i, p, np, EdgeBasisDegree
     TYPE(GaussIntegrationPoints_t) :: IP

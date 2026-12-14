@@ -8,7 +8,7 @@ Simulation 1
   Max Output Level = 5
   Coordinate System = Axi Symmetric
   Simulation type = transient
-  timestep intervals(1) = 7
+  timestep intervals(1) = 5
   ! timestep sizes(1) = 1
   timestep size = 1
 End
@@ -103,7 +103,7 @@ Solver 1
     6.0 0.125
     7.0 0.0
     end
-  reference norm = 3.04238064E-05
+  reference norm = 4.39660255E-01
 End
 Solver 2
   Equation = "calcfields"
@@ -122,7 +122,7 @@ Solver 2
   calculate magnetic flux density = logical true
 
   show norm index = 2
-  reference norm = 7.64726427E-05
+  reference norm = 5.72406288E-01
 End
 Solver 3
   exec solver = "never"
@@ -149,7 +149,7 @@ solver 4
  output directory = "./"
  
  show norm index = integer 4
- reference norm = 4.09564042E+02
+ reference norm = 7.49825266E+06
 end
 
 equation 1

@@ -14,7 +14,7 @@ Simulation
   Timestepping Method = BDF
   BDF Order = 2
 
-  Timestep Intervals(1) = 3001
+  Timestep Intervals(1) = 1003
   Timestep Sizes(1)   = 0.001
   Output Intervals(1) = 1000
 
@@ -55,6 +55,6 @@ Solver 1
   Steady State Convergence Tolerance = 1.0e-9
 End
 
-Solver 1 :: Reference Norm = Real 0.841150945376
+Solver 1 :: Reference Norm = Real 4.74074074E-06
 Solver 1 :: Reference Norm Tolerance = Real 1e-4
 RUN

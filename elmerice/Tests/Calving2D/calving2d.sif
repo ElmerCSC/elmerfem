@@ -101,7 +101,7 @@ Simulation
   Steady State Min Iterations = 1
 
   Output File = "$namerun".result" !"
-  max output level = 10
+  max output level = 7
 End
 
 !---------------------------------------------------

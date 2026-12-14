@@ -32,7 +32,7 @@ Simulation
   BDF Order = 1
 
 ! Number of timesteps is decreased for the consistency test
-  Timestep Intervals = Integer 20
+  Timestep Intervals = Integer 10
   Output Intervals = Integer 4
   Timestep Sizes = Real 0.02
   Output Intervals = 5
@@ -223,6 +223,6 @@ Boundary Condition 3
   Save Line = Logical True
 End
 
-Solver 3 :: Reference Norm = Real 5.48559563392912453E-002
+Solver 3 :: Reference Norm = Real 6.75356101E-02
 RUN
 

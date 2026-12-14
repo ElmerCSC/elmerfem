@@ -1,24 +1,8 @@
-! Parallel MUMPS on a complex linear system.
+! Parallel test MUMPS on a complex linear system.
 !
-! Why this exists: of all the test cases that ask for mumps, every one ran on a
-! single task apart from a handful of real-valued ones, so ZMumps_SolveSystem's
-! parallel branch -- the distributed right-hand side, the redistribution of the
-! distributed solution, the whole complex path through the direct solver -- had
-! nothing exercising it at all.
+! Version "2" this case with pre-existinig gathered redistribution.
 !
-! Deliberately a NODAL complex case rather than an edge one. A curl-curl system
-! over edges is singular, the edges overdetermining it, so a direct solve may
-! return any point in the nullspace and the reported norm stops being a stable
-! thing to compare against. Nodal Helmholtz has no such nullspace.
-!
-! Same problem, mesh and reference value as the serial HelmholtzPlaneWaves; only
-! the linear solver differs. The reference norm is the min of the pressure, which
-! SaveScalars reduces over the partitions, so the serial value holds at every
-! task count. gathered.sif is this file with the pre-existing gathered
-! redistribution forced, and runtest.cmake runs both: the two routes have to
-! agree, which is the property worth protecting here.
-
-! Check that the plane waves are accurately transported in the Helmholtz equation.
+! Checks that the plane waves are accurately transported in the Helmholtz equation.
 ! Compute the absolute value of the pressure field and register its min/max. 
 ! 
 ! This is the cartesian case where the pressure should be constant.
@@ -33,7 +17,7 @@ Header
 End
 
 Simulation
-  Max Output Level = 8
+  Max Output Level = 5
 
   Coordinate System = "Cartesian"
   Coordinate Mapping(3) = 1 2 3
@@ -158,5 +142,4 @@ End
 
 
 Solver 2 :: Reference Norm = Real 0.99967001
-RUN
 

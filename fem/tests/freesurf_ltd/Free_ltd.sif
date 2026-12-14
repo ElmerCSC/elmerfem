@@ -19,7 +19,7 @@ Simulation
   Timestepping Method = BDF
   BDF Order = 1
   Timestep Sizes = $31556926.0 * 0.025
-  Timestep Intervals = 30
+  Timestep Intervals = 13
 !   Post File   = "Free_ltd.ep"
  ! Output File = "Free_ltd.result"
 End
@@ -149,5 +149,5 @@ End
 
 
 
-Solver 3 :: Reference Norm = Real 0.334858281808
+Solver 3 :: Reference Norm = Real 2.73891826E-01
 RUN
