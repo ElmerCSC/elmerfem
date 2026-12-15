@@ -26,14 +26,11 @@ jobs:
       fail-fast: false
 
       matrix:
-        compiler: [gcc]
-        fc: [gfortran]
-        mpi: [with]
-        openmp: [with]
         include:
           - os: ubuntu-26.04
             compiler: gcc
             compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -42,6 +39,7 @@ jobs:
           - os: ubuntu-26.04
             compiler: gcc
             compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: without
@@ -50,6 +48,7 @@ jobs:
           - os: ubuntu-26.04
             compiler: gcc
             compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -58,6 +57,7 @@ jobs:
           - os: ubuntu-26.04-arm
             compiler: gcc
             compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -66,6 +66,7 @@ jobs:
           - os: ubuntu-26.04
             compiler: clang
             compiler-pkgs: "clang gfortran"
+            fc: "gfortran"
             cc: "clang"
             cxx: "clang++"
             mpi: with
@@ -74,9 +75,9 @@ jobs:
           - os: ubuntu-26.04
             compiler: flang
             compiler-pkgs: "clang-21 flang-21"
+            fc: "flang-21"
             cc: "clang-21"
             cxx: "clang++-21"
-            fc: "flang-21"
             mpi: without
             openmp: without
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
