@@ -276,7 +276,11 @@ CONTAINS
 
       SELECT CASE( IterMethod )
       CASE( 'jacobi' )
-        CALL Jacobi( n, A, M, Mx, Mb, Mr, Rounds )
+        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
+          CALL Jacobi4( n, A, M, Mx, Mb, Mr, Rounds )
+        ELSE
+          CALL Jacobi( n, A, M, Mx, Mb, Mr, Rounds )
+        END IF
 
       CASE( 'gs' )
         CALL GS( n, A, M, Mx, Mb, Mr, Rounds )
@@ -285,7 +289,11 @@ CONTAINS
         CALL BGS( n, A, M, Mx, Mb, Mr, DOFs, Rounds )
 
       CASE( 'sgs' )
-        CALL SGS( n, A, M, Mx, Mb, Mr, Rounds)
+        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
+          CALL SGS4( n, A, M, Mx, Mb, Mr, Rounds)
+        ELSE
+          CALL SGS( n, A, M, Mx, Mb, Mr, Rounds)
+        END IF
 
       CASE( 'isgs' )
         CALL InternalSGS( n, A, M, x, b, r, Rounds, SkipMask )
@@ -368,7 +376,11 @@ CONTAINS
         CALL BSGS( n, A, M, Mx, Mb, Mr, DOFs, Rounds)
 
       CASE( 'wjacobi' )
-        CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
+          CALL SmoothedJacobi4( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        ELSE
+          CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        END IF
 
       CASE( 'masked jacobi' )
         CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
@@ -612,6 +624,89 @@ CONTAINS
         END DO
 !------------------------------------------------------------------------------
       END SUBROUTINE SmoothedJacobi
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!------------------------------------------------------------------------------
+!> Matrix-vector product b = A x that reads the single precision copy of the
+!> matrix values, see 'MG Smoother Single Precision'. The vectors stay in double
+!> precision. Used by the single precision Jacobi smoothers in serial runs.
+!------------------------------------------------------------------------------
+      SUBROUTINE MGmv4( A, x, b )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t), POINTER :: A
+        REAL(KIND=dp) CONTIG :: x(:), b(:)
+!------------------------------------------------------------------------------
+        INTEGER :: i, j, nrow
+        REAL(KIND=dp) :: s
+        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
+        REAL(KIND=4), POINTER CONTIG :: Values4(:)
+!------------------------------------------------------------------------------
+        nrow    =  A % NumberOfRows
+        Rows    => A % Rows
+        Cols    => A % Cols
+        Values4 => A % Values4
+
+        !$OMP PARALLEL DO PRIVATE(i,j,s) SCHEDULE(STATIC)
+        DO i=1,nrow
+          s = 0.0_dp
+          DO j=Rows(i),Rows(i+1)-1
+            s = s + x(Cols(j)) * REAL(Values4(j),KIND=dp)
+          END DO
+          b(i) = s
+        END DO
+        !$OMP END PARALLEL DO
+!------------------------------------------------------------------------------
+      END SUBROUTINE MGmv4
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+      SUBROUTINE Jacobi4( n, A, M, x, b, r, Rounds )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t), POINTER :: A
+        TYPE(Matrix_t) :: M
+        INTEGER :: Rounds
+        REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
+!------------------------------------------------------------------------------
+        INTEGER :: i,j,n
+!------------------------------------------------------------------------------
+        DO i=1,Rounds
+          CALL MGmv4(A, x, r)
+          DO j=1,n
+            r(j) = b(j) - r(j)
+            x(j) = x(j) + r(j) * InvDiag(j)
+          END DO
+        END DO
+!------------------------------------------------------------------------------
+      END SUBROUTINE Jacobi4
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+      SUBROUTINE SmoothedJacobi4( n, A, M, x, b, r, w, Rounds )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t), POINTER :: A
+        TYPE(Matrix_t) :: M
+        INTEGER :: Rounds
+        REAL(KIND=dp) :: w
+        REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
+!------------------------------------------------------------------------------
+        INTEGER :: i,j,n
+!------------------------------------------------------------------------------
+        DO i=1,Rounds
+          CALL MGmv4( A, x, r )
+          DO j=1,n
+            r(j) = b(j) - r(j)
+            x(j) = x(j) + w * r(j) * InvDiag(j)
+          END DO
+        END DO
+!------------------------------------------------------------------------------
+      END SUBROUTINE SmoothedJacobi4
 !------------------------------------------------------------------------------
 
 
@@ -870,6 +965,50 @@ CONTAINS
         END DO
 !------------------------------------------------------------------------------
       END SUBROUTINE SmoothedGS
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Symmetric Gauss-Seidel using the single precision copy of the matrix values.
+!> The vectors are in double precision, only the matrix is read as float to
+!> halve the memory traffic of the sweeps. The copy is made when the multigrid
+!> level matrices are created (see 'MG Smoother Single Precision').
+!------------------------------------------------------------------------------
+      SUBROUTINE SGS4( n, A, M, x, b, r, Rounds )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t) :: A, M
+        INTEGER :: Rounds
+        REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
+        INTEGER :: i,j,k,n
+        REAL(KIND=dp) :: s
+        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
+        REAL(KIND=4), POINTER CONTIG :: Values4(:)
+
+        Rows    => M % Rows
+        Cols    => M % Cols
+        Values4 => M % Values4
+
+        DO k=1,Rounds
+          DO i=1,n
+            s = 0.0d0
+            DO j=Rows(i),Rows(i+1)-1
+              s = s + x(Cols(j)) * REAL(Values4(j),KIND=dp)
+            END DO
+            r(i) = (b(i)-s) * InvDiag(i)
+            x(i) = x(i) + r(i)
+          END DO
+
+          DO i=n,1,-1
+            s = 0.0d0
+            DO j=Rows(i),Rows(i+1)-1
+              s = s + x(Cols(j)) * REAL(Values4(j),KIND=dp)
+            END DO
+            r(i) = (b(i)-s) * InvDiag(i)
+            x(i) = x(i) + r(i)
+          END DO
+        END DO
+      END SUBROUTINE SGS4
 !------------------------------------------------------------------------------
 
 

@@ -170,6 +170,7 @@ CONTAINS
 
      IF ( ASSOCIATED( Matrix % ILUValues ) )   DEALLOCATE( Matrix % ILUValues )
      IF ( ASSOCIATED( Matrix % ILUValues4 ) )  DEALLOCATE( Matrix % ILUValues4 )
+     IF ( ASSOCIATED( Matrix % Values4 ) )  DEALLOCATE( Matrix % Values4 )
      IF( ALLOCATED(Matrix % ILUSplit) ) DEALLOCATE(Matrix % ILUSplit)
      IF ( ASSOCIATED( Matrix % ILURows ) )     DEALLOCATE( Matrix % ILURows )
      IF ( ASSOCIATED( Matrix % ILUCols ) )     DEALLOCATE( Matrix % ILUCols )

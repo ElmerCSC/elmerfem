@@ -340,6 +340,10 @@ MODULE Types
     ! Optional single precision copy of ILUValues used in the triangular solves
     ! ('Linear System ILU Single Precision'):
     REAL(KIND=4),  POINTER CONTIG :: ILUValues4(:)=>NULL()
+    ! Optional single precision copy of Values used by the multigrid smoothers
+    ! ('MG Smoother Single Precision'). It is filled when the multigrid level
+    ! matrices are created or refreshed:
+    REAL(KIND=4),  POINTER CONTIG :: Values4(:)=>NULL()
 
     REAL(KIND=dp), ALLOCATABLE :: extraVals(:)
     REAL(KIND=dp) :: RhsScaling=1.0_dp, AveScaling=1.0_dp

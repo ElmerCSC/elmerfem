@@ -937,7 +937,7 @@ CONTAINS
        REAL(KIND=dp), POINTER, SAVE :: SolutionStore(:,:), Degree(:)
 
        REAL(KIND=dp) :: tt, detJ
-       LOGICAL :: NewLinearSystem, stat, LIter
+       LOGICAL :: NewLinearSystem, stat, LIter, SinglePrec
 
        SAVE NewLinearSystem
 
@@ -1227,8 +1227,29 @@ CONTAINS
          END IF
 
          IF (Level==Solver % MultigridLevel) THEN
+           ! Optional single precision copies of the level matrices for the smoothers.
+           ! They are created and refreshed together with the coarse level matrices:
+           SinglePrec = ListGetLogical( Params,'MG Smoother Single Precision',Found )
+           IF( SinglePrec .AND. .NOT. Parallel ) THEN
+             k = SIZE( Matrix1 % Values )
+             IF( ASSOCIATED( Matrix1 % Values4 ) ) THEN
+               IF( SIZE( Matrix1 % Values4 ) /= k ) DEALLOCATE( Matrix1 % Values4 )
+             END IF
+             IF( .NOT. ASSOCIATED( Matrix1 % Values4 ) ) ALLOCATE( Matrix1 % Values4(k) )
+             Matrix1 % Values4 = REAL( Matrix1 % Values, KIND=4 )
+           ELSE
+             SinglePrec = .FALSE.
+           END IF
+
            Pmatrix => Matrix1 % Child
            DO l=Level-1,1,-1
+             IF( SinglePrec ) THEN
+               k = SIZE( Pmatrix % Values )
+               IF( ASSOCIATED( Pmatrix % Values4 ) ) THEN
+                 IF( SIZE( Pmatrix % Values4 ) /= k ) DEALLOCATE( Pmatrix % Values4 )
+               END IF
+               IF( .NOT. ASSOCIATED( Pmatrix % Values4 ) ) ALLOCATE( Pmatrix % Values4(k) )
+             END IF
              j = 0
              m = 0
              DO i=1,n
@@ -1238,6 +1259,7 @@ CONTAINS
                  IF ( Pmatrix % Eperm(Matrix1 % Cols(k)) /= 0 ) THEN
                    m = m + 1
                    Pmatrix % Values(m) = Matrix1 % Values(k)
+                   IF( SinglePrec ) Pmatrix % Values4(m) = REAL( Matrix1 % Values(k), KIND=4 )
                  END IF
                END DO
              END DO
