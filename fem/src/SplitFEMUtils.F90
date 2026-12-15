@@ -3000,7 +3000,9 @@ CONTAINS
     !-----------------------------------------------------------------------------
     SUBROUTINE InterpolateLevelsetVariables()
 
-      INTEGER :: iVar, dofs, l, j
+      INTEGER :: iVar, dofs, l, j, kExp
+      INTEGER, POINTER :: sPerm(:)
+      REAL(KIND=dp), POINTER :: sVals(:)
       TYPE(Variable_t), POINTER :: Var
       REAL(KIND=dp), POINTER :: Values(:)
       INTEGER, POINTER :: Perm(:)
@@ -3111,7 +3113,39 @@ CONTAINS
           PRINT *,'Range:',MINVAL(Values),MAXVAL(Values),SIZE(Values), Var % Dofs, SIZE(Values)
         END IF
       END DO
-      
+
+      ! Exported variables with SplitFEM storage so these can be saved to mesh
+      DO kExp = 1,nSplitExp
+        IF(.NOT. ASSOCIATED(SplitExp(kExp) % OrigValues) ) CYCLE
+        Var => SplitExp(kExp) % Var
+        IF( ASSOCIATED( VariableGet( NewMesh % Variables, Var % Name, ThisOnly = .TRUE. ) ) ) CYCLE
+
+        IF( Var % TYPE == Variable_on_splitfem ) THEN
+          sPerm => Var % Perm
+          sVals => Var % Values
+        ELSE
+          sPerm => SplitExp(kExp) % OrigPerm
+          sVals => SplitExp(kExp) % OrigValues
+        END IF
+
+        dofs = Var % dofs
+        ALLOCATE(Values(dofs*NodeCnt), Perm(NodeCnt))
+        Values = 0.0_dp
+        DO i=1,NodeCnt
+          Perm(i) = i
+        END DO
+
+        DO i=1,nn+ne
+          j = sPerm(i)
+          k = MeshPerm(i)
+          IF(j==0 .OR. k==0) CYCLE
+          Values(dofs*(k-1)+1:dofs*k) = sVals(dofs*(j-1)+1:dofs*j)
+        END DO
+
+        CALL Info(Caller,'Projected exported variable: '//TRIM(Var % Name),Level=10)
+        CALL VariableAddVector( NewMesh % Variables, NewMesh, Solver, Var % Name, dofs, Values, Perm )
+      END DO
+
     END SUBROUTINE InterpolateLevelsetVariables
 
 
