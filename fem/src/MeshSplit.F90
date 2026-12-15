@@ -47,8 +47,13 @@ MODULE MeshSplit
 
 CONTAINS
 
-!------------------------------------------------------------------------------
 
+!------------------------------------------------------------------------------
+!> Split a mesh equally to smaller pieces by performing a uniform split.
+!> Also known as mesh multiplication. A 2D element splits into 4 elements of
+!> same form, and 3D element into 8 elements.
+!> Currently works only for linear elements.
+!------------------------------------------------------------------------------
   FUNCTION SplitMeshEqual(Mesh,h) RESULT( NewMesh )
 !------------------------------------------------------------------------------
     REAL(KIND=dp), OPTIONAL :: h(:)

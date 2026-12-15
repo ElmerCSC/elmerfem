@@ -1613,6 +1613,54 @@ CONTAINS
 END SUBROUTINE EMPortSolver
 !------------------------------------------------------------------------------
 
+! This solver is called instead of EMPortSolver if we are dealing with passive
+! solver in some partition that does not have anything going on. We may still
+! want to allocate variable handles since some output routines like that things
+! are available everywhere. 
+!------------------------------------------------------------------------------
+SUBROUTINE EMPortSolver_passive(Model, Solver, dt, Transient)
+!------------------------------------------------------------------------------
+  USE DefUtils
+  IMPLICIT NONE
+!------------------------------------------------------------------------------
+  TYPE(Model_t) :: Model
+  TYPE(Solver_t) :: Solver
+  REAL(KIND=dp) :: dt
+  LOGICAL :: Transient
+!------------------------------------------------------------------------------
+
+  TYPE(Mesh_t), POINTER :: Mesh
+  INTEGER, POINTER :: NodalPerm(:)
+  LOGICAL :: Found, UseV, Visited = .FALSE.
+
+  SAVE Visited 
+  
+  IF(Visited) RETURN
+  Visited = .TRUE.
+  
+  CALL Info('EMPortSolver_passive','Parallel passive Port solver for dummy allocation!')
+
+  IF(.NOT. ListGetLogical( Solver % Values,'Calculate Nodal Field', Found ) ) THEN
+    CALL Info('EMPortSolver_passive','No nodal fields is calculated in primary solver!')
+    RETURN
+  END IF
+          
+  Mesh => Solver % Mesh
+  ALLOCATE(NodalPerm(Mesh % NumberOfNodes))
+  NodalPerm = 0
+
+  ! This logic is copied one-to-one from the primary solver.
+  UseV = GetLogical(Solver % Values, 'Use Potential', Found)
+  IF (UseV) THEN
+    CALL VariableAddVector( Mesh % Variables,Mesh,Solver,&
+        'EF2D[EF2D Re:3 EF2D Im:3 Re V:1 Im V:1]',8,Perm = NodalPerm, Output = .TRUE. )
+  ELSE
+    CALL VariableAddVector( Mesh % Variables,Mesh,Solver,&
+        'EF2D[EF2D Re:3 EF2D Im:3]',6,Perm = NodalPerm, Output = .TRUE. )
+  END IF
+  
+END SUBROUTINE EMPortSolver_passive
+  
 
 
 !/******************************************************************************
