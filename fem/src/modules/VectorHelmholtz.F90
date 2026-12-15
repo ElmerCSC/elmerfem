@@ -2272,6 +2272,9 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
      CALL Info(Caller,Message)
      CALL ListAddConstReal(Model % Simulation, 'res: Energy Functional', hdotE_r)
      CALL ListAddConstReal(Model % Simulation, 'res: Energy Functional im', hdotE_i)
+
+     DEALLOCATE(TempVector)
+     IF ( ParEnv % PEs > 1 ) DEALLOCATE(TempRHS)
    END IF
 
    ! CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity')

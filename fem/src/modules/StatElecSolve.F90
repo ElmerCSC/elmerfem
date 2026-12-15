@@ -907,6 +907,7 @@ CONTAINS
       CALL ListInitElementKeyword( LayerH_h,'Boundary Condition','Layer Thickness')
       CALL ListInitElementKeyword( LayerRho_h,'Boundary Condition','Layer Charge Density')
       CALL ListInitElementKeyword( LayerV_h,'Boundary Condition','Electrode Potential')
+      Found = .FALSE.
       IF( ASSOCIATED( Model % Constants ) ) THEN
         Eps0 = ListGetCReal( Model % Constants,'Permittivity Of Vacuum',Found )
       END IF
