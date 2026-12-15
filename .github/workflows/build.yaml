@@ -102,10 +102,26 @@ jobs:
         with:
           submodules: recursive
 
-      - name: install dependencies
+      - name: restore apt cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          # Note: The `key` never matches exactly.
+          #       Always use the latest cache that prefix-matches the `restore-key`.
+          key: ${{ matrix.os }}-apt-${{ matrix.mpi }}-${{ matrix.compiler }}
+          restore-keys: |
+            ${{ matrix.os }}-apt-${{ matrix.mpi }}-${{ matrix.compiler }}-
+
+      - name: populate apt cache
         run: |
-          sudo apt -qq update
-          sudo apt install -y ${{ matrix.compiler-pkgs }} cmake gfortran \
+          sudo mkdir -p /var/cache/apt/archives
+          sudo cp ${RUNNER_TEMP}/apt-archives/*.deb /var/cache/apt/archives/ || true
+
+      - name: install dependencies
+        id: apt-pkg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.compiler-pkgs }} cmake gfortran \
             libopenblas-dev \
             libarpack2-dev $([ "${{ matrix.mpi }}" == "with" ] && echo "libparpack2-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libhypre-dev") \
@@ -119,6 +135,25 @@ jobs:
             occt-misc libocct-data-exchange-dev libocct-draw-dev \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "trilinos-all-dev libptscotch-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libnetcdff-dev")
+
+          # copy downloaded packages to writable location for cache
+          mkdir -p ${RUNNER_TEMP}/apt-archives
+          cp /var/cache/apt/archives/*.deb ${RUNNER_TEMP}/apt-archives/ || true
+
+          # save hash of .deb packages for storing cache
+          find ${RUNNER_TEMP}/apt-archives -name '*.deb' -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            | sha256sum \
+            | cut -d' ' -f1 \
+            | sed 's/^/hash=/' >> "$GITHUB_OUTPUT"
+
+      - name: save apt cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: ${{ matrix.os }}-apt-${{ matrix.mpi }}-${{ matrix.compiler }}-${{ steps.apt-pkg.outputs.hash }}
 
       - name: restore Qwt 6.3.0 from cache
         id: qwt-cache
