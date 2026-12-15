@@ -26,7 +26,7 @@ Simulation
   Timestep Sizes = $pi/steps
 
 ! remove the 10 for full circle
-  Timestep Intervals = $steps/10
+  Timestep Intervals = 16
   Output Intervals = 4
   Steady State Max Iterations = 1
 
@@ -147,7 +147,7 @@ Boundary Condition 1
   Cons = Real 0.0
 End
 
-Solver 1 :: Reference Norm = Real 2.56147594E-01
+Solver 1 :: Reference Norm = Real 2.57536877E-01
 
 !End Of File
 

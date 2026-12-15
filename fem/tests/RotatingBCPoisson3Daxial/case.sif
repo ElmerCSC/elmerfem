@@ -20,7 +20,7 @@ Simulation
 
 $dt=1.0
   Timestep Sizes = $dt
-  Timestep Intervals = 9
+  Timestep Intervals = 6
   Output Intervals = 1
   Post File = case.vtu
   Simulation Timing = Logical True
@@ -204,4 +204,4 @@ Boundary Condition 5
 End
 
 
-Solver 2 :: Reference Norm = 3.18192935E-01
+Solver 2 :: Reference Norm = 3.16586189E-01

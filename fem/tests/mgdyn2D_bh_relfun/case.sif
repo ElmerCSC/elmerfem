@@ -9,7 +9,7 @@ Mesh DB mesh
 End
 
 Simulation
-Max Output Level = 8
+Max Output Level = 7
 Coordinate System = "Cartesian 2D"
 Simulation Type = Steady state
 Steady State Max Iterations = 1

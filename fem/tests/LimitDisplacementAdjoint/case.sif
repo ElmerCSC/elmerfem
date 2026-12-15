@@ -48,7 +48,7 @@ Solver 1
   Linear System Solver = Direct
   Linear System Direct Method = Umfpack
 
-!  Apply Limiter = Logical True
+  Apply Limiter = Logical True
 
   Solve Adjoint Equation = Logical True  
   Adjoint Source Name = String "dForce"

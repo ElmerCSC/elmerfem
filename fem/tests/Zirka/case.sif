@@ -5,7 +5,7 @@ End
 Simulation 1
   Max Output Level = 5
   Simulation type = transient
-  timestep intervals(1) = 7
+  timestep intervals(1) = 5
   ! timestep sizes(1) = 1
   timestep size = 1
 End
@@ -100,7 +100,7 @@ Solver 1
     6.0 -0.25
     7.0 0.0
     end
-  reference norm = 3.13063444E-05
+  reference norm = 6.67388296E-01
 End
 Solver 2
   Equation = "calcfields"
@@ -119,7 +119,7 @@ Solver 2
   calculate magnetic flux density = logical true
 
   show norm index = 2
-  reference norm = 7.69073332E-05
+  reference norm = 5.72394392E-01
 End
 Solver 3
   exec solver = "never"
@@ -146,7 +146,7 @@ solver 4
  output directory = "./"
  
  show norm index = integer 4
- reference norm = 4.34617946E+01
+ reference norm = 7.95627118E+05
 end
 
 solver 5

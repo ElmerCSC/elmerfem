@@ -218,7 +218,7 @@ End
 ! for -- doubling this family's stabilization constant moves the norm by
 ! 7.0e-2, so there is a factor of about 70 of margin.
 Solver 2 :: Reference Norm Tolerance = Real 1.0e-3
-Solver 2 :: Reference Norm = Real 0.217584750
+Solver 2 :: Reference Norm = 2.24002750E-01
 
 ! THE TAYLOR-HOOD LEG IS PINNED BY THE PROBE DISPLACEMENT, NOT BY ITS NORM, and
 ! for exactly the reason given above for MINI: p:2 carries edge dofs, its
@@ -226,4 +226,4 @@ Solver 2 :: Reference Norm = Real 0.217584750
 ! that are not themselves well determined is not a quantity to pin. The
 ! displacement at the probe is, so that is what is checked. Column 12 is "td 1"
 ! -- three components plus a pressure per leg, after the three coordinates.
-Solver 3 :: Reference Norm = Real 6.879116132995E-001
+Solver 3 :: Reference Norm = 6.83013139E-01

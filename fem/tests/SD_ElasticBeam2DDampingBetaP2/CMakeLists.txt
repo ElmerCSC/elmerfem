@@ -6,5 +6,5 @@ IF(HAVE_UMFPACK OR HAVE_MUMPS)
 
   file(COPY beam2d.grd ELMERSOLVER_STARTINFO  DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/")
 
-  ADD_ELMER_TEST(SD_ElasticBeam2DDampingBetaP2 LABELS slow serendipity)
+  ADD_ELMER_TEST(SD_ElasticBeam2DDampingBetaP2 LABELS serendipity)
 ENDIF()

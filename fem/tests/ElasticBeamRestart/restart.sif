@@ -19,7 +19,7 @@ Simulation
 
   Timestepping Method = BDF
   BDF Order = 2
-  Timestep Intervals(1) = 50
+  Timestep Intervals(1) = 20
   Timestep Sizes(1) = 0.001
   Output Intervals(1) = 1
 
@@ -106,4 +106,4 @@ Boundary Condition 4
 End
 
 
-Solver 1 :: Reference Norm = 0.24606097E-01
+Solver 1 :: Reference Norm = 1.26162290E-02

@@ -1914,6 +1914,8 @@ CONTAINS
       CALL Info(Caller,'Number of dofs set for '//TRIM(Name)//': '&
           //I2S(DirCount),Level=12)
     END IF
+
+    DEALLOCATE( Indexes )
 !------------------------------------------------------------------------------
 
   CONTAINS

@@ -5567,25 +5567,7 @@ END SUBROUTINE FindNeighbourNodes
     CALL Info('SetActiveElementsTable','Number of active elements found : '//I2S(n),Level=12)
 
   END SUBROUTINE SetActiveElementsTable
-
-
-
 !------------------------------------------------------------------------------
-!> Split a mesh equally to smaller pieces by performing a uniform split.
-!> Also known as mesh multiplication. A 2D element splits into 4 elements of
-!> same form, and 3D element into 8 elements.
-!> Currently works only for linear elements.
-!------------------------------------------------------------------------------
-!------------------------------------------------------------------------------
-
-
-
-
-!------------------------------------------------------------------------------
-!> Split mesh with quadfaces into one with only triangle faces.
-!------------------------------------------------------------------------------
-!------------------------------------------------------------------------------
-
 
 
 !------------------------------------------------------------------------------

@@ -39,7 +39,7 @@ Simulation
   Restart File = $filename$_init.result
   Restart Position = 0
   Output Intervals = 1
-  Max Output Level = 10
+  Max Output Level = 7
   Extruded Mesh Levels = Integer 5
   Extruded Max Coordinate = Real 10000.0
   Extruded Min Coordinate = Real 0.0

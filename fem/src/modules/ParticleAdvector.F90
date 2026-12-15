@@ -1095,7 +1095,7 @@ CONTAINS
       GOTO 100
     END IF
 
-    DEALLOCATE( NewValues )
+    DEALLOCATE( NewValues, Basis )
     IF( Parallel ) DEALLOCATE( NodeValues )
     Visited = .TRUE.
 

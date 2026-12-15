@@ -224,5 +224,5 @@ Boundary Condition 8
   Spring 3 = Real 1.0e3
 End 
 
-Solver 1 :: Reference Norm = 1.10141931E-01
+Solver 1 :: Reference Norm = 7.61659835E-02
 

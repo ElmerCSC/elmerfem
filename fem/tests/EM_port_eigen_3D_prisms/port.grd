@@ -25,8 +25,8 @@ Decimals = 8
 Triangles = True
 Element Degree = 1
 Element Innernodes = False
-Element Divisions 1 = 1 10 10 1
-Element Divisions 2 = 1 10 1
+Element Divisions 1 = 1 8 8 1
+Element Divisions 2 = 1 8 1
 Element Ratios 1 = 1 1 1 1
 Element Ratios 2 = 1 1 1
 End

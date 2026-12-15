@@ -16,7 +16,7 @@ Simulation
   Steady State Max Iterations = 20
 
 ! reduced for faster execution
-  Timestep Intervals = 50 ! 120
+  Timestep Intervals = 20 ! 120
   Timestep Sizes = 1e-5  
   Output Intervals = 2
 

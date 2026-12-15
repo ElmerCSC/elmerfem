@@ -3153,21 +3153,23 @@ CONTAINS
          END DO
 
          rwork(1:l+1,zz:zz+l) = rwork(1:l+1,z:z+l)
-         CALL zgetrf (l-1, l-1, rwork(2:l,zz+1:zz+l-1), l-1, &
+         ! Pass the start of the sub-block together with the true leading dimension
+         ! of rwork in order to avoid an array temporary at each call.
+         CALL zgetrf (l-1, l-1, rwork(2,zz+1), l+1, &
               iwork, stat)
 
          ! --- tilde r0 and tilde rl (small vectors)
 
          rwork(1,y0) = -zone
          rwork(2:l,y0) = rwork(2:l,z)
-         CALL zgetrs('n', l-1, 1, rwork(2:l,zz+1:zz+l-1), l-1, iwork, &
-              rwork(2:l,y0), l-1, stat)
+         CALL zgetrs('n', l-1, 1, rwork(2,zz+1), l+1, iwork, &
+              rwork(2,y0), l+1, stat)
          rwork(l+1,y0) = zzero
 
          rwork(1,yl) = zzero
          rwork(2:l,yl) = rwork(2:l,z+l)
-         CALL zgetrs ('n', l-1, 1, rwork(2:l,zz+1:zz+l-1), l-1, iwork, &
-              rwork(2:l,yl), l-1, stat)
+         CALL zgetrs ('n', l-1, 1, rwork(2,zz+1), l+1, iwork, &
+              rwork(2,yl), l+1, stat)
          rwork(l+1,yl) = -zone
 
          ! --- Convex combination
