@@ -281,6 +281,20 @@ MODULE Types
   END TYPE Cudss_t
 #endif
 
+  ! Real ILU factors split into separate L and U arrays ('Linear System ILU Split Factors', on by default),
+  ! so that both triangular solves read their factor contiguously and forward in memory.
+  ! Row i of L is LPtr(i):LPtr(i+1)-1 (strictly lower part). U is stored with the rows in
+  ! reverse order: row i is UPtr(i+1):UPtr(i)-1, first the pre-inverted diagonal, then the
+  ! strictly upper part. Only one of the value arrays is allocated: real or complex,
+  ! double or single precision.
+  TYPE ILUSplit_t
+    INTEGER, ALLOCATABLE :: LPtr(:), LCols(:), UPtr(:), UCols(:)
+    REAL(KIND=dp), ALLOCATABLE :: LVals(:), UVals(:)
+    REAL(KIND=4), ALLOCATABLE :: LVals4(:), UVals4(:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: CLVals(:), CUVals(:)
+    COMPLEX(KIND=4), ALLOCATABLE :: CLVals4(:), CUVals4(:)
+  END TYPE ILUSplit_t
+
   TYPE Matrix_t
     ! PrecMatrix: matrix factorized by the "direct" preconditioner (VankaCreate.F90)
     TYPE(Matrix_t), POINTER :: PrecMatrix => NULL()
@@ -389,6 +403,7 @@ MODULE Types
     ! Row ranges ILUBlocks(k):ILUBlocks(k+1)-1 of a block diagonal incomplete factorization
     ! ('Linear System ILU Blocks'); the triangular solves then run the blocks in parallel.
     INTEGER, ALLOCATABLE :: ILUBlocks(:)
+    TYPE(ILUSplit_t), ALLOCATABLE :: ILUSplit
 
 !   For Complex systems, not used yet!:
 !   -----------------------------------
