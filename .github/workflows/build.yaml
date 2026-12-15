@@ -33,7 +33,7 @@ jobs:
         include:
           - os: ubuntu-26.04
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -41,7 +41,7 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=ON"
           - os: ubuntu-26.04
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: without
@@ -49,7 +49,7 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=ON"
           - os: ubuntu-26.04
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -57,7 +57,7 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
           - os: ubuntu-26.04-arm
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -65,7 +65,7 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
           - os: ubuntu-26.04
             compiler: clang
-            compiler-pkgs: "clang"
+            compiler-pkgs: "clang gfortran"
             cc: "clang"
             cxx: "clang++"
             mpi: with
@@ -121,7 +121,7 @@ jobs:
         id: apt-pkg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ${{ matrix.compiler-pkgs }} cmake gfortran \
+          sudo apt-get install -y ${{ matrix.compiler-pkgs }} cmake \
             libopenblas-dev \
             libarpack2-dev $([ "${{ matrix.mpi }}" == "with" ] && echo "libparpack2-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libhypre-dev") \
