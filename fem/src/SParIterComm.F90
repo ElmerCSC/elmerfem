@@ -1546,6 +1546,10 @@ CONTAINS
         IF( ASSOCIATED(commonlist) ) THEN
           Facen(i) % Interface = .TRUE.
 
+          ! The order of commonlist follows the neighbour list of the first local
+          ! node of the face, which may differ between partitions. The retry below
+          ! drops the first entry, so the order must be the same in all partitions:
+          CALL Sort(SIZE(commonlist), commonlist)
           q = MAXVAL(commonlist)
 
           DO p=1,SIZE(commonlist)
