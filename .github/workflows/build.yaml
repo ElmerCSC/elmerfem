@@ -159,7 +159,7 @@ jobs:
         id: qwt-cache
         uses: actions/cache/restore@v6
         with:
-          path: /usr/local/qwt-6.3.0
+          path: ${{ github.workspace }}/qwt-6.3.0-install
           key: ${{ matrix.os }}-qwt-6.3.0-qt6
 
       - name: build Qwt 6.3.0
@@ -184,23 +184,26 @@ jobs:
           cd qwt-6.3.0
           # Disable Designer plugin & examples to cut build time in half
           sed -i 's/QWT_CONFIG     += QwtDesigner/# QWT_CONFIG     += QwtDesigner/' qwtconfig.pri
+          # Install Qwt6 in a location that has write privileges without super user
+          # (for GitHub cache restore)
+          sed -i "s|QWT_INSTALL_PREFIX .*|QWT_INSTALL_PREFIX = ${{ github.workspace }}/qwt-6.3.0-install|" qwtconfig.pri
           qmake6 qwt.pro
           make -j$(nproc)
           echo "::endgroup::"
           echo "::group::Install Qwt6"
-          sudo make install
+          make install
           echo "::endgroup::"
 
       - name: store Qwt 6.3.0 in cache
         if: steps.qwt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: /usr/local/qwt-6.3.0
+          path: ${{ github.workspace }}/qwt-6.3.0-install
           key: ${{ steps.qwt-cache.outputs.cache-primary-key }}
 
       - name: register Qwt 6.3.0 library path
         run: |
-          echo "/usr/local/qwt-6.3.0/lib" | sudo tee /etc/ld.so.conf.d/qwt-qt6.conf
+          echo "${{ github.workspace }}/qwt-6.3.0-install/lib" | sudo tee /etc/ld.so.conf.d/qwt-qt6.conf
           sudo ldconfig
 
       - name: configure
@@ -227,8 +230,8 @@ jobs:
             $([ "${{ matrix.compiler }}" == "gcc" ] && [ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_ROCALUTION=ON" || echo "-DWITH_ROCALUTION=OFF") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_ElmerIce=ON" || echo "-DWITH_ElmerIce=OFF") \
             -DWITH_ELMERGUI=ON -DWITH_QT6=ON \
-            -DQWT_INCLUDE_DIR=/usr/local/qwt-6.3.0/include \
-            -DQWT_LIBRARY=/usr/local/qwt-6.3.0/lib/libqwt.so \
+            -DQWT_INCLUDE_DIR=${{ github.workspace }}/qwt-6.3.0-install/include \
+            -DQWT_LIBRARY=${{ github.workspace }}/qwt-6.3.0-install/lib/libqwt.so \
             -DWITH_VTK=ON \
             -DWITH_OCC=ON \
             -DWITH_MATC=ON \
