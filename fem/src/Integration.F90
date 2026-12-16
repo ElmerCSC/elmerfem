@@ -2906,11 +2906,8 @@ CONTAINS
      IF (Hcurl) THEN
        UsePRefElement = .TRUE.
        IF (PRESENT(PReferenceElement)) UsePRefElement = PReferenceElement
-       IF (PRESENT(EdgeBasisDegree)) THEN
-         IntegStuff = EdgeElementGaussPoints(elmt % ElementCode/100, UsePRefElement, EdgeBasisDegree)
-       ELSE
-         IntegStuff = EdgeElementGaussPoints(elmt % ElementCode/100, UsePRefElement)
-       END IF
+       IntegStuff = EdgeElementGaussPoints(elmt % ElementCode/100, UsePRefElement, &
+           BasisDegree=EdgeBasisDegree, RelOrder=RelOrder)
        RETURN
      END IF
 
@@ -3354,89 +3351,106 @@ CONTAINS
 !>  an alternate (usually smaller) set of integration points on the classic
 !>  reference element. This option may be useful when the edge basis functions are
 !>  obtained via calling the alternate subroutine GetEdgeBasis.
+!>
+!>  The number of integration points is chosen according to the degree of the edge
+!>  basis, BasisDegree (default 1), plus the optional relative order RelOrder
+!>  (default 0). For lines, triangles and tetrahedra the rule is chosen by the sum
+!>  BasisDegree+RelOrder, with the sum limited from below to zero, which gives a
+!>  single point. For the other element families the rule is the same for each
+!>  degree of the basis, and RelOrder changes the number of points in each
+!>  direction of the tensor product rule.
 !----------------------------------------------------------------------------------------
    FUNCTION EdgeElementGaussPoints(ElementFamily, PiolaVersion, BasisDegree, &
-       SecondFamily) RESULT(IP)
+       SecondFamily, RelOrder) RESULT(IP)
 !---------------------------------------------------------------------------------------
      INTEGER :: ElementFamily
      LOGICAL, OPTIONAL :: PiolaVersion
      INTEGER, OPTIONAL :: BasisDegree
      LOGICAL, OPTIONAL :: SecondFamily
+     INTEGER, OPTIONAL :: RelOrder
      TYPE(GaussIntegrationPoints_t) :: IP
 !------------------------------------------------------------------------------
-     LOGICAL :: PRefElement, SecondOrder, ThirdOrder, SecondKind
+     LOGICAL :: PRefElement, PiolaVersionL, SecondFamilyL
+     INTEGER :: Deg, n1d, n3, ntri
+     ! The number of points of the rules for the degrees 0,...,4 of the edge basis. The
+     ! degree Deg is assumed to be in this range. The tabulated rules are used up to
+     ! degree 3, and the collapsed tensor product rule for the tetrahedron at degree 4.
+     INTEGER, PARAMETER :: TrianglePoints(0:4) = [ 1, 3, 6, 11, 17 ]
+     INTEGER, PARAMETER :: TetrahedronPoints(0:4) = [ 1, 4, 11, 24, 125 ]
 !------------------------------------------------------------------------------
-     PRefElement = .TRUE.
-     SecondOrder = .FALSE.
-     ThirdOrder = .FALSE.
-     SecondKind = .FALSE.
-     IF ( PRESENT(PiolaVersion) ) PRefElement = PiolaVersion
-     IF ( PRESENT(BasisDegree) ) THEN
-       SecondOrder = BasisDegree == 2
-       IF (.NOT. SecondOrder) ThirdOrder = BasisDegree == 3
+
+     Deg = 1
+     IF ( PRESENT(BasisDegree) ) Deg = BasisDegree
+     PRefElement = (Deg > 1)
+     
+     PiolaVersionL = .FALSE.
+     IF ( PRESENT(PiolaVersion) ) PiolaVersionL = PiolaVersion
+
+     SecondFamilyL = .FALSE.
+     IF ( PRESENT(SecondFamily) ) SecondFamilyL = SecondFamily
+
+     IF( PiolaVersionL .OR. SecondFamilyL) PrefElement = .TRUE.
+
+     ! The effective degree for the simplex rules
+     IF ( PRESENT(RelOrder) ) Deg = Deg + RelOrder
+     
+     ! The number of points in each direction of the tensor product rules. The rule
+     ! on the p-reference element has one more point than the classic one. The
+     ! pyramid has 3 points in each direction on both reference elements.
+     n1d = 2
+     IF ( PRefElement ) n1d = 3
+     n3 = 3
+     IF ( PRESENT(RelOrder) ) THEN
+       n1d = MAX( n1d + RelOrder, 1 )
+       n3 = MAX( n3 + RelOrder, 1 )
      END IF
-     IF ( PRESENT(SecondFamily) ) SecondKind = SecondFamily
 
      SELECT CASE(ElementFamily)
      CASE(1)
         IP = GaussPoints0D(1)
      CASE(2)
-        IF (SecondOrder .OR. ThirdOrder) THEN
-          IF (SecondKind .AND. SecondOrder .OR. ThirdOrder) THEN
+        SELECT CASE(Deg)
+        CASE(:0)
+          IP = GaussPoints1D(1)
+        CASE(1)
+          IP = GaussPoints1D(2)
+        CASE(2)
+          IF (SecondFamilyL) THEN
             IP = GaussPoints1D(3)
           ELSE
             IP = GaussPoints1D(2)
           END IF
-        ELSE
-          IP = GaussPoints1D(2)
-        END IF
+        CASE DEFAULT
+          IP = GaussPoints1D(Deg)
+        END SELECT
      CASE(3)
-        IF (SecondOrder .OR. ThirdOrder) THEN
-           IF (SecondOrder) THEN
-             IP = GaussPointsTriangle(6, PReferenceElement=PRefElement)
-           ELSE
-             IP = GaussPointsTriangle(11, PReferenceElement=PRefElement)
-           END IF
-        ELSE
-           IP = GaussPointsTriangle(3, PReferenceElement=PRefElement)
-        END IF
+        IP = GaussPointsTriangle(TrianglePoints(Deg), PReferenceElement=PRefElement)
      CASE(4)
-        IF (PRefElement) THEN
-           IP = GaussPointsQuad(9)
-        ELSE
-           IP = GaussPointsQuad(4)
-        END IF
+        IP = GaussPointsQuad(n1d**2)
      CASE(5)
-        IF (SecondOrder .OR. ThirdOrder) THEN
-          IF (SecondOrder) THEN
-            IP = GaussPointsTetra(11, PReferenceElement=PRefElement)
-          ELSE
-            IP = GaussPointsTetra(24, PReferenceElement=PRefElement)
-          END IF
-        ELSE
-           IP = GaussPointsTetra(4, PReferenceElement=PRefElement)
-        END IF
+        IP = GaussPointsTetra(TetrahedronPoints(Deg), PReferenceElement=PRefElement)
      CASE(6)
         IF (PRefElement) THEN
-           IP = GaussPointsPPyramid(27)
+           IP = GaussPointsPPyramid(n3**3)
         ELSE
-           IP = GaussPointsPyramid(27)
+           IP = GaussPointsPyramid(n3**3)
         END IF
      CASE(7)
-        IF (PRefElement) THEN
-           IP = GaussPointsWedge2(6,3,PReferenceElement=PRefElement)
-        ELSE
-           IP = GaussPointsWedge2(3,2,PReferenceElement=PRefElement)
-        END IF
+        ! The triangle is one degree higher on the p-reference element
+        ntri = 1
+        IF (PRefElement) ntri = 2
+        IF ( PRESENT(RelOrder) ) ntri = MAX( ntri + RelOrder, 0 )
+        IP = GaussPointsWedge2(TrianglePoints(ntri), n1d, PReferenceElement=PRefElement)
      CASE(8)
         IF (PRefElement) THEN
-           IP = GaussPointsPBrick(3,3,3)
+           IP = GaussPointsPBrick(n1d,n1d,n1d)
         ELSE
-           IP = GaussPointsBrick(8)
+           IP = GaussPointsBrick(n1d**3)
         END IF
      CASE DEFAULT
         CALL Fatal('Integration::EdgeElementGaussPoints','Unsupported element type')
      END SELECT
+
 !------------------------------------------------------------------------------
    END FUNCTION EdgeElementGaussPoints
 !------------------------------------------------------------------------------

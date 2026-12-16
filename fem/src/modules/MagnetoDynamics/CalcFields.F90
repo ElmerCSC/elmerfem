@@ -868,6 +868,13 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    JH => VariableGet( Mesh % Variables, 'Joule Heating' )
    EL_JH => VariableGet( Mesh % Variables, 'Joule Heating E' )
 
+   ! Respect explicit disabling of Joule heating calculation.
+   IF (ListCheckPresent(SolverParams, 'Calculate Joule Heating')) THEN
+     IF (.NOT. ListGetLogical(SolverParams, 'Calculate Joule Heating')) THEN
+       NULLIFY(JH, EL_JH)
+     END IF
+   END IF
+
    NJH => VariableGet( Mesh % Variables, 'Nodal Joule Heating' )
 
    SCD => VariableGet( Mesh % Variables, 'Surface Current' )
@@ -1371,7 +1378,10 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
          IP = CenterGaussPoints(Element, EdgeBasis=dim==3, PReferenceElement=pRef)
        END IF
      ELSE
-       IP = GaussPoints(Element, EdgeBasis=dim==3, PReferenceElement=pRef, EdgeBasisDegree=EdgeBasisDegree)
+       j = 0
+       IF(Element % Type % BasisFunctionDegree > EdgeBasisDegree ) j = 1
+       IP = GaussPoints(Element, EdgeBasis=dim==3, PReferenceElement=pRef, &
+           EdgeBasisDegree=EdgeBasisDegree,RelOrder=j)
      END IF
 
      MASS  = 0._dp
