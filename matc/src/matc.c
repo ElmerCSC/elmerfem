@@ -345,11 +345,9 @@ char * mtc_domath( const char *str )
   return math_out_str;
 }
 
-#ifdef _OPENMP
-  /* Data with thread-local storage cannot be reliably accessed across DLL
-     borders.  Use an accessor function instead.  */
-  LIST * mtc_get_listheaders(void) { return listheaders; }
-#endif /* _OPENMP */
+/* listheaders is not an exported symbol (it lives in thread-local mtc_tls);
+   external users (ElmerGUI) must go through this accessor. */
+LIST * mtc_get_listheaders(void) { return listheaders; }
 
 void mtc_fnc_push(LIST *head)
 {

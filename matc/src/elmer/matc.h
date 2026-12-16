@@ -63,11 +63,9 @@ typedef struct list {
 /* listheaders: per-thread pointer to the list headers, in struct MTC_TLS
    below (allocated in matc.c::mtc_init() for thread safety). */
 
-#ifdef _OPENMP
   /* Data with thread-local storage cannot be reliably accessed across DLL
-     borders.  Use an accessor function instead.  */
+     borders.  Use an accessor function instead (always available).  */
   LIST * mtc_get_listheaders(void);
-#endif /* _OPENMP */
 
 /*
     Symbol list generation counters, used to validate the name resolutions
