@@ -82,7 +82,7 @@ Solver 2
   BiCgStabl Polynomial Degree = Integer 4 
   Linear System Max Iterations = 500
   Linear System Abort Not Converged = True
-  Linear System Preconditioning = none 
+  Linear System Preconditioning = ilu1 
   Linear System Residual Output = 20  
 
   Nonlinear System Convergence Tolerance = 1.0e-6
