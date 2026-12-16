@@ -1319,7 +1319,12 @@ CONTAINS
         ! In serial this is optional.
         ! Also in serial if the system has an AddMatrix (e.g. circuits), which the
         ! lumping of rows below would not account for.
+        ! Also when there are p-element dofs beyond the nodes, since the lumping to a single node
+        ! cannot constrain the edge and face dofs.
         UseGlobalDofs = Parallel .OR. ASSOCIATED( ConstBase )
+        IF( .NOT. UseGlobalDofs .AND. SIZE( Perm ) > Mesh % NumberOfNodes ) THEN
+          UseGlobalDofs = ANY( Perm( Mesh % NumberOfNodes+1: ) > 0 )
+        END IF
         IF( .NOT. UseGlobalDofs ) THEN
           UseGlobalDofs = ListGetLogical( Model % Solver % Values, &
               'Constant Condition Global Dofs', GotIt )
@@ -2152,6 +2157,9 @@ CONTAINS
       TYPE(ValueList_t), POINTER :: VList
       TYPE(Element_t), POINTER :: Elem
       LOGICAL :: IsBF, Found, HaveX, Constrained
+      LOGICAL, ALLOCATABLE :: Higher(:)
+      INTEGER, POINTER :: pInds(:)
+      INTEGER :: nd
 !------------------------------------------------------------------------------
 
       IF( ConstComplex .AND. ( DOF > 0 .OR. MOD( NDOFs, 2 ) /= 0 ) ) THEN
@@ -2160,7 +2168,8 @@ CONTAINS
       END IF
 
       nperm = MAXVAL( Perm )
-      ALLOCATE( InSet(nperm), Wgt(nperm), NodeMult(Mesh % MaxElementNodes) )
+      ALLOCATE( InSet(nperm), Wgt(nperm), NodeMult(Mesh % MaxElementNodes), Higher(nperm) )
+      ALLOCATE( pInds(Mesh % MaxElementDOFs) )
       IF( Parallel ) THEN
         ALLOCATE( pPerm(SIZE(Perm)), Wmin(nperm) )
         pPerm = Perm
@@ -2201,6 +2210,7 @@ CONTAINS
         !---------------------------------------------------------------------
         InSet = 0.0_dp
         Wgt = 0.0_dp
+        Higher = .FALSE.
         IF( IsBF ) THEN
           t1 = 1
           t2 = Mesh % NumberOfBulkElements
@@ -2232,6 +2242,21 @@ CONTAINS
             InSet(p) = 1.0_dp
             Wgt(p) = NodeMult(i)
           END DO
+
+          ! The hierarchic p-element dofs (edges, faces, bubbles) of the set. A constant (or a profile
+          ! given by the nodal values) is represented exactly by the nodal dofs, so the higher order
+          ! dofs must vanish. They are included in the set with zero weight, but they are not part of
+          ! the flux equation of the global dof.
+          IF( isActivePElement( Elem, Model % Solver ) ) THEN
+            nd = mGetElementDOFs( pInds, Elem, Model % Solver )
+            DO i = n+1, nd
+              IF( pInds(i) <= 0 ) CYCLE
+              p = Perm( pInds(i) )
+              IF( p <= 0 ) CYCLE
+              InSet(p) = 1.0_dp
+              Higher(p) = .TRUE.
+            END DO
+          END IF
         END DO
 
         ! Make the set and weights consistent for the shared nodes. A partition may
@@ -2242,6 +2267,10 @@ CONTAINS
           CALL ParallelSumNodalVector( Mesh, Wgt, pPerm, A, 2 )
           CALL ParallelSumNodalVector( Mesh, Wmin, pPerm, A, 1 )
           WHERE( ABS(Wmin) > ABS(Wgt) ) Wgt = Wmin
+          Wmin = 0.0_dp
+          WHERE( Higher ) Wmin = 1.0_dp
+          CALL ParallelSumNodalVector( Mesh, Wmin, pPerm, A, 2 )
+          Higher = ( Wmin > 0.5_dp )
         END IF
 
         nset = COUNT( InSet > 0.5_dp )
@@ -2289,23 +2318,27 @@ CONTAINS
             ! Sum the row to the row of the global dof. Columns of the set are
             ! replaced by the global dof weighted by the profile. As with the lumping
             ! in serial this is done also for rows with Dirichlet conditions.
-            DO kk = A % Rows(k), A % Rows(k+1)-1
-              j = A % Cols(kk)
-              val = A % Values(kk)
-              IF( HaveX ) PrevFlux = PrevFlux + val * xval(j)
-              pcol = (j-Offset-1) / NDOFs + 1
-              ccol = j - Offset - NDOFs*(pcol-1)
-              ! Dofs with Dirichlet conditions keep their own value, not that of the global dof.
-              Found = .FALSE.
-              IF( ccol == comp .AND. pcol >= 1 .AND. pcol <= nperm ) Found = ( InSet(pcol) > 0.5_dp )
-              IF( Found .AND. ALLOCATED( A % ConstrainedDOF ) ) Found = .NOT. A % ConstrainedDOF(j)
-              IF( Found ) THEN
-                CALL ConstAddEntry( ConstAddM, c, c, MCoeff * val * Wgt(pcol) )
-              ELSE
-                CALL ConstAddEntry( ConstAddM, c, j, MCoeff * val )
-              END IF
-            END DO
-            ConstRhs(slot) = ConstRhs(slot) + MCoeff * b(k)
+            ! The higher order dofs are only set to zero below. Their test functions are not part
+            ! of the flux through the set, which is tested with the sum of the nodal functions.
+            IF( .NOT. Higher(p) ) THEN
+              DO kk = A % Rows(k), A % Rows(k+1)-1
+                j = A % Cols(kk)
+                val = A % Values(kk)
+                IF( HaveX ) PrevFlux = PrevFlux + val * xval(j)
+                pcol = (j-Offset-1) / NDOFs + 1
+                ccol = j - Offset - NDOFs*(pcol-1)
+                ! Dofs with Dirichlet conditions keep their own value, not that of the global dof.
+                Found = .FALSE.
+                IF( ccol == comp .AND. pcol >= 1 .AND. pcol <= nperm ) Found = ( InSet(pcol) > 0.5_dp )
+                IF( Found .AND. ALLOCATED( A % ConstrainedDOF ) ) Found = .NOT. A % ConstrainedDOF(j)
+                IF( Found ) THEN
+                  CALL ConstAddEntry( ConstAddM, c, c, MCoeff * val * Wgt(pcol) )
+                ELSE
+                  CALL ConstAddEntry( ConstAddM, c, j, MCoeff * val )
+                END IF
+              END DO
+              ConstRhs(slot) = ConstRhs(slot) + MCoeff * b(k)
+            END IF
 
             Constrained = .FALSE.
             IF( ALLOCATED( A % ConstrainedDOF ) ) Constrained = A % ConstrainedDOF(k)
@@ -2361,7 +2394,7 @@ CONTAINS
         END DO
       END DO
 
-      DEALLOCATE( InSet, Wgt, NodeMult )
+      DEALLOCATE( InSet, Wgt, NodeMult, Higher, pInds )
       IF( Parallel ) DEALLOCATE( pPerm, Wmin )
 !------------------------------------------------------------------------------
     END SUBROUTINE SetConstantGlobalDofs
