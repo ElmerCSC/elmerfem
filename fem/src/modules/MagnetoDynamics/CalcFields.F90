@@ -662,6 +662,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
               HomogenizationModel, CalculateFluxLinkage, NodalForceJxB
    LOGICAL :: PiolaVersion, ElementalFields, NodalFields, RealField, pRef
    LOGICAL :: CSymmetry, HasHBCurve, LorentzConductivity, HasThinLines=.FALSE., NewMaterial
+   LOGICAL :: HasMagnetizationKeyword, HasVelocityKeyword, HasTensorReluctivityKeyword
    LOGICAL :: AxiFluxCorr   ! axisymmetric flux integral correction (see ProjectorUtils)
 
    TYPE(GaussIntegrationPoints_t) :: IP
@@ -687,7 +688,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    REAL(KIND=dp) :: DetF, F(3,3), G(3,3), GT(3,3)
    REAL(KIND=dp), ALLOCATABLE :: EBasis(:,:), CurlEBasis(:,:)
 
-   REAL(KIND=dp) :: xcoord, grads_coeff, val
+   REAL(KIND=dp) :: xcoord, grads_coeff, val, ModelDepth
    REAL(KIND=dp) :: HarmPowerCoeff
    REAL(KIND=dp) :: line_tangent(3)
    INTEGER :: IOUnit, pIndex
@@ -731,6 +732,13 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    CALL Info(Caller,'Computing postprocessed fields',Level=5)
 
    SolverParams => GetSolverParams()
+   ModelDepth = GetCircuitModelDepth()
+   HasMagnetizationKeyword = ListCheckPrefixAnyBodyForce(Model,'Magnetization') .OR. &
+       ListCheckPrefixAnyMaterial(Model,'Magnetization')
+   HasVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Angular velocity') .OR. &
+       ListCheckPrefixAnyBodyForce(Model,'Lorentz velocity')
+   HasTensorReluctivityKeyword = ListCheckPrefixAnyMaterial(Model,'Reluctivity') .OR. &
+       ListCheckPrefixAnyMaterial(Model,'Relative Reluctivity')
 
    Parallel = ( ParEnv % PEs > 1 )
    NoSlices = MAX(1,ListGetInteger( Model % Simulation,'Number Of Slices', Found ) )
@@ -1166,7 +1174,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      END IF
      Freq = Omega / (2*PI)
 
-     IF ( ASSOCIATED(MFS) .OR. ASSOCIATED(EL_MFS)) THEN
+     IF ( HasMagnetizationKeyword .AND. (ASSOCIATED(MFS) .OR. ASSOCIATED(EL_MFS)) ) THEN
        FoundMagnetization = .FALSE.
        IF(ASSOCIATED(BodyForce)) THEN
          CALL GetComplexVector( BodyForce,Magnetization(1:3,1:n),'Magnetization',FoundMagnetization)
@@ -1336,7 +1344,9 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
 
      IF ( .NOT. ( HasHBCurve .OR. HasReluctivityFunction ) ) THEN
        ! Seek reluctivity as complex-valued: A given reluctivity can be a tensor
-       CALL GetReluctivity(Material,Reluct_Z,n,HasTensorReluctivity)
+       IF ( HasTensorReluctivityKeyword ) THEN
+         CALL GetReluctivity(Material,Reluct_Z,n,HasTensorReluctivity)
+       END IF
        IF (HasTensorReluctivity) THEN
          IF (SIZE(Reluct_Z,1)==1 .AND. SIZE(Reluct_Z,2)==1) THEN
            l = MIN(SIZE(R_Z), SIZE(Reluct_Z,3))
@@ -1355,7 +1365,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      HasVelocity = .FALSE.
      HasLorenzVelocity = .FALSE.
      HasAngularVelocity = .FALSE.
-     IF(ASSOCIATED(BodyForce)) THEN
+     IF(HasVelocityKeyword .AND. ASSOCIATED(BodyForce)) THEN
        CALL GetRealVector( BodyForce, omega_velo, 'Angular velocity', HasAngularVelocity)
        CALL GetRealVector( BodyForce, lorentz_velo, 'Lorentz velocity', HasLorenzVelocity)
        HasVelocity = HasAngularVelocity .OR. HasLorenzVelocity
@@ -1394,7 +1404,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
        END IF
        s = IP % s(j) * detJ
 
-       grads_coeff = -1._dp/GetCircuitModelDepth()
+       grads_coeff = -1._dp/ModelDepth
        IF( CSymmetry ) THEN
          xcoord = SUM( Basis(1:n) * Nodes % x(1:n) )
          grads_coeff = grads_coeff/xcoord
