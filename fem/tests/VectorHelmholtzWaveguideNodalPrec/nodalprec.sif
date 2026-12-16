@@ -73,7 +73,7 @@ Solver 1
   Preconditioning Residual = String "ams res"
   Preconditioning Update = String "ams update"
 
-  MG Smoother = wjacobi
+  MG Smoother = jacobi
 
   Ams Cycle Type = Integer 1
 !  Ams Cycle(7) = Integer 0 1 2 1 2 1 0

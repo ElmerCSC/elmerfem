@@ -12,7 +12,7 @@ Solver 3
   Additive Smoother = Logical True
 
 ! This is exactly the same in parallel!!
-  MG Smoother = "wjacobi" !L1Jacobi+iSGS
+  MG Smoother = "jacobi" !L1Jacobi+iSGS
   MG Post Smoothing Iterations = 5
   MG Smoother Relaxation Factor = Real $1.0/3.0
 

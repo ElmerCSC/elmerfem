@@ -3044,14 +3044,23 @@ END SUBROUTINE SParMatrixVector
 !> it all back afterwards. Selecting here costs nothing and leaves the matrix
 !> alone, which also means A % Values is never pointer-assigned to a sibling and
 !> so is always owned by the matrix.
+!>
+!> If SinglePrec is present and true the local product with the inside matrix
+!> is done with the single precision values InsideMatrix % Values4 by calling
+!> CRS_MatrixVectorMultiply4. The vectors and the interface blocks stay in
+!> double precision. The single precision values are those of the stiffness
+!> matrix, so if this is combined with UseMass a warning is issued and the double
+!> precision mass values are used.
 !----------------------------------------------------------------------
-SUBROUTINE SParMatrixVectorVals( u,v,UseMass )
+SUBROUTINE SParMatrixVectorVals( u,v,UseMass,SinglePrec)
 !----------------------------------------------------------------------
 
   IMPLICIT NONE
 
   REAL(KIND=dp), DIMENSION(*) :: u, v
   LOGICAL :: UseMass
+  LOGICAL, OPTIONAL :: SinglePrec
+  LOGICAL :: Single
   REAL(KIND=dp), POINTER :: IfVals(:)
 
   INTEGER :: i, j, k, l, n, ni, nj, iseg, nneigh, ColInd, ierr
@@ -3061,6 +3070,9 @@ SUBROUTINE SParMatrixVectorVals( u,v,UseMass )
   TYPE(Matrix_t),     POINTER :: InsideMatrix
   TYPE(SplittedMatrixT), POINTER :: SP
   TYPE(MVPackT),      POINTER :: P
+
+  Single = .FALSE.
+  IF ( PRESENT( SinglePrec ) ) Single = SinglePrec
 
   InsideMatrix => GlobalData % SplittedMatrix % InsideMatrix
   SP           => GlobalData % SplittedMatrix
@@ -3135,8 +3147,13 @@ SUBROUTINE SParMatrixVectorVals( u,v,UseMass )
 
   ! Local SpMV (overlaps with MPI). This defines v, it does not add to it.
   IF ( UseMass ) THEN
+    IF ( Single ) THEN
+      CALL Warn('SParMatrixVectorVals','Single precision product is not available for the mass values')
+    END IF
     CALL CRS_MatrixVectorMultiply( InsideMatrix, u, v, &
         UseValues = InsideMatrix % MassValues )
+  ELSE IF ( Single ) THEN
+    CALL CRS_MatrixVectorMultiply4( InsideMatrix, u, v )
   ELSE
     CALL CRS_MatrixVectorMultiply( InsideMatrix, u, v )
   END IF

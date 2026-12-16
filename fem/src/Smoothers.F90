@@ -198,6 +198,27 @@ CONTAINS
         END IF
       END IF
 
+      ! The damped versions have been merged into the basic ones. The damping parameter
+      ! is given by "MG Smoother Relaxation Factor" for 'jacobi' and 'sgs' as well.
+      IF( IterMethod == 'wjacobi' .OR. IterMethod == 'wsgs' ) THEN
+        CALL Warn('MGSmooth','Smoother option "'//TRIM(IterMethod)//'" is obsolite, dropping the "w"!')
+        IterMethod = IterMethod(2:)
+        ! Suppress future warnings by enforcing the name of smoother!
+        CALL ListAddString( Solver % Values, 'MG Smoother', IterMethod )
+      END IF
+      
+      ! The single precision copy of the matrix values exists, but not all smoothers can use it!
+      IF( ASSOCIATED( M % Values4 ) ) THEN
+        SELECT CASE( IterMethod )
+        CASE( 'sgs', 'jacobi', 'csgs', 'cjacobi' )
+          CONTINUE
+        CASE DEFAULT
+          CALL Warn('MGSmooth','Single precision matrix requested by "MG Smoother Single Precision" &
+              &but smoother "'//TRIM(IterMethod)//'" has no single precision version, &
+              &using double precision')
+        END SELECT
+      END IF
+
       IF( IterMethod == 'direct1d' .OR. IterMethod == 'psgs' ) THEN
         IF( .NOT. PRESENT( CF ) ) THEN
           CALL Fatal('MGSmooth','Smoother requires CF clustering info: '//TRIM(IterMethod))
@@ -276,10 +297,13 @@ CONTAINS
 
       SELECT CASE( IterMethod )
       CASE( 'jacobi' )
-        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
-          CALL Jacobi4( n, A, M, Mx, Mb, Mr, Rounds )
+        ! Damped Jacobi. The damping parameter Omega is given by the keyword
+        ! "MG Smoother Relaxation Factor" and is one by default, which is the
+        ! plain Jacobi iteration.
+        IF( ASSOCIATED( M % Values4 ) ) THEN
+          CALL Jacobi4( n, A, M, Mx, Mb, Mr, Omega, Rounds )
         ELSE
-          CALL Jacobi( n, A, M, Mx, Mb, Mr, Rounds )
+          CALL Jacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
         END IF
 
       CASE( 'gs' )
@@ -289,10 +313,13 @@ CONTAINS
         CALL BGS( n, A, M, Mx, Mb, Mr, DOFs, Rounds )
 
       CASE( 'sgs' )
-        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
-          CALL SGS4( n, A, M, Mx, Mb, Mr, Rounds)
+        ! Damped symmetric Gauss-Seidel. The damping parameter Omega is given by the
+        ! keyword "MG Smoother Relaxation Factor" and is one by default, which is
+        ! the plain symmetric Gauss-Seidel iteration.
+        IF( ASSOCIATED( M % Values4 ) ) THEN
+          CALL SGS4( n, A, M, Mx, Mb, Mr, Omega, Rounds )
         ELSE
-          CALL SGS( n, A, M, Mx, Mb, Mr, Rounds)
+          CALL SGS( n, A, M, Mx, Mb, Mr, Omega, Rounds )
         END IF
 
       CASE( 'isgs' )
@@ -302,13 +329,13 @@ CONTAINS
         CALL InternalComplexSGS( n, A, M, x, b, r, Omega, Rounds)
 
       CASE( 'jacobi+isgs' )
-        CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        CALL Jacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
         IF(Parallel) CALL ParallelUpdateResult(A,x,r)
 
         CALL InternalSGS( n, A, M, x, b, r, Rounds)
         IF(Parallel) CALL ParallelUpdateSolve(A,x,r)
 
-        CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        CALL Jacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
       CASE( 'l1jacobi' )
         CALL L1Jacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
@@ -375,33 +402,32 @@ CONTAINS
       CASE( 'bsgs' )
         CALL BSGS( n, A, M, Mx, Mb, Mr, DOFs, Rounds)
 
-      CASE( 'wjacobi' )
-        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
-          CALL SmoothedJacobi4( n, A, M, Mx, Mb, Mr, Omega, Rounds )
-        ELSE
-          CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
-        END IF
-
       CASE( 'masked jacobi' )
-        CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        CALL Jacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
       CASE( 'wgs' )
         CALL SmoothedGS( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
-      CASE( 'wsgs' )
-        CALL SmoothedSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds)
-
       CASE( 'csgs' )
-        CALL ComplexSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds)
+        IF( ASSOCIATED( M % Values4 ) ) THEN
+          CALL ComplexSGS4( n, A, M, Mx, Mb, Mr, Omega, Rounds)
+        ELSE
+          CALL ComplexSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds)
+        END IF
 
       CASE( 'cjacobi' )
-        CALL ComplexJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        ! The complex single precision matrix-vector product is not available in parallel
+        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
+          CALL ComplexJacobi4( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        ELSE
+          CALL ComplexJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        END IF
 
       CASE( 'psgs' )
         CALL PostSGS( n, A, M, Mx, Mb, Mr, CF, Rounds)
 
       CASE( 'masked sgs' )
-        CALL SmoothedSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds )
+        CALL SGS( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
       CASE( 'direct1d' )
         ALLOCATE( dx(n) )
@@ -580,31 +606,10 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
-!------------------------------------------------------------------------------
-      SUBROUTINE Jacobi( n, A, M, x, b, r, Rounds )
-!-------------------------------------------------------------------------------
-        IMPLICIT NONE
-        TYPE(Matrix_t), POINTER :: A
-        TYPE(Matrix_t) :: M
-        INTEGER :: Rounds
-        REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
-!------------------------------------------------------------------------------
-        INTEGER :: i,j,n
-!------------------------------------------------------------------------------
-        DO i=1,Rounds
-          CALL MGmv(A, x, r)
-          DO j=1,n
-            r(j) = b(j) - r(j)
-            x(j) = x(j) + r(j) * InvDiag(j)
-          END DO
-        END DO
-!------------------------------------------------------------------------------
-      END SUBROUTINE Jacobi
-!------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
-      SUBROUTINE SmoothedJacobi( n, A, M, x, b, r, w, Rounds )
+      SUBROUTINE Jacobi( n, A, M, x, b, r, w, Rounds )
 !------------------------------------------------------------------------------
         IMPLICIT NONE
         TYPE(Matrix_t), POINTER :: A
@@ -623,7 +628,7 @@ CONTAINS
           END DO
         END DO
 !------------------------------------------------------------------------------
-      END SUBROUTINE SmoothedJacobi
+      END SUBROUTINE Jacobi
 !------------------------------------------------------------------------------
 
 
@@ -633,61 +638,42 @@ CONTAINS
 !> matrix values, see 'MG Smoother Single Precision'. The vectors stay in double
 !> precision. Used by the single precision Jacobi smoothers in serial runs.
 !------------------------------------------------------------------------------
-      SUBROUTINE MGmv4( A, x, b )
+      SUBROUTINE MGmv4( A, x, b, Update )
 !------------------------------------------------------------------------------
         IMPLICIT NONE
-        TYPE(Matrix_t), POINTER :: A
         REAL(KIND=dp) CONTIG :: x(:), b(:)
+        TYPE(Matrix_t), POINTER :: A
+        LOGICAL, OPTIONAL :: Update
 !------------------------------------------------------------------------------
-        INTEGER :: i, j, nrow
-        REAL(KIND=dp) :: s
-        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
-        REAL(KIND=4), POINTER CONTIG :: Values4(:)
+        LOGICAL :: L, Single
+        TYPE(Matrix_t), POINTER :: M
 !------------------------------------------------------------------------------
-        nrow    =  A % NumberOfRows
-        Rows    => A % Rows
-        Cols    => A % Cols
-        Values4 => A % Values4
+        IF ( .NOT. Parallel ) THEN
+          CALL CRS_MatrixVectorMultiply4( A, x, b )
+        ELSE
+          ! In parallel the local product is done with the inside matrix. Its single precision
+          ! values are made when the multigrid levels are set up, see PMGSolve. If they do not
+          ! exist use double precision.
+          M => ParallelMatrix( A )
+          Single = ASSOCIATED( M % Values4 )
 
-        !$OMP PARALLEL DO PRIVATE(i,j,s) SCHEDULE(STATIC)
-        DO i=1,nrow
-          s = 0.0_dp
-          DO j=Rows(i),Rows(i+1)-1
-            s = s + x(Cols(j)) * REAL(Values4(j),KIND=dp)
-          END DO
-          b(i) = s
-        END DO
-        !$OMP END PARALLEL DO
+          L = SIZE(b) == A % NumberOfRows
+          IF ( PRESENT( Update ) ) THEN
+            CALL ParallelMatrixVector( A,x,b,Update,ZeroNotOwned=L,SinglePrec=Single )
+          ELSE
+            CALL ParallelMatrixVector( A,x,b,ZeroNotOwned=L,SinglePrec=Single )
+          END IF
+          CALL SParIterActiveBarrier()
+        END IF
 !------------------------------------------------------------------------------
       END SUBROUTINE MGmv4
 !------------------------------------------------------------------------------
 
-
-!------------------------------------------------------------------------------
-      SUBROUTINE Jacobi4( n, A, M, x, b, r, Rounds )
-!------------------------------------------------------------------------------
-        IMPLICIT NONE
-        TYPE(Matrix_t), POINTER :: A
-        TYPE(Matrix_t) :: M
-        INTEGER :: Rounds
-        REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
-!------------------------------------------------------------------------------
-        INTEGER :: i,j,n
-!------------------------------------------------------------------------------
-        DO i=1,Rounds
-          CALL MGmv4(A, x, r)
-          DO j=1,n
-            r(j) = b(j) - r(j)
-            x(j) = x(j) + r(j) * InvDiag(j)
-          END DO
-        END DO
-!------------------------------------------------------------------------------
-      END SUBROUTINE Jacobi4
 !------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
-      SUBROUTINE SmoothedJacobi4( n, A, M, x, b, r, w, Rounds )
+      SUBROUTINE Jacobi4( n, A, M, x, b, r, w, Rounds )
 !------------------------------------------------------------------------------
         IMPLICIT NONE
         TYPE(Matrix_t), POINTER :: A
@@ -706,7 +692,7 @@ CONTAINS
           END DO
         END DO
 !------------------------------------------------------------------------------
-      END SUBROUTINE SmoothedJacobi4
+      END SUBROUTINE Jacobi4
 !------------------------------------------------------------------------------
 
 
@@ -816,6 +802,94 @@ CONTAINS
         END DO
 !-----------------------------------------------------------------------------
       END SUBROUTINE ComplexJacobi
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Complex matrix-vector product b = A x using the single precision copy of the
+!> matrix values, see 'MG Smoother Single Precision'. A complex entry is stored
+!> as two consecutive reals, the real part and the negated imaginary part, so the
+!> single precision copy follows the layout of the real values. The vectors stay
+!> in double precision.
+!------------------------------------------------------------------------------
+      SUBROUTINE MGCmv4( A, x, b )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t), POINTER :: A
+        COMPLEX(KIND=dp) CONTIG :: x(:), b(:)
+!------------------------------------------------------------------------------
+        INTEGER :: i, j, nrow
+        COMPLEX(KIND=dp) :: s
+        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
+        REAL(KIND=4), POINTER CONTIG :: Values4(:)
+!------------------------------------------------------------------------------
+        nrow    =  A % NumberOfRows / 2
+        Rows    => A % Rows
+        Cols    => A % Cols
+        Values4 => A % Values4
+
+        !$OMP PARALLEL DO PRIVATE(i,j,s) SCHEDULE(STATIC)
+        DO i=1,nrow
+          s = 0.0_dp
+          DO j=Rows(2*i-1),Rows(2*i)-1,2
+            s = s + CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp ) &
+                * x((Cols(j)+1)/2)
+          END DO
+          b(i) = s
+        END DO
+        !$OMP END PARALLEL DO
+!------------------------------------------------------------------------------
+      END SUBROUTINE MGCmv4
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Damped complex Jacobi using the single precision copy of the matrix values.
+!> The vectors and the diagonal division are in double precision.
+!------------------------------------------------------------------------------
+      SUBROUTINE ComplexJacobi4( n, A, M, rx, rb, rr, w, Rounds )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t), POINTER, INTENT(IN) :: A
+        TYPE(Matrix_t), INTENT(IN) :: M
+        INTEGER, INTENT(IN) :: n, Rounds
+        REAL(KIND=dp), TARGET, INTENT(INOUT) :: rx(:)
+        REAL(KIND=dp), TARGET, INTENT(IN) :: rb(:)
+        REAL(KIND=dp), TARGET, INTENT(OUT) :: rr(:)
+        REAL(KIND=dp), INTENT(in) :: w
+!------------------------------------------------------------------------------
+        INTEGER :: i,j,k
+        REAL(KIND=4), POINTER :: Values4(:)
+        INTEGER, POINTER :: Diag(:)
+        COMPLEX(KIND=dp) :: v
+        COMPLEX(KIND=dp), POINTER :: x(:),b(:),r(:)
+!------------------------------------------------------------------------------
+        x => ComplexValues( rx, n/2 )
+        b => ComplexValues( rb, n/2 )
+        r => ComplexValues( rr, n/2 )
+
+        Diag    => M %  Diag
+        Values4 => M %  Values4
+
+        DO i=1,Rounds
+          CALL MGCmv4(A, x, r)
+!$OMP PARALLEL DO shared(n,x,b,r,Values4,Diag) private(k,v)
+          DO j=1,n/2
+            k = Diag(2*j-1)
+            v = CMPLX( REAL(Values4(k),KIND=dp), -REAL(Values4(k+1),KIND=dp), KIND=dp )
+            ! A zero diagonal entry (as in saddle point problems) leaves the row
+            ! unsmoothed, as InvDiag = 0 does in the real-valued smoothers.
+            IF ( v /= 0.0_dp ) THEN
+              r(j) = (b(j)-r(j)) / v
+              x(j) = x(j) + w*r(j)
+            ELSE
+              r(j) = b(j)-r(j)
+            END IF
+          END DO
+!$OMP END PARALLEL DO
+        END DO
+!-----------------------------------------------------------------------------
+      END SUBROUTINE ComplexJacobi4
 !------------------------------------------------------------------------------
 
 
@@ -969,16 +1043,17 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-!> Symmetric Gauss-Seidel using the single precision copy of the matrix values.
-!> The vectors are in double precision, only the matrix is read as float to
-!> halve the memory traffic of the sweeps. The copy is made when the multigrid
+!> Damped symmetric Gauss-Seidel using the single precision copy of the matrix
+!> values. The vectors are in double precision, only the matrix is read as float
+!> to halve the memory traffic of the sweeps. The copy is made when the multigrid
 !> level matrices are created (see 'MG Smoother Single Precision').
 !------------------------------------------------------------------------------
-      SUBROUTINE SGS4( n, A, M, x, b, r, Rounds )
+      SUBROUTINE SGS4( n, A, M, x, b, r, w, Rounds )
 !------------------------------------------------------------------------------
         IMPLICIT NONE
         TYPE(Matrix_t) :: A, M
         INTEGER :: Rounds
+        REAL(KIND=dp) :: w
         REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
         INTEGER :: i,j,k,n
         REAL(KIND=dp) :: s
@@ -996,7 +1071,7 @@ CONTAINS
               s = s + x(Cols(j)) * REAL(Values4(j),KIND=dp)
             END DO
             r(i) = (b(i)-s) * InvDiag(i)
-            x(i) = x(i) + r(i)
+            x(i) = x(i) + w * r(i)
           END DO
 
           DO i=n,1,-1
@@ -1005,49 +1080,10 @@ CONTAINS
               s = s + x(Cols(j)) * REAL(Values4(j),KIND=dp)
             END DO
             r(i) = (b(i)-s) * InvDiag(i)
-            x(i) = x(i) + r(i)
+            x(i) = x(i) + w * r(i)
           END DO
         END DO
       END SUBROUTINE SGS4
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-      SUBROUTINE SGS( n, A, M, x, b, r, Rounds )
-!------------------------------------------------------------------------------
-        IMPLICIT NONE
-        TYPE(Matrix_t) :: A, M
-        INTEGER :: Rounds
-        REAL(KIND=dp) CONTIG :: x(:),b(:),r(:)
-        INTEGER :: i,j,k,n
-        REAL(KIND=dp) :: s
-        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
-        REAL(KIND=dp), POINTER CONTIG :: Values(:)
-
-        Rows   => M % Rows
-        Cols   => M % Cols
-        Values => M % Values
-
-        DO k=1,Rounds
-          DO i=1,n
-            s = 0.0d0
-            DO j=Rows(i),Rows(i+1)-1
-              s = s + x(Cols(j)) * Values(j)
-            END DO
-            r(i) = (b(i)-s) * InvDiag(i)
-            x(i) = x(i) + r(i)
-          END DO
-
-          DO i=n,1,-1
-            s = 0.0d0
-            DO j=Rows(i),Rows(i+1)-1
-              s = s + x(Cols(j)) * Values(j)
-            END DO
-            r(i) = (b(i)-s) * InvDiag(i)
-            x(i) = x(i) + r(i)
-          END DO
-        END DO
-      END SUBROUTINE SGS
 !------------------------------------------------------------------------------
 
 
@@ -1255,7 +1291,7 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-      SUBROUTINE SmoothedSGS( n, A, M, x, b, r, w, Rounds )
+      SUBROUTINE SGS( n, A, M, x, b, r, w, Rounds )
 !------------------------------------------------------------------------------
         IMPLICIT NONE
         TYPE(Matrix_t) :: A, M
@@ -1290,7 +1326,7 @@ CONTAINS
             x(i) = x(i) + w * r(i)
           END DO
         END DO
-      END SUBROUTINE SmoothedSGS
+      END SUBROUTINE SGS
 !------------------------------------------------------------------------------
 
 
@@ -1362,6 +1398,79 @@ CONTAINS
 
         END DO
       END SUBROUTINE ComplexSGS
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Damped complex symmetric Gauss-Seidel using the single precision copy of the
+!> matrix values, see 'MG Smoother Single Precision'. The vectors and the
+!> diagonal division are in double precision.
+!------------------------------------------------------------------------------
+      SUBROUTINE ComplexSGS4( n, A, M, rx, rb, rr, w, Rounds )
+!------------------------------------------------------------------------------
+        IMPLICIT NONE
+        TYPE(Matrix_t), POINTER, INTENT(IN) :: A
+        TYPE(Matrix_t), INTENT(IN) :: M
+        INTEGER, INTENT(IN) :: Rounds
+        REAL(KIND=dp), INTENT(IN) :: w
+        REAL(KIND=dp), TARGET, INTENT(INOUT) :: rx(:)
+        REAL(KIND=dp), TARGET, INTENT(IN) :: rb(:)
+        REAL(KIND=dp), TARGET, INTENT(OUT) :: rr(:)
+!------------------------------------------------------------------------------
+        INTEGER :: i,j,k,n
+        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
+        REAL(KIND=4), POINTER CONTIG :: Values4(:)
+        COMPLEX(KIND=dp) :: s, v
+        COMPLEX(KIND=dp), POINTER :: r(:),b(:),x(:)
+!------------------------------------------------------------------------------
+        x => ComplexValues( rx, n/2 )
+        b => ComplexValues( rb, n/2 )
+        r => ComplexValues( rr, n/2 )
+
+        Rows    => M % Rows
+        Cols    => M % Cols
+        Values4 => M % Values4
+
+        DO k=1,Rounds
+          DO i=1,n/2
+
+            s = 0.0_dp
+            DO j=Rows(2*i-1),Rows(2*i)-1,2
+              v = CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp )
+              s = s + v * x((Cols(j)+1)/2)
+            END DO
+
+            j = M % Diag(2*i-1)
+            v = CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp )
+            IF ( v /= 0.0_dp ) THEN
+              r(i) = (b(i)-s) / v
+              x(i) = x(i) + w * r(i)
+            ELSE
+              ! Zero diagonal entry: leave the row unsmoothed
+              r(i) = b(i)-s
+            END IF
+          END DO
+
+          DO i=n/2,1,-1
+            s = 0.0_dp
+            DO j=Rows(2*i-1),Rows(2*i)-1,2
+              v = CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp )
+              s = s + v * x((Cols(j)+1)/2)
+            END DO
+
+            j = M % Diag(2*i-1)
+            v = CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp )
+            IF ( v /= 0.0_dp ) THEN
+              r(i) = (b(i)-s) / v
+              x(i) = x(i) + w * r(i)
+            ELSE
+              ! Zero diagonal entry: leave the row unsmoothed
+              r(i) = b(i)-s
+            END IF
+          END DO
+
+        END DO
+      END SUBROUTINE ComplexSGS4
 !------------------------------------------------------------------------------
 
 

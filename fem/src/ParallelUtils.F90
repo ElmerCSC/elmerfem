@@ -1188,16 +1188,18 @@ CONTAINS
 
 !-------------------------------------------------------------------------------
     SUBROUTINE ParallelMatrixVector( Matrix, x, b, Update, UseMassVals, &
-                   ZeroNotOwned, UseAbs )
+                   ZeroNotOwned, UseAbs, SinglePrec )
 !-------------------------------------------------------------------------------
       REAL(KIND=dp) CONTIG, TARGEt :: x(:), b(:)
       TYPE(Matrix_t), POINTER :: Matrix
-      LOGICAL, OPTIONAL :: Update, UseMassVals,ZeroNotOwned, UseAbs
+      ! SinglePrec: use the single precision matrix values Values4 in the local
+      ! product, see SParMatrixVectorVals.
+      LOGICAL, OPTIONAL :: Update, UseMassVals,ZeroNotOwned, UseAbs, SinglePrec
 !-------------------------------------------------------------------------------
       INTEGER :: i
       REAL(KIND=dp), POINTER CONTIG :: Mx(:), Mr(:), Mb(:), r(:)
 
-      LOGICAL:: UpdateL, UseMassValsL,ZeroNotOwnedL, UseAbsL
+      LOGICAL:: UpdateL, UseMassValsL,ZeroNotOwnedL, UseAbsL, SinglePrecL
 
       TYPE(Matrix_t), POINTER :: SaveMatrix
 !-------------------------------------------------------------------------------
@@ -1219,6 +1221,9 @@ CONTAINS
       UseABSL = .FALSE.
       IF(PRESENT(UseABS)) UseABSL=UseABS
 
+      SinglePrecL = .FALSE.
+      IF(PRESENT(SinglePrec)) SinglePrecL=SinglePrec
+
       IF(UpdateL) THEN
         Mx => GlobalData % SplittedMatrix % TmpXVec
         Mr => GlobalData % SplittedMatrix % TmpRVec
@@ -1233,9 +1238,12 @@ CONTAINS
       ! afterwards. Same result, none of the copying, and A % Values is no longer
       ! ever pointer-assigned to a sibling array.
       IF(UseABSL) THEN
+        IF( SinglePrecL ) THEN
+          CALL Warn('ParallelMatrixVector','Single precision product is not available for the absolute values')
+        END IF
         CALL SParABSMatrixVectorVals( Mx, Mr, UseMassValsL )
       ELSE
-        CALL SParMatrixVectorVals( Mx, Mr, UseMassValsL )
+        CALL SParMatrixVectorVals( Mx, Mr, UseMassValsL, SinglePrecL )
       END IF
 
       IF(UpdateL) CALL SParUpdateResult( Matrix, x, b, .FALSE. )

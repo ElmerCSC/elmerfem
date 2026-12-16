@@ -26,7 +26,7 @@ Solver 3
   MG Smoother Relaxation Factor = Real $1.0/3.0
 
   MG Smoother Normalize Guess = Logical True
-  MG Smoother = "wjacobi"
+  MG Smoother = "jacobi"
   Linear System Skip Mask = Logical True
 
 ! Standard parameter for outer iteration

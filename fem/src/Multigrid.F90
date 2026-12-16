@@ -1230,15 +1230,13 @@ CONTAINS
            ! Optional single precision copies of the level matrices for the smoothers.
            ! They are created and refreshed together with the coarse level matrices:
            SinglePrec = ListGetLogical( Params,'MG Smoother Single Precision',Found )
-           IF( SinglePrec .AND. .NOT. Parallel ) THEN
+           IF( SinglePrec ) THEN
              k = SIZE( Matrix1 % Values )
              IF( ASSOCIATED( Matrix1 % Values4 ) ) THEN
                IF( SIZE( Matrix1 % Values4 ) /= k ) DEALLOCATE( Matrix1 % Values4 )
              END IF
              IF( .NOT. ASSOCIATED( Matrix1 % Values4 ) ) ALLOCATE( Matrix1 % Values4(k) )
              Matrix1 % Values4 = REAL( Matrix1 % Values, KIND=4 )
-           ELSE
-             SinglePrec = .FALSE.
            END IF
 
            Pmatrix => Matrix1 % Child
@@ -1265,6 +1263,15 @@ CONTAINS
              END DO
              Pmatrix => Pmatrix % Child
            END DO
+         END IF
+
+         ! In parallel runs the parallel smoothers and matrix-vector products use the inside
+         ! matrix of the level. Make its single precision values following the double precision
+         ! ones. The values of the inside matrix of this level have just been refreshed by
+         ! ParallelInitSolve, and the single precision values Values4 of the level matrix have
+         ! been made for the fine level above and for the coarser levels by their parent.
+         IF( Parallel .AND. ASSOCIATED( Matrix1 % Values4 ) ) THEN
+           CALL CreateParallelValues4( Matrix1 )
          END IF
        END IF
 
@@ -1462,6 +1469,30 @@ CONTAINS
              ForceVector, Residual, Level, DOFs )
 !------------------------------------------------------------------------------
     END FUNCTION PMGSweep
+
+!------------------------------------------------------------------------------
+!> Make, or refresh, the single precision values Values4 of the inside matrix of
+!> a parallel matrix A from its double precision values. This is done each time
+!> the multigrid levels are set up, after the inside matrix has been refreshed.
+!------------------------------------------------------------------------------
+    SUBROUTINE CreateParallelValues4( A )
+!------------------------------------------------------------------------------
+      TYPE(Matrix_t), POINTER :: A
+      TYPE(Matrix_t), POINTER :: M
+      INTEGER :: k
+!------------------------------------------------------------------------------
+      IF( .NOT. ASSOCIATED( A % ParMatrix ) ) RETURN
+      M => ParallelMatrix( A )
+      IF( .NOT. ASSOCIATED( M ) ) RETURN
+
+      k = SIZE( M % Values )
+      IF( ASSOCIATED( M % Values4 ) ) THEN
+        IF( SIZE( M % Values4 ) /= k ) DEALLOCATE( M % Values4 )
+      END IF
+      IF( .NOT. ASSOCIATED( M % Values4 ) ) ALLOCATE( M % Values4(k) )
+      M % Values4 = REAL( M % Values, KIND=4 )
+!------------------------------------------------------------------------------
+    END SUBROUTINE CreateParallelValues4
 !------------------------------------------------------------------------------
 
 

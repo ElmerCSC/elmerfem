@@ -26,7 +26,7 @@ Solver 3
 !  MG Smoother Normalize Guess = Logical True
 
 ! We choose a smoother that should also work in parallel...
-  MG Smoother = "wjacobi"
+  MG Smoother = "jacobi"
 
 ! This keyword is important for 
   Linear System Skip Mask = Logical True

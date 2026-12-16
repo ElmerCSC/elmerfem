@@ -15,8 +15,8 @@
 ! P.R. 9.8.23
 
 
-$pn=3
-$mn=4
+$pn=2 !3
+$mn=2 !4
 
 Header
   CHECK KEYWORDS Warn
@@ -102,8 +102,14 @@ Solver 1
 
 ! Mg parameters only active when $pn>2 and prec set to "multigrid"
   MG Method = p
+
+! Single precision smoothers: the matrix values are stored in single precision for
+! the smoothers.
+!  MG Smoother Single Precision = Logical True
+
   MG Levels = $pn
-  MG Smoother = SGS ! cg
+  MG Smoother = sgs 
+
   MG Pre Smoothing iterations = 2
   MG Post Smoothing Iterations = 2
   MG Lowest Linear Solver = iterative
@@ -119,6 +125,8 @@ Solver 1
 
 ! Should we set the p-coordinates such that curved shapes are honored? 
   Follow P curvature = Logical True
+
+  Linear System Timing = True
 End
 
 Solver 2

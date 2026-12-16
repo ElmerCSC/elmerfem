@@ -3097,7 +3097,6 @@ CONTAINS
 
       Parallel = ( ParEnv % PEs > 1 .AND. .NOT. Mesh % SingleMesh )
 
-      PRINT *,'SetP:',SetP
 
       IF(.NOT. SetP) THEN
         ALLOCATE( DoneNode(Mesh % NumberOfNodes))

@@ -1817,6 +1817,136 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 
 !------------------------------------------------------------------------------
+!>    Matrix vector product (v = Au) for a matrix given in CRS format when the
+!>    matrix values are in single precision, A % Values4. The vectors are in
+!>    double precision. Otherwise as CRS_MatrixVectorMultiply.
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_MatrixVectorMultiply4( A,u,v )
+!------------------------------------------------------------------------------
+    REAL(KIND=dp), DIMENSION(*), INTENT(IN) :: u   !< Vector to be multiplied
+    REAL(KIND=dp), DIMENSION(*), INTENT(OUT) :: v  !< Result vector
+    TYPE(Matrix_t), INTENT(IN) :: A                !< Structure holding matrix
+!------------------------------------------------------------------------------
+     INTEGER, POINTER  CONTIG :: Cols(:),Rows(:)
+     REAL(KIND=4), POINTER  CONTIG :: Values4(:)
+
+     INTEGER :: i,j,n,k,l
+     REAL(KIND=dp) :: r1,r2,r3,r4,r5
+!------------------------------------------------------------------------------
+
+    IF( .NOT. ASSOCIATED( A % Values4 ) ) THEN
+      CALL Fatal('CRS_MatrixVectorMultiply4','Single precision values A % Values4 not associated')
+    END IF
+
+    n = A % NumberOfRows
+    Rows    => A % Rows
+    Cols    => A % Cols
+    Values4 => A % Values4
+
+    ! The unrolled loops below step through each row ndeg entries at a time and
+    ! assume the columns of each step are consecutive, see CRS_MatrixVectorMultiply.
+    IF ( A % ndeg > 1 ) THEN
+      DO i=1,n
+        IF ( MODULO(Rows(i+1)-Rows(i), A % ndeg) /= 0 ) THEN
+          WRITE(Message,'(A,I0,A,I0,A,I0)') 'Row ',i,' holds ',Rows(i+1)-Rows(i), &
+              ' entries, which is not a multiple of ndeg = ',A % ndeg
+          CALL Fatal('CRS_MatrixVectorMultiply4',Message)
+        END IF
+      END DO
+    END IF
+
+    ! The small structured block is used in the same way as in the double precision version
+    ! to reduce indirect memory addressing.
+    !-------------------------------------------------------------------------------------------
+    SELECT CASE( A % ndeg )
+
+    CASE( 5, 10 )
+      !$omp parallel do private(j,l,r1,r2,r3,r4,r5) schedule(guided)
+      DO i=1,n
+        r1 = 0.0_dp; r2 = 0.0_dp; r3 = 0.0_dp; r4 = 0.0_dp; r5 = 0.0_dp
+        !DIR$ IVDEP
+        DO j=Rows(i),Rows(i+1)-1,5
+          l = Cols(j)
+          r1 = r1 + u(l)   * REAL(Values4(j),KIND=dp)
+          r2 = r2 + u(l+1) * REAL(Values4(j+1),KIND=dp)
+          r3 = r3 + u(l+2) * REAL(Values4(j+2),KIND=dp)
+          r4 = r4 + u(l+3) * REAL(Values4(j+3),KIND=dp)
+          r5 = r5 + u(l+4) * REAL(Values4(j+4),KIND=dp)
+        END DO
+        v(i) = r1 + r2 + r3 + r4 + r5
+      END DO
+      !$omp end parallel do
+
+    CASE( 4, 8 )
+      !$omp parallel do private(j,l,r1,r2,r3,r4) schedule(guided)
+      DO i=1,n
+        r1 = 0.0_dp; r2 = 0.0_dp; r3 = 0.0_dp; r4 = 0.0_dp
+        !DIR$ IVDEP
+        DO j=Rows(i),Rows(i+1)-1,4
+          l = Cols(j)
+          r1 = r1 + u(l)   * REAL(Values4(j),KIND=dp)
+          r2 = r2 + u(l+1) * REAL(Values4(j+1),KIND=dp)
+          r3 = r3 + u(l+2) * REAL(Values4(j+2),KIND=dp)
+          r4 = r4 + u(l+3) * REAL(Values4(j+3),KIND=dp)
+        END DO
+        v(i) = r1 + r2 + r3 + r4
+      END DO
+      !$omp end parallel do
+
+    CASE( 3, 6 )
+      !$omp parallel do private(j,l,r1,r2,r3) schedule(guided)
+      DO i=1,n
+        r1 = 0.0_dp; r2 = 0.0_dp; r3 = 0.0_dp
+        !DIR$ IVDEP
+        DO j=Rows(i),Rows(i+1)-1,3
+          l = Cols(j)
+          r1 = r1 + u(l)   * REAL(Values4(j),KIND=dp)
+          r2 = r2 + u(l+1) * REAL(Values4(j+1),KIND=dp)
+          r3 = r3 + u(l+2) * REAL(Values4(j+2),KIND=dp)
+        END DO
+        v(i) = r1 + r2 + r3
+      END DO
+      !$omp end parallel do
+
+    CASE( 2 )
+      !$omp parallel do private(j,l,r1,r2) schedule(guided)
+      DO i=1,n
+        r1 = 0.0_dp; r2 = 0.0_dp
+        !DIR$ IVDEP
+        DO j=Rows(i),Rows(i+1)-1,2
+          l = Cols(j)
+          r1 = r1 + u(l)   * REAL(Values4(j),KIND=dp)
+          r2 = r2 + u(l+1) * REAL(Values4(j+1),KIND=dp)
+        END DO
+        v(i) = r1 + r2
+      END DO
+      !$omp end parallel do
+
+    CASE DEFAULT
+      !$omp parallel do private(j,k,r1,r2,r3,r4) schedule(guided)
+      DO i=1,n
+        r1 = 0.0_dp; r2 = 0.0_dp; r3 = 0.0_dp; r4 = 0.0_dp
+        k = Rows(i+1) - Rows(i)
+        !DIR$ IVDEP
+        DO j=Rows(i),Rows(i)+4*(k/4)-1,4
+          r1 = r1 + u(Cols(j))   * REAL(Values4(j),KIND=dp)
+          r2 = r2 + u(Cols(j+1)) * REAL(Values4(j+1),KIND=dp)
+          r3 = r3 + u(Cols(j+2)) * REAL(Values4(j+2),KIND=dp)
+          r4 = r4 + u(Cols(j+3)) * REAL(Values4(j+3),KIND=dp)
+        END DO
+        DO j=Rows(i)+4*(k/4),Rows(i+1)-1
+          r1 = r1 + u(Cols(j)) * REAL(Values4(j),KIND=dp)
+        END DO
+        v(i) = r1 + r2 + r3 + r4
+      END DO
+      !$omp end parallel do
+    END SELECT
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_MatrixVectorMultiply4
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> Matrix-vector multiply without initializing v to zero.
 !------------------------------------------------------------------------------
   SUBROUTINE CRS_AdditiveMatrixVectorMultiply( A,u,v,c )
