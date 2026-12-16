@@ -2181,9 +2181,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
            k = k + fdim
          END IF
 
-         CompParams => GetComponentParams( Element )
-         IF (ASSOCIATED(CompParams)) THEN
-           IF ( CalculateFluxLinkage ) THEN
+         IF ( CalculateFluxLinkage .AND. ASSOCIATED(CompParams) ) THEN
              BLOCK
                INTEGER :: CompId
                REAL :: virtual_current(3)
@@ -2221,7 +2219,6 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
                END IF
              END Block
            END IF
-         END IF
        END DO ! p
      END DO ! j
 
