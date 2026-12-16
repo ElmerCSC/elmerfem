@@ -15,8 +15,8 @@
 ! P.R. 9.8.23
 
 
-$pn=2
-$mn=2
+$pn=3
+$mn=4
 
 Header
   CHECK KEYWORDS Warn
@@ -83,15 +83,17 @@ Solver 1
 
 ! Outer iteration
   Linear System Solver = Iterative
-  Linear System Iterative Method = BiCGStabl
+  Linear System Iterative Method = gcr !BiCGStabl
   Linear System Max Iterations = 5000
-  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Convergence Tolerance = 1.0e-7 !10
   Linear System Abort Not Converged = False
-  Linear System Residual Output = 10
+  Linear System Residual Output = 1
 
 ! You can edit here to compare to something more simple
-  Linear System Preconditioning = ILU0
+  Linear System Preconditioning = multigrid
   Linear System Refactorize = False
+
+!  Linear System Symmetric = True
 
 ! Settings for multigrid method
 !  Capacitance Matrix Filename = cp_$pn$_$mn$.dat
@@ -107,8 +109,8 @@ Solver 1
   MG Lowest Linear Solver = iterative
 
   mglowest: Linear System Scaling = False
-  mglowest: Linear System Iterative Method = CG !BiCGStabl
-  mglowest: Linear System Preconditioning = none !ILU0
+  mglowest: Linear System Iterative Method = BiCGStabl
+  mglowest: Linear System Preconditioning = ILU0
   mglowest: Linear System Max Iterations = 100
   mglowest: Linear System Convergence Tolerance = 1.0e-3
 
