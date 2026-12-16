@@ -687,6 +687,7 @@ char *mtc_domath(const char *);
 void mtc_init(FILE *,FILE *, FILE *);
 void *mtc_compile(char *);
 char *mtc_eval(void *);
+char *mtc_eval_real(void *, double **, int *);
 void  mtc_free_compiled(void *);
 void  mtc_set_real_array(const char *, double *, int);
 
@@ -695,12 +696,13 @@ void  mtc_set_real_array(const char *, double *, int);
  * mtc_domath as before.  Expression strings from ptr%CValue are constant for
  * the lifetime of a simulation and are compiled once then re-evaluated. */
 
-typedef struct { char *expr; void *handle; } MtcCacheEntry_t;
-static MtcCacheEntry_t *mtc_cache     = NULL;
-static int              mtc_cache_n   = 0;
-static int              mtc_cache_cap = 0;
-static int              mtc_been_here = 0;
-#pragma omp threadprivate(mtc_cache, mtc_cache_n, mtc_cache_cap, mtc_been_here)
+typedef struct { char *expr; int len; void *handle; } MtcCacheEntry_t;
+static MtcCacheEntry_t *mtc_cache      = NULL;
+static int              mtc_cache_n    = 0;
+static int              mtc_cache_cap  = 0;
+static int              mtc_cache_last = -1;
+static int              mtc_been_here  = 0;
+#pragma omp threadprivate(mtc_cache, mtc_cache_n, mtc_cache_cap, mtc_cache_last, mtc_been_here)
 
 static void mtc_init_once(void)
 {
@@ -718,25 +720,53 @@ static void mtc_init_once(void)
   mtc_been_here = 1;
 }
 
-static void *mtc_cache_lookup(const char *expr)
+/* Look up a compiled expression by its text, given as (expr, len) straight
+ * from the caller's buffer (not NUL terminated).  The last hit is tried
+ * first: the same keyword is typically evaluated many times in a row. */
+static void *mtc_cache_lookup(const char *expr, int len)
 {
   int i;
-  for (i = 0; i < mtc_cache_n; i++)
-    if (strcmp(mtc_cache[i].expr, expr) == 0)
-      return mtc_cache[i].handle;
+  MtcCacheEntry_t *e;
+
+  if (mtc_cache_last >= 0) {
+    e = &mtc_cache[mtc_cache_last];
+    if (e->len == len && memcmp(e->expr, expr, len) == 0)
+      return e->handle;
+  }
+  for (i = 0; i < mtc_cache_n; i++) {
+    e = &mtc_cache[i];
+    if (e->len == len && memcmp(e->expr, expr, len) == 0) {
+      mtc_cache_last = i;
+      return e->handle;
+    }
+  }
   return NULL;
 }
 
-static void mtc_cache_insert(const char *expr, void *handle)
+/* Compile and cache; expr must be NUL terminated here. */
+static void *mtc_cache_compile(const char *expr, int len)
 {
-  if (mtc_cache_n == mtc_cache_cap) {
-    mtc_cache_cap = mtc_cache_cap ? mtc_cache_cap * 2 : 64;
-    mtc_cache = (MtcCacheEntry_t *)realloc(mtc_cache,
-                    mtc_cache_cap * sizeof(MtcCacheEntry_t));
+  void *handle = mtc_compile((char *)expr);
+  if (handle) {
+    if (mtc_cache_n == mtc_cache_cap) {
+      mtc_cache_cap = mtc_cache_cap ? mtc_cache_cap * 2 : 64;
+      mtc_cache = (MtcCacheEntry_t *)realloc(mtc_cache,
+                      mtc_cache_cap * sizeof(MtcCacheEntry_t));
+    }
+    mtc_cache[mtc_cache_n].expr   = strdup(expr);
+    mtc_cache[mtc_cache_n].len    = len;
+    mtc_cache[mtc_cache_n].handle = handle;
+    mtc_cache_last = mtc_cache_n++;
   }
-  mtc_cache[mtc_cache_n].expr   = strdup(expr);
-  mtc_cache[mtc_cache_n].handle = handle;
-  mtc_cache_n++;
+  return handle;
+}
+
+static void *mtc_cache_get(const char *expr)
+{
+  int len = (int)strlen(expr);
+  void *handle = mtc_cache_lookup(expr, len);
+  if (!handle) handle = mtc_cache_compile(expr, len);
+  return handle;
 }
 
 /*--------------------------------------------------------------------------
@@ -837,12 +867,7 @@ void STDCALLBULL FC_FUNC(matc_c_cached,MATC_C_CACHED) (char *cmd,int *cmdlen,cha
   start = 0;
   if (strncmp(ccmd, "nc:", 3) == 0) start = 3;
 
-  handle = mtc_cache_lookup(&ccmd[start]);
-  if (!handle) {
-    handle = mtc_compile(&ccmd[start]);
-    if (handle)
-      mtc_cache_insert(&ccmd[start], handle);
-  }
+  handle = mtc_cache_get(&ccmd[start]);
 
   /* Failed compile: fall back to mtc_domath so the MATC ERROR message
    * reaches Elmer's output — same behaviour as the non-cached path. */
@@ -882,6 +907,174 @@ void STDCALLBULL FC_FUNC(matc_c_cached,MATC_C_CACHED) (char *cmd,int *cmdlen,cha
 }
 
 /*--------------------------------------------------------------------------
+  INTERNAL: turn the output of one MATC evaluation of cmd (printed text ptr,
+  captured reals vals[0..nv-1]) into the results of matc_c_cached_real.
+  -------------------------------------------------------------------------*/
+static void matc_real_result(char *cmd, int len, int start, char *ptr,
+                             double *vals, int nv, double *values, int maxn,
+                             int *n, char *result, int *reslen)
+{
+  int i, pos, slen = ptr ? (int)strlen(ptr) : 0;
+
+  if (slen == 0) {
+    /* Normal case: nothing but real numbers was printed. */
+    for (i = 0; i < nv && i < maxn; i++) values[i] = vals[i];
+    *n = nv;
+    *reslen = 0;
+    return;
+  }
+
+  if (strncmp(ptr, "MATC ERROR:", 11) == 0 || strncmp(ptr, "WARNING:", 8) == 0) {
+    if (start == 0) {
+      fprintf(stderr, "Solver input file error: %.*s\n", slen - 1, ptr);
+      fprintf(stderr, "...offending input line: %.*s\n", len, cmd);
+      exit(1);
+    }
+    *n = 0;
+    *reslen = 0;
+    return;
+  }
+
+  /* Unexpected text output: fall back to the text result. */
+  *n = -1;
+  pos = 0;
+  for (i = 0; i < nv; i++) {
+    if (pos + 32 >= *reslen) {
+      fprintf(stderr, "MATC result too long %d %d\n", len, *reslen);
+      exit(0);
+    }
+    pos += sprintf(result + pos, "%.17g ", vals[i]);
+  }
+  slen--; /* ignore linefeed */
+  if (pos + slen >= *reslen) {
+    fprintf(stderr, "MATC result too long %d %d\n", len, *reslen);
+    exit(0);
+  }
+  memcpy(result + pos, ptr, slen);
+  *reslen = pos + slen;
+}
+
+/*--------------------------------------------------------------------------
+  Like matc_c_cached but returns the result as doubles: *n values, of which
+  the first min(*n,*maxn) are stored in values[], at full double precision
+  and without formatting/parsing text.  *reslen is set to 0.
+
+  If the evaluation printed text other than real numbers (should not happen
+  for numeric parameters), *n = -1 and the old-style result string, with
+  any captured numbers first, is returned in result (*reslen chars) for the caller
+  to parse.  MATC errors are handled as in matc_c_cached.
+  -------------------------------------------------------------------------*/
+#ifdef USE_ISO_C_BINDINGS
+void STDCALLBULL matc_c_cached_real( char *cmd, int *len, double *values, int *maxn,
+                                     int *n, char *result, int *reslen )
+#else
+void STDCALLBULL FC_FUNC(matc_c_cached_real,MATC_C_CACHED_REAL) (char *cmd, int *len,
+            double *values, int *maxn, int *n, char *result, int *reslen)
+#endif
+{
+  char *ptr, *ccmd = NULL, *expr;
+  double *vals = NULL;
+  int nv = 0, start, elen;
+  void *handle;
+
+  mtc_init_once();
+
+  start = 0;
+  if (*len >= 3 && strncmp(cmd, "nc:", 3) == 0) start = 3;
+  expr = cmd + start;
+  elen = *len - start;
+
+  /* Hot path: cached expression, no copy of the command string needed. */
+  handle = mtc_cache_lookup(expr, elen);
+  if (!handle) {
+    ccmd = (char *)malloc(*len + 1);
+    memcpy(ccmd, cmd, *len);
+    ccmd[*len] = '\0';
+    handle = mtc_cache_compile(&ccmd[start], elen);
+  }
+
+  /* Failed compile: let mtc_domath produce the MATC ERROR message. */
+  if (!handle)
+    ptr = mtc_domath(&ccmd[start]);
+  else
+    ptr = mtc_eval_real(handle, &vals, &nv);
+
+  matc_real_result(cmd, *len, start, ptr, vals, nv, values, *maxn, n, result, reslen);
+  free(ccmd);
+}
+
+/*--------------------------------------------------------------------------
+  Batch version of matc_c_cached_real for expressions of one parameter
+  variable: evaluates the expression *nn times, setting variable 'name' to
+  params[k*ld .. k*ld+np-1] (like matc_c_set_params) before evaluation k,
+  and stores the single real result in out[k].  Saves the per-call overhead
+  of the Fortran/C glue for element-wise evaluations.
+
+  *ndone is the number of evaluations stored in out[].  If *ndone < *nn,
+  evaluation *ndone did not give exactly one real value without other output
+  (error, warning, text, several values): it has been evaluated once and its
+  result is returned in values, *n, result and *reslen exactly as from
+  matc_c_cached_real, for the caller to handle as it would that; the caller
+  continues the batch after it.  If the expression can't be compiled,
+  nothing is evaluated: *ndone = 0 and *n = -2, and the caller should use
+  the single evaluation path for the first item.
+  -------------------------------------------------------------------------*/
+#ifdef USE_ISO_C_BINDINGS
+void STDCALLBULL matc_c_cached_real_batch( char *cmd, int *len, char *name, int *namelen,
+                     double *params, int *np, int *ld, int *nn, double *out, int *ndone,
+                     double *values, int *maxn, int *n, char *result, int *reslen )
+#else
+void STDCALLBULL FC_FUNC(matc_c_cached_real_batch,MATC_C_CACHED_REAL_BATCH) ( char *cmd,
+                     int *len, char *name, int *namelen,
+                     double *params, int *np, int *ld, int *nn, double *out, int *ndone,
+                     double *values, int *maxn, int *n, char *result, int *reslen )
+#endif
+{
+  char nbuf[128], *cname = nbuf, *expr, *ptr, *ccmd;
+  double *vals = NULL;
+  int k, nv = 0, start, elen, nlen = *namelen;
+  void *handle;
+
+  mtc_init_once();
+
+  *ndone = 0;
+  *n = 0;
+
+  start = 0;
+  if (*len >= 3 && strncmp(cmd, "nc:", 3) == 0) start = 3;
+  expr = cmd + start;
+  elen = *len - start;
+
+  handle = mtc_cache_lookup(expr, elen);
+  if (!handle) {
+    ccmd = (char *)malloc(*len + 1);
+    memcpy(ccmd, cmd, *len);
+    ccmd[*len] = '\0';
+    handle = mtc_cache_compile(&ccmd[start], elen);
+    free(ccmd);
+    if (!handle) { *n = -2; *reslen = 0; return; }
+  }
+
+  if (nlen >= (int)sizeof(nbuf)) cname = (char *)malloc(nlen + 1);
+  memcpy(cname, name, nlen);
+  cname[nlen] = '\0';
+
+  for (k = 0; k < *nn; k++) {
+    mtc_set_real_array(cname, params + (size_t)k * (*ld), *np);
+    ptr = mtc_eval_real(handle, &vals, &nv);
+    if (nv == 1 && (!ptr || !*ptr)) {
+      out[k] = vals[0];
+      continue;
+    }
+    matc_real_result(cmd, *len, start, ptr, vals, nv, values, *maxn, n, result, reslen);
+    break;
+  }
+  *ndone = k;
+  if (k == *nn) *reslen = 0;
+  if (cname != nbuf) free(cname);
+}
+
+/*--------------------------------------------------------------------------
   Set a named MATC real variable directly from a Fortran array, bypassing
   string formatting and parsing.  Called instead of matc_c for the variable-
   setting step in SetGetMatcParams.
@@ -894,17 +1087,17 @@ void STDCALLBULL FC_FUNC(matc_c_set_params,MATC_C_SET_PARAMS)
                         ( char *name, int *namelen, double *values, int *n )
 #endif
 {
-  char *cname;
+  char buf[128], *cname = buf;
   int len = *namelen;
 
   mtc_init_once();
 
-  cname = (char *)malloc(len + 1);
-  strncpy(cname, name, len);
+  if (len >= (int)sizeof(buf)) cname = (char *)malloc(len + 1);
+  memcpy(cname, name, len);
   cname[len] = '\0';
 
   mtc_set_real_array(cname, values, *n);
-  free(cname);
+  if (cname != buf) free(cname);
 }
 
 /*--------------------------------------------------------------------------

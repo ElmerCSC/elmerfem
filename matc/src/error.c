@@ -83,7 +83,8 @@ void sig_trap(int sig)
   signal(SIGFPE, sig_trap);
 #endif
 
-  mem_free_all();
+  var_release_live_temps(mtc_live_mark);
+  if (!mtc_cmd_dirty) mem_free_all(); else ALLOC_HEAD = (LIST *)NULL;
 
   longjmp(*jmpbuf, 2);
 }
@@ -100,7 +101,8 @@ void error_old(char *fmt,void *p1, void *p2)
   PrintOut( "MATC ERROR: " );
   PrintOut( fmt,p1,p2 );
 
-  mem_free_all();
+  var_release_live_temps(mtc_live_mark);
+  if (!mtc_cmd_dirty) mem_free_all(); else ALLOC_HEAD = (LIST *)NULL;
 
   longjmp(*jmpbuf, 2);
 }

@@ -89,6 +89,397 @@ $  usage of the function and type of the parameters
  */
 
 #include "elmer/matc.h"
+#include <limits.h>
+
+#define SCALAR_REAL(v) (TYPE(v) == TYPE_DOUBLE && NROW(v) == 1 && NCOL(v) == 1)
+
+/* Result of operator function fn for real scalars (binary: a fn b, else
+ * fn a), as the opr_* functions compute it for 1x1 operands.  Returns 0 if
+ * fn has no scalar fast path. */
+static int scalar_oper(void *fn, double a, double b, int binary, double *r)
+{
+  if (binary) {
+    if      (fn == (void *)opr_add)  *r = a + b;
+    else if (fn == (void *)opr_subs) *r = a - b;
+    else if (fn == (void *)opr_mul || fn == (void *)opr_pmul) *r = a * b;
+    else if (fn == (void *)opr_div)  *r = a / b;
+    else if (fn == (void *)opr_pow)  *r = pow(a, b);
+    else if (fn == (void *)opr_lt)   *r = (a <  b) ? 1 : 0;
+    else if (fn == (void *)opr_le)   *r = (a <= b) ? 1 : 0;
+    else if (fn == (void *)opr_gt)   *r = (a >  b) ? 1 : 0;
+    else if (fn == (void *)opr_ge)   *r = (a >= b) ? 1 : 0;
+    else if (fn == (void *)opr_eq)   *r = (a == b) ? 1 : 0;
+    else if (fn == (void *)opr_neq)  *r = (a != b) ? 1 : 0;
+    else if (fn == (void *)opr_or)   *r = (a || b) ? 1 : 0;
+    else if (fn == (void *)opr_and)  *r = (a && b) ? 1 : 0;
+    else return 0;
+  } else {
+    if      (fn == (void *)opr_minus) *r = -a;
+    else if (fn == (void *)opr_not)   *r = (a == 0) ? 1 : 0;
+    else if (fn == (void *)opr_trans) *r = a;
+    else return 0;
+  }
+  return 1;
+}
+
+enum { SOP_NONE = -1, SOP_ADD = 1, SOP_SUB, SOP_MUL, SOP_DIV, SOP_POW,
+       SOP_LT, SOP_LE, SOP_GT, SOP_GE, SOP_EQ, SOP_NEQ, SOP_OR, SOP_AND,
+       SOP_NEG, SOP_NOT, SOP_TRANS };
+
+/* The scalar operator code of an ETYPE_OPER node, looked up once. */
+static int scalar_opcode(TREE *t)
+{
+  void *fn = VDATA(t);
+  int op = SOP_NONE;
+
+  if (t->tentry.scalar_op) return t->tentry.scalar_op;
+  if (LEFT(t) && RIGHT(t)) {
+    if      (fn == (void *)opr_add)  op = SOP_ADD;
+    else if (fn == (void *)opr_subs) op = SOP_SUB;
+    else if (fn == (void *)opr_mul || fn == (void *)opr_pmul) op = SOP_MUL;
+    else if (fn == (void *)opr_div)  op = SOP_DIV;
+    else if (fn == (void *)opr_pow)  op = SOP_POW;
+    else if (fn == (void *)opr_lt)   op = SOP_LT;
+    else if (fn == (void *)opr_le)   op = SOP_LE;
+    else if (fn == (void *)opr_gt)   op = SOP_GT;
+    else if (fn == (void *)opr_ge)   op = SOP_GE;
+    else if (fn == (void *)opr_eq)   op = SOP_EQ;
+    else if (fn == (void *)opr_neq)  op = SOP_NEQ;
+    else if (fn == (void *)opr_or)   op = SOP_OR;
+    else if (fn == (void *)opr_and)  op = SOP_AND;
+  } else if (LEFT(t) || RIGHT(t)) {
+    if      (fn == (void *)opr_minus) op = SOP_NEG;
+    else if (fn == (void *)opr_not)   op = SOP_NOT;
+    else if (fn == (void *)opr_trans) op = SOP_TRANS;
+  }
+  return t->tentry.scalar_op = op;
+}
+
+/* Same results as scalar_oper(). */
+static double scalar_apply(int op, double a, double b)
+{
+  switch (op) {
+    case SOP_ADD:   return a + b;
+    case SOP_SUB:   return a - b;
+    case SOP_MUL:   return a * b;
+    case SOP_DIV:   return a / b;
+    case SOP_POW:   return pow(a, b);
+    case SOP_LT:    return (a <  b) ? 1 : 0;
+    case SOP_LE:    return (a <= b) ? 1 : 0;
+    case SOP_GT:    return (a >  b) ? 1 : 0;
+    case SOP_GE:    return (a >= b) ? 1 : 0;
+    case SOP_EQ:    return (a == b) ? 1 : 0;
+    case SOP_NEQ:   return (a != b) ? 1 : 0;
+    case SOP_OR:    return (a || b) ? 1 : 0;
+    case SOP_AND:   return (a && b) ? 1 : 0;
+    case SOP_NEG:   return -a;
+    case SOP_NOT:   return (a == 0) ? 1 : 0;
+    default:        return a;   /* SOP_TRANS */
+  }
+}
+
+/*
+ * Allocation-free evaluation of a scalar expression tree: numbers,
+ * parentheses, the operators of scalar_oper(), variables holding a real
+ * scalar, elements of real variables with scalar constant-like indexes and
+ * pointwise builtin functions of scalar arguments, all with the same results
+ * as evaltree().  Returns 0 for anything else, including all error cases,
+ * which evaltree() then handles; the node is then marked so that the
+ * evaltree() descent of the same statement doesn't retry it.
+ * Only side-effect-free constructs are accepted, so an abandoned attempt
+ * needs no undoing.
+ */
+/*
+ * Pending results of mtc_scalar_program(): values assigned to existing
+ * scalar variables, the state of "ans" and the printed values.  Nothing is
+ * written to the variables before the whole program has run.
+ */
+#define SHADOW_N 16
+typedef struct {
+  int nvar, nout;
+  VARIABLE *var[SHADOW_N];
+  double val[SHADOW_N];
+  VARIABLE *ans;                /* "ans" at start, may be NULL */
+  int ans_state;                /* 0 unchanged, 1 deleted, 2 set */
+  double ans_val;
+  double out[SHADOW_N];
+} SCALAR_SHADOW;
+
+/* Value of variable var as seen by the running scalar program: 0 if it
+ * can't be used (deleted "ans"), 2 if *v is the pending value, 1 if the
+ * variable itself is to be read. */
+static int shadow_get(SCALAR_SHADOW *sh, VARIABLE *var, double *v)
+{
+  int i;
+  if (var == sh->ans && sh->ans) {
+    if (sh->ans_state == 1) return 0;
+    if (sh->ans_state == 2) { *v = sh->ans_val; return 2; }
+    return 1;
+  }
+  for (i = 0; i < sh->nvar; i++)
+    if (sh->var[i] == var) { *v = sh->val[i]; return 2; }
+  return 1;
+}
+
+static int shadow_set(SCALAR_SHADOW *sh, VARIABLE *var, double v)
+{
+  int i;
+  for (i = 0; i < sh->nvar; i++)
+    if (sh->var[i] == var) { sh->val[i] = v; return 1; }
+  if (sh->nvar >= SHADOW_N) return 0;
+  sh->var[sh->nvar] = var;
+  sh->val[sh->nvar++] = v;
+  return 1;
+}
+
+static int eval_scalar(MTC_TLS *T, TREE *t, double *v, int depth);
+
+static int eval_scalar_name(MTC_TLS *T, TREE *t, double *v, int depth)
+{
+  TREE *arg;
+  double x[3];
+  int n;
+
+  /* the name must resolve (cached) as in evaltree */
+  if (t->tentry.res_gen != T->symgen ||
+      t->tentry.res_bgen != T->symgen_bucket[t->tentry.res_hash])
+    return 0;
+
+  for (n = 0, arg = ARGS(t); arg; arg = NEXT(arg), n++)
+    if (n >= 3 || !eval_scalar(T, arg, &x[n], depth + 1)) return 0;
+
+  if (t->tentry.res_kind == RES_VARIABLE)
+  {
+    VARIABLE *var = (VARIABLE *)t->tentry.res_ptr;
+    int rows = NROW(var), cols = NCOL(var);
+
+    if (T->scalar_shadow)
+    {
+      /* pending value of a variable assigned by the running program */
+      double sv;
+      switch (shadow_get((SCALAR_SHADOW *)T->scalar_shadow, var, &sv))
+      {
+        case 0: return 0;
+        case 2:
+          if (n > 2 || (n >= 1 && x[0] != 0) || (n == 2 && x[1] != 0)) return 0;
+          *v = sv;
+          return 1;
+      }
+    }
+    if (TYPE(var) != TYPE_DOUBLE) return 0;
+    if (rows == 1 && cols == 1)
+    {
+      /* a scalar: indexes, if any, must be 0 (see com_el) */
+      if ((n >= 1 && x[0] != 0) || (n >= 2 && x[1] != 0) || n > 2) return 0;
+      *v = M(var, 0, 0);
+      return 1;
+    }
+    if (n == 1)         /* linear index into the row-major data */
+    {
+      if (!(x[0] >= 0 && x[0] < (double)rows * cols)) return 0;
+      *v = MATR(var)[(int)x[0]];
+      return 1;
+    }
+    if (n == 2)
+    {
+      if (!(x[0] >= 0 && x[0] < rows && x[1] >= 0 && x[1] < cols)) return 0;
+      *v = M(var, (int)x[0], (int)x[1]);
+      return 1;
+    }
+    return 0;
+  }
+
+  if (t->tentry.res_kind == RES_COMMAND)
+  {
+    COMMAND *com = (COMMAND *)t->tentry.res_ptr;
+
+    if (!(com->flags & CMDFLAG_PW) || n < 1 || n < com->minp || n > com->maxp)
+      return 0;
+    switch (n)
+    {
+      case 1: *v = ((double (*)(double)) com->sub)(x[0]); break;
+      case 2: *v = ((double (*)(double, double)) com->sub)(x[0], x[1]); break;
+      case 3: *v = ((double (*)(double, double, double)) com->sub)(x[0], x[1], x[2]); break;
+    }
+    return 1;
+  }
+
+  return 0;
+}
+
+static int assign_name_conflict(TREE *t);
+
+/* Runs clauses like evalclause() would, for programs of expression
+ * statements, assignments to existing unshared real scalars and if/else
+ * with scalar conditions, into the shadow store.  0: can't (do nothing). */
+static int scalar_clauses(MTC_TLS *T, CLAUSE *root, SCALAR_SHADOW *sh)
+{
+  double v;
+
+  while (root)
+  {
+    if (root->data == endsym) return 1;
+    T->cmd_seq++;
+
+    switch (root->data)
+    {
+      case nullsym:
+        break;
+
+      case assignsym:
+      {
+        TREE *target = root->this;
+        VARIABLE *var = NULL;
+
+        if (!LINK(root)) return 0;
+        if (target)
+        {
+          /* plain existing variable, name check as in evalclause */
+          if (ARGS(target)) return 0;
+          if (target->tentry.res_kind != RES_ASSIGN_OK ||
+              target->tentry.res_gen != T->symgen ||
+              target->tentry.res_bgen != T->symgen_bucket[target->tentry.res_hash])
+            return 0;
+          var = (VARIABLE *)target->tentry.res_ptr;
+          if (!var || TYPE(var) != TYPE_DOUBLE || NROW(var) != 1 || NCOL(var) != 1 ||
+              REFCNT(var) != 1)
+            return 0;
+        }
+        if (!eval_scalar(T, LINK(root)->this, &v, 0)) return 0;
+
+        if (var && var != sh->ans)
+        {
+          /* x = expr: "ans" is deleted, x set */
+          if (!shadow_set(sh, var, v)) return 0;
+          if (sh->ans) sh->ans_state = 1;
+          else return 0;  /* keep it simple: "ans" must exist */
+        }
+        else
+        {
+          /* expr (or ans = expr): "ans" set; printed unless assignment */
+          if (!sh->ans) return 0;
+          sh->ans_state = 2;
+          sh->ans_val = v;
+          if (!var) {
+            if (sh->nout >= SHADOW_N) return 0;
+            sh->out[sh->nout++] = v;
+          }
+        }
+        root = LINK(root);
+        break;
+      }
+
+      case ifsym:
+        if (!eval_scalar(T, root->this, &v, 0)) return 0;
+        if (v == 0)
+        {
+          root = root->jmp;
+          if (root->data == elsesym)
+          {
+            if (!scalar_clauses(T, LINK(root), sh)) return 0;
+            root = root->jmp;
+          }
+        }
+        else
+        {
+          if (!scalar_clauses(T, LINK(root), sh)) return 0;
+          root = root->jmp;
+          if (root->data == elsesym) root = root->jmp;
+        }
+        break;
+
+      default:
+        return 0;
+    }
+    root = LINK(root);
+  }
+  return 1;
+}
+
+/*
+ * Whole compiled program fast path (mtc_eval): a small program of scalar
+ * statements (see scalar_clauses()) in capture mode, whose results can be
+ * stored without allocation.  Does what evalclause() would and returns 1,
+ * or returns 0 having changed nothing.
+ */
+int mtc_scalar_program(CLAUSE *root)
+{
+  VARIABLE *var_scalar_ans(int nout);
+  void var_scalar_capture(double v);
+  SCALAR_SHADOW sh;
+  MTC_TLS *T = &mtc_tls;
+  int i, ok;
+
+  MTC_TLS_PIN(T);
+
+  /* capture mode with "ans" an unshared real scalar */
+  if ((sh.ans = var_scalar_ans(1)) == NULL) return 0;
+  sh.nvar = sh.nout = 0;
+  sh.ans_state = 0;
+
+  T->scalar_shadow = &sh;
+  ok = scalar_clauses(T, root, &sh);
+  T->scalar_shadow = NULL;
+
+  /* the "ans" deleted at the end, or more output than fits: full path */
+  if (!ok || sh.ans_state == 1 || !var_scalar_ans(sh.nout)) return 0;
+
+  /* commit */
+  for (i = 0; i < sh.nvar; i++)
+  {
+    M(sh.var[i], 0, 0) = sh.val[i];
+    sh.var[i]->changed = 1;
+  }
+  if (sh.ans_state == 2)
+  {
+    M(sh.ans, 0, 0) = sh.ans_val;
+    sh.ans->changed = 1;
+  }
+  for (i = 0; i < sh.nout; i++) var_scalar_capture(sh.out[i]);
+  return 1;
+}
+
+static int eval_scalar(MTC_TLS *T, TREE *t, double *v, int depth)
+{
+  int ok = 0;
+
+  if (!t || LINK(t) || SUBS(t) || depth > 100) return 0;
+  if (t->tentry.scalar_fail == T->cmd_seq) return 0;
+
+  switch (ETYPE(t))
+  {
+    case ETYPE_NUMBER:
+      *v = DDATA(t);
+      return 1;
+
+    case ETYPE_EQUAT:
+      ok = eval_scalar(T, LEFT(t), v, depth + 1);
+      break;
+
+    case ETYPE_OPER:
+    {
+      double a, b = 0.0;
+      int op = scalar_opcode(t);
+
+      if (op == SOP_NONE) break;
+      if (LEFT(t) && RIGHT(t))
+        ok = eval_scalar(T, LEFT(t), &a, depth + 1) &&
+             eval_scalar(T, RIGHT(t), &b, depth + 1);
+      else
+        ok = eval_scalar(T, LEFT(t) ? LEFT(t) : RIGHT(t), &a, depth + 1);
+      if (ok) *v = scalar_apply(op, a, b);
+      break;
+    }
+
+    case ETYPE_NAME:
+      ok = eval_scalar_name(T, t, v, depth);
+      break;
+  }
+
+  if (!ok) t->tentry.scalar_fail = T->cmd_seq;
+  return ok;
+}
+
 
 VARIABLE *evaltree(TREE *root)
 /*======================================================================
@@ -135,6 +526,19 @@ VARIABLE *evaltree(TREE *root)
 
 
   if (root == NULL) return NULL;
+
+  /* Scalar expression: evaluate without temporaries. */
+  if (!LINK(root) && !SUBS(root) &&
+      (ETYPE(root) == ETYPE_OPER || (ETYPE(root) == ETYPE_NAME && ARGS(root))))
+  {
+    double v;
+    if (eval_scalar(&mtc_tls, root, &v, 0))
+    {
+      tmp = var_temp_new(TYPE_DOUBLE, 1, 1);
+      *MATR(tmp) = v;
+      return tmp;
+    }
+  }
 
   dim = 0;  first = NULL;
 
@@ -191,9 +595,48 @@ VARIABLE *evaltree(TREE *root)
 
 
       /*
+          resolve the name: builtin command, variable or user function,
+          in that order of precedence.  The result is cached in the tree
+          node and reused while no symbol list has changed (mtc_symgen).
+      */
+      com = (COMMAND *)NULL; tmp1 = (VARIABLE *)NULL; fnc = (FUNCTION *)NULL;
+      if (root->tentry.res_gen == mtc_symgen &&
+          root->tentry.res_bgen == mtc_symgen_bucket[root->tentry.res_hash])
+      {
+        switch(root->tentry.res_kind)
+        {
+          case RES_COMMAND:  com  = (COMMAND  *)root->tentry.res_ptr; break;
+          case RES_VARIABLE: tmp1 = (VARIABLE *)root->tentry.res_ptr; break;
+          case RES_FUNCTION: fnc  = (FUNCTION *)root->tentry.res_ptr; break;
+        }
+      }
+      else
+      {
+        root->tentry.res_kind = RES_NONE;
+        if ((com = com_check(SDATA(root))) != (COMMAND *)NULL)
+        {
+          root->tentry.res_kind = RES_COMMAND; root->tentry.res_ptr = com;
+        }
+        else if ((tmp1 = var_check(SDATA(root))) != (VARIABLE *)NULL)
+        {
+          root->tentry.res_kind = RES_VARIABLE; root->tentry.res_ptr = tmp1;
+        }
+        else if ((fnc = fnc_check(SDATA(root))) != (FUNCTION *)NULL)
+        {
+          root->tentry.res_kind = RES_FUNCTION; root->tentry.res_ptr = fnc;
+        }
+        if (root->tentry.res_kind != RES_NONE)
+        {
+          root->tentry.res_hash = symgen_hash(SDATA(root));
+          root->tentry.res_gen  = mtc_symgen;
+          root->tentry.res_bgen = mtc_symgen_bucket[root->tentry.res_hash];
+        }
+      }
+
+      /*
           one of the builtin commands (sin, ones, help, ...)
       */
-      if ((com = com_check(SDATA(root))) != (COMMAND *)NULL)
+      if (com != (COMMAND *)NULL)
       {
 
         if (argcount < com->minp || argcount > com->maxp)
@@ -224,7 +667,7 @@ VARIABLE *evaltree(TREE *root)
       /*
           a variable name
       */
-      else if ((tmp1 = var_check(SDATA(root))) != (VARIABLE *)NULL)
+      else if (tmp1 != (VARIABLE *)NULL)
       {
         tmp = var_wrapper_new(tmp1->this);
         if (par != NULL)
@@ -236,7 +679,7 @@ VARIABLE *evaltree(TREE *root)
       /*
           user defined function
       */
-      else if ((fnc = fnc_check(SDATA(root))) != (FUNCTION *)NULL)
+      else if (fnc != (FUNCTION *)NULL)
       {
         tmp = fnc_exec(fnc, par); par = NULL;
       }
@@ -314,6 +757,26 @@ VARIABLE *evaltree(TREE *root)
 
       leftptr  = evaltree(LEFT(root));
       rightptr = evaltree(RIGHT(root));
+
+      /* Scalar fast path: real 1x1 operands of the elementwise operators,
+       * computed directly into a pooled scalar (same result as the opr_*
+       * functions, without allocating a matrix). */
+      {
+        VARIABLE *x = leftptr ? leftptr : rightptr;
+        double r;
+        if (x && SCALAR_REAL(x) &&
+            (!(leftptr && rightptr) || SCALAR_REAL(rightptr)) &&
+            scalar_oper(VDATA(root), M(x,0,0),
+                        (leftptr && rightptr) ? M(rightptr,0,0) : 0.0,
+                        (leftptr && rightptr) != 0, &r))
+        {
+          var_delete_temp(leftptr);
+          var_delete_temp(rightptr);
+          tmp = var_temp_new(TYPE_DOUBLE, 1, 1);
+          *MATR(tmp) = r;
+          break;
+        }
+      }
 
       if (leftptr && rightptr)
         opres = ((MATRIX *(*)(MATRIX *, MATRIX *)) (VDATA(root)))(leftptr->this, rightptr->this);
@@ -417,6 +880,31 @@ VARIABLE *evaltree(TREE *root)
   return res;
 }
 
+/*
+ * Assignment target name check: the name must not be a user function, a
+ * builtin command or a constant.  The "no conflict" result is cached in the
+ * target's tree node (never evaluated itself, so its resolution cache is
+ * free), valid while the symbol generation for the name is unchanged.
+ */
+static int assign_name_conflict(TREE *t)
+{
+  char *r = SDATA(t);
+
+  if (t->tentry.res_kind == RES_ASSIGN_OK && t->tentry.res_gen == mtc_symgen &&
+      t->tentry.res_bgen == mtc_symgen_bucket[t->tentry.res_hash])
+    return FALSE;
+
+  if (fnc_check(r) || com_check(r) || lst_find(CONSTANTS, r))
+    return TRUE;
+
+  t->tentry.res_kind = RES_ASSIGN_OK;
+  t->tentry.res_ptr  = lst_find(VARIABLES, r);   /* for mtc_scalar_program() */
+  t->tentry.res_hash = symgen_hash(r);
+  t->tentry.res_gen  = mtc_symgen;
+  t->tentry.res_bgen = mtc_symgen_bucket[t->tentry.res_hash];
+  return FALSE;
+}
+
 VARIABLE *evalclause(CLAUSE *root)
 /*======================================================================
 ?  Evaluate the operations list. The list contains equations trees
@@ -440,6 +928,8 @@ VARIABLE *evalclause(CLAUSE *root)
   while(root)
   {
     if (root->data == endsym) return ptr;
+
+    mtc_cmd_seq++;   /* new scope for eval_scalar() failure marks */
 
     switch(root->data)
     {
@@ -601,7 +1091,7 @@ VARIABLE *evalclause(CLAUSE *root)
           /*
            *  check for name conflicts
            */
-          if ( fnc_check(r) || com_check(r) || lst_find(CONSTANTS, r) )
+          if ( assign_name_conflict(root->this) )
           {
               error( "VARIABLE not created [%s], identifier in use.\n", r );
           }
@@ -736,7 +1226,7 @@ VARIABLE *evalclause(CLAUSE *root)
         /*
          *  check for name conflicts
          */
-        if (fnc_check(r) || com_check(r) || lst_find(CONSTANTS, r))
+        if (assign_name_conflict(root->this))
         {
           error( "VARIABLE not created [%s], identifier in use.\n ", r);
         }
@@ -806,6 +1296,15 @@ VARIABLE *put_values(VARIABLE *ptr, char *resname, VARIABLE *par)
 
       if (logical)
       {
+        /* res's matrix may be shared with another variable (e.g. after
+         * "a = b"): copy before writing into it, or "b" changes too. */
+        if (REFCNT(res) > 1)
+        {
+          --REFCNT(res);
+          res->this = mat_copy(res->this);
+          REFCNT(res) = 1;
+          MTC_SET_DIRTY();
+        }
         imax1 = NROW(ptr) * NCOL(ptr);
         dtmp  = MATR(ptr);
         for(i = 0, k = 0; i < NROW(res); i++)
@@ -848,6 +1347,13 @@ VARIABLE *put_values(VARIABLE *ptr, char *resname, VARIABLE *par)
     size2 = NCOL(NEXT(par));
   }
 
+  /* Indexes are truncated to int: they must be in (-1, INT_MAX); a negative
+     or NaN one would write outside the matrix. */
+  for(i = 0; i < size1; i++)
+    if (!(ind1[i] > -1.0 && ind1[i] < (double)INT_MAX)) error("Index out of bounds.\n");
+  for(i = 0; i < size2; i++)
+    if (!(ind2[i] > -1.0 && ind2[i] < (double)INT_MAX)) error("Index out of bounds.\n");
+
   imax1 = (int)ind1[0];
   for(i = 1; i < size1; i++)
   {
@@ -886,11 +1392,14 @@ VARIABLE *put_values(VARIABLE *ptr, char *resname, VARIABLE *par)
     }
     res->this = t;
     REFCNT(res) = 1;
+    MTC_SET_DIRTY();
   }
   else if (REFCNT(res) > 1)
   {
     --REFCNT(res);
     res->this = mat_copy(res->this);
+    REFCNT(res) = 1;
+    MTC_SET_DIRTY();
   }
 
   imax1 = NROW(ptr) * NCOL(ptr);
@@ -919,7 +1428,12 @@ VARIABLE *put_result(VARIABLE *ptr, char *resname, VARIABLE *par,
 {
    VARIABLE *res = NULL;
 
-  var_delete( "ans" );
+  /*
+   * Any statement result replaces "ans".  When the result goes to "ans"
+   * itself, let var_rename() update the existing variable in place instead
+   * of deleting and re-creating it on every evaluation.
+   */
+  if (indexflag || strcmp(resname, "ans") != 0) var_delete( "ans" );
   if (indexflag && par)
   {
     res = put_values(ptr, resname, par);
