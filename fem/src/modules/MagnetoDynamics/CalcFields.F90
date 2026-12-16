@@ -677,6 +677,8 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    REAL(KIND=dp), ALLOCATABLE, TARGET :: Gforce(:,:), MASS(:,:), FORCE(:,:)
    REAL(KIND=dp), ALLOCATABLE :: BodyLoss(:,:), RotM(:,:,:), Torque(:)
    REAL(KIND=dp), ALLOCATABLE :: ComponentFluxLinkage(:,:)
+   REAL(KIND=dp), ALLOCATABLE :: OmegaByBody(:)
+   LOGICAL, ALLOCATABLE :: OmegaKnownByBody(:), OmegaFoundByBody(:)
 
    REAL(KIND=dp), ALLOCATABLE :: ThinLineCrossect(:),ThinLineCond(:),SheetThickness(:)
 
@@ -1093,6 +1095,11 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    END IF
 
    PrevMaterial => NULL()
+   ALLOCATE(OmegaByBody(Model % NumberOfBodies))
+   ALLOCATE(OmegaKnownByBody(Model % NumberOfBodies))
+   ALLOCATE(OmegaFoundByBody(Model % NumberOfBodies))
+   OmegaKnownByBody = .FALSE.
+   OmegaFoundByBody = .FALSE.
 
    DO i = 1, GetNOFActive()
      Element => GetActiveElement(i)
@@ -1159,7 +1166,15 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
        END IF
      END IF
 
-     Omega = GetAngularFrequency(pSOlver % Values,Found,Element)
+     IF ( OmegaKnownByBody(BodyId) ) THEN
+       Omega = OmegaByBody(BodyId)
+       Found = OmegaFoundByBody(BodyId)
+     ELSE
+       Omega = GetAngularFrequency(pSOlver % Values,Found,Element)
+       OmegaByBody(BodyId) = Omega
+       OmegaKnownByBody(BodyId) = .TRUE.
+       OmegaFoundByBody(BodyId) = Found
+     END IF
      IF( .NOT. ( RealField .OR. Found ) ) THEN
 !      CALL Fatal(Caller,&
 !          '(Angular) Frequency must be given for complex fields!')
