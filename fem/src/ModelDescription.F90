@@ -3997,11 +3997,12 @@ CONTAINS
               PermSize = 0
             END IF
 
+            ! Use free width integers separated by a blank to ensure operation with large meshes.
             IF( k < 25 ) THEN
-              WRITE( OutputUnit,'(A,T25,A,I8,I8,I4,A)') Var % Name(1:k),' : ',&
+              WRITE( OutputUnit,'(A,T25,A,I0,1X,I0,1X,I0,A)') Var % Name(1:k),' : ',&
                   SIZE(Var % Values), PermSize, Var % DOFs,' : '//TRIM( EqName )
             ELSE
-              WRITE( OutputUnit,'(A,A,I8,I8,I4,A)') Var % Name(1:k),' : ',&
+              WRITE( OutputUnit,'(A,A,I0,1X,I0,1X,I0,A)') Var % Name(1:k),' : ',&
                   SIZE(Var % Values), PermSize, Var % DOFs,' : '//TRIM( EqName )
             END IF
 
