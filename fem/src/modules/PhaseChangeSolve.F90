@@ -1216,8 +1216,8 @@ CONTAINS
         n = CurrentElement % TYPE % NumberOfNodes
         NodeIndexes => CurrentElement % NodeIndexes
 
-        DO k=1, Model % NumberOfBCs
-          IF ( Model % BCs(k) % Tag /= CurrentElement % BoundaryInfo % Constraint ) CYCLE
+        k = CurrentElement % BoundaryInfo % Constraint
+        IF ( k > 0 ) THEN
           IF( ListGetLogical(Model % BCs(k) % Values,'Pull Boundary',stat ) ) THEN
             PullBoundary = .TRUE.
             DO i = 1,n
@@ -1226,7 +1226,7 @@ CONTAINS
               IF(y > Ybot .AND. ABS(x-Xtrip) > 1.0d-6 * (Ymax-Ybot)) Ytop = y
             END DO
           END IF
-        END DO
+        END IF
       END DO
 
       IF (PullBoundary) THEN

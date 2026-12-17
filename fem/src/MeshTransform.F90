@@ -1472,14 +1472,12 @@ CONTAINS
       END IF
 
       IF(elem > Mesh % NumberOfBulkElements ) THEN
-        DO i = 1, CurrentModel % NumberOfBCs
-          IF( Element % BoundaryInfo % Constraint == CurrentModel % BCs(i) % Tag ) THEN
-            IF( ListGetLogical( CurrentModel % BCs(i) % Values,'Fixed Boundary',Found ) ) THEN
-              FixedNode(Element % NodeIndexes) = .TRUE.
-            END IF
-            EXIT
+        i = Element % BoundaryInfo % Constraint
+        IF ( i > 0 ) THEN
+          IF( ListGetLogical( CurrentModel % BCs(i) % Values,'Fixed Boundary',Found ) ) THEN
+            FixedNode(Element % NodeIndexes) = .TRUE.
           END IF
-        END DO
+        END IF
       END IF
     END DO
 

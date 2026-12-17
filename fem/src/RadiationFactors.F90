@@ -2748,10 +2748,8 @@
        INTEGER :: k,bc_id,mat_id,i2,j2
        TYPE(Element_t), POINTER :: Parent
 
-       DO bc_id=1,CurrentModel % NumberOfBCs
-         IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-       END DO
-       IF ( bc_id > CurrentModel % NumberOfBCs ) CALL Fatal('TabulateEmissivity','Could not find BC!')
+       bc_id = Element % BoundaryInfo % Constraint
+       IF ( bc_id <= 0 ) CALL Fatal('TabulateEmissivity','Could not find BC!')
 
        Vlist => CurrentModel % BCs(bc_id) % Values
        IF( .NOT. ListCheckPresent(Vlist,'Emissivity') ) THEN

@@ -2212,8 +2212,8 @@ CONTAINS
      EdgeLength   = 0.0d0
      ResidualNorm = 0.0d0
 
-     DO j=1,Model % NumberOfBCs
-        IF ( Edge % BoundaryInfo % Constraint /= Model % BCs(j) % Tag ) CYCLE
+     j = Edge % BoundaryInfo % Constraint
+     IF ( j > 0 ) THEN
 
 !       IF ( .NOT. ListGetLogical( Model % BCs(j) % Values, &
 !                 'Enthalpy Heat Flux BC', Found ) ) CYCLE
@@ -2381,8 +2381,7 @@ CONTAINS
               ResidualNorm = ResidualNorm + s * Residual ** 2
            END IF
         END DO
-        EXIT
-     END DO
+     END IF
 
      IF ( CoordinateSystemDimension() == 3 ) THEN
         EdgeLength = SQRT(EdgeLength)

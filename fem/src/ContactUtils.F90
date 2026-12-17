@@ -702,8 +702,8 @@ CONTAINS
              Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
 
            Element => Mesh % Elements( t )
-           DO i = 1, Model % NumberOfBCs
-             IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
+             i = Element % BoundaryInfo % Constraint
+             IF ( i > 0 ) THEN
                IF( ActiveBCs(i) ) THEN
                  IF( pContact ) THEN
                    n = mGetElementDOFs(pIndexes,Element)
@@ -713,7 +713,6 @@ CONTAINS
                  END IF
                END IF
              END IF
-           END DO
          END DO
 
          DEALLOCATE( ActiveBCs )

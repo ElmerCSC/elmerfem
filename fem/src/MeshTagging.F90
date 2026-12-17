@@ -115,10 +115,8 @@ CONTAINS
           IF( Element % TYPE % ElementCode < 200 ) CYCLE
         END IF
 
-        DO bc_id=1,Model % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) EXIT
-        END DO
-        IF ( bc_id > Model % NumberOfBCs ) CYCLE
+        bc_id = Element % BoundaryInfo % Constraint
+        IF ( bc_id <= 0 ) CYCLE
 
         IF( ANY(IntersectionBCs(:,2)==bc_id .OR. IntersectionBCs(:,3)==bc_id)) THEN
           BoundaryId(t) = bc_id

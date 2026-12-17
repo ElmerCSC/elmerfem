@@ -1486,8 +1486,8 @@ END SUBROUTINE StatCurrentSolver_Post
     EdgeLength = 0.0d0
     ResidualNorm = 0.0d0
 
-    DO j = 1, Model % NumberOfBCs
-      IF (Edge % BoundaryInfo % Constraint /= Model % BCs(j) % Tag) CYCLE
+    j = Edge % BoundaryInfo % Constraint
+    IF ( j > 0 ) THEN
 
   !
   !       Check if dirichlet BC given:
@@ -1598,8 +1598,7 @@ END SUBROUTINE StatCurrentSolver_Post
           ResidualNorm = ResidualNorm + s * Residual**2
         END IF
       END DO
-      EXIT
-    END DO
+    END IF
 
     IF (CoordinateSystemDimension() == 3) EdgeLength = SQRT(EdgeLength)
 

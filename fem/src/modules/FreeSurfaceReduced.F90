@@ -137,8 +137,8 @@ SUBROUTINE FreeSurfaceReduced( Model,Solver,dt,TransientSimulation )
          n = CurrentElement % TYPE % NumberOfNodes
          NodeIndexes => CurrentElement % NodeIndexes
 
-         DO k=1, Model % NumberOfBCs
-           IF ( Model % BCs(k) % Tag /= CurrentElement % BoundaryInfo % Constraint ) CYCLE
+         k = CurrentElement % BoundaryInfo % Constraint
+         IF ( k > 0 ) THEN
 
            IsFreeSurface = ListGetLogical(Model % BCs(k) % Values,'Free Surface Reduced',gotIt )
 
@@ -152,7 +152,7 @@ SUBROUTINE FreeSurfaceReduced( Model,Solver,dt,TransientSimulation )
            IsFreeSurface = ListGetLogical(Model % BCs(k) % Values,'Free Surface Bottom',gotIt )
            IF(gotIt .AND. IsFreeSurface) FreeSurfacePoints(NodeIndexes(1:n)) = -1
 
-         END DO
+         END IF
 
        END DO
 

@@ -1629,8 +1629,8 @@ SUBROUTINE StatElecSolverLegacy( Model,Solver,dt,TransientSimulation )
      EdgeLength   = 0.0_dp
      ResidualNorm = 0.0_dp
 
-     DO j=1,Model % NumberOfBCs
-        IF ( Edge % BoundaryInfo % Constraint /= Model % BCs(j) % Tag ) CYCLE
+     j = Edge % BoundaryInfo % Constraint
+     IF ( j > 0 ) THEN
 
 !
 !       Check if dirichlet BC given:
@@ -1746,8 +1746,7 @@ SUBROUTINE StatElecSolverLegacy( Model,Solver,dt,TransientSimulation )
               ResidualNorm = ResidualNorm + s * Residual ** 2
            END IF
         END DO
-        EXIT
-     END DO
+     END IF
 
      IF ( CoordinateSystemDimension() == 3 ) THEN
         EdgeLength = SQRT(EdgeLength)

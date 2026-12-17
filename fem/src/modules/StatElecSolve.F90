@@ -1685,8 +1685,8 @@ SUBROUTINE StatElecSolver_boundary_Residual(Model, Edge, Mesh, Quant, Perm, Gnor
   EdgeLength = 0.0d0
   ResidualNorm = 0.0d0
 
-  DO j = 1, Model % NumberOfBCs
-    IF (Edge % BoundaryInfo % Constraint /= Model % BCs(j) % Tag) CYCLE
+  j = Edge % BoundaryInfo % Constraint
+  IF ( j > 0 ) THEN
 
 !
 !       Check if dirichlet BC given:
@@ -1797,8 +1797,7 @@ SUBROUTINE StatElecSolver_boundary_Residual(Model, Edge, Mesh, Quant, Perm, Gnor
         ResidualNorm = ResidualNorm + s * Residual**2
       END IF
     END DO
-    EXIT
-  END DO
+  END IF
 
   IF (CoordinateSystemDimension() == 3) EdgeLength = SQRT(EdgeLength)
 

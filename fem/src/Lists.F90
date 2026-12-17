@@ -872,7 +872,7 @@ CONTAINS
      IF (.NOT. ASSOCIATED(CurrentModel % BCs) ) RETURN
 
      t = Element % BoundaryInfo % Constraint
-     IF(t<=0 .OR. t>SIZE(CurrentModel % BCs)) RETURN
+     IF(t<=0) RETURN
 
      BC => CurrentModel % BCs(t) % Values
 
@@ -952,7 +952,7 @@ CONTAINS
      CHARACTER(:), ALLOCATABLE :: PrevEquation
 
      LOGICAL :: Flag,Found,PrevFlag
-     INTEGER :: k,cons_id,prev_cons_id = -1
+     INTEGER :: cons_id,prev_cons_id = -1
 
      SAVE Prev_cons_id, PrevEquation, PrevFlag
      !$OMP THREADPRIVATE(Prev_cons_id, PrevEquation, PrevFlag)
@@ -971,12 +971,9 @@ CONTAINS
      prev_cons_id = cons_id
      PrevEquation = Equation
 
-     DO k=1,Model % NumberOfBCs
-       IF ( Element % BoundaryInfo % Constraint == Model % BCs(k) % Tag ) THEN
-         Flag = ListGetLogical( Model % BCs(k) % Values,Equation,Found)
-         EXIT
-       END IF
-     END DO
+     IF( cons_id > 0 ) THEN
+       Flag = ListGetLogical( Model % BCs(cons_id) % Values,Equation,Found)
+     END IF
 
      PrevFlag = Flag
 
@@ -6801,6 +6798,7 @@ CONTAINS
      ThisBC = ASSOCIATED( Element % BoundaryInfo )
      IF( ThisBC ) THEN
        ! Different constraints can have the same body_id so we cannot use that as an indicator.
+       ! The constraint is the index of the boundary condition, or zero if there is none.
        ListId = -Element % BoundaryInfo % Constraint
      ELSE
        ListId = Element % BodyId
@@ -6845,11 +6843,8 @@ CONTAINS
      CASE( SECTION_TYPE_MATERIAL )
        IF( ThisBC ) THEN
          ! The user may give the material both in BC section and in Body Id section
-         id = 0
-         IF(ListId >= 1 .AND. ListId <= CurrentModel % NumberOfBCs ) THEN
-           id = ListGetInteger( CurrentModel % BCs(ListId) % Values, &
-               'Material', ListFound )
-         END IF
+         id = ListGetInteger( CurrentModel % BCs(ListId) % Values, &
+             'Material', ListFound )
          IF(id == 0 .AND. Element % BodyId > 0) THEN
            id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values, &
                'Material', ListFound )
@@ -6871,11 +6866,8 @@ CONTAINS
        IF(ListFound) List => CurrentModel % Equations(id) % Values
 
      CASE( SECTION_TYPE_BC )
-       IF( ListId <= 0 .OR. ListId > CurrentModel % NumberOfBCs ) RETURN
-       IF( CurrentModel % BCs(ListId) % Tag == ListId ) THEN
-         List => CurrentModel % BCs(ListId) % Values
-         ListFound = .TRUE.
-       END IF
+       List => CurrentModel % BCs(ListId) % Values
+       ListFound = .TRUE.
 
      CASE( -1 )
        CALL Fatal('ElementHandleList','Handle not initialized!')
