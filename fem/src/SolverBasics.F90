@@ -1278,7 +1278,7 @@ CONTAINS
 
            Found = .FALSE.
            IF( t > Mesh % NumberOfBulkElements ) THEN
-             bc = Element % BoundaryInfo % Constraint
+             bc = ElementBCIndex( Element )
              Found = ( bc > 0 )
              IF( Found ) Entity => Model % BCs(bc) % Values
              IF(.NOT. Found ) CYCLE
@@ -1670,7 +1670,7 @@ CONTAINS
       n = Element % Type % NumberOfNodes
 
       IF( t > Mesh % NumberOfBulkElements ) THEN
-        BC = Element % BoundaryInfo % Constraint
+        BC = ElementBCIndex( Element )
         Found = ( BC > 0 )
         IF( Found ) Found = ActiveBC(BC)
         IF(.NOT. Found) CYCLE
@@ -6959,7 +6959,7 @@ END FUNCTION SearchNodeL
           IF( .NOT. DoIt .AND. t > Mesh % NumberOfBulkElements ) THEN
             ! If we don't have an active "body force" section check still the boundary section.
             IF(ASSOCIATED( Element % BoundaryInfo ) ) THEN
-              bf_id = Element % BoundaryInfo % Constraint
+              bf_id = ElementBCIndex( Element )
               IF ( bf_id > 0 ) THEN
                 ValueList => CurrentModel % BCs(bf_id) % Values
                 DoIt = ActivePartBC(bf_id)
@@ -7434,7 +7434,7 @@ END SUBROUTINE DerivateExportedVariables
 
       IF(.NOT. ASSOCIATED(vList) ) THEN
         IF( t > Mesh % NumberOfBulkElements + 1 ) THEN
-          bc_id = Element % BoundaryInfo % Constraint
+          bc_id = ElementBCIndex( Element )
           IF( bc_id > 0 ) vList => CurrentModel % BCs(bc_id) % Values
         END IF
         IF(.NOT. ASSOCIATED(vList)) CYCLE
@@ -10320,7 +10320,7 @@ END SUBROUTINE DerivateExportedVariables
          Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
        Element => Mesh % Elements(t)
 
-       bc_id = Element % BoundaryInfo % Constraint
+       bc_id = ElementBCIndex( Element )
        IF( bc_id <= 0 ) CYCLE
        BC => Model % BCs(bc_id) % Values
 
@@ -10574,7 +10574,7 @@ END SUBROUTINE DerivateExportedVariables
       IF( UseMask ) THEN
         Hit = .FALSE.
         IF( WeightAtBoundary ) THEN
-          k = Element % BoundaryInfo % Constraint
+          k = ElementBCIndex( Element )
           Hit = ( k > 0 )
           IF( .NOT. Hit ) CYCLE
           ElemParams => CurrentModel % BCs(k) % Values

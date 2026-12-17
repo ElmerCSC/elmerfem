@@ -1629,7 +1629,7 @@ SUBROUTINE StatElecSolverLegacy( Model,Solver,dt,TransientSimulation )
      EdgeLength   = 0.0_dp
      ResidualNorm = 0.0_dp
 
-     j = Edge % BoundaryInfo % Constraint
+     j = ElementBCIndex( Edge )
      IF ( j > 0 ) THEN
 
 !

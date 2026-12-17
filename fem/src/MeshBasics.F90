@@ -470,7 +470,7 @@ CONTAINS
      n = Element % Type % NumberOfNodes
 
      DisCont = .FALSE.
-     bc = Element % BoundaryInfo % Constraint
+     bc = ElementBCIndex( Element )
      IF( bc > 0 ) DisCont = ListGetLogical( Model % BCs(bc) % Values,'Discontinuous Boundary',Found )
      IF(.NOT. DisCont ) CYCLE
 
@@ -856,7 +856,7 @@ CONTAINS
 
        DisContTarget = 0
        Found = .FALSE.
-       bc = Element % BoundaryInfo % Constraint
+       bc = ElementBCIndex( Element )
        IF( bc > 0 ) THEN
          DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Discontinuous BC',Found )
          IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Mortar BC',Found )
@@ -6157,7 +6157,7 @@ END SUBROUTINE FindNeighbourNodes
             END IF
           END IF
        ELSE
-          l = CurrentElement % BoundaryInfo % Constraint
+          l = ElementBCIndex( CurrentElement )
           IF ( l > 0 ) THEN
             IF( MaskIsLogical ) THEN
               Hit = ListGetLogical(Model % BCs(l) % Values,MaskName, Found )
@@ -7972,7 +7972,7 @@ CONTAINS
             Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
           Element => Mesh % Elements(j)
 
-          bc_id = Element % BoundaryInfo % Constraint
+          bc_id = ElementBCIndex( Element )
           IF ( bc_id <= 0 ) CYCLE
           IF( .NOT. ListCheckPresent( CurrentModel % BCs(bc_id) % Values, BcFlag ) ) CYCLE
 
@@ -7998,7 +7998,7 @@ CONTAINS
                 Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
               Element => Mesh % Elements(j)
 
-              bc_id = Element % BoundaryInfo % Constraint
+              bc_id = ElementBCIndex( Element )
               IF ( bc_id <= 0 ) CYCLE
 
               IF( ListCheckPresent( CurrentModel % BCs(bc_id) % Values, BcFlag ) ) CYCLE

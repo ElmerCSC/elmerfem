@@ -856,6 +856,28 @@ CONTAINS
 
 
 !---------------------------------------------------------------------------
+!> Index of the boundary condition of a boundary element, or zero if there is none.
+!> The index is saved to the constraint of the element. Some boundary elements, such as
+!> the ones created for discontinuous boundaries, have a constraint that is the target
+!> number of a mortar, periodic or contact boundary. It need not be the index of any
+!> boundary condition, and then the result is also zero.
+!---------------------------------------------------------------------------
+   FUNCTION ElementBCIndex( Element ) RESULT( bc )
+!---------------------------------------------------------------------------
+     TYPE(Element_t) :: Element
+     INTEGER :: bc
+
+     bc = 0
+     IF( .NOT. ASSOCIATED( Element % BoundaryInfo ) ) RETURN
+
+     bc = Element % BoundaryInfo % Constraint
+     IF( bc < 1 .OR. bc > CurrentModel % NumberOfBCs ) bc = 0
+!---------------------------------------------------------------------------
+   END FUNCTION ElementBCIndex
+!---------------------------------------------------------------------------
+
+
+!---------------------------------------------------------------------------
    FUNCTION RadiationCheck(Element) RESULT(L)
 !---------------------------------------------------------------------------
      LOGICAL :: L, Found
@@ -871,7 +893,7 @@ CONTAINS
      IF (.NOT. ASSOCIATED(Element % BoundaryInfo) ) RETURN
      IF (.NOT. ASSOCIATED(CurrentModel % BCs) ) RETURN
 
-     t = Element % BoundaryInfo % Constraint
+     t = ElementBCIndex( Element )
      IF(t<=0) RETURN
 
      BC => CurrentModel % BCs(t) % Values
@@ -960,7 +982,7 @@ CONTAINS
      Flag = .FALSE.
      IF(.NOT. ASSOCIATED(Element % BoundaryInfo)) RETURN
 
-     cons_id = Element % BoundaryInfo % Constraint
+     cons_id = ElementBCIndex( Element )
      IF( cons_id == prev_cons_id) THEN
        IF (Equation == PrevEquation) THEN
          Flag = PrevFlag
@@ -6798,7 +6820,8 @@ CONTAINS
      ThisBC = ASSOCIATED( Element % BoundaryInfo )
      IF( ThisBC ) THEN
        ! Different constraints can have the same body_id so we cannot use that as an indicator.
-       ! The constraint is the index of the boundary condition, or zero if there is none.
+       ! The constraint is the index of the boundary condition, zero if there is none,
+       ! or some other number (see ElementBCIndex).
        ListId = -Element % BoundaryInfo % Constraint
      ELSE
        ListId = Element % BodyId
@@ -6843,8 +6866,11 @@ CONTAINS
      CASE( SECTION_TYPE_MATERIAL )
        IF( ThisBC ) THEN
          ! The user may give the material both in BC section and in Body Id section
-         id = ListGetInteger( CurrentModel % BCs(ListId) % Values, &
-             'Material', ListFound )
+         id = 0
+         IF( ListId <= CurrentModel % NumberOfBCs ) THEN
+           id = ListGetInteger( CurrentModel % BCs(ListId) % Values, &
+               'Material', ListFound )
+         END IF
          IF(id == 0 .AND. Element % BodyId > 0) THEN
            id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values, &
                'Material', ListFound )
@@ -6866,6 +6892,7 @@ CONTAINS
        IF(ListFound) List => CurrentModel % Equations(id) % Values
 
      CASE( SECTION_TYPE_BC )
+       IF( ListId > CurrentModel % NumberOfBCs ) RETURN
        List => CurrentModel % BCs(ListId) % Values
        ListFound = .TRUE.
 

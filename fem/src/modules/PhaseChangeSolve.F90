@@ -1216,7 +1216,7 @@ CONTAINS
         n = CurrentElement % TYPE % NumberOfNodes
         NodeIndexes => CurrentElement % NodeIndexes
 
-        k = CurrentElement % BoundaryInfo % Constraint
+        k = ElementBCIndex( CurrentElement )
         IF ( k > 0 ) THEN
           IF( ListGetLogical(Model % BCs(k) % Values,'Pull Boundary',stat ) ) THEN
             PullBoundary = .TRUE.

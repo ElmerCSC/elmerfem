@@ -1838,7 +1838,7 @@ CONTAINS
      EdgeLength   = 0.0d0
      ResidualNorm = 0.0d0
 
-     bc = Edge % BoundaryInfo % Constraint
+     bc = ElementBCIndex( Edge )
      IF ( bc > 0 ) THEN
 
 !       IF ( .NOT. ListGetLogical( Model % BCs(bc) % Values, &

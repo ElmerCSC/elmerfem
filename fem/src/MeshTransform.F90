@@ -1472,7 +1472,7 @@ CONTAINS
       END IF
 
       IF(elem > Mesh % NumberOfBulkElements ) THEN
-        i = Element % BoundaryInfo % Constraint
+        i = ElementBCIndex( Element )
         IF ( i > 0 ) THEN
           IF( ListGetLogical( CurrentModel % BCs(i) % Values,'Fixed Boundary',Found ) ) THEN
             FixedNode(Element % NodeIndexes) = .TRUE.

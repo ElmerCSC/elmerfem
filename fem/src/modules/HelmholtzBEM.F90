@@ -200,7 +200,7 @@
         n = CurrentElement % Type % NumberOfNodes
         NodeIndexes => CurrentElement % NodeIndexes
 
-        i = CurrentElement % BoundaryInfo % Constraint
+        i = ElementBCIndex( CurrentElement )
         IF ( i > 0 ) THEN
 
 

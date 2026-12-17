@@ -702,7 +702,7 @@ CONTAINS
              Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
 
            Element => Mesh % Elements( t )
-             i = Element % BoundaryInfo % Constraint
+             i = ElementBCIndex( Element )
              IF ( i > 0 ) THEN
                IF( ActiveBCs(i) ) THEN
                  IF( pContact ) THEN

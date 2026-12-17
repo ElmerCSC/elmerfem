@@ -2735,7 +2735,7 @@ CONTAINS
       END IF
 
 
-      bc = Element % BoundaryInfo % Constraint
+      bc = ElementBCIndex( Element )
       IF ( bc > 0 ) THEN
 
         IF(.NOT. ListGetLogical(Model % BCs(bc) % Values,'Flux Integrate',gotIt ) .AND. &

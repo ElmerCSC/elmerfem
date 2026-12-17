@@ -3151,7 +3151,7 @@ CONTAINS
      END IF
 
      ! The constraint is the index of the boundary condition, or zero if there is none.
-     bc_id = Element % BoundaryInfo % Constraint
+     bc_id = ElementBCIndex( Element )
 !------------------------------------------------------------------------------
   END FUNCTION GetBCId
 !------------------------------------------------------------------------------

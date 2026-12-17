@@ -2748,7 +2748,7 @@
        INTEGER :: k,bc_id,mat_id,i2,j2
        TYPE(Element_t), POINTER :: Parent
 
-       bc_id = Element % BoundaryInfo % Constraint
+       bc_id = ElementBCIndex( Element )
        IF ( bc_id <= 0 ) CALL Fatal('TabulateEmissivity','Could not find BC!')
 
        Vlist => CurrentModel % BCs(bc_id) % Values

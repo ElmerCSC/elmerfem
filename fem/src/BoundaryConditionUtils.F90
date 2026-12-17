@@ -3113,7 +3113,7 @@ CONTAINS
 
       Model % CurrentElement => Element
 
-      bc_id = Element % BoundaryInfo % Constraint
+      bc_id = ElementBCIndex( Element )
       IF ( bc_id <= 0 ) CYCLE
       BC => Model % BCs(bc_id) % Values
 
@@ -3582,7 +3582,7 @@ CONTAINS
 
       ModeDir = 1.0_dp
       IF( BCMode ) THEN
-        ent_id = Element % BoundaryInfo % Constraint
+        ent_id = ElementBCIndex( Element )
         IF( ent_id <= 0 ) CYCLE
         HelperArray => ListGetConstRealArray( Model % BCs(ent_id) % Values,'Constraint Mode Direction',Found)
         IF(Found) ModeDir(1:ndofs) = HelperArray(1:ndofs,1)
@@ -4132,7 +4132,7 @@ CONTAINS
       n = Element % TYPE % NumberOfNodes
       ALLOCATE( Condition(n)  )
 
-        i = Element % BoundaryInfo % Constraint
+        i = ElementBCIndex( Element )
         IF ( i > 0 ) THEN
           IF ( ListGetLogical( Model % BCs(i) % Values,VariableName, gotIt) ) THEN
             Found = ListGetLogical( Model % BCs(i) % Values, &
@@ -4397,7 +4397,7 @@ CONTAINS
       DO t=Mesh % NumberOfBulkElements + 1, Mesh % NumberOfBulkElements + &
           Mesh % NumberOfBoundaryElements
         Element => Model % Elements(t)
-        i = Element % BoundaryInfo % Constraint
+        i = ElementBCIndex( Element )
         IF ( i > 0 ) THEN
           ThisBoss = ListGetLogical( Model % BCs(i) % Values,'Normal-Tangential Priority', gotIt)
           IF( ThisBoss ) NtBossTag(Element % NodeIndexes) = .TRUE.
@@ -4460,7 +4460,7 @@ CONTAINS
 
           ALLOCATE(Condition(n))
 
-            i = Element % BoundaryInfo % Constraint
+            i = ElementBCIndex( Element )
             IF ( i > 0 ) THEN
               BC => Model % BCs(i) % Values
 
@@ -4828,7 +4828,7 @@ CONTAINS
           n = Element % TYPE % NumberOfNodes
           Indexes => Element % NodeIndexes
 
-          i = Element % BoundaryInfo % Constraint
+          i = ElementBCIndex( Element )
           IF ( i > 0 ) THEN
             IF( NtMasterBC(i) ) LhsTangent( Indexes ) = .TRUE.
             IF( NtSlaveBC(i) ) RhsTangent( Indexes ) = .TRUE.

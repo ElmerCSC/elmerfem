@@ -196,7 +196,7 @@ at = CPUTime()
        n = CurrentElement % TYPE % NumberOfNodes
        NodeIndexes => CurrentElement % NodeIndexes
 
-       i = CurrentElement % BoundaryInfo % Constraint
+       i = ElementBCIndex( CurrentElement )
        IF ( i > 0 ) THEN
 
           Load(PotentialPerm(NodeIndexes)) = ListGetReal( Model % BCs(i) % Values, &

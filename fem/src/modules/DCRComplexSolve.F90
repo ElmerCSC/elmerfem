@@ -828,7 +828,7 @@ END SUBROUTINE DCRComplexSolver
      ResidualNorm = 0.0d0
      Gnorm = 0.0d0
 
-     j = Edge % BoundaryInfo % Constraint
+     j = ElementBCIndex( Edge )
      IF ( j > 0 ) THEN
 !
 !       ...given parameters:

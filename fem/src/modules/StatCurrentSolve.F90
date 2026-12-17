@@ -1486,7 +1486,7 @@ END SUBROUTINE StatCurrentSolver_Post
     EdgeLength = 0.0d0
     ResidualNorm = 0.0d0
 
-    j = Edge % BoundaryInfo % Constraint
+    j = ElementBCIndex( Edge )
     IF ( j > 0 ) THEN
 
   !

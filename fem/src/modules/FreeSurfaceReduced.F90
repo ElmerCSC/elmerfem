@@ -137,7 +137,7 @@ SUBROUTINE FreeSurfaceReduced( Model,Solver,dt,TransientSimulation )
          n = CurrentElement % TYPE % NumberOfNodes
          NodeIndexes => CurrentElement % NodeIndexes
 
-         k = CurrentElement % BoundaryInfo % Constraint
+         k = ElementBCIndex( CurrentElement )
          IF ( k > 0 ) THEN
 
            IsFreeSurface = ListGetLogical(Model % BCs(k) % Values,'Free Surface Reduced',gotIt )

@@ -3916,7 +3916,7 @@ END SUBROUTINE HeatSolver
      EdgeLength   = 0.0d0
      ResidualNorm = 0.0d0
 
-     j = Edge % BoundaryInfo % Constraint
+     j = ElementBCIndex( Edge )
      IF ( j > 0 ) THEN
 
 !       IF ( .NOT. ListGetLogical( Model % BCs(j) % Values, &

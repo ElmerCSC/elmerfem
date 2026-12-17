@@ -1088,7 +1088,7 @@ CONTAINS
       Element => Mesh % Elements(t)
 
       IF(.NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-      bc_id = Element % BoundaryInfo % Constraint
+      bc_id = ElementBCIndex( Element )
       IF ( bc_id <= 0 ) CYCLE
       BC => CurrentModel % BCs(bc_id) % Values
 
@@ -1157,7 +1157,7 @@ CONTAINS
       Element => Mesh % Elements(t)
 
       IF(.NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-      bc_id = Element % BoundaryInfo % Constraint
+      bc_id = ElementBCIndex( Element )
       IF ( bc_id <= 0 ) CYCLE
       BC => CurrentModel % BCs(bc_id) % Values
 
@@ -8602,7 +8602,7 @@ CONTAINS
 
              Found = .FALSE.
              IF( t > Model % NumberOfBulkElements ) THEN
-               bc = Element % BoundaryInfo % Constraint
+               bc = ElementBCIndex( Element )
                IF ( bc > 0 ) THEN
                  Found = .TRUE.
                  Entity => Model % BCs(bc) % Values
@@ -8730,7 +8730,7 @@ CONTAINS
 
              Found = .FALSE.
              IF( t > Model % NumberOfBulkElements ) THEN
-               bc = Element % BoundaryInfo % Constraint
+               bc = ElementBCIndex( Element )
                IF ( bc > 0 ) THEN
                  Found = .TRUE.
                  Entity => Model % BCs(bc) % Values
@@ -8837,7 +8837,7 @@ CONTAINS
 
            Found = .FALSE.
            IF( t > Model % NumberOfBulkElements ) THEN
-             bc = Element % BoundaryInfo % Constraint
+             bc = ElementBCIndex( Element )
              IF ( bc > 0 ) THEN
                Found = .TRUE.
                Entity => Model % BCs(bc) % Values

@@ -1685,7 +1685,7 @@ SUBROUTINE StatElecSolver_boundary_Residual(Model, Edge, Mesh, Quant, Perm, Gnor
   EdgeLength = 0.0d0
   ResidualNorm = 0.0d0
 
-  j = Edge % BoundaryInfo % Constraint
+  j = ElementBCIndex( Edge )
   IF ( j > 0 ) THEN
 
 !

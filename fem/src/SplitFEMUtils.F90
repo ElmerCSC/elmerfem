@@ -539,7 +539,7 @@ CONTAINS
         Element => Mesh % Elements(k+i)
         NodeIndexes => Element % NodeIndexes      
 
-        bc_id = Element % BoundaryInfo % Constraint
+        bc_id = ElementBCIndex( Element )
         IF ( bc_id <= 0 ) CYCLE     
 
         BC => CurrentModel % BCs(bc_id) % Values        

@@ -115,7 +115,7 @@ CONTAINS
           IF( Element % TYPE % ElementCode < 200 ) CYCLE
         END IF
 
-        bc_id = Element % BoundaryInfo % Constraint
+        bc_id = ElementBCIndex( Element )
         IF ( bc_id <= 0 ) CYCLE
 
         IF( ANY(IntersectionBCs(:,2)==bc_id .OR. IntersectionBCs(:,3)==bc_id)) THEN

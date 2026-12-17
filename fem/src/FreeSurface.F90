@@ -906,7 +906,7 @@ print*,'----------------------'
       Element => Model % Elements(t)
       n = Element % Type % NumberOfNodes
 
-        i = Element % BoundaryInfo % Constraint
+        i = ElementBCIndex( Element )
         IF ( i > 0 ) THEN
           IF ( .NOT.ListGetLogical(Model % BCs(i) % Values,'Free Moving',stat) ) THEN
             DO j=1,n
