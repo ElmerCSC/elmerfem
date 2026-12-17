@@ -135,13 +135,13 @@ void mtc_init( FILE *input_file, FILE *output_file, FILE *error_file )
    static char *evalHelp =
    {
        "eval( str )\n\n"
-       "Evaluate content variable. Another form of this command is @str.\n"
+       "Evaluate content of the variable named in \"str\". Another form of this command is @str.\n"
    };
 
    static char *sourceHelp =
    {
        "source( name )\n\n"
-       "Execute commands from file given name.\n"
+       "Execute commands from file given \"name\".\n"
    };
 
    static char *helpHelp =
@@ -987,6 +987,7 @@ VARIABLE *com_apply(VARIABLE *ptr)
 typedef struct {
     CLAUSE *root;
     LIST   *alloc_head;
+    void   *bc[2];      /* bytecode (eval.c): [0] no parameter variable, [1] with one */
 } MTC_COMPILED;
 
 void *mtc_compile(char *str)
@@ -1008,7 +1009,7 @@ void *mtc_compile(char *str)
     savejmp = jmpbuf;
     jmpbuf = &jmp;
 
-    compiled = (MTC_COMPILED *)malloc(sizeof(MTC_COMPILED));
+    compiled = (MTC_COMPILED *)calloc(1, sizeof(MTC_COMPILED));
 
     switch (setjmp(jmp))
     {
@@ -1121,6 +1122,30 @@ char *mtc_eval_real(void *handle, double **values, int *n)
     return str;
 }
 
+int mtc_eval_batch(void *handle, const char *name, double *params,
+                   int np, int ld, int nn, double *out)
+/*
+ * Evaluate a compiled program for nn parameter sets: for k = 0..nn-1 the
+ * same as mtc_set_real_array(name, params + k*ld, np) followed by
+ * mtc_eval_real(handle, ...) giving exactly one real value, stored in
+ * out[k].  Small scalar programs are run as bytecode (see eval.c).
+ * Returns the number of items done, which is less than nn if item k could
+ * not be done this way (any other kind of program, other or more output,
+ * errors): the state is then as after items 0..k-1, and the caller should
+ * evaluate item k with mtc_set_real_array() and mtc_eval_real().
+ * With name NULL there is no parameter variable: params, np and ld are not
+ * used, and nn should be 1.
+ */
+{
+    int mtc_bc_batch(CLAUSE *, void **, const char *, double *, int, int, int, double *);
+    MTC_COMPILED *compiled = (MTC_COMPILED *)handle;
+
+    if (!compiled) return 0;
+    if (!name) nn = (nn > 1) ? 1 : nn;
+    return mtc_bc_batch(compiled->root, &compiled->bc[name ? 1 : 0], name,
+                        params, np, ld, nn, out);
+}
+
 void mtc_set_real_array(const char *name, double *values, int n)
 /*
  * Directly set a named MATC variable to a 1×n real array, bypassing the
@@ -1212,6 +1237,12 @@ void mtc_free_compiled(void *handle)
     LIST *saved;
 
     if (!compiled) return;
+
+    {
+        void mtc_bc_free(void *);
+        mtc_bc_free(compiled->bc[0]);
+        mtc_bc_free(compiled->bc[1]);
+    }
 
     /* Expose compile-time allocations so mem_free_all() can bulk-free them */
     saved = (LIST *)ALLOC_HEAD;

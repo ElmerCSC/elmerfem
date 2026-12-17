@@ -132,6 +132,7 @@ typedef struct {
   LIST **fnc_heads;
   unsigned long live_mark;
   unsigned int cmd_seq;
+  unsigned int fmt_gen;         /* bumped by format(): output mode changes */
   void *scalar_shadow;          /* eval.c: mtc_scalar_program() state */
   FILE *math_in_, *math_out_, *math_err_;
   jmp_buf *jmpbuf_;

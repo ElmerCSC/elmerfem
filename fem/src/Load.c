@@ -690,6 +690,7 @@ char *mtc_eval(void *);
 char *mtc_eval_real(void *, double **, int *);
 void  mtc_free_compiled(void *);
 void  mtc_set_real_array(const char *, double *, int);
+int   mtc_eval_batch(void *, const char *, double *, int, int, int, double *);
 
 /* Compile-cache for per-element MATC expression evaluation.
  * Variable-setting calls ("tx=1.5 2.3 ...") are always unique and go through
@@ -996,8 +997,16 @@ void STDCALLBULL FC_FUNC(matc_c_cached_real,MATC_C_CACHED_REAL) (char *cmd, int 
   /* Failed compile: let mtc_domath produce the MATC ERROR message. */
   if (!handle)
     ptr = mtc_domath(&ccmd[start]);
-  else
+  else {
+    /* small scalar program: bytecode, else the general evaluator */
+    double v;
+    if (mtc_eval_batch(handle, NULL, NULL, 0, 0, 1, &v) == 1) {
+      matc_real_result(cmd, *len, start, "", &v, 1, values, *maxn, n, result, reslen);
+      free(ccmd);
+      return;
+    }
     ptr = mtc_eval_real(handle, &vals, &nv);
+  }
 
   matc_real_result(cmd, *len, start, ptr, vals, nv, values, *maxn, n, result, reslen);
   free(ccmd);
@@ -1060,6 +1069,10 @@ void STDCALLBULL FC_FUNC(matc_c_cached_real_batch,MATC_C_CACHED_REAL_BATCH) ( ch
   cname[nlen] = '\0';
 
   for (k = 0; k < *nn; k++) {
+    /* as many items as the bytecode can do, then one the general way */
+    k += mtc_eval_batch(handle, cname, params + (size_t)k * (*ld), *np, *ld,
+                        *nn - k, out + k);
+    if (k >= *nn) break;
     mtc_set_real_array(cname, params + (size_t)k * (*ld), *np);
     ptr = mtc_eval_real(handle, &vals, &nv);
     if (nv == 1 && (!ptr || !*ptr)) {

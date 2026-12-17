@@ -426,6 +426,8 @@ double *var_capture_end(int *n)
 
 VARIABLE *var_format(VARIABLE *var)
 {
+  mtc_tls.fmt_gen++;    /* see var_batch_ans() */
+
   if (*MATR(var) > 0 && *MATR(var) < 20)
   {
     var_pprec = *MATR(var);
@@ -461,18 +463,44 @@ VARIABLE *var_format(VARIABLE *var)
  * nout more values can be captured, else NULL; var_scalar_capture() then
  * captures a value.
  */
+static VARIABLE *var_ans_scalar(MTC_TLS *T);
+
 VARIABLE *var_scalar_ans(int nout)
+{
+  MTC_TLS *T = &mtc_tls;
+
+  MTC_TLS_PIN(T);
+  if (!(var_capture && var_rowintime && !var_pinp) || var_cap_n + nout > var_cap_size)
+    return NULL;
+  return var_ans_scalar(T);
+}
+
+/*
+ * The same check for the bytecode batches of mtc_eval_batch(), which stand
+ * for mtc_eval_real() calls (capture mode on, buffer empty) without turning
+ * capture mode on: "ans" if a value printed by a scalar statement would be
+ * captured and "ans" is an unshared real scalar, else NULL.  The output
+ * mode part stays true until format() changes it (mtc_tls.fmt_gen): the
+ * capture buffer never shrinks.
+ */
+VARIABLE *var_batch_ans(void)
+{
+  MTC_TLS *T = &mtc_tls;
+
+  MTC_TLS_PIN(T);
+  if (!(var_rowintime && !var_pinp) || var_cap_size < 1) return NULL;
+  return var_ans_scalar(T);
+}
+
+/* "ans" if it is an unshared real scalar, else NULL. */
+static VARIABLE *var_ans_scalar(MTC_TLS *T)
 {
   /* "ans" lookup, valid while the symbol generations are unchanged */
   static VARIABLE *ans_ptr = NULL;
   static int ans_gen = 0, ans_bgen = 0, ans_hash = -1;
 #pragma omp threadprivate(ans_ptr, ans_gen, ans_bgen, ans_hash)
-  MTC_TLS *T = &mtc_tls;
   VARIABLE *ans;
 
-  MTC_TLS_PIN(T);
-  if (!(var_capture && var_rowintime && !var_pinp) || var_cap_n + nout > var_cap_size)
-    return NULL;
   if (ans_hash < 0) ans_hash = symgen_hash("ans");
   if (ans_ptr && ans_gen == T->symgen && ans_bgen == T->symgen_bucket[ans_hash])
     ans = ans_ptr;

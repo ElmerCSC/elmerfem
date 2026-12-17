@@ -758,6 +758,11 @@ VARIABLE *evaltree(TREE *root)
       leftptr  = evaltree(LEFT(root));
       rightptr = evaltree(RIGHT(root));
 
+      /* An operand that gives no value (e.g. a user function that sets
+       * none): the operator functions would dereference NULL. */
+      if ((LEFT(root) && !leftptr) || (RIGHT(root) && !rightptr))
+        error("Operand has no value.\n");
+
       /* Scalar fast path: real 1x1 operands of the elementwise operators,
        * computed directly into a pooled scalar (same result as the opr_*
        * functions, without allocating a matrix). */
@@ -1447,4 +1452,684 @@ VARIABLE *put_result(VARIABLE *ptr, char *resname, VARIABLE *par,
   if (printflag) var_print(res);
 
   return res;
+}
+
+
+/*======================================================================
+ *  Bytecode for small scalar programs
+ *
+ *  The programs mtc_scalar_program() accepts (see scalar_clauses() and
+ *  eval_scalar()) are compiled once into flat stack code and then run for a
+ *  batch of parameter sets with the parameter variable (Elmer's "tx") read
+ *  straight from the caller's array: no tree walk, no name checks, no
+ *  variable updates between the evaluations.
+ *
+ *  Each evaluation does exactly what mtc_scalar_program() would do after
+ *  mtc_set_real_array(name, params): the variables assigned by the program
+ *  and "ans" are kept in registers, an evaluation works on a copy of them
+ *  (the shadow of mtc_scalar_program()) that is committed only when it ran
+ *  to the end with the outcome the batch needs (one value printed, "ans"
+ *  not deleted).  At the end of the batch the registers are written back to
+ *  the variables and the parameter variable is set to the last parameters,
+ *  so the state is as after evaluating the items one by one.  Anything else
+ *  ends the batch early, for the caller to evaluate that item the old way.
+ *======================================================================*/
+
+/*
+ * The instructions.  BC_ADD..BC_AND are in the order of SOP_ADD..SOP_AND,
+ * BC_ADDK..BC_POWK (x op constant d) in the order of SOP_ADD..SOP_POW.
+ * BC_RSUBK, BC_RDIVK, BC_RPOWK: constant d op x.  BC_PARAM0: the parameter
+ * variable, BC_PARAMK: its element d (a constant index).
+ */
+#define BC_OPS(X) \
+  X(BC_NUM) X(BC_PARAM) X(BC_PARAM0) X(BC_PARAMK) X(BC_REG) X(BC_VAR) \
+  X(BC_CALL1) X(BC_CALL2) X(BC_CALL3) \
+  X(BC_ADD) X(BC_SUB) X(BC_MUL) X(BC_DIV) X(BC_POW) X(BC_LT) X(BC_LE) \
+  X(BC_GT) X(BC_GE) X(BC_EQ) X(BC_NEQ) X(BC_OR) X(BC_AND) \
+  X(BC_ADDK) X(BC_SUBK) X(BC_MULK) X(BC_DIVK) X(BC_POWK) \
+  X(BC_RSUBK) X(BC_RDIVK) X(BC_RPOWK) X(BC_NEG) X(BC_NOT) \
+  X(BC_STORE) X(BC_ANSSET) X(BC_ANSOUT) X(BC_JZ) X(BC_JMP) X(BC_END)
+
+#define BC_ENUM(x) x,
+enum { BC_OPS(BC_ENUM) BC_NOPS };
+
+typedef struct {
+  const void *lab;      /* threaded dispatch: address of the op's code */
+  int op, n, a;         /* opcode, argument count, operand */
+  double d;             /* constant */
+  void *p;              /* BC_VAR: VARIABLE *, BC_CALLn: function */
+} BC_INS;
+
+#define BC_MAXCODE 512
+#define BC_MAXREG  16
+#define BC_MAXNAME 32
+#define BC_MAXSTACK 64
+
+typedef struct {
+  int state;                    /* 0 not built, 1 ok, 2 can't (names), 3 never */
+  int threaded;                 /* code[].lab set */
+  int ncode;
+  BC_INS code[BC_MAXCODE];
+  int nreg;                     /* reg 0 is "ans" */
+  VARIABLE *reg[BC_MAXREG];
+  int nname;                    /* names the code depends on */
+  int hash[BC_MAXNAME], bgen[BC_MAXNAME];
+  int gen;                      /* mtc_symgen when built */
+  char pname[32];               /* parameter variable, "" if none */
+  VARIABLE *pvar;               /* and the variable itself */
+  VARIABLE *ans;                /* "ans" as var_batch_ans() last gave it, */
+  int ans_gen, ans_bgen;        /* valid while these symbol generations */
+  unsigned int ans_fmt;         /* and the output mode are unchanged */
+  int sp, maxsp;                /* stack depth while compiling */
+} BC_PROG;
+
+static int bc_emit(BC_PROG *bc, int op, int n, int a, double d, void *p, int dsp)
+{
+  BC_INS *ins;
+  if (bc->ncode >= BC_MAXCODE) return -1;
+  ins = &bc->code[bc->ncode];
+  ins->op = op; ins->n = n; ins->a = a; ins->d = d; ins->p = p;
+  bc->sp += dsp;
+  if (bc->sp > bc->maxsp) bc->maxsp = bc->sp;
+  if (bc->maxsp > BC_MAXSTACK) return -1;
+  return bc->ncode++;
+}
+
+/* Note that the code depends on how name resolves. */
+static int bc_name(BC_PROG *bc, char *name)
+{
+  int i, h = symgen_hash(name);
+  for (i = 0; i < bc->nname; i++) if (bc->hash[i] == h) return 1;
+  if (bc->nname >= BC_MAXNAME) return 0;
+  bc->hash[bc->nname] = h;
+  bc->bgen[bc->nname++] = mtc_symgen_bucket[h];
+  return 1;
+}
+
+static int bc_reg(BC_PROG *bc, VARIABLE *var)
+{
+  int i;
+  for (i = 0; i < bc->nreg; i++) if (bc->reg[i] == var) return i;
+  if (bc->nreg >= BC_MAXREG) return -1;
+  bc->reg[bc->nreg] = var;
+  return bc->nreg++;
+}
+
+/* Compile expression t (as eval_scalar() would evaluate it).  Returns 0 on
+ * success, 2 if a name doesn't resolve to something compilable (may change),
+ * 3 if the expression is never compilable. */
+static int bc_expr(BC_PROG *bc, TREE *t, int depth)
+{
+  int r;
+
+  if (!t || LINK(t) || SUBS(t) || depth > 100) return 3;
+
+  switch (ETYPE(t))
+  {
+    case ETYPE_NUMBER:
+      return bc_emit(bc, BC_NUM, 0, 0, DDATA(t), NULL, 1) < 0 ? 3 : 0;
+
+    case ETYPE_EQUAT:
+      return bc_expr(bc, LEFT(t), depth + 1);
+
+    case ETYPE_OPER:
+    {
+      int op = scalar_opcode(t), bop;
+      if (op == SOP_NONE) return 3;
+      if (LEFT(t) && RIGHT(t))
+      {
+        int s0 = bc->sp, start = bc->ncode, mid;
+
+        if ((r = bc_expr(bc, LEFT(t), depth + 1))) return r;
+        mid = bc->ncode;
+        if ((r = bc_expr(bc, RIGHT(t), depth + 1))) return r;
+
+        if (op >= SOP_ADD && op <= SOP_POW)
+        {
+          /* x op constant: the constant goes into the op */
+          if (bc->ncode == mid + 1 && bc->code[mid].op == BC_NUM)
+          {
+            bc->code[mid].op = BC_ADDK + (op - SOP_ADD);
+            bc->sp = s0 + 1;
+            return 0;
+          }
+          /* constant op x: the same, the operands swapped (exact for + and *) */
+          if (mid == start + 1 && bc->code[start].op == BC_NUM)
+          {
+            static const int kop[] = { BC_ADDK, BC_RSUBK, BC_MULK, BC_RDIVK, BC_RPOWK };
+            double k = bc->code[start].d;
+            memmove(&bc->code[start], &bc->code[start + 1],
+                    (bc->ncode - start - 1) * sizeof(BC_INS));
+            bc->ncode--;
+            return bc_emit(bc, kop[op - SOP_ADD], 0, 0, k, NULL, -1) < 0 ? 3 : 0;
+          }
+        }
+        bop = BC_ADD + (op - SOP_ADD);  /* same order as SOP_ADD..SOP_AND */
+        return bc_emit(bc, bop, 0, 0, 0, NULL, -1) < 0 ? 3 : 0;
+      }
+      if ((r = bc_expr(bc, LEFT(t) ? LEFT(t) : RIGHT(t), depth + 1))) return r;
+      if (op == SOP_TRANS) return 0;
+      return bc_emit(bc, op == SOP_NEG ? BC_NEG : BC_NOT, 0, 0, 0, NULL, 0) < 0 ? 3 : 0;
+    }
+
+    case ETYPE_NAME:
+    {
+      char *name = SDATA(t);
+      COMMAND *com;
+      VARIABLE *var;
+      TREE *arg;
+      int n = 0, argstart = bc->ncode;
+
+      for (arg = ARGS(t); arg; arg = NEXT(arg), n++)
+      {
+        if (n >= 3) return 3;
+        if ((r = bc_expr(bc, arg, depth + 1))) return r;
+      }
+      if (!bc_name(bc, name)) return 3;
+
+      /* resolution order of evaltree(): command, variable, function */
+      if ((com = com_check(name)) != NULL)
+      {
+        if (!(com->flags & CMDFLAG_PW) || n < 1 || n < com->minp || n > com->maxp)
+          return 3;
+        return bc_emit(bc, BC_CALL1 + n - 1, n, 0, 0, (void *)com->sub, 1 - n) < 0 ? 3 : 0;
+      }
+      if ((var = var_check(name)) != NULL)
+      {
+        if (bc->pname[0] && strcmp(name, bc->pname) == 0)
+        {
+          if (n == 0)
+            return bc_emit(bc, BC_PARAM0, 0, 0, 0, NULL, 1) < 0 ? 3 : 0;
+          if (n == 1 && bc->ncode == argstart + 1 && bc->code[argstart].op == BC_NUM)
+          {
+            bc->code[argstart].op = BC_PARAMK;    /* index in d */
+            return 0;
+          }
+          return bc_emit(bc, BC_PARAM, n, 0, 0, NULL, 1 - n) < 0 ? 3 : 0;
+        }
+        /* BC_VAR now, turned into BC_REG if the variable gets a register */
+        return bc_emit(bc, BC_VAR, n, 0, 0, var, 1 - n) < 0 ? 3 : 0;
+      }
+      return 2;
+    }
+  }
+  return 3;
+}
+
+/* Compile clauses as scalar_clauses() runs them. */
+static int bc_clauses(BC_PROG *bc, CLAUSE *root)
+{
+  int r, jz, jmp;
+
+  while (root)
+  {
+    if (root->data == endsym) return 0;
+
+    switch (root->data)
+    {
+      case nullsym:
+        break;
+
+      case assignsym:
+      {
+        TREE *target = root->this;
+        VARIABLE *var = NULL;
+        int reg = 0;
+
+        if (!LINK(root)) return 3;
+        if (target)
+        {
+          char *name = SDATA(target);
+          if (ARGS(target)) return 3;
+          if (!bc_name(bc, name)) return 3;
+          /* as assign_name_conflict() */
+          if (fnc_check(name) || com_check(name) || lst_find(CONSTANTS, name)) return 2;
+          if ((var = (VARIABLE *)lst_find(VARIABLES, name)) == NULL) return 2;
+          if (bc->pname[0] && strcmp(name, bc->pname) == 0) return 3;
+          if (strcmp(name, "ans") == 0) var = NULL;    /* ans = expr */
+          else if ((reg = bc_reg(bc, var)) < 0) return 3;
+        }
+        if ((r = bc_expr(bc, LINK(root)->this, 0))) return r;
+        if (var)
+          r = bc_emit(bc, BC_STORE, 0, reg, 0, NULL, -1);
+        else
+          r = bc_emit(bc, target ? BC_ANSSET : BC_ANSOUT, 0, 0, 0, NULL, -1);
+        if (r < 0) return 3;
+        root = LINK(root);
+        break;
+      }
+
+      case ifsym:
+        if ((r = bc_expr(bc, root->this, 0))) return r;
+        if ((jz = bc_emit(bc, BC_JZ, 0, 0, 0, NULL, -1)) < 0) return 3;
+        if ((r = bc_clauses(bc, LINK(root)))) return r;
+        if ((jmp = bc_emit(bc, BC_JMP, 0, 0, 0, NULL, 0)) < 0) return 3;
+        bc->code[jz].a = bc->ncode;
+        root = root->jmp;
+        if (root->data == elsesym)
+        {
+          if ((r = bc_clauses(bc, LINK(root)))) return r;
+          root = root->jmp;
+        }
+        bc->code[jmp].a = bc->ncode;
+        break;
+
+      default:
+        return 3;
+    }
+    root = LINK(root);
+  }
+  return 0;
+}
+
+static void bc_build(BC_PROG *bc, CLAUSE *root, const char *pname)
+{
+  int i, r;
+
+  bc->ncode = bc->nname = 0;
+  bc->threaded = 0;
+  bc->ans = NULL;
+  bc->sp = bc->maxsp = 0;
+  bc->gen = mtc_symgen;
+  bc->nreg = 1;                 /* reg 0: "ans", set per batch */
+  bc->reg[0] = NULL;
+  bc->pname[0] = '\0';
+  bc->pvar = NULL;
+  if (pname)
+  {
+    /* a variable (mtc_set_real_array() has created it) */
+    if (strlen(pname) >= sizeof(bc->pname)) { bc->state = 3; return; }
+    strcpy(bc->pname, pname);
+    if (!bc_name(bc, bc->pname)) { bc->state = 3; return; }
+    if (com_check(bc->pname)) { bc->state = 3; return; }
+    if ((bc->pvar = var_check(bc->pname)) == NULL) { bc->state = 2; return; }
+  }
+
+  r = bc_clauses(bc, root);
+  if (!r && bc_emit(bc, BC_END, 0, 0, 0, NULL, 0) < 0) r = 3;
+  if (r) { bc->state = r; return; }
+
+  /* variables that get assigned are read from their registers */
+  for (i = 0; i < bc->ncode; i++)
+  {
+    BC_INS *ins = &bc->code[i];
+    int k;
+    if (ins->op != BC_VAR) continue;
+    for (k = 1; k < bc->nreg; k++)
+      if (bc->reg[k] == (VARIABLE *)ins->p) { ins->op = BC_REG; ins->a = k; break; }
+    /* reads of "ans" come from reg 0 */
+    if (ins->op == BC_VAR && strcmp(NAME((VARIABLE *)ins->p), "ans") == 0)
+    {
+      ins->op = BC_REG; ins->a = 0;
+    }
+  }
+  bc->state = 1;
+}
+
+/* The code is still valid: names resolve as when it was built. */
+static int bc_valid(MTC_TLS *T, BC_PROG *bc)
+{
+  int i;
+  if (bc->gen != T->symgen) return 0;
+  for (i = 0; i < bc->nname; i++)
+    if (T->symgen_bucket[bc->hash[i]] != bc->bgen[i]) return 0;
+  return 1;
+}
+
+/* The indexing rule of a real scalar (see eval_scalar_name()). */
+#define BC_SCALAR_IDX(n, x) \
+  (!((n) >= 1 && (x)[0] != 0) && !((n) >= 2 && (x)[1] != 0))
+
+/* Threaded dispatch (computed goto) where the compiler has it. */
+#if defined(__GNUC__) && !defined(BC_NO_THREADED)
+#define BC_THREADED 1
+#endif
+
+/*
+ * Run the code for nn parameter sets (params[k*ld .. k*ld+np-1]), results
+ * in out[].  Returns the number of items done; see the header comment.
+ *
+ * The top of the stack is kept in acc, the rest in st[] (st[0] holding
+ * whatever acc was when the stack was empty).  The registers are updated
+ * in place; the first write of a register in an item saves its old value
+ * in undo[], so an item that doesn't finish as required is rolled back.
+ */
+static int bc_run(MTC_TLS *T, BC_PROG *bc, double *params, int np, int ld, int nn,
+                  double *out)
+{
+  VARIABLE *var_batch_ans(void);
+  double reg[BC_MAXREG], undo[BC_MAXREG], st[BC_MAXSTACK + 4];
+  unsigned int dirty = 0, wd;
+  int ans_set = 0, nreg = bc->nreg, i, k;
+  VARIABLE *ans;
+
+#ifdef BC_THREADED
+#define BC_LABEL(x) &&L_##x,
+  static const void *const bc_lab[] = { BC_OPS(BC_LABEL) };
+#define BC_OP(x)    L_##x:
+#define BC_NEXT     do { ins++; goto *ins->lab; } while (0)
+#define BC_JUMP(t)  do { ins = bc->code + (t); goto *ins->lab; } while (0)
+
+  if (!bc->threaded)
+  {
+    for (i = 0; i < bc->ncode; i++) bc->code[i].lab = bc_lab[bc->code[i].op];
+    bc->threaded = 1;
+  }
+#else
+#define BC_OP(x)    case x:
+#define BC_NEXT     do { ins++; goto dispatch; } while (0)
+#define BC_JUMP(t)  do { ins = bc->code + (t); goto dispatch; } while (0)
+#endif
+
+/* first write of register r in this item: keep the old value */
+#define BC_UNDO(r) \
+  do { if (!(wd & (1u << (r)))) { undo[r] = reg[r]; wd |= 1u << (r); } } while (0)
+
+/* pop the n arguments of an indexed name into x[] (n = 0: make room) */
+#define BC_POPARGS(n) \
+  do { if (n) { x[(n) - 1] = acc; for (i = (n) - 2; i >= 0; i--) x[i] = *--sp; } \
+       else *sp++ = acc; } while (0)
+
+  /* output captured as in mtc_eval_real(), "ans" an unshared scalar
+   * (checked below with the other registers) */
+  {
+    static int ans_hash = -1;
+#pragma omp threadprivate(ans_hash)
+    if (ans_hash < 0) ans_hash = symgen_hash("ans");
+    if (bc->ans && bc->ans_fmt == T->fmt_gen && bc->ans_gen == T->symgen &&
+        bc->ans_bgen == T->symgen_bucket[ans_hash])
+      ans = bc->ans;
+    else
+    {
+      if ((ans = var_batch_ans()) == NULL) { bc->ans = NULL; return 0; }
+      bc->ans = ans;
+      bc->ans_fmt = T->fmt_gen;
+      bc->ans_gen = T->symgen;
+      bc->ans_bgen = T->symgen_bucket[ans_hash];
+    }
+  }
+  bc->reg[0] = ans;
+
+  for (i = 0; i < nreg; i++)
+  {
+    VARIABLE *v = bc->reg[i];
+    if (TYPE(v) != TYPE_DOUBLE || NROW(v) != 1 || NCOL(v) != 1 || REFCNT(v) != 1)
+      return 0;
+    reg[i] = M(v, 0, 0);
+  }
+
+  for (k = 0; k < nn; k++)
+  {
+    const double *p = params ? params + (size_t)k * ld : NULL;
+    BC_INS *ins = bc->code;
+    double *sp = st, acc = 0, x[3], outv = 0;
+    int ans_state = 0, nout = 0;
+
+    wd = 0;
+
+#ifdef BC_THREADED
+    goto *ins->lab;
+    {
+#else
+dispatch:
+    switch (ins->op)
+    {
+#endif
+      BC_OP(BC_NUM) *sp++ = acc; acc = ins->d; BC_NEXT;
+
+      BC_OP(BC_PARAM0)
+        if (np != 1) goto fail;
+        *sp++ = acc; acc = p[0];
+        BC_NEXT;
+
+      BC_OP(BC_PARAMK)
+      {
+        double d = ins->d;
+        if (np == 1)
+        {
+          if (d != 0) goto fail;
+          *sp++ = acc; acc = p[0];
+        }
+        else
+        {
+          if (!(d >= 0 && d < np)) goto fail;
+          *sp++ = acc; acc = p[(int)d];
+        }
+        BC_NEXT;
+      }
+
+      BC_OP(BC_PARAM)
+      {
+        int n = ins->n;
+        BC_POPARGS(n);
+        if (np == 1)
+        {
+          if (n > 2 || !BC_SCALAR_IDX(n, x)) goto fail;
+          acc = p[0];
+        }
+        else if (n == 1)
+        {
+          if (!(x[0] >= 0 && x[0] < np)) goto fail;
+          acc = p[(int)x[0]];
+        }
+        else if (n == 2)
+        {
+          if (!(x[0] >= 0 && x[0] < 1 && x[1] >= 0 && x[1] < np)) goto fail;
+          acc = p[(int)x[1]];
+        }
+        else goto fail;
+        BC_NEXT;
+      }
+
+      BC_OP(BC_REG)
+      {
+        int n = ins->n;
+        BC_POPARGS(n);
+        if (ins->a == 0 && ans_state == 1) goto fail;    /* deleted "ans" */
+        if (n > 2 || !BC_SCALAR_IDX(n, x)) goto fail;
+        acc = reg[ins->a];
+        BC_NEXT;
+      }
+
+      BC_OP(BC_VAR)
+      {
+        VARIABLE *var = (VARIABLE *)ins->p;
+        int n = ins->n, rows, cols;
+        BC_POPARGS(n);
+        if (TYPE(var) != TYPE_DOUBLE) goto fail;
+        rows = NROW(var); cols = NCOL(var);
+        if (rows == 1 && cols == 1)
+        {
+          if (n > 2 || !BC_SCALAR_IDX(n, x)) goto fail;
+          acc = M(var, 0, 0);
+        }
+        else if (n == 1)
+        {
+          if (!(x[0] >= 0 && x[0] < (double)rows * cols)) goto fail;
+          acc = MATR(var)[(int)x[0]];
+        }
+        else if (n == 2)
+        {
+          if (!(x[0] >= 0 && x[0] < rows && x[1] >= 0 && x[1] < cols)) goto fail;
+          acc = M(var, (int)x[0], (int)x[1]);
+        }
+        else goto fail;
+        BC_NEXT;
+      }
+
+      BC_OP(BC_CALL1) acc = ((double (*)(double))ins->p)(acc); BC_NEXT;
+      BC_OP(BC_CALL2) sp--; acc = ((double (*)(double, double))ins->p)(sp[0], acc); BC_NEXT;
+      BC_OP(BC_CALL3) sp -= 2;
+        acc = ((double (*)(double, double, double))ins->p)(sp[0], sp[1], acc); BC_NEXT;
+
+      BC_OP(BC_ADD) sp--; acc = sp[0] + acc; BC_NEXT;
+      BC_OP(BC_SUB) sp--; acc = sp[0] - acc; BC_NEXT;
+      BC_OP(BC_MUL) sp--; acc = sp[0] * acc; BC_NEXT;
+      BC_OP(BC_DIV) sp--; acc = sp[0] / acc; BC_NEXT;
+      BC_OP(BC_POW) sp--; acc = pow(sp[0], acc); BC_NEXT;
+      BC_OP(BC_LT)  sp--; acc = (sp[0] <  acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_LE)  sp--; acc = (sp[0] <= acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_GT)  sp--; acc = (sp[0] >  acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_GE)  sp--; acc = (sp[0] >= acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_EQ)  sp--; acc = (sp[0] == acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_NEQ) sp--; acc = (sp[0] != acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_OR)  sp--; acc = (sp[0] || acc) ? 1 : 0; BC_NEXT;
+      BC_OP(BC_AND) sp--; acc = (sp[0] && acc) ? 1 : 0; BC_NEXT;
+
+      BC_OP(BC_ADDK)  acc = acc + ins->d; BC_NEXT;
+      BC_OP(BC_SUBK)  acc = acc - ins->d; BC_NEXT;
+      BC_OP(BC_MULK)  acc = acc * ins->d; BC_NEXT;
+      BC_OP(BC_DIVK)  acc = acc / ins->d; BC_NEXT;
+      BC_OP(BC_POWK)  acc = pow(acc, ins->d); BC_NEXT;
+      BC_OP(BC_RSUBK) acc = ins->d - acc; BC_NEXT;
+      BC_OP(BC_RDIVK) acc = ins->d / acc; BC_NEXT;
+      BC_OP(BC_RPOWK) acc = pow(ins->d, acc); BC_NEXT;
+
+      BC_OP(BC_NEG) acc = -acc; BC_NEXT;
+      BC_OP(BC_NOT) acc = (acc == 0) ? 1 : 0; BC_NEXT;
+
+      BC_OP(BC_STORE)              /* x = expr: x set, "ans" deleted */
+        BC_UNDO(ins->a);
+        reg[ins->a] = acc;
+        acc = *--sp;
+        ans_state = 1;
+        BC_NEXT;
+
+      BC_OP(BC_ANSSET)             /* ans = expr */
+        BC_UNDO(0);
+        reg[0] = acc;
+        acc = *--sp;
+        ans_state = 2;
+        BC_NEXT;
+
+      BC_OP(BC_ANSOUT)             /* expr: "ans" set and printed */
+        if (nout) goto fail;    /* the batch takes one value per item */
+        BC_UNDO(0);
+        reg[0] = outv = acc;
+        acc = *--sp;
+        ans_state = 2;
+        nout = 1;
+        BC_NEXT;
+
+      BC_OP(BC_JZ)
+      {
+        double c = acc;
+        acc = *--sp;
+        if (c == 0) BC_JUMP(ins->a);
+        BC_NEXT;
+      }
+
+      BC_OP(BC_JMP) BC_JUMP(ins->a);
+
+      BC_OP(BC_END)
+        if (ans_state == 1 || nout != 1) goto fail;
+        dirty |= wd;
+        if (ans_state == 2) ans_set = 1;
+        out[k] = outv;
+        continue;
+
+#ifndef BC_THREADED
+      default:
+        goto fail;
+#endif
+    }
+
+fail:
+    /* roll this item back */
+    for (i = 0; i < nreg; i++)
+      if (wd & (1u << i)) reg[i] = undo[i];
+    break;
+  }
+
+#undef BC_OP
+#undef BC_NEXT
+#undef BC_JUMP
+#undef BC_UNDO
+#undef BC_POPARGS
+
+  /* write back */
+  for (i = 1; i < nreg; i++)
+    if (dirty & (1u << i))
+    {
+      M(bc->reg[i], 0, 0) = reg[i];
+      bc->reg[i]->changed = 1;
+    }
+  if (ans_set)
+  {
+    M(ans, 0, 0) = reg[0];
+    ans->changed = 1;
+  }
+  return k;
+}
+
+void mtc_set_real_array(const char *name, double *values, int n);   /* matc.c */
+
+/* strcmp() == 0 for the short names here, without the library call */
+static int bc_streq(const char *a, const char *b)
+{
+  while (*a && *a == *b) { a++; b++; }
+  return *a == *b;
+}
+
+int mtc_bc_batch(CLAUSE *root, void **slot, const char *name,
+                 double *params, int np, int ld, int nn, double *out)
+{
+  BC_PROG *bc = (BC_PROG *)*slot;
+  MTC_TLS *T = &mtc_tls;
+  int done;
+
+  MTC_TLS_PIN(T);
+  if (nn <= 0) return 0;
+  if (bc && bc->state == 3) return 0;
+  if (name && np < 1) return 0;
+
+  if (!bc)
+  {
+    bc = (BC_PROG *)calloc(1, sizeof(BC_PROG));
+    if (!bc) return 0;
+    *slot = bc;
+  }
+  if (bc->state == 0 || !bc_valid(T, bc) || !bc_streq(bc->pname, name ? name : ""))
+  {
+    /* the parameter variable must exist when compiling */
+    if (name) mtc_set_real_array(name, params, np);
+    bc_build(bc, root, name);
+  }
+  if (bc->state != 1) return 0;
+
+  if (name)
+  {
+    /* the parameter variable with the size of the batch, as
+     * mtc_set_real_array() makes it (a size change keeps the variable) */
+    VARIABLE *pv = bc->pvar;
+    if (TYPE(pv) != TYPE_DOUBLE || NROW(pv) != 1 || NCOL(pv) != np)
+    {
+      mtc_set_real_array(name, params, np);
+      if (!bc_valid(T, bc) || TYPE(pv) != TYPE_DOUBLE || NROW(pv) != 1 ||
+          NCOL(pv) != np)
+        return 0;
+    }
+    /* shared with another variable, which mtc_set_real_array() would
+     * change along with it for every item */
+    if (REFCNT(pv) != 1) return 0;
+  }
+
+  done = bc_run(T, bc, params, np, ld, nn, out);
+
+  /* the parameter variable as set for the last item done (what
+   * mtc_set_real_array() does for an unchanged size) */
+  if (name && done > 0)
+  {
+    double *d = MATR(bc->pvar), *s = params + (size_t)(done - 1) * ld;
+    int i;
+    for (i = 0; i < np; i++) d[i] = s[i];
+  }
+  if (T->math_out_str_) T->math_out_str_[0] = '\0';
+  T->math_out_count_ = 0;
+  return done;
+}
+
+void mtc_bc_free(void *bc)
+{
+  free(bc);
 }
