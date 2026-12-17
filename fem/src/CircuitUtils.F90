@@ -49,6 +49,14 @@ MODULE CircuitUtils
     !> drawn from it identifies both an instance and one build of that instance.
     INTEGER, PRIVATE, SAVE :: CircuitsGenerationCounter = 0
 
+    ! Last body component lookup per thread. Bulk elements of a body share the
+    ! same component parameters, so the repeated calls inside element loops
+    ! only need to translate the body id once.
+    TYPE(Model_t), POINTER, PRIVATE, SAVE :: ComponentCacheModel => NULL()
+    INTEGER, PRIVATE, SAVE :: ComponentCacheBodyId = -HUGE(0)
+    INTEGER, PRIVATE, SAVE :: ComponentCacheIndex = 0
+    !$omp threadprivate(ComponentCacheModel, ComponentCacheBodyId, ComponentCacheIndex)
+
 CONTAINS
 
 !------------------------------------------------------------------------------
@@ -611,6 +619,34 @@ CONTAINS
     TYPE(Element_t) :: Element
     TYPE(Valuelist_t), POINTER :: ComponentParams, EntityParams
     LOGICAL :: Found
+
+    IF (.NOT. ASSOCIATED(Element % BoundaryInfo)) THEN
+      IF (ASSOCIATED(ComponentCacheModel, CurrentModel) .AND. &
+          ComponentCacheBodyId == Element % BodyId) THEN
+        IF (ComponentCacheIndex > 0) THEN
+          ComponentParams => CurrentModel % Components(ComponentCacheIndex) % Values
+        ELSE
+          ComponentParams => Null()
+        END IF
+        RETURN
+      END IF
+
+      EntityParams => CurrentModel % Bodies(Element % BodyId) % Values
+      IF (.NOT. ASSOCIATED(EntityParams)) CALL Fatal ('GetCompParams', 'Body Parameters not found')
+
+      i = GetInteger(EntityParams, 'Component', Found)
+      IF (.NOT. Found) THEN
+        ComponentParams => Null()
+        i = 0
+      ELSE
+        ComponentParams => CurrentModel % Components(i) % Values
+      END IF
+
+      ComponentCacheModel => CurrentModel
+      ComponentCacheBodyId = Element % BodyId
+      ComponentCacheIndex = i
+      RETURN
+    END IF
 
     EntityParams => GetBC(Element)
     IF (.NOT. ASSOCIATED(EntityParams)) THEN
