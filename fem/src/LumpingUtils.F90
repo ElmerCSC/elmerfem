@@ -2057,8 +2057,18 @@ MODULE LumpingUtils
       !-----------------------
       DO t=1,IP % n
 
-        stat = ElementInfo( Element, ElementNodes, IP % U(t), IP % V(t), &
-            IP % W(t), detJ, Basis, dBasisdx )
+        ! If we need EdgeBasis get it already here since it is needed in evaluation of some port models.
+        ! With the Piola transform the integration points are given on the p-reference element
+        ! which differs from the nodal one, so detJ and the nodal basis must
+        ! come from the same call as the edge basis.
+        IF( EdgeBasis ) THEN
+          stat = ElementInfo( Element, ElementNodes, IP % U(t), IP % V(t), &
+              IP % W(t), detJ, Basis, dBasisdx, &
+              EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = avar % Solver )
+        ELSE
+          stat = ElementInfo( Element, ElementNodes, IP % U(t), IP % V(t), &
+              IP % W(t), detJ, Basis, dBasisdx )
+        END IF
         weight = IP % s(t) * detJ
 
         ! Get material properties from parent element.
@@ -2068,13 +2078,6 @@ MODULE LumpingUtils
         muinv = mur * mu0inv
 
         Cond = ListGetElementReal( CondCoeff_h, Basis, Parent, Found, GaussPoint = t )
-
-        ! If we need EdgeBasis get it already here since it is needed in evaluation of some port models
-        IF( EdgeBasis ) THEN
-          stat = ElementInfo( Element, ElementNodes, IP % U(t), IP % V(t), &
-              IP % W(t), detJ, Basis, dBasisdx, &
-              EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = avar % Solver )
-        END IF
 
         L = (0_dp, 0_dp)
         IF(GotPort) THEN
