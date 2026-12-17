@@ -132,6 +132,15 @@ MODULE DefUtils
    INTEGER, PARAMETER, PRIVATE :: ISTORE_MAX_SIZE = 1024
    INTEGER, PARAMETER, PRIVATE :: VSTORE_MAX_SIZE = 1024
    PRIVATE :: GetIndexStore, GetPermIndexStore, GetValueStore
+  ! Per-thread one-entry caches for the common body-to-material and
+  ! body-to-body-force lookups, which are queried for every element.
+  TYPE(Model_t), POINTER, SAVE :: BodyLookupModel => NULL()
+  INTEGER, SAVE :: MatCacheBodyId = -HUGE(0), MatCacheId = 0
+  INTEGER, SAVE :: BfCacheBodyId = -HUGE(0), BfCacheId = 0
+  LOGICAL, SAVE :: MatCacheFound = .FALSE., BfCacheFound = .FALSE.
+  !$omp threadprivate(BodyLookupModel, MatCacheBodyId, MatCacheId, BfCacheBodyId, &
+  !$omp               BfCacheId, MatCacheFound, BfCacheFound)
+
 CONTAINS
 
 
@@ -2861,8 +2870,18 @@ CONTAINS
      body_id = CurrElement % BodyId
 
      IF ( PRESENT( Found ) ) THEN
+       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
+           BfCacheBodyId == body_id ) THEN
+         bf_id = BfCacheId
+         Found = BfCacheFound
+         RETURN
+       END IF
        bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Body Force', Found, minv=1,maxv=CurrentModel % NumberOfBodyForces )
+       BodyLookupModel => CurrentModel
+       BfCacheBodyId = body_id
+       BfCacheId = bf_id
+       BfCacheFound = Found
      ELSE
         bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
             'Body Force', minv=1,maxv=CurrentModel % NumberOfBodyForces )
@@ -2893,11 +2912,21 @@ CONTAINS
      END IF
 
      IF ( PRESENT( Found ) ) THEN
-        mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
+       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
+           MatCacheBodyId == body_id ) THEN
+         mat_id = MatCacheId
+         Found = MatCacheFound
+         RETURN
+       END IF
+       mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Material', Found, minv=1,maxv=CurrentModel % NumberOfMaterials )
+       BodyLookupModel => CurrentModel
+       MatCacheBodyId = body_id
+       MatCacheId = mat_id
+       MatCacheFound = Found
      ELSE
         mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
-           'Material', minv=1,maxv=CurrentModel % NumberOfMaterials )
+            'Material', minv=1,maxv=CurrentModel % NumberOfMaterials )
      END IF
 !------------------------------------------------------------------------------
   END FUNCTION GetMaterialId
