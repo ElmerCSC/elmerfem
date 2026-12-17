@@ -2599,15 +2599,38 @@ CONTAINS
         IF( ASSOCIATED(Model % Mesh, Solver % Mesh % Next % Next) ) &
             CALL SetCurrentMesh(Model, Mesh)
       END IF
+      ! The 1D isoline mesh keeps its elements as bulk elements with BoundaryInfo,
+      ! which ReleaseMesh only frees for boundary elements.
       IF(ASSOCIATED(Solver % Mesh % Next % Next ) ) THEN
+        CALL FreeBulkBoundaryInfo(Solver % Mesh % Next % Next )
         CALL FreeMesh(Solver % Mesh % Next % Next )
       END IF
+      CALL FreeBulkBoundaryInfo(Solver % Mesh % Next)
       CALL FreeMesh(Solver % Mesh % Next)
     END IF
     Model % CutInterp => NULL()
 
+    ! XiPerm owns its storage only for extruded meshes (otherwise it just points to PhiPerm).
+    IF( SplitFEMExtruded ) THEN
+      IF( ASSOCIATED(XiPerm) ) DEALLOCATE(XiPerm)
+    END IF
+
   CONTAINS
-  
+
+    !> Free BoundaryInfo structures that hang on bulk elements of a SplitFEM mesh.
+    SUBROUTINE FreeBulkBoundaryInfo(pMesh)
+      TYPE(Mesh_t), POINTER :: pMesh
+      INTEGER :: i
+
+      IF(.NOT. ASSOCIATED(pMesh % Elements)) RETURN
+      DO i=1,pMesh % NumberOfBulkElements
+        IF(pMesh % Elements(i) % Copy) CYCLE
+        IF(ASSOCIATED(pMesh % Elements(i) % BoundaryInfo)) THEN
+          DEALLOCATE(pMesh % Elements(i) % BoundaryInfo)
+          pMesh % Elements(i) % BoundaryInfo => NULL()
+        END IF
+      END DO
+    END SUBROUTINE FreeBulkBoundaryInfo
 
     ! When we leave the splitted mesh we need to go back to the original mesh also.
     !------------------------------------------------------------------------------
