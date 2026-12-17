@@ -48,6 +48,16 @@ MODULE CircuitUtils
     !> Ticket dispenser for circuit model generations. Never reset, so a number
     !> drawn from it identifies both an instance and one build of that instance.
     INTEGER, PRIVATE, SAVE :: CircuitsGenerationCounter = 0
+    TYPE(Model_t), POINTER, PRIVATE, SAVE :: DepthCacheModel => NULL()
+    INTEGER, PRIVATE, SAVE :: DepthCacheGeneration = -1
+    REAL(KIND=dp), PRIVATE, SAVE :: DepthCacheValue = 0.0_dp
+    LOGICAL, PRIVATE, SAVE :: DepthCacheValid = .FALSE.
+    TYPE(Solver_t), POINTER, PRIVATE, SAVE :: EdgeStyleSolver => NULL()
+    INTEGER, PRIVATE, SAVE :: EdgeStyleGeneration = -1
+    LOGICAL, PRIVATE, SAVE :: EdgeStylePiola = .FALSE.
+    INTEGER, PRIVATE, SAVE :: EdgeStyleDegree = 1
+    !$omp threadprivate(DepthCacheModel, DepthCacheGeneration, DepthCacheValue, DepthCacheValid)
+    !$omp threadprivate(EdgeStyleSolver, EdgeStyleGeneration, EdgeStylePiola, EdgeStyleDegree)
 
     ! Last body component lookup per thread. Bulk elements of a body share the
     ! same component parameters, so the repeated calls inside element loops
@@ -539,6 +549,29 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
+  SUBROUTINE GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, BasisDegree)
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    TYPE(Solver_t), POINTER :: ASolver
+    LOGICAL :: PiolaVersion
+    INTEGER :: BasisDegree
+
+    IF( ASSOCIATED(EdgeStyleSolver, ASolver) .AND. &
+        EdgeStyleGeneration == CircuitsGeneration() ) THEN
+      PiolaVersion = EdgeStylePiola
+      BasisDegree = EdgeStyleDegree
+      RETURN
+    END IF
+
+    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree=BasisDegree)
+    EdgeStyleSolver => ASolver
+    EdgeStyleGeneration = CircuitsGeneration()
+    EdgeStylePiola = PiolaVersion
+    EdgeStyleDegree = BasisDegree
+!------------------------------------------------------------------------------
+  END SUBROUTINE GetCircuitsEdgeElementStyle
+
+!------------------------------------------------------------------------------
   FUNCTION GetCircuitModelDepth() RESULT (Depth)
 !------------------------------------------------------------------------------
     IMPLICIT NONE
@@ -547,6 +580,12 @@ CONTAINS
     REAL(KIND=dp) :: depth
     LOGICAL :: Found, CSymmetry, Parallel
     INTEGER :: NoSlices
+
+    IF( DepthCacheValid .AND. ASSOCIATED(DepthCacheModel, CurrentModel) .AND. &
+        DepthCacheGeneration == CircuitsGeneration() ) THEN
+      Depth = DepthCacheValue
+      RETURN
+    END IF
 
     CSymmetry = ( CurrentCoordinateSystem() == AxisSymmetric .OR. &
       CurrentCoordinateSystem() == CylindricSymmetric )
@@ -564,6 +603,10 @@ CONTAINS
       IF (CSymmetry) depth = 2._dp * pi
     END IF
 
+    DepthCacheModel => CurrentModel
+    DepthCacheGeneration = CircuitsGeneration()
+    DepthCacheValue = Depth
+    DepthCacheValid = .TRUE.
 !------------------------------------------------------------------------------
   END FUNCTION GetCircuitModelDepth
 !------------------------------------------------------------------------------
