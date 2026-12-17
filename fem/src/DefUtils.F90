@@ -585,7 +585,8 @@ CONTAINS
   END FUNCTION GetNOFBoundaryElements
 
 !> Returns a scalar field in the nodes of the element
-  SUBROUTINE GetScalarLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found)
+  SUBROUTINE GetScalarLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found, &
+       DofIndexes, NDofs)
      REAL(KIND=dp) :: x(:)
      CHARACTER(LEN=*), OPTIONAL :: name
      TYPE(Solver_t)  , OPTIONAL, TARGET :: USolver
@@ -593,6 +594,8 @@ CONTAINS
      TYPE(Variable_t), OPTIONAL, TARGET :: UVariable
      INTEGER, OPTIONAL :: tStep
      LOGICAL, OPTIONAL :: Found
+     INTEGER, OPTIONAL, TARGET :: DofIndexes(:)
+     INTEGER, OPTIONAL :: NDofs
 
      REAL(KIND=dp), POINTER :: Values(:)
      TYPE(Variable_t), POINTER :: Variable
@@ -734,11 +737,17 @@ CONTAINS
        RETURN
      END IF
 
-     Indexes => GetIndexStore()
-     IF ( ASSOCIATED(Variable % Solver) ) THEN
-       n = GetElementDOFs( Indexes, Element, Variable % Solver )
+     IF ( PRESENT( DofIndexes ) ) THEN
+       Indexes => DofIndexes
+       n = SIZE( DofIndexes )
+       IF ( PRESENT( NDofs ) ) n = NDofs
      ELSE
-       n = GetElementDOFs( Indexes, Element, Solver )
+       Indexes => GetIndexStore()
+       IF ( ASSOCIATED(Variable % Solver) ) THEN
+         n = GetElementDOFs( Indexes, Element, Variable % Solver )
+       ELSE
+         n = GetElementDOFs( Indexes, Element, Solver )
+       END IF
      END IF
      n = MIN( n, SIZE(x) )
 
@@ -785,7 +794,8 @@ CONTAINS
 
 
 !> Returns a vector field in the nodes of the element
-  SUBROUTINE GetVectorLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found)
+  SUBROUTINE GetVectorLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found, &
+       DofIndexes, NDofs)
      REAL(KIND=dp) :: x(:,:)
      CHARACTER(LEN=*), OPTIONAL :: name
      TYPE(Solver_t),  OPTIONAL, TARGET :: USolver
@@ -793,6 +803,8 @@ CONTAINS
      TYPE(Variable_t), OPTIONAL, TARGET :: UVariable
      INTEGER, OPTIONAL :: tStep
      LOGICAL, OPTIONAL :: Found
+     INTEGER, OPTIONAL, TARGET :: DofIndexes(:)
+     INTEGER, OPTIONAL :: NDofs
 
      TYPE(Variable_t), POINTER :: Variable
      TYPE(Solver_t)  , POINTER :: Solver
@@ -955,11 +967,17 @@ CONTAINS
      END IF
 
 
-     Indexes => GetIndexStore()
-     IF ( ASSOCIATED(Variable % Solver ) ) THEN
-       n = GetElementDOFs( Indexes, Element, Variable % Solver )
+     IF ( PRESENT( DofIndexes ) ) THEN
+       Indexes => DofIndexes
+       n = SIZE( DofIndexes )
+       IF ( PRESENT( NDofs ) ) n = NDofs
      ELSE
-       n = GetElementDOFs( Indexes, Element, Solver )
+       Indexes => GetIndexStore()
+       IF ( ASSOCIATED(Variable % Solver ) ) THEN
+         n = GetElementDOFs( Indexes, Element, Variable % Solver )
+       ELSE
+         n = GetElementDOFs( Indexes, Element, Solver )
+       END IF
      END IF
      n = MIN( n, SIZE(x,2) )
 
