@@ -1830,10 +1830,13 @@ CONTAINS
                  Element % NodeIndexes, lFound )
           IF(PRESENT(Found)) Found=lFound
           x = xr
-          CALL ListGetRealvector( List, TRIM(Name)//' im', &
-              xr, n, Element % NodeIndexes, lFound )
-          IF(PRESENT(Found)) Found=Found.OR.lFound
-          x = CMPLX(REAL(x), xr, KIND=dp)
+          ! Most real properties have no imaginary keyword; avoid the extra scans.
+          IF ( ListCheckPrefix(List, TRIM(Name)//' im') ) THEN
+            CALL ListGetRealvector( List, TRIM(Name)//' im', &
+                xr, n, Element % NodeIndexes, lFound )
+            IF(PRESENT(Found)) Found=Found.OR.lFound
+            x = CMPLX(REAL(x), xr, KIND=dp)
+          END IF
        END IF
      END IF
   END SUBROUTINE GetComplexVector
