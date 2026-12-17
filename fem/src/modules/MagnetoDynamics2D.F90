@@ -1761,6 +1761,9 @@ SUBROUTINE MagnetoDynamics2DHarmonic( Model,Solver,dt,Transient )
   CHARACTER(*), PARAMETER :: Caller = 'MagnetoDynamics2DHarmonic'
   ! Exact Newton: conjugate part of the Jacobian must be considered
   LOGICAL :: ExactNewton
+  LOGICAL :: HasAngularVelocityKeyword, HasLorentzVelocityKeyword, &
+      HasCurrentDensityKeyword, HasMagnetizationKeyword, &
+      HasConductivityImKeyword, HasHBKeyword, HasLondonLambdaKeyword
 
 !------------------------------------------------------------------------------
 
@@ -1778,6 +1781,14 @@ SUBROUTINE MagnetoDynamics2DHarmonic( Model,Solver,dt,Transient )
 
   CSymmetry = ( CurrentCoordinateSystem() == AxisSymmetric .OR. &
       CurrentCoordinateSystem() == CylindricSymmetric )
+
+  HasAngularVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Angular velocity')
+  HasLorentzVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Lorentz velocity')
+  HasCurrentDensityKeyword = ListCheckPrefixAnyBodyForce(Model,'Current Density')
+  HasMagnetizationKeyword = ListCheckPrefixAnyMaterial(Model,'Magnetization')
+  HasConductivityImKeyword = ListCheckPrefixAnyMaterial(Model,'Electric Conductivity im')
+  HasHBKeyword = ListCheckPrefixAnyMaterial(Model,'H-B Curve')
+  HasLondonLambdaKeyword = ListCheckPrefixAnyMaterial(Model,'London Lambda')
 
   ! Allocate some permanent storage, this is done first time only:
   ! --------------------------------------------------------------
@@ -2354,10 +2365,14 @@ CONTAINS
     IF ( LondonEquations ) THEN
       ! Lambda = m/(n_s * e^2):
       ! -------------------
-      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
+      IF ( HasLondonLambdaKeyword ) THEN
+        LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
+      ELSE
+        LondonEquations = .FALSE.
+      END IF
     END IF
 
-    HBCurve = ListCheckPresent(Material,'H-B Curve')
+    HBCurve = HasHBKeyword .AND. ListCheckPresent(Material,'H-B Curve')
     IF(HBcurve) THEN
       CALL GetLocalSolution(POT,UElement=Element)
       POTC=POT(1,:)+im*POT(2,:)
@@ -2366,13 +2381,18 @@ CONTAINS
     END IF
 
     C = GetReal( Material, 'Electric Conductivity', Found, Element)
-    C = C + im * GetReal( Material, 'Electric Conductivity im', Found, Element)
+    IF ( HasConductivityImKeyword ) THEN
+      C = C + im * GetReal( Material, 'Electric Conductivity im', Found, Element)
+    END IF
 
-    M(1,:) = GetReal( Material, 'Magnetization 1', Found, Element)
-    M(1,:) = M(1,:) + im*GetReal( Material, 'Magnetization 1 im', Found, Element)
+    M(1:2,1:n) = 0._dp
+    IF ( HasMagnetizationKeyword ) THEN
+      M(1,:) = GetReal( Material, 'Magnetization 1', Found, Element)
+      M(1,:) = M(1,:) + im*GetReal( Material, 'Magnetization 1 im', Found, Element)
 
-    M(2,:) = GetReal( Material, 'Magnetization 2', Found, Element)
-    M(2,:) = M(2,:) + im*GetReal( Material, 'Magnetization 2 im', Found, Element)
+      M(2,:) = GetReal( Material, 'Magnetization 2', Found, Element)
+      M(2,:) = M(2,:) + im*GetReal( Material, 'Magnetization 2 im', Found, Element)
+    END IF
 
     IF(ElectroDynamics) THEN
       Permittivity(1:n) = GetReal(Material, 'Permittivity', Found)
@@ -2384,10 +2404,16 @@ CONTAINS
 
     BodyForce => GetBodyForce(Element)
     IF ( ASSOCIATED(BodyForce) ) THEN
-      Load(1:n) = GetReal( BodyForce, 'Current Density', Found, Element )
-      Load(1:n) = Load(1:n) + im*GetReal( BodyForce, 'Current Density im', Found, Element )
-      CALL GetRealVector(BodyForce, Lorentz_velo, 'Lorentz velocity', WithVelocity)
-      omega_velo = ListGetCReal(BodyForce,'Angular velocity', WithAngularVelocity)
+      IF ( HasCurrentDensityKeyword ) THEN
+        Load(1:n) = GetReal( BodyForce, 'Current Density', Found, Element )
+        Load(1:n) = Load(1:n) + im*GetReal( BodyForce, 'Current Density im', Found, Element )
+      END IF
+      IF ( HasLorentzVelocityKeyword ) THEN
+        CALL GetRealVector(BodyForce, Lorentz_velo, 'Lorentz velocity', WithVelocity)
+      END IF
+      IF ( HasAngularVelocityKeyword ) THEN
+        omega_velo = ListGetCReal(BodyForce,'Angular velocity', WithAngularVelocity)
+      END IF
     END IF
 
     !Numerical integration:
