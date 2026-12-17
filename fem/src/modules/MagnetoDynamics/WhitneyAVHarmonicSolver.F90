@@ -211,6 +211,7 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
 !------------------------------------------------------------------------------
   USE MagnetoDynamicsUtils
   USE CircuitUtils
+!$ USE omp_lib
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -227,7 +228,7 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   LOGICAL :: ExtNewton, StrandedHomogenization
   LOGICAL, ALLOCATABLE, SAVE :: TreeEdges(:)
 
-  INTEGER :: n,nb,nd,t,istat,i,j,k,l,nNodes,Active,FluxCount=0
+  INTEGER :: n,nb,nd,t,istat,i,j,k,l,nNodes,Active,FluxCount=0,Nmax
   INTEGER :: NoIterationsMin, NoIterationsMax
   INTEGER :: NewtonIter
   INTEGER, POINTER :: Perm(:)
@@ -237,7 +238,6 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   COMPLEX(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:), JFixFORCE(:),JFixVec(:,:)
   COMPLEX(KIND=dp), ALLOCATABLE :: LOAD(:,:), Acoef(:), Tcoef(:,:,:)
   COMPLEX(KIND=dp), ALLOCATABLE :: LamCond(:)
-  COMPLEX(KIND=dp), POINTER :: Acoef_t(:,:,:) => NULL()
 
   REAL(KIND=dp) :: Norm, Omega
   REAL(KIND=dp), ALLOCATABLE :: RotM(:,:,:), GapLength(:), MuParameter(:), SkinCond(:), ReLoad(:,:)
@@ -271,7 +271,7 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   TYPE(Solver_t), POINTER :: pSolver
 
 
-  SAVE MASS, STIFF, LOAD, ReLOAD, FORCE, Tcoef, JFixVec, JFixFORCE, Acoef, Acoef_t, &
+  SAVE MASS, STIFF, LOAD, ReLOAD, FORCE, Tcoef, JFixVec, JFixFORCE, Acoef, &
      Cwrk, Cwrk_im, LamCond, LamThick, AllocationsDone, RotM, GapLength, MuParameter, SkinCond
 !------------------------------------------------------------------------------
   IF ( .NOT. ASSOCIATED( Solver % Matrix ) ) RETURN
@@ -327,6 +327,7 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   !---------------------------------------------------------------
   Mesh => GetMesh()
   nNodes = Mesh % NumberOfNodes
+  Nmax = Mesh % MaxElementDOFs
   Perm => Solver % Variable % Perm
 
   A => GetMatrix()
@@ -467,15 +468,28 @@ CONTAINS
     CALL DefaultInitialize()
     Active = GetNOFActive()
 
-    DO t=1,active
+    !$omp parallel
+    BLOCK
+      INTEGER :: i,j,k,n,nd,t
+      TYPE(Element_t), POINTER :: Element
+      TYPE(ValueList_t), POINTER :: BodyForce, Material, CompParams
+      COMPLEX(KIND=dp) :: MASS(Nmax,Nmax), STIFF(Nmax,Nmax), FORCE(Nmax), &
+          JFixFORCE(Nmax), JFixVec(3,Nmax), LOAD(7,Nmax), Tcoef(3,3,Nmax), &
+          Acoef(Nmax), LamCond(Nmax), JACC(Nmax,Nmax)
+      COMPLEX(KIND=dp), POINTER :: Acoef_t(:,:,:)
+      REAL(KIND=dp) :: RotM(3,3,Nmax), ReLOAD(3,Nmax), LamThick(Nmax)
+      REAL(KIND=dp) :: CurrAmp, Omega
+      LOGICAL :: FoundMagnetization, Found, ConstraintActive, GotCoil, &
+          CoilBody, StrandedHomogenization, LaminateStack, &
+          HasTensorReluctivity, ElemJACC
+      CHARACTER(LEN=MAX_NAME_LEN) :: CoilType, LaminateStackModel
+
+      !$omp do schedule(static)
+      DO t=1,active
        Element => GetActiveElement(t)
        n  = GetElementNOFNodes() ! vertices
        nd = GetElementNOFDOFs()  ! dofs
-
-       IF (SIZE(Tcoef,3) /= n) THEN
-         DEALLOCATE(Tcoef)
-         ALLOCATE(Tcoef(3,3,n))
-       END IF
+       Acoef_t => NULL()
 
        LOAD = 0.0d0
        BodyForce => GetBodyForce()
@@ -521,7 +535,7 @@ CONTAINS
        RotM = 0._dp
        ConstraintActive = .TRUE.
        IF (ASSOCIATED(CompParams)) THEN
-         CoilType = GetString(CompParams, 'Coil Type', Found)
+         CALL GetStringThreadSafe(CompParams, 'Coil Type', CoilType, Found)
          IF (Found) THEN
            SELECT CASE (CoilType)
            CASE ('stranded')
@@ -565,9 +579,9 @@ CONTAINS
 !------------------------------------------------------------------------------
 !        Read conductivity values (might be a tensor)
 !------------------------------------------------------------------------------
-         Tcoef = GetCMPLXElectricConductivityTensor(Element, n, CoilBody, CoilType)
+         Tcoef(:,:,1:n) = GetCMPLXElectricConductivityTensor(Element, n, CoilBody, CoilType)
 
-         LaminateStackModel = GetString( Material, 'Laminate Stack Model', LaminateStack )
+         CALL GetStringThreadSafe(Material, 'Laminate Stack Model', LaminateStackModel, LaminateStack)
        END IF
 
        LamThick=0d0
@@ -601,7 +615,9 @@ CONTAINS
        !----------------------------------------
        CALL LocalMatrix( MASS, STIFF, FORCE, JFixFORCE, JFixVec, LOAD, &
           Tcoef, Acoef, LaminateStack, LaminateStackModel, LamThick, &
-          LamCond, CoilBody, CoilType, RotM, ConstraintActive, Element, n, nd, PiolaVersion, SecondOrder )
+          LamCond, CoilBody, CoilType, RotM, ConstraintActive, Element, n, nd, PiolaVersion, SecondOrder, &
+          BodyForce, Material, Acoef_t, HasTensorReluctivity, Omega, JACC, ElemJACC )
+       IF (ASSOCIATED(Acoef_t)) DEALLOCATE(Acoef_t)
 
        !Update global matrix and rhs vector from local matrix & vector:
        !---------------------------------------------------------------
@@ -614,6 +630,7 @@ CONTAINS
        ! 2) The source terms at the surface to determine the direction
        !-------------------------------------------------------------------
        IF( JFixSolve ) THEN
+         !$omp critical(whitney_harmonic_jfix_update)
          JFixRhsC(JFixVar % Perm(Element % NodeIndexes)) = &
              JFixRhsC(JFixVar % Perm(Element % NodeIndexes)) + JFixFORCE(1:n)
          DO i=1,n
@@ -621,8 +638,12 @@ CONTAINS
            IF( j > 0 ) JfixSurfaceVecC(3*j-2:3*j) = &
                JfixSurfaceVecC(3*j-2:3*j) + JFixVec(1:3,i)
          END DO
+         !$omp end critical(whitney_harmonic_jfix_update)
        END IF
      END DO
+      !$omp end do
+    END BLOCK
+    !$omp end parallel
 
      IF( JfixSolve ) THEN
        CALL Info('WhitneyAVHarmonicSolver','Solving the fixing potential')
@@ -1386,7 +1407,8 @@ END BLOCK
   SUBROUTINE LocalMatrix( MASS, STIFF, FORCE, JFixFORCE, JFixVec, LOAD, &
       Tcoef, Acoef, LaminateStack, LaminateStackModel, &
       LamThick, LamCond, CoilBody, CoilType, RotM, ConstraintActive, &
-      Element, n, nd, PiolaVersion, SecondOrder )
+      Element, n, nd, PiolaVersion, SecondOrder, &
+      BodyForce, Material, Acoef_t, HasTensorReluctivity, Omega, JACC, ElemJACC )
 !------------------------------------------------------------------------------
     IMPLICIT NONE
     COMPLEX(KIND=dp) :: MASS(:,:), STIFF(:,:), FORCE(:), JFixFORCE(:), JFixVec(:,:)
@@ -1398,6 +1420,12 @@ END BLOCK
     TYPE(Element_t), POINTER :: Element
     INTEGER :: n, nd
     LOGICAL :: PiolaVersion, SecondOrder
+    TYPE(ValueList_t), POINTER :: BodyForce, Material
+    COMPLEX(KIND=dp), POINTER :: Acoef_t(:,:,:)
+    REAL(KIND=dp), INTENT(IN) :: Omega
+    LOGICAL, INTENT(IN) :: HasTensorReluctivity
+    COMPLEX(KIND=dp) :: JACC(:,:)
+    LOGICAL, INTENT(OUT) :: ElemJACC
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3)
     REAL(KIND=dp) :: Basis(n),dBasisdx(n,3),DetJ, &
@@ -1450,13 +1478,7 @@ END BLOCK
     JAC = 0._dp
     Newton = .FALSE.
     ElemJACC = .FALSE.
-    IF ( ExactNewton ) THEN
-      IF ( ALLOCATED(JACC) ) THEN
-        IF ( SIZE(JACC,1) /= nd ) DEALLOCATE(JACC)
-      END IF
-      IF ( .NOT. ALLOCATED(JACC) ) ALLOCATE(JACC(nd,nd))
-      JACC = 0._dp
-    END IF
+    IF ( ExactNewton ) JACC = 0._dp
 
     HasVelocity = .FALSE.
     IF(ASSOCIATED(BodyForce)) THEN
@@ -1465,7 +1487,11 @@ END BLOCK
       HasVelocity = HasAngularVelocity .OR. HasLorenzVelocity
     END IF
 
-    CALL GetPermittivity(GetMaterial(), Permittivity, n)
+    IF (ElectroDynamics .OR. Darwin) THEN
+      CALL GetPermittivity(Material, Permittivity, n)
+    ELSE
+      Permittivity(1:n) = 0._dp
+    END IF
     HBCurve = ListCheckPresent(Material,'H-B Curve')
 
     IF(HBCurve) THEN
