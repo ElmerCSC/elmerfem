@@ -1413,6 +1413,7 @@ END BLOCK
     COMPLEX(KIND=dp) :: mu, C(3,3), L(3), G(3), M(3), JfixPot(n), Nu(3,3)
     COMPLEX(KIND=dp) :: LocalLamCond, JAC(nd,nd), B_ip(3), Aloc(nd), &
           CVelo(3), CVeloSum, Permittivity(nd), P_ip, DAMP(nd,nd)
+    COMPLEX(KIND=dp) :: Cg(3,nd), CW(3,nd), NuR(3,nd), CRot(3,nd)
 
     LOGICAL :: Stat, Newton, HBCurve, &
                HasVelocity, HasLorenzVelocity, HasAngularVelocity
@@ -1657,6 +1658,15 @@ END BLOCK
          END IF
        END IF
 
+       DO i=1,np
+         Cg(:,i) = MATMUL(C, dBasisdx(i,:))
+       END DO
+       DO j=1,nd-np
+         CW(:,j) = MATMUL(C, WBasis(j,:))
+         NuR(:,j) = MATMUL(Nu, RotWBasis(j,:))
+         IF (HasVelocity) CRot(:,j) = MATMUL(C, CrossProduct(velo, RotWBasis(j,:)))
+       END DO
+
        ! Compute element stiffness matrix and force vector:
        ! --------------------------------------------------
 
@@ -1677,7 +1687,7 @@ END BLOCK
               ! Compute the conductivity term <C grad V,grad v> for stiffness
               ! matrix (anisotropy taken into account)
               ! -------------------------------------------
-              STIFF(p,q) = STIFF(p,q) + SUM(MATMUL(C, dBasisdx(q,:)) * dBasisdx(p,:))*detJ*IP % s(t)
+              STIFF(p,q) = STIFF(p,q) + SUM(Cg(:,q) * dBasisdx(p,:))*detJ*IP % s(t)
             END DO
             DO j=1,nd-np
               q = j+np
@@ -1686,7 +1696,7 @@ END BLOCK
               ! stiffness matrix (anisotropy taken into account)
               ! -------------------------------------------
               DAMP(p,q) = DAMP(p,q) + &
-                  SUM(MATMUL(C,Wbasis(j,:))*dBasisdx(i,:))*detJ*IP % s(t)
+                  SUM(CW(:,j)*dBasisdx(i,:))*detJ*IP % s(t)
 
               IF(ElectroDynamics) THEN
                 MASS(p,q) = MASS(p,q) + P_ip*SUM(WBasis(j,:)*dBasisdx(i,:))*detJ*IP % s(t)
@@ -1695,7 +1705,7 @@ END BLOCK
               ! Compute the conductivity term <C grad V, eta> for
               ! stiffness matrix (anisotropy taken into account)
               ! ------------------------------------------------
-              STIFF(q,p) = STIFF(q,p) + SUM(MATMUL(C, dBasisdx(i,:))*WBasis(j,:))*detJ*IP % s(t)
+              STIFF(q,p) = STIFF(q,p) + SUM(Cg(:,i)*WBasis(j,:))*detJ*IP % s(t)
 
               IF(ElectroDynamics .OR. Darwin) THEN
                 DAMP(q,p) = DAMP(q,p) + &
@@ -1710,15 +1720,7 @@ END BLOCK
            p = i
            DO j=1,nd-np
              q = j+np
-             RotWJ(1:3) = RotWBasis(j,1:3)
-
-             CVelo(1:3) = C(1:3,1)*(velo(2)*RotWJ(3) - velo(3)*RotWJ(2))
-             CVelo(1:3) = CVelo(1:3) + C(1:3,2)*(-velo(1)*RotWJ(3) + velo(3)*RotWJ(1))
-             CVelo(1:3) = CVelo(1:3) + C(1:3,3)*(velo(1)*RotWJ(2) - velo(2)*RotWJ(1))
-             CVeloSum = REAL(0,dp)
-             DO k=1,3
-               CVeloSum = CVeloSum + CVelo(k)*dBasisdx(i,k)
-             END DO
+             CVeloSum = SUM(CRot(:,j)*dBasisdx(i,:))
              STIFF(p,q) = STIFF(p,q) - CVeloSum*detJ*IP % s(t)
            END DO
          END DO
@@ -1743,18 +1745,17 @@ END BLOCK
            END IF
 
            IF( HasVelocity ) THEN
-             STIFF(p,q) = STIFF(p,q) &
-                 - SUM(WBasis(i,:)*MATMUL(C,CrossProduct(velo, RotWBasis(j,:))))*detJ*IP%s(t)
+             STIFF(p,q) = STIFF(p,q) - SUM(WBasis(i,:)*CRot(:,j))*detJ*IP%s(t)
            END IF
 
            STIFF(p,q) = STIFF(p,q) + &
-              SUM(MATMUL(Nu, RotWBasis(j,:))*RotWBasis(i,:))*detJ*IP%s(t)
+              SUM(NuR(:,j)*RotWBasis(i,:))*detJ*IP%s(t)
 
            ! Compute the conductivity term <j * omega * C A,eta>
            ! for stiffness matrix (anisotropy taken into account)
            ! ----------------------------------------------------
            IF (CoilType /= 'stranded') DAMP(p,q) = DAMP(p,q) + &
-                SUM(MATMUL(C, WBasis(j,:))*WBasis(i,:))*detJ*IP % s(t)
+                SUM(CW(:,j)*WBasis(i,:))*detJ*IP % s(t)
 
            IF(ElectroDynamics ) THEN
              MASS(p,q) = MASS(p,q) + &
