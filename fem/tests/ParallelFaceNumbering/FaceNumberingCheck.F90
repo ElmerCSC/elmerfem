@@ -15,8 +15,7 @@
 !------------------------------------------------------------------------------
 SUBROUTINE FaceNumberingCheck( Model,Solver,dt,TransientSimulation )
   USE DefUtils
-  USE SParIterComm, ONLY : SParFaceNumbering, SParEdgeNumbering
-  USE mpi
+  USE SParIterComm
   IMPLICIT NONE
   TYPE(Solver_t) :: Solver
   TYPE(Model_t) :: Model
