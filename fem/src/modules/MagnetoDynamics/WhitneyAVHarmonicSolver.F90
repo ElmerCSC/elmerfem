@@ -268,6 +268,12 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   TYPE(Variable_t), POINTER :: CoilCurrentVar
   REAL(KIND=dp) :: CurrAmp
   LOGICAL :: UseCoilCurrent, ElemCurrent, ElectroDynamics, Darwin, EigenSystem
+  LOGICAL :: HasAngularVelocityKeyword, HasLorentzVelocityKeyword, &
+      HasCurrentDensityKeyword, HasCurrentDensityMult, &
+      HasMagnetizationBody, HasMagnetizationMaterial, &
+      HasElectricPotentialKeyword, HasHBKeyword, HasLaminateKeyword
+  REAL(KIND=dp), ALLOCATABLE :: OmegaByBody(:)
+  LOGICAL, ALLOCATABLE :: OmegaKnownByBody(:), OmegaFoundByBody(:)
   TYPE(Solver_t), POINTER :: pSolver
 
 
@@ -330,6 +336,20 @@ SUBROUTINE WhitneyAVHarmonicSolver( Model,Solver,dt,Transient )
   Perm => Solver % Variable % Perm
 
   A => GetMatrix()
+
+  HasAngularVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Angular velocity')
+  HasLorentzVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Lorentz velocity')
+  HasCurrentDensityKeyword = ListCheckPrefixAnyBodyForce(Model,'Current Density')
+  HasCurrentDensityMult = ListCheckPrefixAnyBodyForce(Model,'Current Density Multiplier')
+  HasMagnetizationBody = ListCheckPrefixAnyBodyForce(Model,'Magnetization')
+  HasMagnetizationMaterial = ListCheckPrefixAnyMaterial(Model,'Magnetization')
+  HasElectricPotentialKeyword = ListCheckPrefixAnyBodyForce(Model,'Electric Potential')
+  HasHBKeyword = ListCheckPrefixAnyMaterial(Model,'H-B Curve')
+  HasLaminateKeyword = ListCheckPrefixAnyMaterial(Model,'Laminate Stack Model')
+  ALLOCATE(OmegaByBody(Model % NumberOfBodies))
+  ALLOCATE(OmegaKnownByBody(Model % NumberOfBodies), OmegaFoundByBody(Model % NumberOfBodies))
+  OmegaKnownByBody = .FALSE.
+  OmegaFoundByBody = .FALSE.
 
   IF ( .NOT. AllocationsDone ) THEN
 
@@ -458,7 +478,7 @@ CONTAINS
     LOGICAL :: Converged
 !---------------------------------------------------------------------------------------------
     REAL(KIND=dp) :: Norm, PrevNorm, TOL
-    INTEGER :: i,j,k,n,nd,t,ComponentId
+    INTEGER :: i,j,k,n,nd,t,ComponentId,bid
     REAL(KIND=dp), ALLOCATABLE :: Diag(:)
     LOGICAL  :: FoundMagnetization, Found, ConstraintActive, GotCoil, CircuitDrivenBC
 !---------------------------------------------------------------------------------------------
@@ -493,24 +513,30 @@ CONTAINS
 
        IF ( ASSOCIATED(BodyForce) ) THEN
          ! If not already given by CoilCurrent, request for current density
-         IF( .NOT. GotCoil ) THEN
+         IF( .NOT. GotCoil .AND. HasCurrentDensityKeyword ) THEN
            CALL GetComplexVector( BodyForce, Load(1:3,1:n), 'Current Density', Found )
          END IF
 
-         CurrAmp = ListGetCReal( BodyForce,'Current Density Multiplier',Found )
-         IF(Found) Load(1:3,1:n) = CurrAmp * Load(1:3,1:n)
+         IF (HasCurrentDensityMult) THEN
+           CurrAmp = ListGetCReal( BodyForce,'Current Density Multiplier',Found )
+           IF(Found) Load(1:3,1:n) = CurrAmp * Load(1:3,1:n)
+         END IF
 
-         CALL GetComplexVector( BodyForce, Load(4:6,1:n), &
-             'Magnetization', FoundMagnetization )
+         IF (HasMagnetizationBody) THEN
+           CALL GetComplexVector( BodyForce, Load(4:6,1:n), &
+               'Magnetization', FoundMagnetization )
+         END IF
 
-         Load(7,1:n) = GetReal( BodyForce, 'Electric Potential', Found )
-         Load(7,1:n) = CMPLX( REAL(Load(7,1:n)), &
-             GetReal( BodyForce, 'Electric Potential im', Found), KIND=dp)
+         IF (HasElectricPotentialKeyword) THEN
+           Load(7,1:n) = GetReal( BodyForce, 'Electric Potential', Found )
+           Load(7,1:n) = CMPLX( REAL(Load(7,1:n)), &
+               GetReal( BodyForce, 'Electric Potential im', Found), KIND=dp)
+         END IF
        END IF
 
        Material => GetMaterial( Element )
 
-       IF(ASSOCIATED(Material).AND..NOT.FoundMagnetization) THEN
+       IF(ASSOCIATED(Material).AND..NOT.FoundMagnetization .AND. HasMagnetizationMaterial) THEN
           CALL GetComplexVector( Material, Load(4:6,1:n), &
                  'Magnetization', FoundMagnetization )
        END IF
@@ -549,7 +575,7 @@ CONTAINS
        Acoef = 0.0_dp
        Tcoef = 0.0_dp
        IF ( ASSOCIATED(Material) ) THEN
-         IF (.NOT. ListCheckPresent(Material, 'H-B Curve')) THEN
+         IF (.NOT. HasHBKeyword .OR. .NOT. ListCheckPresent(Material, 'H-B Curve')) THEN
            CALL GetReluctivity(Material,Acoef_t,n,HasTensorReluctivity)
            IF (HasTensorReluctivity) THEN
              IF (size(Acoef_t,1)==1 .AND. size(Acoef_t,2)==1) THEN
@@ -567,7 +593,12 @@ CONTAINS
 !------------------------------------------------------------------------------
          Tcoef = GetCMPLXElectricConductivityTensor(Element, n, CoilBody, CoilType)
 
-         LaminateStackModel = GetString( Material, 'Laminate Stack Model', LaminateStack )
+         IF (HasLaminateKeyword) THEN
+           LaminateStackModel = GetString( Material, 'Laminate Stack Model', LaminateStack )
+         ELSE
+           LaminateStackModel = ''
+           LaminateStack = .FALSE.
+         END IF
        END IF
 
        LamThick=0d0
@@ -595,7 +626,16 @@ CONTAINS
          END SELECT
        END IF
 
-       Omega = GetAngularFrequency(Found=Found,UElement=Element)
+       bid = Element % BodyId
+       IF (OmegaKnownByBody(bid)) THEN
+         Omega = OmegaByBody(bid)
+         Found = OmegaFoundByBody(bid)
+       ELSE
+         Omega = GetAngularFrequency(Found=Found,UElement=Element)
+         OmegaByBody(bid) = Omega
+         OmegaKnownByBody(bid) = .TRUE.
+         OmegaFoundByBody(bid) = Found
+       END IF
 
        !Get element local matrix and rhs vector:
        !----------------------------------------
@@ -1459,14 +1499,22 @@ END BLOCK
     END IF
 
     HasVelocity = .FALSE.
+    HasAngularVelocity = .FALSE.
+    HasLorenzVelocity = .FALSE.
     IF(ASSOCIATED(BodyForce)) THEN
-      CALL GetRealVector( BodyForce, omega_velo, 'Angular velocity', HasAngularVelocity)
-      CALL GetRealVector( BodyForce, lorentz_velo, 'Lorentz velocity', HasLorenzVelocity)
+      IF (HasAngularVelocityKeyword) &
+        CALL GetRealVector( BodyForce, omega_velo, 'Angular velocity', HasAngularVelocity)
+      IF (HasLorentzVelocityKeyword) &
+        CALL GetRealVector( BodyForce, lorentz_velo, 'Lorentz velocity', HasLorenzVelocity)
       HasVelocity = HasAngularVelocity .OR. HasLorenzVelocity
     END IF
 
-    CALL GetPermittivity(GetMaterial(), Permittivity, n)
-    HBCurve = ListCheckPresent(Material,'H-B Curve')
+    IF (ElectroDynamics .OR. Darwin) THEN
+      CALL GetPermittivity(GetMaterial(), Permittivity, n)
+    ELSE
+      Permittivity(1:n) = 0._dp
+    END IF
+    HBCurve = HasHBKeyword .AND. ListCheckPresent(Material,'H-B Curve')
 
     IF(HBCurve) THEN
       Newton = GetLogical( SolverParams,'Newton-Raphson iteration',Found)
