@@ -705,7 +705,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    LOGICAL :: LayerBC, CircuitDrivenBC
    REAL(KIND=dp) :: SurfPower, corr
    INTEGER :: jh_k, ComponentId
-   REAL, ALLOCATABLE :: SurfWeight(:)
+   REAL(KIND=dp), ALLOCATABLE :: SurfWeight(:)
    TYPE(ValueHandle_t), SAVE :: mu_h
    REAL(KIND=dp), POINTER :: muTensor(:,:)
    LOGICAL :: HasReluctivityFunction, HBIntegProblem, MaterialExponents, TopoOptNu
@@ -2186,8 +2186,8 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
            IF ( CalculateFluxLinkage ) THEN
              BLOCK
                INTEGER :: CompId
-               REAL :: virtual_current(3)
-               REAL :: electrode_area
+               REAL(KIND=dp) :: virtual_current(3)
+               REAL(KIND=dp) :: electrode_area
                COMPLEX(KIND=dp) :: curdens(3)
                LOGICAL :: UseVirtualCurrent
                UseVirtualCurrent=.false.

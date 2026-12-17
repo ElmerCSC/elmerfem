@@ -246,6 +246,12 @@ SUBROUTINE CircuitsAndDynamics( Model,Solver,dt,TransientSimulation )
     ALLOCATE(Ckt % CrtPrev(Ckt % Circuit_tot_n))
     Ckt % CrtPrev = 0._dp
     Ckt % CrtHist = 0
+    IF(ALLOCATED(Ckt % CrtAcc)) DEALLOCATE(Ckt % CrtAcc)
+    IF(ALLOCATED(Ckt % CrtAcc2)) DEALLOCATE(Ckt % CrtAcc2)
+    ALLOCATE(Ckt % CrtAcc(Ckt % Circuit_tot_n), Ckt % CrtAcc2(Ckt % Circuit_tot_n))
+    Ckt % CrtAcc = 0._dp
+    Ckt % CrtAcc2 = 0._dp
+    Ckt % CrtAccValid = .FALSE.
   END IF
 
   ! Not from the local: it is only assigned inside the build block above.
@@ -300,7 +306,15 @@ SUBROUTINE CircuitsAndDynamics( Model,Solver,dt,TransientSimulation )
     END IF
 
     CALL Circuits_ToMeshVariable(Solver,Ckt % Crt)
+
+    ! Advance the rate history over the step that just finished, now that its
+    ! end values are in Crt and its start values in CrtPrev.
+    IF( TransientSimulation .AND. ASolver % TimeOrder == 2 .AND. Ckt % CrtHist == 2 ) THEN
+      CALL UpdateRateHistory()
+    END IF
   END IF
+  ! After the history update, which needs the size of the step that finished.
+  Ckt % CrtDt = dt
 
   max_element_dofs = Model % Mesh % MaxElementDOFs
   Circuits => Model % CircuitModel % Circuits
@@ -755,7 +769,10 @@ CONTAINS
         END IF
       END SELECT
 
-      localC = SUM(Tcoef(1,1,1:nn) * Basis(1:nn))
+      ! The conductivity along the wire, sigma_33, as the harmonic driver uses (and
+      ! as its homogenization model sets). This used to take sigma_11, so with an
+      ! anisotropic conductivity the transient and harmonic resistances differed.
+      localC = SUM(Tcoef(3,3,1:nn) * Basis(1:nn))
 
       IF (.NOT. Comp % UseCoilResistance) THEN
         ! I * R, where
@@ -814,7 +831,8 @@ CONTAINS
     INTEGER, POINTER :: PS(:)
     TYPE(Matrix_t), POINTER :: CM
     REAL(KIND=dp) :: Basis(nd), DetJ, x,POT(nd),pPOT(nd),ppPOT(nd),pVel(nd),pAcc(nd),pAcc2(nd),  &
-                    tscl, ascl, bscl, alpha, beta, gamma, delta, prevV, param_a, param_b
+                    tscl, ascl, bscl, alpha, beta, gamma, delta, prevV, param_a, param_b, &
+                    rV, hV
     REAL(KIND=dp) :: dBasisdx(nd,3)
     REAL(KIND=dp) :: LondonLambda(nn)
     REAL(KIND=dp) :: LondonLambda_ip, Permittivity(nn), LocalP
@@ -892,6 +910,7 @@ CONTAINS
         pAcc2(1:nd) = pAcc(1:nd)
       END IF
       prevV = Crt(vvarId-nm)
+      CALL RateCoeffs(vvarId-nm, rV, hV)
       CALL GetPermittivity(Material, Permittivity, nn)
     ELSE
       CALL GetLocalSolution(pPOT,UElement=Element,USolver=ASolver,tstep=-1)
@@ -962,11 +981,12 @@ CONTAINS
       CALL AddToMatrixElement(CM, vvarId, vvarId, val)
 
       IF(Asolver % TimeOrder==2) THEN
+        ! (eps d/dt grad V, grad si), dV/dt = rV*V + hV, see RateCoeffs().
         IF(dim==2) val = IP % s(t)*detJ*localP*grads_coeff**2*circ_eq_coeff
         IF(dim==3) val = IP % s(t)*detJ*localP*SUM(gradv*gradv)
 
-        CALL AddToMatrixElement(CM, vvarId, vvarId, val/dt)
-        CM % RHS(vvarId) = CM % RHS(vvarId) + val*prevV/dt
+        CALL AddToMatrixElement(CM, vvarId, vvarId, rV*val)
+        CM % RHS(vvarId) = CM % RHS(vvarId) - hV*val
       END IF
 
       IF ( LondonEquations ) THEN
@@ -1009,11 +1029,15 @@ CONTAINS
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), tscl * val * localC/dt)
             CM % RHS(vvarid) = CM % RHS(vvarid) + pPOT(q) * val * localC/dt
           ELSE
-            ! 1st time derivative
+            ! 1st time derivative. The acceleration history is pAcc2, as in the
+            ! damping term of Time2ndOrder(): column 7 for generalized-alpha, and
+            ! the same as pAcc for Bossak. It used to be pAcc, so with
+            ! generalized-alpha the circuit current disagreed with the field's
+            ! own dA/dt from the third timestep on.
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), &
                   val * localC * gamma/(beta*dt) )
             CM % RHS(vvarid) = CM % RHS(vvarid) + val * localC*( gamma/(beta*dt)*pPot(q) + &
-               (gamma/beta-1)*pVel(q) - ((1-gamma)+gamma*(1-1/(2*beta)))*dt*pAcc(q) )
+               (gamma/beta-1)*pVel(q) - ((1-gamma)+gamma*(1-1/(2*beta)))*dt*pAcc2(q) )
 
             ! 2nd time derivative
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), &
@@ -1024,11 +1048,13 @@ CONTAINS
                     delta/(1-delta)*pAcc(q) - &
                       ((1-alpha)*(1-1/(2*beta))+alpha)/(1-delta)*pAcc2(q) )
 
-            IF(dim==2) val = IP % s(t)*detJ*localC*basis(j)*grads_coeff
-            IF(dim==3) val = IP % s(t)*detJ*localC*SUM(gradv*Wbasis(j,:))
+            ! (eps d/dt grad V, a'): the displacement current part of the
+            ! coupling, so the permittivity as in WhitneyAVSolver, not sigma.
+            IF(dim==2) val = IP % s(t)*detJ*localP*basis(j)*grads_coeff
+            IF(dim==3) val = IP % s(t)*detJ*localP*SUM(gradv*Wbasis(j,:))
             val = val * Comp % VoltageFactor
-            CALL AddToMatrixElement(CM, PS(indexes(q)), vvarId, val /  dt)
-            CM % RHS(PS(indexes(q))) = CM % RHS(PS(indexes(q))) + prevV * val / dt
+            CALL AddToMatrixElement(CM, PS(indexes(q)), vvarId, rV*val)
+            CM % RHS(PS(indexes(q))) = CM % RHS(PS(indexes(q))) - hV*val
           END IF
         END IF
 
@@ -1291,6 +1317,128 @@ CONTAINS
 !------------------------------------------------------------------------------
   END SUBROUTINE SetBDFWeights
 !------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Newmark parameters of the A solver's second order scheme, exactly as
+!> Time2ndOrder() and Update2ndOrder() derive them. GA tells generalized-alpha
+!> (param_b = rho_inf >= 0) from Bossak.
+!------------------------------------------------------------------------------
+  SUBROUTINE NewmarkParams(Alpha, Beta, Gamma, Delta, GA)
+    REAL(KIND=dp) :: Alpha, Beta, Gamma, Delta
+    LOGICAL :: GA
+    REAL(KIND=dp) :: rinf
+
+    GA = ( ASolver % Beta >= 0 )
+    IF( GA ) THEN
+      rinf = ASolver % Beta
+      Alpha = (2*rinf-1)/(rinf+1)
+      Beta  = 1/(rinf+1)**2
+      Gamma = (3-rinf)/(2*(rinf+1))
+      Delta = rinf/(rinf+1)
+    ELSE
+      Alpha = ASolver % Alpha
+      Gamma = 0.5_dp - Alpha
+      Beta  = (1-Alpha)**2/4
+      Delta = 0.0_dp
+    END IF
+  END SUBROUTINE NewmarkParams
+
+!------------------------------------------------------------------------------
+!> The rate of circuit variable i at the new time level as rV*x + hV, x being
+!> its new value.
+!>
+!> With the A solver second order in time, the circuit variable x (a massive
+!> coil voltage) enters the field equation as eps d/dt grad x next to
+!> eps d2A/dt2. The two have to be discretized alike: E = -dA/dt - grad x and
+!> eps dE/dt is the displacement current, and only then does it vanish
+!> whenever E is constant. So x is taken for the Newmark velocity of its time
+!> integral Phi, and dx/dt for Phi's acceleration as the mass term of
+!> Time2ndOrder() sees it (Bossak / generalized-alpha weighted). Eliminating
+!> Phi's new value through the velocity relation leaves an affine function of
+!> x. Backward Euler, which this used to be, is first order and differs from
+!> the field's treatment, so a constant E did not give a zero displacement
+!> current unless x was linear in time.
+!>
+!> The first step has no acceleration history and is backward Euler, which
+!> amounts to taking Phi's acceleration constant over it. See UpdateRateHistory().
+!------------------------------------------------------------------------------
+  SUBROUTINE RateCoeffs(i, rV, hV)
+    INTEGER :: i
+    REAL(KIND=dp) :: rV, hV
+    REAL(KIND=dp) :: Alpha, Beta, Gamma, Delta, c1, c2, c3, c4, xn, an, a2n, astar, a2b
+    LOGICAL :: GA
+
+    xn = Ckt % Crt(i)
+    IF( .NOT. Ckt % CrtAccValid ) THEN
+      rV = 1.0_dp/dt
+      hV = -xn/dt
+      RETURN
+    END IF
+
+    CALL NewmarkParams(Alpha, Beta, Gamma, Delta, GA)
+    an  = Ckt % CrtAcc(i)
+    a2n = Ckt % CrtAcc2(i)
+
+    ! As Update2ndOrder() (velocity relation) and Time2ndOrder() (mass term):
+    ! both use the column 7 history for generalized-alpha, column 5 for Bossak.
+    astar = an
+    IF( GA ) astar = a2n
+    a2b = astar
+
+    c1 = (1-Alpha)/(1-Delta)/(Beta*dt**2)
+    c2 = (1-Alpha)/(1-Delta)/(Beta*dt)
+    c3 = Delta/(1-Delta)
+    c4 = ((1-Alpha)*(1-1/(2*Beta))+Alpha)/(1-Delta)
+
+    ! Phi_new - Phi_n = Beta*dt/Gamma * ( x + (Gamma-Beta)/Beta*x_n + dt*(Gamma-2*Beta)/(2*Beta)*astar )
+    rV = c1*Beta*dt/Gamma
+    hV = rV*( (Gamma-Beta)/Beta*xn + dt*(Gamma-2*Beta)/(2*Beta)*astar ) &
+        - c2*xn - c3*an + c4*a2b
+  END SUBROUTINE RateCoeffs
+
+!------------------------------------------------------------------------------
+!> Advance the acceleration history of RateCoeffs() over the step that just
+!> finished: CrtPrev holds the values at its start, Crt those at its end, and
+!> CrtDt its size. Update2ndOrder() for Phi, with Phi's increment recovered
+!> from the velocity relation. The first time the acceleration is taken
+!> constant over the step, matching the backward Euler step RateCoeffs() made.
+!------------------------------------------------------------------------------
+  SUBROUTINE UpdateRateHistory()
+    REAL(KIND=dp) :: Alpha, Beta, Gamma, Delta, h, xo, xn, a, a2, astar, dx, p2
+    LOGICAL :: GA
+    INTEGER :: i
+
+    h = Ckt % CrtDt
+    IF( h <= 0 ) RETURN
+
+    IF( .NOT. Ckt % CrtAccValid ) THEN
+      Ckt % CrtAcc = ( Ckt % Crt - Ckt % CrtPrev ) / h
+      Ckt % CrtAcc2 = Ckt % CrtAcc
+      Ckt % CrtAccValid = .TRUE.
+      RETURN
+    END IF
+
+    CALL NewmarkParams(Alpha, Beta, Gamma, Delta, GA)
+    DO i=1,SIZE(Ckt % Crt)
+      xo = Ckt % CrtPrev(i)
+      xn = Ckt % Crt(i)
+      a  = Ckt % CrtAcc(i)
+      a2 = Ckt % CrtAcc2(i)
+      astar = a
+      IF( GA ) astar = a2
+      dx = Beta*h/Gamma*( xn + (Gamma-Beta)/Beta*xo + h*(Gamma-2*Beta)/(2*Beta)*astar )
+      IF( .NOT. GA ) THEN
+        Ckt % CrtAcc(i) = 1/(Beta*h**2)*dx - 1/(Beta*h)*xo - (1-2*Beta)/(2*Beta)*a
+        Ckt % CrtAcc2(i) = Ckt % CrtAcc(i)
+      ELSE
+        p2 = (1-Alpha)/(1-Delta)/(Beta*h**2)*dx - (1-Alpha)/(1-Delta)/(Beta*h)*xo &
+            - Delta/(1-Delta)*a - (1-Alpha-2*Beta)/(1-Delta)/(2*Beta)*a2
+        Ckt % CrtAcc2(i) = (1-Delta)/(1-Alpha)*p2 + Delta/(1-Alpha)*a - Alpha/(1-Alpha)*a2
+        Ckt % CrtAcc(i) = p2
+      END IF
+    END DO
+  END SUBROUTINE UpdateRateHistory
 
 !------------------------------------------------------------------------------
   SUBROUTINE SetDynamicAngle()

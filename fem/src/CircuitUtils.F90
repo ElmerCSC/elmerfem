@@ -428,6 +428,10 @@ CONTAINS
     IF( ALLOCATED(Ckt % Crt) ) DEALLOCATE(Ckt % Crt)
     IF( ALLOCATED(Ckt % CrtPrev) ) DEALLOCATE(Ckt % CrtPrev)
     Ckt % CrtHist = 0
+    IF( ALLOCATED(Ckt % CrtAcc) ) DEALLOCATE(Ckt % CrtAcc)
+    IF( ALLOCATED(Ckt % CrtAcc2) ) DEALLOCATE(Ckt % CrtAcc2)
+    Ckt % CrtAccValid = .FALSE.
+    Ckt % CrtDt = 0.0_dp
     IF( ALLOCATED(Ckt % MultName) ) DEALLOCATE(Ckt % MultName)
     Ckt % Tstep = -1
     Ckt % Parallel = .FALSE.
@@ -2039,8 +2043,11 @@ END FUNCTION isComponentName
       Comp % ElArea = ParallelReduction(Comp % ElArea)
     END IF
 
-    ! Add this to list since no need to compute this twice
-    CALL ListAddConstReal(CompParams,'Electrode Area',Comp % ElArea )
+    ! Not stored back as "Electrode Area" in the component list. It used to be,
+    ! to save computing it twice, but ReadComponents() then took it for a value
+    ! given by the user, so a rebuild after the mesh changed (CircuitsCheckStale)
+    ! kept the area of the old mesh. It is computed once per build anyway and
+    ! is kept in Comp % ElArea, which is where GetComponentArea() reads it from.
   ELSE
     BCid = 0
 
@@ -3713,8 +3720,7 @@ CONTAINS
     OPTIONAL :: Cols
     INTEGER :: Rows(:), Cols(:), Cnts(:)
     INTEGER :: Indexes(nd)
-    INTEGER :: p,j,q,vpolord,vpolordtest,vpolord_tot,&
-      dofId,dofIdtest,vvarId, nm
+    INTEGER :: p,j,k,q,vpolord,vpolord_tot,dofId,vvarId,nm
     LOGICAL :: dofsdone
     INTEGER :: MyGen = -1
     INTEGER, POINTER :: PS(:)
@@ -3745,41 +3751,42 @@ CONTAINS
     vvarId = Comp % vvar % ValueId
     vpolord_tot = Comp % vvar % pdofs - 1
 
-    DO vpolordtest=0,vpolord_tot ! V'(alpha)
-      dofIdtest = AddIndex(vpolordtest + 1) + vvarId
-      DO vpolord = 0, vpolord_tot ! V(alpha)
-        dofId = AddIndex(vpolord + 1) + vvarId
-        IF (PRESENT(Cols)) THEN
-          CALL CreateMatElement(Rows, Cols, Cnts, dofIdtest+nm, dofId+nm, harm)
-        ELSE
-          CALL CountMatElement(Rows, Cnts, dofIdtest+nm, 1, harm)
-        END IF
-      END DO
+    ! The polynomial dof x polynomial dof block is not created here: it belongs to
+    ! the component, not to the element, and CreateComponentEquations() and
+    ! CountComponentEquations() already create it once. It used to be created
+    ! again for every element of the coil, as were the field couplings below for
+    ! every element sharing a dof, which left the circuit matrix with several
+    ! times as many entries as distinct positions (4.8x in circuits_transient_foil).
+    ! The merge into the collection matrix summed the copies, so only memory and
+    ! time were lost. The field dofs are now flagged in Done, as for the
+    ! stranded and massive coils.
+    DO j=1,ncdofs
+      q=j
+      IF (dim == 3) q=q+nn
+      k = Indexes(q)
 
-      DO j=1,ncdofs
-        q=j
-        IF (dim == 3) q=q+nn
-        IF (PRESENT(Cols)) THEN
-          q = PS(Indexes(q))
-          IF (harm) q = ReIndex(q)
-          CALL CreateMatElement(Rows, Cols, Cnts, dofIdtest+nm, q, harm)
-        ELSE
-          CALL CountMatElement(Rows, Cnts, dofIdtest+nm, 1, harm)
-        END IF
-      END DO
-    END DO
+      IF( ASSOCIATED( CurrentModel % Mesh % PeriodicPerm ) ) THEN
+        ! If we have periodicity eliminated only flag the master in Done
+        p = CurrentModel % Mesh % PeriodicPerm(k)
+        IF( p > 0 ) k = p
+      END IF
 
-    DO vpolord = 0, vpolord_tot ! V(alpha)
-      dofId = AddIndex(vpolord + 1) + vvarId
-      DO j=1,ncdofs
-        q=j
-        IF (dim == 3) q=q+nn
-        q = PS(Indexes(q))
-        IF (harm) q = ReIndex(q)
+      IF (Done(k)) CYCLE
+      Done(k) = .TRUE.
+
+      k = PS(k)
+      IF (harm) k = ReIndex(k)
+
+      DO vpolord = 0, vpolord_tot
+        dofId = AddIndex(vpolord + 1) + vvarId + nm
         IF (PRESENT(Cols)) THEN
-          CALL CreateMatElement(Rows, Cols, Cnts, q, dofId+nm, harm)
+          ! (sigma d/dt a, V'(alpha) grad si): polynomial row, field column
+          CALL CreateMatElement(Rows, Cols, Cnts, dofId, k, harm)
+          ! (sigma V(alpha) grad v0, a'): field row, polynomial column
+          CALL CreateMatElement(Rows, Cols, Cnts, k, dofId, harm)
         ELSE
-          CALL CountMatElement(Rows, Cnts, q, 1, harm)
+          CALL CountMatElement(Rows, Cnts, dofId, 1, harm)
+          CALL CountMatElement(Rows, Cnts, k, 1, harm)
         END IF
       END DO
     END DO

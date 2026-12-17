@@ -1306,6 +1306,15 @@ MODULE Types
     ! real history (0..2) since the structures were built.
     REAL(KIND=dp), ALLOCATABLE :: Crt(:), CrtPrev(:)
     INTEGER :: CrtHist = 0
+    ! For an A solver second order in time: every circuit variable x is treated
+    ! as the Newmark velocity of a time integral of it, so that its rate dx/dt
+    ! is discretized exactly as the acceleration of the field. CrtAcc and
+    ! CrtAcc2 are that integral's acceleration history (the columns 2 and 6 of
+    ! a 2nd order PrevValues), valid once CrtAccValid is set; CrtDt is the
+    ! timestep size of the last assembly.
+    REAL(KIND=dp), ALLOCATABLE :: CrtAcc(:), CrtAcc2(:)
+    LOGICAL :: CrtAccValid = .FALSE.
+    REAL(KIND=dp) :: CrtDt = 0.0_dp
     INTEGER :: Tstep = -1
     LOGICAL :: Parallel = .FALSE.
     CHARACTER(:), ALLOCATABLE :: MultName
