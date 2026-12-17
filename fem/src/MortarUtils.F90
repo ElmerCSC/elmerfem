@@ -9894,7 +9894,9 @@ CONTAINS
         coordprod = (x1-x2)*(xm1-xm2) + (y1-y2)*(ym1-ym2)
       END IF
 
-      indexprod = (k1-k2)*(km1-km2)
+      ! Promote before multiplying: with more than ~46 341 nodes between the
+      ! two ends of an edge the INTEGER product overflows and flips its sign.
+      indexprod = REAL(k1-k2,dp) * REAL(km1-km2,dp)
 
       ! When Gradient Basis Functions = True, only the first edge DOF
       ! depends on the orientation of the edge
