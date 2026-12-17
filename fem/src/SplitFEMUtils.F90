@@ -393,6 +393,14 @@ CONTAINS
       ALLOCATE(XiPerm(SIZE(PhiPerm)))
       XiPerm = PhiPerm
 
+      ! The extruded structure of the (original) mesh does not change between calls, so
+      ! TopPointer and BotPointer are kept. Detect again only if the mesh size differs.
+      IF( ASSOCIATED(TopPointer) ) THEN
+        IF( SIZE(TopPointer) /= nn + ne ) THEN
+          DEALLOCATE(TopPointer,BotPointer)
+          TopPointer => NULL(); BotPointer => NULL()
+        END IF
+      END IF
       IF(.NOT. ASSOCIATED(TopPointer) ) THEN
         CALL ListAddNewInteger( Solver % Values,'Active Coordinate',3)
         CALL DetectExtrudedStructure( Mesh, Solver, &
@@ -446,7 +454,6 @@ CONTAINS
           END IF
         END IF
       END DO
-      DEALLOCATE(TopPointer,BotPointer)
     ELSE
       XiPerm => PhiPerm      
     END IF
