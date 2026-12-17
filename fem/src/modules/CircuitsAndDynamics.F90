@@ -672,7 +672,7 @@ CONTAINS
       IF(.NOT. Found) CoilWVecVarname = 'W Vector E'
       CALL ListInitElementVariable(Wvec_h, CoilWVecVarname)
 
-      CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree )
+      CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
       ! Only in 3D: every use of it below is inside a dim == 3 test, and a 2D
       ! case is not expected to have a wire direction potential at all.
       Wpot => NULL()
@@ -850,7 +850,7 @@ CONTAINS
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_massive','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -1091,7 +1091,7 @@ CONTAINS
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_foil_winding','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -1978,7 +1978,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_stranded','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree )
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -2154,7 +2154,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_massive','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -2452,7 +2452,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_foil_winding','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
