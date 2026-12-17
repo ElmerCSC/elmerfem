@@ -2240,6 +2240,13 @@ CONTAINS
        EdgesDone = .FALSE.; FacesDone = .FALSE.
        IF ( ASSOCIATED( Element % EdgeIndexes ) ) THEN
          EdgesDone = .TRUE.
+         EDOFs = 0
+         IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
+           EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
+         ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
+! TO DO: This is not yet perfect; cf. what is done in InitialPermutation
+           EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
+         END IF
          DO j=1,Element % Type % NumberOFEdges
            Edge => Solver % Mesh % Edges( Element % EdgeIndexes(j) )
            IF (Edge % Type % ElementCode == Element % Type % ElementCode) THEN
@@ -2253,13 +2260,6 @@ CONTAINS
              END IF
            END IF
 
-           EDOFs = 0
-           IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
-             EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
-           ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
-! TO DO: This is not yet perfect; cf. what is done in InitialPermutation
-             EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
-           END IF
            n = n + EDOFs
          END DO
        END IF
