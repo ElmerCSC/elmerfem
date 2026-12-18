@@ -23,6 +23,11 @@
             <DefaultValue> "SSTKOmega" "SSTKOmega" </DefaultValue>
          </Parameter>
 
+         <Parameter Widget="Edit" >
+            <Name > Variable </Name>
+            <DefaultValue> "ko[Kinetic Energy:1 Kinetic Dissipation:1]" </DefaultValue>
+         </Parameter>
+         
          <Parameter Widget="Label"> <Name>Additional Variables</Name> </Parameter>
          <Parameter Widget="Edit">
            <Name> Exported Variable 1 </Name>
@@ -154,7 +159,7 @@
            <Name> Komega Wall Law </Name>
            <SifName> Wall Law </SifName>
            <Activate> /SST K-Omega/BoundaryCondition/Boundary Layer Thickness </Activate>
-           <Activate> /SST K-Omega/BoundaryCondition/Su </Activate>
+           <Activate> /SST K-Omega/BoundaryCondition/Surface Roughness </Activate>
          </Parameter>
 
          <Parameter  Widget="Edit" Enabled="False">
