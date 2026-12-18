@@ -1,0 +1,120 @@
+! Eigenmode ports in a lossy waveguide: the port BC uses the complex propagation constant.
+!
+! A PEC waveguide (20 mm x 10 mm, 10 mm long) filled with a lossy dielectric
+! (relative permittivity 1 + 0.05 i) at 10 GHz carries only the TE10 mode, with
+! beta = 0.13897 + 0.0079018 i 1/mm on this mesh. The guide is uniform, so the ports
+! are matched: S11 = S22 = 0 and |S21| = |S12| = exp(-Im(beta) L) = 0.92402. This run
+! gives |S11| = 4e-6 and |S21| = 0.92403 (S is written to SMatrix.dat). With only
+! Re(beta) in the port BC the ports reflect: |S11| = 0.052.
+!
+! Normalized units: eps0 = mu0 = 1 and lengths in mm, so that the angular frequency is
+! k0 = 2 pi f / c in 1/mm.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "waveguide"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = "Steady State"
+  Steady State Max Iterations = 1
+End
+
+Constants
+  Permeability of Vacuum = 1.0
+  Permittivity of Vacuum = 1.0
+End
+
+! k0 = 2 pi 10 GHz / c in 1/mm:
+$ w = 2*pi*10.0e9/299792458.0/1000.0
+
+Solver 1
+  Equation = "Port mode"
+  Procedure = "EMPort" "EMPortSolver"
+  Angular Frequency = Real $ w
+  Use Piola Transform = True
+  Linear System Solver = "Direct"
+  Linear System Direct Method = Umfpack
+  Eigen Analysis = True
+  Eigen System Values = 3
+  Eigen System Convergence Tolerance = Real 1e-10
+End
+
+Solver 2
+  Equation = "VectorHelmholtz"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Variable = E[E re:1 E im:1]
+  Angular Frequency = Real $ w
+  Use Piola Transform = True
+  Linear System Complex = Logical True
+  Linear System Solver = "Direct"
+  Linear System Direct Method = Umfpack
+  Steady State Convergence Tolerance = 1e-9
+
+  Constraint Modes Analysis = Logical True
+  Constraint Modes Lumped = Logical True
+  Constraint Modes Fluxes = Logical True
+  Constraint Modes EM Wave = Logical True
+  Constraint Modes Fluxes Results = Logical True
+  Constraint Modes Fluxes Symmetric = Logical False
+  Constraint Modes Fluxes Filename = File "SMatrix.dat"
+End
+
+Equation 1
+  Active Solvers(1) = 2
+End
+
+Equation 2
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Relative Reluctivity = 1.0
+  Relative Permittivity = 1.0
+  Relative Permittivity im = 0.05
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+End
+
+! The lower-dimensional body for the port eigenproblems. It needs the material too,
+! otherwise the port mode is computed for vacuum.
+Body 2
+  Equation = 2
+  Material = 1
+End
+
+Boundary Condition 1
+  Name = "PEC walls"
+  Target Boundaries(1) = 1
+  E re {e} = Real 0.0
+  E im {e} = Real 0.0
+  Port Ground = Logical True
+End
+
+Boundary Condition 2
+  Name = "port 1"
+  Target Boundaries(1) = 2
+  Body Id = 2
+  Port Type = "eigenmode"
+  Port Index = Integer 1
+  Constraint Mode = Integer 1
+End
+
+Boundary Condition 3
+  Name = "port 2"
+  Target Boundaries(1) = 3
+  Body Id = 2
+  Port Type = "eigenmode"
+  Port Index = Integer 2
+  Constraint Mode = Integer 2
+End
+
+Solver 2 :: Reference Norm = 9.33832683E-02
+Solver 2 :: Reference Norm Tolerance = 1.0E-6
