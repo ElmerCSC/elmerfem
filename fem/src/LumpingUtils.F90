@@ -1820,7 +1820,7 @@ MODULE LumpingUtils
     LOGICAL :: Stat, PiolaVersion, EdgeBasis, UseGaussLaw
     TYPE(ValueList_t), POINTER :: BC
     CHARACTER(LEN=MAX_NAME_LEN) :: str
-    REAL(KIND=dp) :: area, omega
+    REAL(KIND=dp) :: area, omega, pow
     TYPE(Solver_t), POINTER :: pSolver
     COMPLEX(KIND=dp) :: int_norm, int_el, vol, curr, port_curr, trans, Zimp
     CHARACTER(*), PARAMETER :: Caller = 'BoundaryWaveFlux'
@@ -1829,6 +1829,7 @@ MODULE LumpingUtils
     area = 0.0_dp
     int_norm = 0.0_dp
     int_el = 0.0_dp
+    pow = 0.0_dp
 
     vol = 0.0_dp
     curr = 0.0_dp
@@ -1915,12 +1916,20 @@ MODULE LumpingUtils
     ELSE
       int_el = ParallelReduction(int_el)
       int_norm = ParallelReduction(int_norm)
+      pow = ParallelReduction(pow)
       OutFlux = int_el
       InFlux = int_norm
 
       IF(ABS(int_norm) < 1.0d-20 ) THEN
         PRINT *,'int_norm:',int_norm,area,EPSILON(area)
         CALL Warn(Caller,'Source seems to be close to zero!')
+      ELSE IF( pow > 0.0_dp ) THEN
+        ! The ratio int_el/int_norm is the modal amplitude b relative to the incident wave of
+        ! unit amplitude and pow is the power of that incident wave. FinalizeLumpedMatrix divides
+        ! the flux of port i, when port j is excited, by SQRT(InFlux_i*InFlux_j), which gives the
+        ! power-normalized S_ij = b_i*SQRT(pow_i/pow_j) for any combination of port types.
+        OutFlux = int_el * pow / int_norm
+        InFlux = pow
       END IF
 
 !      PRINT *,'LumpedCurr e:',int_el,int_norm,area,trans,Zimp,ABS(int_norm)
@@ -2050,8 +2059,12 @@ MODULE LumpingUtils
       ! the trace of the modal magnetic field, which makes the projection orthogonal to
       ! the other modes:
       ModeProjection = .FALSE.
-      IF (GotPort) ModeProjection = ListGetLogical(pSolver % Values, 'Port Mode Projection', Found) .AND. &
-          ListGetInteger(BC, 'Port Type Index', Found) == 3
+      PortTypeIndex = 0
+      IF (GotPort) THEN
+        PortTypeIndex = ListGetInteger(BC, 'Port Type Index', Found)
+        ModeProjection = ListGetLogical(pSolver % Values, 'Port Mode Projection', Found) .AND. &
+            PortTypeIndex == 3
+      END IF
 
       ! Numerical integration:
       !-----------------------
@@ -2105,6 +2118,16 @@ MODULE LumpingUtils
 
         IF (ABS(B) > AEPS) THEN
           L = L / ( 2*B)
+        END IF
+
+        ! Power of the incident wave of unit amplitude, 1/2 Re Int E x conj(H) . n dA:
+        ! For an eigenmode port the tangential trace of the magnetic field of the mode is
+        ! (beta/(omega*mu)) n x Etil with beta = B/i. For a rectangular port L is the incident
+        ! field and B/(i*omega*mu0) = 1/(Port Scale * Port Impedance) is the sheet admittance.
+        IF (PortTypeIndex == 1) THEN
+          pow = pow + weight * REAL(B * mu0inv / (imu*omega)) * REAL(SUM(L * CONJG(L))) / 2
+        ELSE IF (PortTypeIndex == 3) THEN
+          pow = pow + weight * REAL(CONJG(B * muinv / (imu*omega)) * SUM(Etan * CONJG(Etil))) / 2
         END IF
 
         IF( EdgeBasis ) THEN
