@@ -23,9 +23,9 @@
             <DefaultValue> "SSTKOmega" "SSTKOmega" </DefaultValue>
          </Parameter>
 
-         <Parameter Widget="Edit" >
+         <Parameter Widget="Edit"  Enabled="False" Visible="True">
             <Name > Variable </Name>
-            <DefaultValue> "ko[Kinetic Energy:1 Kinetic Dissipation:1]" </DefaultValue>
+            <DefaultValue> ko[Kinetic Energy:1 Kinetic Dissipation:1] </DefaultValue>
          </Parameter>
          
          <Parameter Widget="Label"> <Name>Additional Variables</Name> </Parameter>
