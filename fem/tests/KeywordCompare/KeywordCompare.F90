@@ -66,6 +66,11 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
       IF( LogB ) OldCounter(1) = OldCounter(1) + 1
       IF( LogC ) OldCounter(1) = OldCounter(1) + 1
       IF( LogD ) OldCounter(1) = OldCounter(1) + 1
+
+      ! Count also the keywords that are present
+      IF( ListCheckPresent( Material,'Logical Value A' ) ) OldCounter(1) = OldCounter(1) + 1
+      IF( ListCheckPresent( Material,'Logical Value C' ) ) OldCounter(1) = OldCounter(1) + 1
+      IF( ListCheckPresent( BodyForce,'Logical Value D' ) ) OldCounter(1) = OldCounter(1) + 1
     END DO
   END DO
   OldTimes(1) = RealTime() - OldTimes(1)
@@ -93,6 +98,11 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
       IF( LogB ) NewCounter(1) = NewCounter(1) + 1
       IF( LogC ) NewCounter(1) = NewCounter(1) + 1
       IF( LogD ) NewCounter(1) = NewCounter(1) + 1
+
+      ! Count also the keywords that are present
+      IF( ListGetElementPresent( LogA_h, Element ) ) NewCounter(1) = NewCounter(1) + 1
+      IF( ListGetElementPresent( LogC_h, Element ) ) NewCounter(1) = NewCounter(1) + 1
+      IF( ListGetElementPresent( LogD_h, Element ) ) NewCounter(1) = NewCounter(1) + 1
     END DO
     !$OMP END PARALLEL DO
   END DO
