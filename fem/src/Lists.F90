@@ -2457,6 +2457,8 @@ CONTAINS
 #endif
 #ifdef DEVEL_LISTUSAGE
      IF( ASSOCIATED( ptr ) ) THEN
+       ! Several threads may find the same keyword, e.g. when initializing handles
+       !$OMP ATOMIC WRITE
        ptr % Counter = 1
      END IF
 #endif
@@ -3477,6 +3479,8 @@ CONTAINS
 #endif
 #ifdef DEVEL_LISTUSAGE
      IF( ASSOCIATED( ptr ) ) THEN
+       ! Several threads may find the same keyword, e.g. when initializing handles
+       !$OMP ATOMIC WRITE
        ptr % Counter = 1
      END IF
 #endif
