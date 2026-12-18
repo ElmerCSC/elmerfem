@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <!DOCTYPE edf>
 <edf version="1.0" >
-   <PDE Name="SST-K-Omega" >
+   <PDE Name="SST K-Omega" >
       <Name>SST K-Omega</Name>
 
       <Equation>
@@ -26,19 +26,19 @@
          <Parameter Widget="Label"> <Name>Additional Variables</Name> </Parameter>
          <Parameter Widget="Edit">
            <Name> Exported Variable 1 </Name>
-           <Activate> /SST-K-Omega/Solver/Exported Variable 2</Activate>
+           <Activate> /SST K-Omega/Solver/Exported Variable 2</Activate>
          </Parameter>
          <Parameter Widget="Edit" Enabled="False" Visible="False">
            <Name> Exported Variable 2 </Name>
-           <Activate> /SST-K-Omega/Solver/Exported Variable 3</Activate>
+           <Activate> /SST K-Omega/Solver/Exported Variable 3</Activate>
          </Parameter>
          <Parameter Widget="Edit" Enabled="False" Visible="False">
            <Name> Exported Variable 3 </Name>
-           <Activate> /SST-K-Omega/Solver/Exported Variable 4</Activate>
+           <Activate> /SST K-Omega/Solver/Exported Variable 4</Activate>
          </Parameter>
          <Parameter Widget="Edit" Enabled="False" Visible="False">
            <Name> Exported Variable 4 </Name>
-           <Activate> /SST-K-Omega/Solver/Exported Variable 5</Activate>
+           <Activate> /SST K-Omega/Solver/Exported Variable 5</Activate>
          </Parameter>
          <Parameter Widget="Edit" Enabled="False" Visible="False">
            <Name> Exported Variable 5 </Name>
@@ -123,13 +123,13 @@
          <Parameter Widget="Label" > <Name> Dirichlet Conditions </Name> </Parameter>
          <Parameter  Widget="Edit">
            <Name> Kinetic Energy </Name>
-           <Activate> /SST-K-Omega/BoundaryCondition/Kinetic Energy Condition </Activate>
+           <Activate> /SST K-Omega/BoundaryCondition/Kinetic Energy Condition </Activate>
          </Parameter>
 
          <Parameter  Widget="Edit">
            <Name> Kinetic Dissipation </Name>
            <SifName> Kinetic Dissipation </SifName>
-           <Activate> /SST-K-Omega/BoundaryCondition/Kinetic Dissipation Condition </Activate>
+           <Activate> /SST K-Omega/BoundaryCondition/Kinetic Dissipation Condition </Activate>
          </Parameter>
 
          <Parameter  Widget="Edit" Enabled="False">
@@ -144,20 +144,24 @@
            <StatusTip> Give kinetic energy dissipation condition value for this boundary. </StatusTip>
          </Parameter>
 
+         <Parameter  Widget="Edit">
+           <Name> Wall Distance </Name>
+         </Parameter>
+
          <Parameter Widget="Label" > <Name> Wall law </Name> </Parameter>
 
          <Parameter  Widget="CheckBox">
            <Name> Komega Wall Law </Name>
            <SifName> Wall Law </SifName>
-           <Activate> /SST-K-Omega/BoundaryCondition/Boundary Layer Thickness </Activate>
-           <Activate> /SST-K-Omega/BoundaryCondition/Su </Activate>
+           <Activate> /SST K-Omega/BoundaryCondition/Boundary Layer Thickness </Activate>
+           <Activate> /SST K-Omega/BoundaryCondition/Su </Activate>
          </Parameter>
 
          <Parameter  Widget="Edit" Enabled="False">
            <Name> Boundary Layer Thickness </Name>
          </Parameter>
          <Parameter  Widget="Edit" Enabled="False">
-           <Name> Boundary Layer Thickness </Name>
+           <Name> Surface Roughness </Name>
          </Parameter>
 
          <Parameter Widget="Label">
