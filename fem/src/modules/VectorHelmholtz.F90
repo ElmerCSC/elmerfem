@@ -1116,20 +1116,31 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !> The standard BC of an "eigenmode" port, (n x curl E)_T = -i beta E_T + 2 i beta e_t,
-!> is exact only if the port mode has no component along the direction of propagation.
+!> is exact only if the port mode has no component along the direction of propagation
+!> and the field E_T on the port is a multiple of the port mode e_t.
 !> For a hybrid mode e_t + e_p p (e.g. a quasi-TEM mode)
 !> the tangential trace of the magnetic field of the mode is proportional to
 !> i beta Etil, with Etil = e_t - grad(e_p)/(i beta).
+!> A field on the port that is not the port mode (e.g. an evanescent mode of a nearby
+!> discontinuity) is absorbed by the term -i beta E_T, while the S-parameters count only
+!> the modal amplitude. Then power is lost, and the S-matrix of a lossless structure is
+!> not unitary.
+!>
+!> With "Port Mode Projection = True" the BC is
+!> (n x curl E)_T = -i beta c Etil + 2 i beta e_t, with c the modal amplitude of E_T,
+!> i.e. the sum of the amplitudes of the source-generated and reflected modes. Only the
+!> modal amplitude is absorbed, and the rest of the port face is lossless (a magnetic
+!> wall). The Robin term is therefore omitted from the boundary assembly of the
+!> port (LocalMatrixBC) and assembled here.
 !>
 !> By default ("Port Mode Projection Augmented = True") the modal amplitude of each
-!> port is introduced as an additional (complex) unknown c, so that E_T = c e_t,
-!> with c the sum of the amplitudes of the source-generated and reflected modes.
+!> port is introduced as an additional (complex) unknown c.
 !> Then the coupling stays sparse and is represented by the augmented system
 !>
 !>          K e - Gv c      = f
 !>         -Qv^T e + d c    = 0
 !>
-!> with Gv = <i beta nu (Etil - e_t)xn, W x n>, Qv = <nu Etil x n, W x n> and 
+!> with Gv = <i beta nu Etil x n, W x n> = i beta Qv, Qv = <nu Etil x n, W x n> and 
 !> d = <nu e_t x n, Etil x n>. The extra rows and columns are given as
 !> the AddMatrix of the system matrix, so the system is solved by
 !> SolveWithLinearRestriction. The amplitude equation is scaled to make its diagonal
@@ -1293,7 +1304,7 @@ CONTAINS
             j = Solver % Variable % Perm(Indexes(i))
             IF (j < 1) CYCLE
             p = Loc(j)
-            Gv(p) = Gv(p) + muinv * B * SUM((Etil - Et) * WBasis(i-np,:)) * weight
+            Gv(p) = Gv(p) + muinv * B * SUM(Etil * WBasis(i-np,:)) * weight
             Qv(p) = Qv(p) + muinv * SUM(Etil * WBasis(i-np,:)) * weight
           END DO
         END DO
@@ -1470,7 +1481,7 @@ CONTAINS
     TYPE(ValueHandle_t), SAVE :: ElSurfCurr_h, MagLoad_h, ElRobin_h, MuCoeff_h, EpsCoeff_h, Absorb_h, TemRe_h, TemIm_h, ExtPot_h
     TYPE(ValueHandle_t), SAVE :: TransferCoeff_h, ElCurrent_h, Thickness_h, RelNu_h, CondCoeff_h
     TYPE(ValueHandle_t), SAVE :: GoodConductor_h, ChargeConservation_h
-    LOGICAL :: GotPort
+    LOGICAL :: GotPort, ModalPort
 
 
     SAVE AllocationsDone, WBasis, RotWBasis, Basis, dBasisdx, FORCE, STIFF, MASS, &
@@ -1537,6 +1548,17 @@ CONTAINS
     Absorb = ListGetElementLogical(Absorb_h, Element, Found)
 
     CALL ElectricPortModel(2,Solver,Element,GotPort)
+
+    ! With the modal projection the Robin term of an eigenmode port is assembled
+    ! by PortModeProjection, which handles face elements and the field E only:
+    ModalPort = .FALSE.
+    IF (GotPort .AND. ModeProjection) THEN
+      ModalPort = ListGetInteger(BC, 'Port Type Index', Found) == 3
+      IF (ModalPort .AND. GetElementFamily(Element) < 3) CALL Fatal(Caller, &
+          '"Port Mode Projection" is available for 3D ports only')
+      IF (ModalPort .AND. WithNdofs .AND. .NOT. Multiplier) CALL Fatal(Caller, &
+          '"Port Mode Projection" is not available with the potential formulation')
+    END IF
 
     ! Numerical integration:
     !-----------------------
@@ -1630,6 +1652,7 @@ CONTAINS
         B = im * (omega/muinv) / SurfImp
       ELSE IF(GotPort) THEN
         CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis,dBasisdx,WBasis)
+        IF (ModalPort) B = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
 
         !IF(t==1 .AND. MODULO(Element % ElementIndex,20) == 1) &
         !    PRINT *,'B11:',Element % ElementIndex,B,SUM(L),Element % BoundaryInfo % Constraint
