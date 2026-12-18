@@ -30,6 +30,8 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   REAL(KIND=dp) :: DetJ
   TYPE(GaussIntegrationPoints_t) :: IP
   TYPE(Nodes_t) :: Nodes
+  TYPE(Nodes_t) :: TNodes
+  REAL(KIND=dp), ALLOCATABLE :: TBasis(:)
   INTEGER :: elem, n
   INTEGER, POINTER :: Indexes(:)
   LOGICAL :: Stat
@@ -93,22 +95,31 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
     
     CALL ListInitElementKeyword( RealVal_h,'Material',KeywordName )
       
+    ! The handle is initialized above outside the parallel region, all threads share it.
+    !$OMP PARALLEL DEFAULT(SHARED) &
+    !$OMP     PRIVATE(i,elem,t,Element,Found,n,IP,stat,detJ,RealVal_AtIp,TBasis,TNodes) &
+    !$OMP     REDUCTION(+:NewCounter)
+    ALLOCATE( TBasis(20) )
     DO i=1,TimeSweeps
+      !$OMP DO
       DO elem=1,NoActive
         Element => GetActiveElement(elem)
 
-        CALL GetElementNodes( Nodes )
-        n  = GetElementNOFNodes()      
+        CALL GetElementNodes( TNodes, UElement=Element )
+        n  = GetElementNOFNodes( Element )
 
         IP = GaussPoints( Element )
         DO t=1,IP % n
-          stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
-              IP % W(t), detJ, Basis )
-          RealVal_AtIp = ListGetElementReal( RealVal_h, Basis, Element, Found )
+          stat = ElementInfo( Element, TNodes, IP % U(t), IP % V(t), &
+              IP % W(t), detJ, TBasis )
+          RealVal_AtIp = ListGetElementReal( RealVal_h, TBasis, Element, Found )
           NewCounter(key) = NewCounter(key) + RealVal_AtIp * IP % s(t)
         END DO
       END DO
+      !$OMP END DO
     END DO
+    DEALLOCATE( TBasis )
+    !$OMP END PARALLEL
     NewTimes(key) = RealTime() - NewTimes(key)
 
     PRINT *,'Compare integrals:', OldCounter(key), NewCounter(key), &
