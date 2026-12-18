@@ -246,6 +246,12 @@ SUBROUTINE CircuitsAndDynamics( Model,Solver,dt,TransientSimulation )
     ALLOCATE(Ckt % CrtPrev(Ckt % Circuit_tot_n))
     Ckt % CrtPrev = 0._dp
     Ckt % CrtHist = 0
+    IF(ALLOCATED(Ckt % CrtAcc)) DEALLOCATE(Ckt % CrtAcc)
+    IF(ALLOCATED(Ckt % CrtAcc2)) DEALLOCATE(Ckt % CrtAcc2)
+    ALLOCATE(Ckt % CrtAcc(Ckt % Circuit_tot_n), Ckt % CrtAcc2(Ckt % Circuit_tot_n))
+    Ckt % CrtAcc = 0._dp
+    Ckt % CrtAcc2 = 0._dp
+    Ckt % CrtAccValid = .FALSE.
   END IF
 
   ! Not from the local: it is only assigned inside the build block above.
@@ -300,7 +306,15 @@ SUBROUTINE CircuitsAndDynamics( Model,Solver,dt,TransientSimulation )
     END IF
 
     CALL Circuits_ToMeshVariable(Solver,Ckt % Crt)
+
+    ! Advance the rate history over the step that just finished, now that its
+    ! end values are in Crt and its start values in CrtPrev.
+    IF( TransientSimulation .AND. ASolver % TimeOrder == 2 .AND. Ckt % CrtHist == 2 ) THEN
+      CALL UpdateRateHistory()
+    END IF
   END IF
+  ! After the history update, which needs the size of the step that finished.
+  Ckt % CrtDt = dt
 
   max_element_dofs = Model % Mesh % MaxElementDOFs
   Circuits => Model % CircuitModel % Circuits
@@ -672,7 +686,7 @@ CONTAINS
       IF(.NOT. Found) CoilWVecVarname = 'W Vector E'
       CALL ListInitElementVariable(Wvec_h, CoilWVecVarname)
 
-      CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree )
+      CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
       ! Only in 3D: every use of it below is inside a dim == 3 test, and a 2D
       ! case is not expected to have a wire direction potential at all.
       Wpot => NULL()
@@ -755,7 +769,10 @@ CONTAINS
         END IF
       END SELECT
 
-      localC = SUM(Tcoef(1,1,1:nn) * Basis(1:nn))
+      ! The conductivity along the wire, sigma_33, as the harmonic driver uses (and
+      ! as its homogenization model sets). This used to take sigma_11, so with an
+      ! anisotropic conductivity the transient and harmonic resistances differed.
+      localC = SUM(Tcoef(3,3,1:nn) * Basis(1:nn))
 
       IF (.NOT. Comp % UseCoilResistance) THEN
         ! I * R, where
@@ -814,7 +831,8 @@ CONTAINS
     INTEGER, POINTER :: PS(:)
     TYPE(Matrix_t), POINTER :: CM
     REAL(KIND=dp) :: Basis(nd), DetJ, x,POT(nd),pPOT(nd),ppPOT(nd),pVel(nd),pAcc(nd),pAcc2(nd),  &
-                    tscl, ascl, bscl, alpha, beta, gamma, delta, prevV, param_a, param_b
+                    tscl, ascl, bscl, alpha, beta, gamma, delta, prevV, param_a, param_b, &
+                    rV, hV
     REAL(KIND=dp) :: dBasisdx(nd,3)
     REAL(KIND=dp) :: LondonLambda(nn)
     REAL(KIND=dp) :: LondonLambda_ip, Permittivity(nn), LocalP
@@ -827,7 +845,7 @@ CONTAINS
     TYPE(GaussIntegrationPoints_t) :: IP
     LOGICAL :: CSymmetry
     INTEGER :: MyGen = -1
-    LOGICAL :: LondonEquations
+    LOGICAL :: LondonEquations, LondonFound
     TYPE(ValueList_t), POINTER :: Material
 
     REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3)
@@ -850,7 +868,7 @@ CONTAINS
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_massive','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -892,6 +910,7 @@ CONTAINS
         pAcc2(1:nd) = pAcc(1:nd)
       END IF
       prevV = Crt(vvarId-nm)
+      CALL RateCoeffs(vvarId-nm, rV, hV)
       CALL GetPermittivity(Material, Permittivity, nn)
     ELSE
       CALL GetLocalSolution(pPOT,UElement=Element,USolver=ASolver,tstep=-1)
@@ -910,7 +929,17 @@ CONTAINS
       ncdofs=nd-nn
     END IF
 
-    LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
+    ! London equations only when the component asks for them (default False):
+    ! the same keyword decides in Circuits_Init whether phi_component replaces
+    ! v_component, so the presence of "London Lambda" alone must not switch them on.
+    LondonEquations = ListGetLogical( CurrentModel % Components(Comp % ComponentId) % Values, &
+        'London Equations', LondonFound )
+    LondonLambda = 0.0_dp
+    IF ( LondonEquations ) THEN
+      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonFound, Element)
+      IF ( .NOT. LondonFound ) CALL Fatal('Add_massive', &
+          '"London Equations" requested but "London Lambda" not given in material!')
+    END IF
 
     ! Numerical integration:
     ! ----------------------
@@ -962,11 +991,12 @@ CONTAINS
       CALL AddToMatrixElement(CM, vvarId, vvarId, val)
 
       IF(Asolver % TimeOrder==2) THEN
+        ! (eps d/dt grad V, grad si), dV/dt = rV*V + hV, see RateCoeffs().
         IF(dim==2) val = IP % s(t)*detJ*localP*grads_coeff**2*circ_eq_coeff
         IF(dim==3) val = IP % s(t)*detJ*localP*SUM(gradv*gradv)
 
-        CALL AddToMatrixElement(CM, vvarId, vvarId, val/dt)
-        CM % RHS(vvarId) = CM % RHS(vvarId) + val*prevV/dt
+        CALL AddToMatrixElement(CM, vvarId, vvarId, rV*val)
+        CM % RHS(vvarId) = CM % RHS(vvarId) - hV*val
       END IF
 
       IF ( LondonEquations ) THEN
@@ -1009,11 +1039,15 @@ CONTAINS
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), tscl * val * localC/dt)
             CM % RHS(vvarid) = CM % RHS(vvarid) + pPOT(q) * val * localC/dt
           ELSE
-            ! 1st time derivative
+            ! 1st time derivative. The acceleration history is pAcc2, as in the
+            ! damping term of Time2ndOrder(): column 7 for generalized-alpha, and
+            ! the same as pAcc for Bossak. It used to be pAcc, so with
+            ! generalized-alpha the circuit current disagreed with the field's
+            ! own dA/dt from the third timestep on.
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), &
                   val * localC * gamma/(beta*dt) )
             CM % RHS(vvarid) = CM % RHS(vvarid) + val * localC*( gamma/(beta*dt)*pPot(q) + &
-               (gamma/beta-1)*pVel(q) - ((1-gamma)+gamma*(1-1/(2*beta)))*dt*pAcc(q) )
+               (gamma/beta-1)*pVel(q) - ((1-gamma)+gamma*(1-1/(2*beta)))*dt*pAcc2(q) )
 
             ! 2nd time derivative
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), &
@@ -1024,11 +1058,13 @@ CONTAINS
                     delta/(1-delta)*pAcc(q) - &
                       ((1-alpha)*(1-1/(2*beta))+alpha)/(1-delta)*pAcc2(q) )
 
-            IF(dim==2) val = IP % s(t)*detJ*localC*basis(j)*grads_coeff
-            IF(dim==3) val = IP % s(t)*detJ*localC*SUM(gradv*Wbasis(j,:))
+            ! (eps d/dt grad V, a'): the displacement current part of the
+            ! coupling, so the permittivity as in WhitneyAVSolver, not sigma.
+            IF(dim==2) val = IP % s(t)*detJ*localP*basis(j)*grads_coeff
+            IF(dim==3) val = IP % s(t)*detJ*localP*SUM(gradv*Wbasis(j,:))
             val = val * Comp % VoltageFactor
-            CALL AddToMatrixElement(CM, PS(indexes(q)), vvarId, val /  dt)
-            CM % RHS(PS(indexes(q))) = CM % RHS(PS(indexes(q))) + prevV * val / dt
+            CALL AddToMatrixElement(CM, PS(indexes(q)), vvarId, rV*val)
+            CM % RHS(PS(indexes(q))) = CM % RHS(PS(indexes(q))) - hV*val
           END IF
         END IF
 
@@ -1091,7 +1127,7 @@ CONTAINS
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_foil_winding','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -1291,6 +1327,128 @@ CONTAINS
 !------------------------------------------------------------------------------
   END SUBROUTINE SetBDFWeights
 !------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Newmark parameters of the A solver's second order scheme, exactly as
+!> Time2ndOrder() and Update2ndOrder() derive them. GA tells generalized-alpha
+!> (param_b = rho_inf >= 0) from Bossak.
+!------------------------------------------------------------------------------
+  SUBROUTINE NewmarkParams(Alpha, Beta, Gamma, Delta, GA)
+    REAL(KIND=dp) :: Alpha, Beta, Gamma, Delta
+    LOGICAL :: GA
+    REAL(KIND=dp) :: rinf
+
+    GA = ( ASolver % Beta >= 0 )
+    IF( GA ) THEN
+      rinf = ASolver % Beta
+      Alpha = (2*rinf-1)/(rinf+1)
+      Beta  = 1/(rinf+1)**2
+      Gamma = (3-rinf)/(2*(rinf+1))
+      Delta = rinf/(rinf+1)
+    ELSE
+      Alpha = ASolver % Alpha
+      Gamma = 0.5_dp - Alpha
+      Beta  = (1-Alpha)**2/4
+      Delta = 0.0_dp
+    END IF
+  END SUBROUTINE NewmarkParams
+
+!------------------------------------------------------------------------------
+!> The rate of circuit variable i at the new time level as rV*x + hV, x being
+!> its new value.
+!>
+!> With the A solver second order in time, the circuit variable x (a massive
+!> coil voltage) enters the field equation as eps d/dt grad x next to
+!> eps d2A/dt2. The two have to be discretized alike: E = -dA/dt - grad x and
+!> eps dE/dt is the displacement current, and only then does it vanish
+!> whenever E is constant. So x is taken for the Newmark velocity of its time
+!> integral Phi, and dx/dt for Phi's acceleration as the mass term of
+!> Time2ndOrder() sees it (Bossak / generalized-alpha weighted). Eliminating
+!> Phi's new value through the velocity relation leaves an affine function of
+!> x. Backward Euler, which this used to be, is first order and differs from
+!> the field's treatment, so a constant E did not give a zero displacement
+!> current unless x was linear in time.
+!>
+!> The first step has no acceleration history and is backward Euler, which
+!> amounts to taking Phi's acceleration constant over it. See UpdateRateHistory().
+!------------------------------------------------------------------------------
+  SUBROUTINE RateCoeffs(i, rV, hV)
+    INTEGER :: i
+    REAL(KIND=dp) :: rV, hV
+    REAL(KIND=dp) :: Alpha, Beta, Gamma, Delta, c1, c2, c3, c4, xn, an, a2n, astar, a2b
+    LOGICAL :: GA
+
+    xn = Ckt % Crt(i)
+    IF( .NOT. Ckt % CrtAccValid ) THEN
+      rV = 1.0_dp/dt
+      hV = -xn/dt
+      RETURN
+    END IF
+
+    CALL NewmarkParams(Alpha, Beta, Gamma, Delta, GA)
+    an  = Ckt % CrtAcc(i)
+    a2n = Ckt % CrtAcc2(i)
+
+    ! As Update2ndOrder() (velocity relation) and Time2ndOrder() (mass term):
+    ! both use the column 7 history for generalized-alpha, column 5 for Bossak.
+    astar = an
+    IF( GA ) astar = a2n
+    a2b = astar
+
+    c1 = (1-Alpha)/(1-Delta)/(Beta*dt**2)
+    c2 = (1-Alpha)/(1-Delta)/(Beta*dt)
+    c3 = Delta/(1-Delta)
+    c4 = ((1-Alpha)*(1-1/(2*Beta))+Alpha)/(1-Delta)
+
+    ! Phi_new - Phi_n = Beta*dt/Gamma * ( x + (Gamma-Beta)/Beta*x_n + dt*(Gamma-2*Beta)/(2*Beta)*astar )
+    rV = c1*Beta*dt/Gamma
+    hV = rV*( (Gamma-Beta)/Beta*xn + dt*(Gamma-2*Beta)/(2*Beta)*astar ) &
+        - c2*xn - c3*an + c4*a2b
+  END SUBROUTINE RateCoeffs
+
+!------------------------------------------------------------------------------
+!> Advance the acceleration history of RateCoeffs() over the step that just
+!> finished: CrtPrev holds the values at its start, Crt those at its end, and
+!> CrtDt its size. Update2ndOrder() for Phi, with Phi's increment recovered
+!> from the velocity relation. The first time the acceleration is taken
+!> constant over the step, matching the backward Euler step RateCoeffs() made.
+!------------------------------------------------------------------------------
+  SUBROUTINE UpdateRateHistory()
+    REAL(KIND=dp) :: Alpha, Beta, Gamma, Delta, h, xo, xn, a, a2, astar, dx, p2
+    LOGICAL :: GA
+    INTEGER :: i
+
+    h = Ckt % CrtDt
+    IF( h <= 0 ) RETURN
+
+    IF( .NOT. Ckt % CrtAccValid ) THEN
+      Ckt % CrtAcc = ( Ckt % Crt - Ckt % CrtPrev ) / h
+      Ckt % CrtAcc2 = Ckt % CrtAcc
+      Ckt % CrtAccValid = .TRUE.
+      RETURN
+    END IF
+
+    CALL NewmarkParams(Alpha, Beta, Gamma, Delta, GA)
+    DO i=1,SIZE(Ckt % Crt)
+      xo = Ckt % CrtPrev(i)
+      xn = Ckt % Crt(i)
+      a  = Ckt % CrtAcc(i)
+      a2 = Ckt % CrtAcc2(i)
+      astar = a
+      IF( GA ) astar = a2
+      dx = Beta*h/Gamma*( xn + (Gamma-Beta)/Beta*xo + h*(Gamma-2*Beta)/(2*Beta)*astar )
+      IF( .NOT. GA ) THEN
+        Ckt % CrtAcc(i) = 1/(Beta*h**2)*dx - 1/(Beta*h)*xo - (1-2*Beta)/(2*Beta)*a
+        Ckt % CrtAcc2(i) = Ckt % CrtAcc(i)
+      ELSE
+        p2 = (1-Alpha)/(1-Delta)/(Beta*h**2)*dx - (1-Alpha)/(1-Delta)/(Beta*h)*xo &
+            - Delta/(1-Delta)*a - (1-Alpha-2*Beta)/(1-Delta)/(2*Beta)*a2
+        Ckt % CrtAcc2(i) = (1-Delta)/(1-Alpha)*p2 + Delta/(1-Alpha)*a - Alpha/(1-Alpha)*a2
+        Ckt % CrtAcc(i) = p2
+      END IF
+    END DO
+  END SUBROUTINE UpdateRateHistory
 
 !------------------------------------------------------------------------------
   SUBROUTINE SetDynamicAngle()
@@ -1978,7 +2136,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_stranded','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree )
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -2128,7 +2286,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
     COMPLEX(KIND=dp), PARAMETER :: im = (0._dp,1._dp)
     LOGICAL :: CSymmetry
     INTEGER :: MyGen = -1
-    LOGICAL :: LondonEquations, SkinBc=.False., ElectroDynamics
+    LOGICAL :: LondonEquations, LondonFound, SkinBc=.False., ElectroDynamics
     TYPE(ValueList_t), POINTER :: Material
 
     REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3)
@@ -2154,7 +2312,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_massive','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -2182,7 +2340,17 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
       CALL GetPermittivity(Material, Permittivity, nn)
     END IF
 
-    LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
+    ! London equations only when the component asks for them (default False):
+    ! the same keyword decides in Circuits_Init whether phi_component replaces
+    ! v_component, so the presence of "London Lambda" alone must not switch them on.
+    LondonEquations = ListGetLogical( CurrentModel % Components(Comp % ComponentId) % Values, &
+        'London Equations', LondonFound )
+    LondonLambda = 0.0_dp
+    IF ( LondonEquations ) THEN
+      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonFound, Element)
+      IF ( .NOT. LondonFound ) CALL Fatal('Add_massive', &
+          '"London Equations" requested but "London Lambda" not given in material!')
+    END IF
 
     BC => GetBC( Element )
     skinBc = .FALSE.
@@ -2452,7 +2620,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 
     ASolver => CurrentModel % CircuitModel % ASolver
     IF (.NOT.ASSOCIATED(ASolver)) CALL Fatal('Add_foil_winding','ASolver not found!')
-    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree)
+    CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
 
     PS => Asolver % Variable % Perm
 
@@ -2732,19 +2900,17 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
 ! EEC variables
 !------------------------------------------------------------------------------
-  LOGICAL, SAVE :: EEC
-  INTEGER, SAVE :: MyGen = -1
+  ! The EEC state lives in the circuit model (Ckt % EEC*), one per circuit
+  ! solver: SAVEd here it was shared by two output solvers, which re-initialized
+  ! it whenever they took turns.
   LOGICAL :: EEC_lim
-  REAL(KIND=dp), SAVE :: EEC_freq, EEC_time_0
-  INTEGER, SAVE :: EEC_max, EEC_cnt = 0
   REAL(KIND=dp) :: TTime      ! GetTime() is double; single lost resolution as t grew
   TYPE(ValueList_t), POINTER :: SolverParams
   TYPE(Variable_t), POINTER :: AzVar
   REAL (KIND=dp), POINTER :: Az(:)
-  REAL (KIND=dp), ALLOCATABLE, SAVE :: Az0(:)
   REAL (KIND=dp), POINTER :: Acorr(:)
   CHARACTER(*), PARAMETER :: Caller = 'CircuitsOutput'
-  CHARACTER(LEN=MAX_NAME_LEN), SAVE :: CktPrefix, sname
+  CHARACTER(LEN=MAX_NAME_LEN) :: CktPrefix, sname
   LOGICAL :: Parallel
   TYPE(CircuitModel_t), POINTER :: Ckt
 !------------------------------------------------------------------------------
@@ -2770,56 +2936,52 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
    nm =  Asolver % Matrix % NumberOfRows
 
 
-  ! Re-read whenever the circuit model is rebuilt, and also whenever a different
-  ! one becomes active, since generation numbers are unique over all instances.
-  ! EEC's Az0 is re-sampled on such a switch; with one output solver per circuit
-  ! solver that never happens in practice, but these are the last saved values
-  ! in the package that are not in the container.
-  IF (MyGen /= CircuitsGeneration()) THEN
-    SolverParams => GetSolverParams(Solver)
+  SolverParams => GetSolverParams(Solver)
+  CktPrefix = ListGetString(SolverParams,'Scalars Prefix',Found )
+  IF(.NOT. Found) CktPrefix = 'res:'
+
+  ! Set up EEC when the circuit model is new or has been rebuilt.
+  IF (Ckt % OutGen /= Ckt % Generation) THEN
     ! Reading parameter for supply frequency
-    EEC_freq = GetConstReal( SolverParams, 'EEC Frequency', EEC)
-    IF (EEC) THEN
+    Ckt % EEC_freq = GetConstReal( SolverParams, 'EEC Frequency', Ckt % EEC)
+    IF (Ckt % EEC) THEN
       CALL Info(Caller, "Using EEC steady state forcing.", Level=4)
-      WRITE( Message,'(A,4G11.4,A)') 'EEC signal frequency: ', EEC_freq, ' Hz'
+      WRITE( Message,'(A,4G11.4,A)') 'EEC signal frequency: ', Ckt % EEC_freq, ' Hz'
       CALL Info(Caller, Message, Level=4)
 
-      EEC_max = GetInteger( SolverParams, 'EEC Steps', EEC_lim)
-      IF (.NOT. EEC_lim) EEC_max = 5 !Typically 5 correections is enough
-      WRITE( Message,'(A,I5,A)') 'Applying ', EEC_max, ' halfperiod corrections'
+      Ckt % EEC_max = GetInteger( SolverParams, 'EEC Steps', EEC_lim)
+      IF (.NOT. EEC_lim) Ckt % EEC_max = 5 !Typically 5 correections is enough
+      WRITE( Message,'(A,I5,A)') 'Applying ', Ckt % EEC_max, ' halfperiod corrections'
       CALL Info(Caller, Message, Level=4)
 
-      EEC_time_0 = 0.0
+      Ckt % EEC_time_0 = 0.0
 
       ! Reserve memory for storing current MVP solution
-      IF(ALLOCATED(Az0)) DEALLOCATE(Az0)
-      ALLOCATE(Az0(nm))
+      IF(ALLOCATED(Ckt % EEC_Az0)) DEALLOCATE(Ckt % EEC_Az0)
+      ALLOCATE(Ckt % EEC_Az0(nm))
+      Ckt % EEC_Az0 = 0.0_dp
 
       ! Store MVP solution at t=0
       AzVar => Asolver % Variable
       IF(ASSOCIATED( AzVar)) THEN
         Az => AzVar % Values
-        Az0 = Az
+        Ckt % EEC_Az0 = Az
       END IF
-
     END IF
 
-    CktPrefix = ListGetString(SolverParams,'Scalars Prefix',Found )
-    IF(.NOT. Found) CktPrefix = 'res:'
-
-    MyGen = CircuitsGeneration()
+    Ckt % OutGen = Ckt % Generation
   END IF
 
 
-  IF (EEC .AND. (EEC_cnt < EEC_max)) THEN
+  IF (Ckt % EEC .AND. (Ckt % EEC_cnt < Ckt % EEC_max)) THEN
 
     TTime = GetTime()
-    IF(TTime >= (EEC_time_0 + 0.5/EEC_freq)) THEN
-      EEC_cnt = EEC_cnt + 1
-      WRITE( Message,'(A,4G11.4)') 'Performing EEC #', EEC_cnt
+    IF(TTime >= (Ckt % EEC_time_0 + 0.5/Ckt % EEC_freq)) THEN
+      Ckt % EEC_cnt = Ckt % EEC_cnt + 1
+      WRITE( Message,'(A,4G11.4)') 'Performing EEC #', Ckt % EEC_cnt
       CALL Info(Caller, Message, Level=4)
 
-      EEC_time_0 = EEC_time_0 + 0.5/EEC_freq
+      Ckt % EEC_time_0 = Ckt % EEC_time_0 + 0.5/Ckt % EEC_freq
 
       AzVar => Asolver % Variable
 
@@ -2828,12 +2990,12 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
 
         !calculate correction
         ALLOCATE(Acorr(nm))
-        Acorr = -0.5*(Az0+Az)
+        Acorr = -0.5*(Ckt % EEC_Az0+Az)
         Az = Az+Acorr
         DEALLOCATE(Acorr)
 
         !Store corrected half-period solution
-        Az0 = Az
+        Ckt % EEC_Az0 = Az
       END IF
     END IF
   END IF

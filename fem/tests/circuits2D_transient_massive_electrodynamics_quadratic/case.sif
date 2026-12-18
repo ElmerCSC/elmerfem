@@ -1,0 +1,120 @@
+! Exact solution for a massive coil in the electrodynamics (second order in time)
+! model, driven by a voltage that is quadratic in time.
+!
+! A slab 0<x<2, 0<y<0.5 is one massive conductor, driven by V(t) = q t^2 through
+! the circuit. With sigma = nu = 1 and eps = 0.25, and a surface current -1 on both
+! x boundaries (nu dA/dn = -1, no Dirichlet condition anywhere),
+!   A(x,t) = q t^3/3 - t - (x-1)^2/2 + const,   E_z = V - dA/dt = 1,
+!   J = sigma E + eps dE/dt = 1 = -nu A_xx,   I = J * area = 1.
+!
+! eps dE/dt vanishes only if the eps dV/dt coupling is discretized like eps d2A/dt2.
+! The circuit treats V as the Newmark velocity of its time integral Phi for this.
+! Then A - Phi is linear in time and Bossak reproduces it exactly, so dA/dt =
+! q t^2 - 1 at every node, the shape of A and the current I are exact to round-off.
+! A itself carries a uniform offset, Newmark's position error for the cubic Phi.
+! The first step has no history for Phi and is backward Euler, i.e. constant
+! dV/dt = (V1-V0)/dt over it; "A Acceleration" is set to the same value q*dt.
+! With the old backward Euler eps dV/dt terms, dA/dt is off by 7e-2 at t=1.
+
+Check Keywords "Warn"
+$ q = 3
+$ dt = 0.1
+INCLUDE circuit.definitions
+
+Header
+  Mesh DB "." "slab"
+End
+
+Simulation
+  Max Output Level = 3
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestepping Method = Bossak
+  Timestep Sizes = $ dt
+  Timestep Intervals = 10
+  Steady State Max Iterations = 1
+End
+
+Solver 1
+  Exec Solver = Always
+  Equation = Circuits
+  Variable = X
+  No Matrix = Logical True
+  Procedure = "CircuitsAndDynamics" "CircuitsAndDynamics"
+End
+
+Solver 2
+  Equation = "Mag"
+  Variable = A
+  Procedure = "MagnetoDynamics2D" "MagnetoDynamics2D"
+  Electrodynamics Model = Logical True
+  Calculate Velocity = Logical True
+  Export Lagrange Multiplier = Logical True
+  Linear System Solver = Direct
+End
+
+Solver 3
+  Exec Solver = Always
+  Equation = Circuits Output
+  Procedure = "CircuitsAndDynamics" "CircuitsOutput"
+End
+
+Solver 4
+  Exec Solver = Always
+  Equation = "sv"
+  Procedure = "SaveData" "SaveScalars"
+  Variable 1 = A
+  Operator 1 = min
+  Operator 2 = max
+  Variable 3 = A Velocity
+  Operator 3 = min
+  Operator 4 = max
+  ! column 4 is max of dA/dt, exactly q-1 = 2 at t=1
+  Show Norm Index = 4
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Material 1
+  Reluctivity = Real 1.0
+  Electric Conductivity = Real 1.0
+  Permittivity = Real 0.25
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  A = Variable Coordinate 1
+    Real MATC "-0.5*(tx-1)^2"
+  A Velocity = Real -1.0
+  A Acceleration = Real $ q*dt
+End
+
+Component 1
+  Name = String slab
+  Master Bodies = Integer 1
+  Coil Type = String massive
+End
+
+Body Force 1
+  vsource = Variable time
+    Real MATC "q*tx^2"
+End
+
+Boundary Condition 1
+  Target Boundaries(2) = 2 4
+  Surface Current = Real -1.0
+End
+
+! Includes the uniform Newmark offset of A, so not an exact value: regression only.
+Solver 2 :: Reference Norm = 8.42772910E-01
+Solver 2 :: Reference Norm Tolerance = 1.0e-7
+Solver 4 :: Reference Norm = 2.0
+Solver 4 :: Reference Norm Tolerance = 1.0e-8

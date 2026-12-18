@@ -54,6 +54,11 @@ MODULE StatCurrentSolveFront
   USE LoadMod, ONLY: ExecSolver
   IMPLICIT NONE
 
+  TYPE StatCurrentVecScratch_t
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), &
+        MASS(:,:), STIFF(:,:), FORCE(:), CondGvec(:,:)
+  END TYPE StatCurrentVecScratch_t
+
 CONTAINS
 
   FUNCTION LegacyAssembly( Solver ) RESULT( Legacy )
@@ -238,6 +243,8 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
   TYPE(ValueHandle_t), SAVE :: SourceCoeff_h, CondCoeff_h, EpsCoeff_h
   TYPE(ValueHandle_t), SAVE :: Flux_h, Robin_h, Ext_h, Farfield_h
   REAL(KIND=dp) :: Eps0
+  ! Per-thread work arrays of the vectorized assembly, allocated once and reused.
+  TYPE(StatCurrentVecScratch_t), ALLOCATABLE, TARGET, SAVE :: VecScratch(:)
 !------------------------------------------------------------------------------
 
   INTERFACE
@@ -292,6 +299,11 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
 
   nthr = 1
   !$ nthr = omp_get_max_threads()
+
+  IF (ALLOCATED(VecScratch)) THEN
+    IF (SIZE(VecScratch) /= nthr) DEALLOCATE(VecScratch)
+  END IF
+  IF (.NOT. ALLOCATED(VecScratch)) ALLOCATE(VecScratch(nthr))
 
   nColours = GetNOFColours(Solver)
 
@@ -445,20 +457,19 @@ CONTAINS
     TYPE(Element_t), POINTER :: Element
     LOGICAL, INTENT(IN) :: VecAsm
 !------------------------------------------------------------------------------
-    REAL(KIND=dp), ALLOCATABLE :: Basis(:,:),dBasisdx(:,:,:), DetJVec(:)
-    REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:)
     REAL(KIND=dp), POINTER  :: CondAtIpVec(:), EpsAtIpVec(:), SourceAtIpVec(:)
     REAL(KIND=dp), POINTER :: CondTensor(:,:)
-    REAL(KIND=dp), ALLOCATABLE :: CondGvec(:,:)
     REAL(KIND=dp) :: weight, A, CondScalarDummy
     LOGICAL :: Stat,Found, Pref
-    INTEGER :: i,j,t,p,q,dim,ngp,allocstat,CondRank
+    INTEGER :: i,j,t,p,q,dim,ngp,allocstat,tid,CondRank
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
-    ! Handles/Eps0 live in parent scope as thread-indexed arrays; see ASSOCIATE below.
-    !DIR$ ATTRIBUTES ALIGN:64 :: Basis, dBasisdx, DetJVec
-    !DIR$ ATTRIBUTES ALIGN:64 :: MASS, STIFF, FORCE
+    TYPE(StatCurrentVecScratch_t), POINTER :: S
+    ! The handles are shared by the threads, the work arrays are one set per thread.
 !------------------------------------------------------------------------------
+
+    tid = 1
+    !$ tid = omp_get_thread_num() + 1
 
     ! CondScalarCoeff_h aliases the plain, tensor-capable handle also used by
     ! LocalMatrix (bound here, in the outer ASSOCIATE, before the inner one shadows
@@ -479,11 +490,24 @@ CONTAINS
 
     ngp = IP % n
 
-    ALLOCATE(Basis(ngp,nd), dBasisdx(ngp,nd,3), DetJVec(ngp), &
-        MASS(nd,nd), STIFF(nd,nd), FORCE(nd), CondGvec(nd,3), STAT=allocstat)
-    IF (allocstat /= 0) THEN
-      CALL Fatal(Caller,'Local storage allocation failed')
+    S => VecScratch(tid)
+    IF (.NOT. ALLOCATED(S % Basis)) THEN
+      ALLOCATE(S % Basis(ngp,nd), S % dBasisdx(ngp,nd,3), S % DetJVec(ngp), &
+          S % MASS(nd,nd), S % STIFF(nd,nd), S % FORCE(nd), S % CondGvec(nd,3), &
+          STAT=allocstat)
+      IF (allocstat /= 0) CALL Fatal(Caller,'Local storage allocation failed')
+    ELSE IF (SIZE(S % Basis,1) /= ngp .OR. SIZE(S % Basis,2) /= nd .OR. &
+             SIZE(S % MASS,1) /= nd .OR. SIZE(S % MASS,2) /= nd) THEN
+      DEALLOCATE(S % Basis, S % dBasisdx, S % DetJVec, S % MASS, S % STIFF, &
+          S % FORCE, S % CondGvec)
+      ALLOCATE(S % Basis(ngp,nd), S % dBasisdx(ngp,nd,3), S % DetJVec(ngp), &
+          S % MASS(nd,nd), S % STIFF(nd,nd), S % FORCE(nd), S % CondGvec(nd,3), &
+          STAT=allocstat)
+      IF (allocstat /= 0) CALL Fatal(Caller,'Local storage allocation failed')
     END IF
+
+    ASSOCIATE( Basis => S % Basis, dBasisdx => S % dBasisdx, DetJVec => S % DetJVec, &
+        MASS => S % MASS, STIFF => S % STIFF, FORCE => S % FORCE, CondGvec => S % CondGvec )
 
     CALL GetElementNodesVec( Nodes, UElement=Element )
 
@@ -577,6 +601,7 @@ CONTAINS
 
     CALL DefaultUpdateEquations(STIFF,FORCE,UElement=Element, VecAssembly=VecAsm)
 
+    END ASSOCIATE
     END ASSOCIATE
     END ASSOCIATE
 !------------------------------------------------------------------------------

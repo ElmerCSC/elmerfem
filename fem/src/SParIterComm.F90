@@ -751,6 +751,282 @@ CONTAINS
 
 
 !-----------------------------------------------------------------------
+!> Create globally consistent numbering of shared mesh entities and decide
+!> owner of each of the entity.
+!>
+!> The n candidate  entities are passed as the kw x n array (cnodes) where
+!> each column lists the local corner numbers of the corresponding entity.
+!>
+!> Arguments:
+!>   Neighbours  (out) holders of each entity, owner (largest PE) first   [n]
+!>   gnum        (out) global number of each entity, unique over all PEs  [n]
+!>   Mesh        (in)  the mesh; ParallelInfo gives the global node ids,
+!>                     the interface flag, and the nodal neighbour lists
+!>   nc          (in)  #corners of each entity, nc(i) < 2 = never shared  [n]
+!>   cnodes      (in)  local corner node indexes, column i = entity i  [kw x n]
+!>   IsNeighbour (in)  .TRUE. for partitions that share nodes with us   [PEs]
+!>   tagbase     (in)  base MPI tag; uses tagbase, tagbase+1, tagbase+2
+!>   Caller      (in)  name used in fatal-error messages
+!-----------------------------------------------------------------------
+  SUBROUTINE SParNumberSharedEntities( Neighbours, gnum, Mesh, nc, cnodes, &
+        IsNeighbour, tagbase, Caller )
+!-----------------------------------------------------------------------
+    USE GeneralUtils, ONLY : Sort
+    TYPE(NeighbourList_t), INTENT(OUT) :: Neighbours(:) !< (n) holders, owner first
+    INTEGER, INTENT(OUT) :: gnum(:)      !< (n) global numbers
+    TYPE(Mesh_t) :: Mesh
+    INTEGER, INTENT(IN) :: nc(:)         !< #corners of each entity, 0 = never shared
+    INTEGER, INTENT(IN) :: cnodes(:,:)   !< (kw,n) local corner node indexes; kw,n from shape
+    LOGICAL, INTENT(IN) :: IsNeighbour(:)  !< Partitions sharing nodes with us
+    INTEGER, INTENT(IN) :: tagbase       !< Three MPI tags from here on are used
+    CHARACTER(*), INTENT(IN) :: Caller
+!-----------------------------------------------------------------------
+    TYPE match_t
+      INTEGER :: ns = 0, nm = 0
+      INTEGER, ALLOCATABLE :: skeys(:), sidx(:), idx(:)
+    END TYPE match_t
+    TYPE(match_t), ALLOCATABLE :: matched(:)
+
+    INTEGER, ALLOCATABLE :: ekey(:,:), npart(:), corder(:), nbpe(:), sreq(:), buf(:)
+    INTEGER, POINTER :: gdofs(:)
+    LOGICAL, POINTER :: ig(:)
+    INTEGER :: i, k, l, m, p, q, r, n, kw, ncand, nnb, nh, datasize, ierr, &
+        status(MPI_STATUS_SIZE)
+!-----------------------------------------------------------------------
+    kw = SIZE(cnodes,1)
+    n  = SIZE(cnodes,2)
+    gdofs => Mesh % ParallelInfo % GlobalDOFs
+    ig => Mesh % ParallelInfo % GInterface
+
+    ALLOCATE( ekey(kw,n), npart(n), corder(n) )
+    npart = 0
+    gnum(1:n) = 0
+
+    ! Candidates and their global keys, sorted lexicographically:
+    ! -----------------------------------------------------------
+    ncand = 0
+    DO i = 1, n
+      ekey(:,i) = 0
+      IF ( nc(i) < 2 .OR. nc(i) > kw ) CYCLE
+      IF ( .NOT. ALL(ig(cnodes(1:nc(i),i))) ) CYCLE
+      ekey(1:nc(i),i) = gdofs(cnodes(1:nc(i),i))
+      CALL Sort( nc(i), ekey(1:nc(i),i) )
+      ncand = ncand + 1
+      corder(ncand) = i
+    END DO
+    CALL SortKeys( ncand, corder )
+
+    nnb = 0
+    DO i = 1, ParEnv % PEs
+      IF ( IsNeighbour(i) .AND. i-1 /= ParEnv % myPE ) nnb = nnb + 1
+    END DO
+    ALLOCATE( nbpe(nnb), matched(nnb), sreq(2*nnb) )
+    nnb = 0
+    DO i = 1, ParEnv % PEs
+      IF ( IsNeighbour(i) .AND. i-1 /= ParEnv % myPE ) THEN
+        nnb = nnb + 1
+        nbpe(nnb) = i-1
+      END IF
+    END DO
+
+    ! Send each neighbour the keys of the candidates whose corners it holds:
+    ! ---------------------------------------------------------------------
+    DO p = 1, nnb
+      q = nbpe(p)
+      m = 0
+      DO k = 1, ncand
+        IF ( CornersSharedWith( corder(k), q ) ) m = m + 1
+      END DO
+      ALLOCATE( matched(p) % skeys(MAX(kw*m,1)), matched(p) % sidx(MAX(m,1)) )
+      m = 0
+      DO k = 1, ncand
+        l = corder(k)
+        IF ( .NOT. CornersSharedWith( l, q ) ) CYCLE
+        m = m + 1
+        matched(p) % sidx(m) = l
+        matched(p) % skeys(kw*(m-1)+1:kw*m) = ekey(:,l)
+      END DO
+      matched(p) % ns = m
+      CALL MPI_ISEND( matched(p) % ns, 1, MPI_INTEGER, q, tagbase, &
+          ELMER_COMM_WORLD, sreq(2*p-1), ierr )
+      CALL MPI_ISEND( matched(p) % skeys, kw*m, MPI_INTEGER, q, tagbase+1, &
+          ELMER_COMM_WORLD, sreq(2*p), ierr )
+    END DO
+
+    ! Receive the neighbours' lists and intersect them with ours:
+    ! -----------------------------------------------------------
+    DO p = 1, nnb
+      q = nbpe(p)
+      CALL MPI_RECV( datasize, 1, MPI_INTEGER, q, tagbase, &
+          ELMER_COMM_WORLD, status, ierr )
+      ALLOCATE( buf(MAX(kw*datasize,1)) )
+      CALL MPI_RECV( buf, kw*datasize, MPI_INTEGER, q, tagbase+1, &
+          ELMER_COMM_WORLD, status, ierr )
+
+      ALLOCATE( matched(p) % idx(MAX(MIN(datasize, matched(p) % ns),1)) )
+      m = 0; k = 1; l = 1
+      DO WHILE( k <= matched(p) % ns .AND. l <= datasize )
+        r = CompareKeys( matched(p) % skeys(kw*(k-1)+1:kw*k), buf(kw*(l-1)+1:kw*l) )
+        IF ( r < 0 ) THEN
+          k = k + 1
+        ELSE IF ( r > 0 ) THEN
+          l = l + 1
+        ELSE
+          m = m + 1
+          i = matched(p) % sidx(k)
+          matched(p) % idx(m) = i
+          npart(i) = npart(i) + 1
+          k = k + 1; l = l + 1
+        END IF
+      END DO
+      matched(p) % nm = m
+      DEALLOCATE( buf )
+    END DO
+    CALL MPI_WAITALL( 2*nnb, sreq, MPI_STATUSES_IGNORE, ierr )
+
+    ! Holder lists: owner (largest PE) first, then the rest ascending:
+    ! ----------------------------------------------------------------
+    DO i = 1, n
+      ALLOCATE( Neighbours(i) % Neighbours(npart(i)+1) )   ! INTENT(OUT): arrives disassociated
+      Neighbours(i) % Neighbours(1) = ParEnv % myPE
+    END DO
+    npart = 0
+    DO p = 1, nnb
+      DO k = 1, matched(p) % nm
+        i = matched(p) % idx(k)
+        npart(i) = npart(i) + 1
+        Neighbours(i) % Neighbours(npart(i)+1) = nbpe(p)
+      END DO
+    END DO
+    DO i = 1, n
+      IF ( npart(i) == 0 ) CYCLE
+      nh = npart(i) + 1
+      CALL Sort( nh, Neighbours(i) % Neighbours )
+      q = Neighbours(i) % Neighbours(nh)
+      Neighbours(i) % Neighbours(2:nh) = Neighbours(i) % Neighbours(1:nh-1)
+      Neighbours(i) % Neighbours(1) = q
+    END DO
+
+    ! Number the owned entities, offset by those owned by lower ranks:
+    ! ----------------------------------------------------------------
+    m = 0
+    DO i = 1, n
+      IF ( Neighbours(i) % Neighbours(1) == ParEnv % myPE ) m = m + 1
+    END DO
+    CALL MPI_SCAN( m, k, 1, MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
+    k = k - m
+    DO i = 1, n
+      IF ( Neighbours(i) % Neighbours(1) == ParEnv % myPE ) THEN
+        k = k + 1
+        gnum(i) = k
+      END IF
+    END DO
+
+    ! Send the owned numbers along the matched lists (same order on both sides):
+    ! ---------------------------------------------------------------------------
+    DO p = 1, nnb
+      m = matched(p) % nm
+      DEALLOCATE( matched(p) % skeys )
+      ALLOCATE( matched(p) % skeys(MAX(m,1)) )
+      DO k = 1, m
+        i = matched(p) % idx(k)
+        matched(p) % skeys(k) = 0
+        IF ( Neighbours(i) % Neighbours(1) == ParEnv % myPE ) &
+          matched(p) % skeys(k) = gnum(i)
+      END DO
+      CALL MPI_ISEND( matched(p) % skeys, m, MPI_INTEGER, nbpe(p), tagbase+2, &
+          ELMER_COMM_WORLD, sreq(p), ierr )
+    END DO
+
+    DO p = 1, nnb
+      m = matched(p) % nm
+      ALLOCATE( buf(MAX(m,1)) )
+      CALL MPI_RECV( buf, m, MPI_INTEGER, nbpe(p), tagbase+2, &
+          ELMER_COMM_WORLD, status, ierr )
+      DO k = 1, m
+        IF ( buf(k) <= 0 ) CYCLE
+        i = matched(p) % idx(k)
+        IF ( gnum(i) > 0 .AND. gnum(i) /= buf(k) ) &
+          CALL Fatal( Caller, 'Conflicting global numbers for a shared entity.' )
+        gnum(i) = buf(k)
+      END DO
+      DEALLOCATE( buf )
+    END DO
+    CALL MPI_WAITALL( nnb, sreq, MPI_STATUSES_IGNORE, ierr )
+
+    IF ( ANY(gnum(1:n) <= 0) ) CALL Fatal( Caller, &
+        'Some entities did not receive a global number.' )
+
+    DO p = 1, nnb
+      DEALLOCATE( matched(p) % skeys, matched(p) % sidx, matched(p) % idx )
+    END DO
+    DEALLOCATE( matched, nbpe, sreq, npart, ekey, corder )
+
+  CONTAINS
+
+    PURE FUNCTION CompareKeys( a, b ) RESULT(c)
+      INTEGER, INTENT(IN) :: a(:), b(:)
+      INTEGER :: c, t
+      c = 0
+      DO t = 1, SIZE(a)
+        IF ( a(t) < b(t) ) THEN
+          c = -1; RETURN
+        ELSE IF ( a(t) > b(t) ) THEN
+          c = 1; RETURN
+        END IF
+      END DO
+    END FUNCTION CompareKeys
+
+    !> Are all corner nodes of entity e also held by partition pe?
+    FUNCTION CornersSharedWith( e, pe ) RESULT(shared)
+      INTEGER, INTENT(IN) :: e, pe
+      LOGICAL :: shared
+      INTEGER :: t
+      shared = .TRUE.
+      DO t = 1, nc(e)
+        IF ( .NOT. ANY( Mesh % ParallelInfo % NeighbourList( &
+            cnodes(t,e) ) % Neighbours == pe ) ) THEN
+          shared = .FALSE.; RETURN
+        END IF
+      END DO
+    END FUNCTION CornersSharedWith
+
+    !> Heapsort of entity indexes ord(1:nn) by their keys ekey(:,ord(:)).
+    SUBROUTINE SortKeys( nn, ord )
+      INTEGER, INTENT(IN) :: nn
+      INTEGER, INTENT(INOUT) :: ord(:)
+      INTEGER :: t, e, tmp
+      DO t = nn/2, 1, -1
+        CALL SiftDown( ord, t, nn )
+      END DO
+      DO e = nn, 2, -1
+        tmp = ord(1); ord(1) = ord(e); ord(e) = tmp
+        CALL SiftDown( ord, 1, e-1 )
+      END DO
+    END SUBROUTINE SortKeys
+
+    SUBROUTINE SiftDown( ord, root0, last )
+      INTEGER, INTENT(INOUT) :: ord(:)
+      INTEGER, INTENT(IN) :: root0, last
+      INTEGER :: root, child, tmp
+      root = root0
+      DO WHILE( 2*root <= last )
+        child = 2*root
+        IF ( child < last ) THEN
+          IF ( CompareKeys(ekey(:,ord(child)), ekey(:,ord(child+1))) < 0 ) &
+            child = child + 1
+        END IF
+        IF ( CompareKeys(ekey(:,ord(root)), ekey(:,ord(child))) >= 0 ) RETURN
+        tmp = ord(root); ord(root) = ord(child); ord(child) = tmp
+        root = child
+      END DO
+    END SUBROUTINE SiftDown
+!-----------------------------------------------------------------------
+  END SUBROUTINE SParNumberSharedEntities
+!-----------------------------------------------------------------------
+
+
+!-----------------------------------------------------------------------
    SUBROUTINE SParEdgeNumbering( Mesh, Allmesh )
      USE GeneralUtils
      TYPE(Mesh_t) :: Mesh
@@ -765,24 +1041,20 @@ CONTAINS
 
      TYPE(Edgen_t)   :: copyedgen
      TYPE(Element_t) :: copyedge
-     TYPE(Edgen_t), ALLOCATABLE :: edgen(:), cccc(:)
+     TYPE(Edgen_t), ALLOCATABLE :: edgen(:)
 
-     INTEGER, ALLOCATABLE :: owned_edges(:), owned_edges2(:), parentnodes(:,:), &
-             tosend(:), toreceive(:), gorder(:), grevorder(:),buf(:), Iedges(:)
+     INTEGER, ALLOCATABLE :: tosend(:), gorder(:), grevorder(:), buf(:), Iedges(:), &
+             ncorn(:), cnod(:,:), gnum(:)
+     TYPE(NeighbourList_t), ALLOCATABLE :: enb(:)
 
-     INTEGER  :: p,q,datasize, ierr,status(MPI_STATUS_SIZE)
-     INTEGER, ALLOCATABLE ::  gindices(:)
-     INTEGER, POINTER :: list1(:),list2(:), commonlist(:), gdofs(:)
+     INTEGER  :: datasize, ierr, status(MPI_STATUS_SIZE)
+     INTEGER, POINTER :: gdofs(:)
 
-     INTEGER :: i,j,k,l,m,n,mm,edofs,maxedofs,retry,bd,gi,ind,proc,n_intf,k_intf
+     INTEGER :: i,j,k,l,m,n,mm,bd,gi,proc,n_intf,k_intf
 
-     LOGICAL, POINTER :: ig(:)
-     TYPE(NeighbourList_t), POINTER :: nb(:)
-
-     LOGICAL :: AllM, Intf, Found
+     LOGICAL :: AllM
      LOGICAL, POINTER :: IsNeighbour(:)
      TYPE(Element_t), POINTER :: Element
-     real(kind=dp) :: tt
 !-------------------------------------------------------------------------------
 
     IF ( .NOT. ASSOCIATED(Mesh % Edges) ) RETURN
@@ -803,465 +1075,28 @@ CONTAINS
 
     n = Mesh % NumberOfEdges
 
-    ALLOCATE(  &
-        Edgen(n), parentnodes(n,2),   &
-        owned_edges ( ParEnv % PEs ), &
-        owned_edges2( ParEnv % PEs ), &
-        tosend( ParEnv % PEs ),       &
-        toreceive( ParEnv % PEs ) )
-
-    owned_edges  = 0
-    owned_edges2 = 0
-    tosend       = 0
-    toreceive    = 0
-    parentnodes  = 0
-
-    Edgen(:) % n = 0
-    gdofs => Mesh % ParallelInfo % GlobalDOFs
-    ig => Mesh % ParallelInfo % GInterface
-    nb => Mesh % ParallelInfo % NeighbourList
-
-    !
-    ! Find neighbours and parent nodes for all new interface edges:
-    ! =============================================================
-    !
-
-    ! Loop over edges:
-    !-----------------
-    DO i = 1, n
-      Element => Mesh % Edges(i)
-      Edgen(i) % Interface = .FALSE.
-
-      Intf = ALL(ig(Element % NodeIndexes(1:2)))
-      IF ( Mesh % MeshDim==2 ) THEN
-        Intf = Intf.AND..NOT. &
-             (ASSOCIATED(Element % BoundaryInfo % Left) .AND. &
-              ASSOCIATED(Element % BoundaryInfo % Right))
-      END IF
-
-      IF (Intf) THEN
-        !
-        ! This is perhaps an interface edge:
-        !-----------------------------------
-
-        commonlist => Null() ! intersection of list1 and list2
-
-        p = Element % NodeIndexes(1)
-        q = Element % NodeIndexes(2)
-        IF (gdofs(p)>gdofs(q)) THEN
-          parentnodes(i,1) =  p
-          parentnodes(i,2) =  q
-        ELSE
-          parentnodes(i,1) =  q
-          parentnodes(i,2) =  p
-        ENDIF
-
-        ! This is the list of PEs sharing parent node 1:
-        list1 => nb(parentnodes(i,1)) % Neighbours
-
-        ! This is the list of PEs sharing parent node 2:
-        list2 => nb(parentnodes(i,2)) % Neighbours
-        !
-        ! Determine the intersection of the PE-lists:
-        !--------------------------------------------
-        DO p = 1,SIZE(list1)
-           DO q = 1,SIZE(list2)
-              IF( list1(p) == list2(q)) &
-                 CALL AddToCommonList( commonlist, list1(p) )
-           END DO
-        END DO
-
-        ! in 3D add the rest of the PE's
-        ! ----------------------------------
-        IF ( Mesh % MeshDim==3 ) THEN
-          DO p=1,SIZE(list1)
-            IF (.NOT. ANY(List1(p) == CommonList) ) THEN
-              CALL AddToCommonList(commonlist, list1(p))
-            END IF
-          END DO
-          DO p=1,SIZE(list2)
-            IF (.NOT. ANY(List2(p) == CommonList) ) THEN
-              CALL AddToCommonList(commonlist, list2(p))
-            END IF
-          END DO
-        END IF
-
-        !
-        ! Now, we should have a list of PEs common to the parents:
-        !----------------------------------------------------------
-        IF ( SIZE(commonlist)<2 ) THEN
-          DEALLOCATE(CommonList);
-          CommonList => Null()
-        END IF
-
-        IF( ASSOCIATED(commonlist)) THEN
-          Edgen(i) % Interface = .TRUE.
-          !
-          ! Edge i owner is owner of one of the parent nodes:
-          !--------------------------------------------------
-          q = MAXVAL(commonlist)
-          DO p=1,SIZE(commonlist)
-            IF (commonlist(p)==q) THEN
-              j=commonlist(1)
-              commonlist(1)=commonlist(p)
-              commonlist(p)=j
-              EXIT
-            END IF
-          END DO
-          IF ( commonlist(1)/=q ) THEN
-            q = MIN(list1(1),list2(1))
-            DO p=1,SIZE(commonlist)
-              IF (commonlist(p)==q) THEN
-                j=commonlist(1)
-                commonlist(1)=commonlist(p)
-                commonlist(p)=j
-                EXIT
-              END IF
-            END DO
-          END IF
-          Edgen(i) % Neighbours => commonlist
-
-          !
-          ! Finalize by sorting the parent table:
-          !---------------------------------------
-          CALL Sort(2,parentnodes(i,:))
-        END IF
-      END IF
-
-      IF ( .NOT. Edgen(i) % Interface ) THEN
-        ALLOCATE( Edgen(i) % Neighbours(1) )
-        Edgen(i) % Neighbours(1) = ParEnv % MyPE
-      END IF
-    END DO
-
-10  CONTINUE
-
-    ! Count #edges owned by each of the PEs:
-    ! --------------------------------------
-    owned_edges=0
-    j = Parenv % MyPE
-    DO i=1,n
-      Edgen(i) % n = 0
-      l = Edgen(i) % Neighbours(1)
-      IF (l==j) owned_edges(j+1)=owned_edges(j+1)+1
-    END DO
-
-    owned_edges2=0
-    CALL MPI_ALLREDUCE( owned_edges, owned_edges2, ParEnv % PEs, &
-        MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-    !
-    ! Number the edges:
-    !------------------
-    ! Start numbering from index k, above the #edges owned
-    ! by PEs numbered below us.
-    ! -----------------------------------------------------
-
-    ! Start numbering from index k:
-    j = ParEnv % MyPE
-    k = SUM( owned_edges2(1:j) )
-    DO i = 1, n
-       l = Edgen(i) % Neighbours(1)
-       IF( l == j ) THEN
-         k = k+1
-         Edgen(i) % n = k
-       END IF
-    END DO
-
-    !
-    ! Some new interface nodes may still lack a global number, if
-    ! we are not the owner of these nodes. Hence, we'll have to make
-    ! a query to all neighbour PEs to find these numbers.
-    !===============================================================
-    !
-    ! Determine the size of data to exchange between neighbours:
-    !-----------------------------------------------------------
-    isNeighbour(ParEnv % myPE+1)=.FALSE.
-
-    n_intf=COUNT(Edgen(:) % Interface)
-    ALLOCATE(Iedges(n_intf));
-    n_intf=0
-    DO i=1,n
-      IF(Edgen(i) % Interface) THEN
-        n_intf=n_intf+1
-        Iedges(n_intf)=i
-      END IF
-    END DO
-
+    ALLOCATE( Edgen(n), ncorn(n), cnod(2,n), gnum(n), enb(n), tosend(ParEnv % PEs) )
     tosend = 0
-    toreceive = 0
-    DO k_intf = 1, n_intf
-      i=Iedges(k_intf)
-      j = Edgen(i) % Neighbours(1)
-      IF( j /= ParEnv % MyPE ) THEN
-         toreceive(j+1) = toreceive(j+1)+1
-      ELSE
-         DO j = 2,SIZE(Edgen(i) % Neighbours)
-           k = Edgen(i) % Neighbours(j)
-           IF(k>=0) &
-             tosend(k+1) = tosend(k+1)+1
-         END DO
-      END IF
-    END DO
+    isNeighbour(ParEnv % myPE+1) = .FALSE.
 
     !
-    ! Distribute the interface data:
-    !--------------------------------
-    DO i = 1, ParEnv % PEs
-       IF( i-1 == ParEnv % MyPE ) CYCLE
-       IF( .NOT. IsNeighbour(i) ) CYCLE
-
-       CALL MPI_BSEND( tosend(i), 1, MPI_INTEGER, i-1, &
-               100, ELMER_COMM_WORLD, ierr)
-       IF( tosend(i) < 1 ) CYCLE
-
-       datasize = 3*tosend(i)
-       ALLOCATE( gindices(datasize) )
-       k = 1
-       DO k_intf = 1, n_intf
-         l=Iedges(k_intf)
-         m = Edgen(l) % Neighbours(1)
-         IF( m /= ParEnv % MyPE ) CYCLE
-
-         DO m = 2,SIZE(Edgen(l) % Neighbours)
-            mm = Edgen(l) %  Neighbours(m)
-            IF( mm+1 /= i ) CYCLE
-            gindices(k) = Edgen(l) % n
-            gindices(k+1) = gdofs(parentnodes(l,1))
-            gindices(k+2) = gdofs(parentnodes(l,2))
-            k = k+3
-         END DO
-       END DO
-
-       CALL MPI_BSEND( gindices, DataSize, MPI_INTEGER, &
-           i-1, 101, ELMER_COMM_WORLD, ierr )
-       DEALLOCATE( gindices )
+    ! Exact numbering of the edges by their sorted global end nodes,
+    ! see SParNumberSharedEntities:
+    ! ==============================================================
+    DO i = 1, n
+      ncorn(i) = 2
+      cnod(1:2,i) = Mesh % Edges(i) % NodeIndexes(1:2)
     END DO
 
-    !
-    ! Retrieve missing interface node numbers from our neighbours:
-    !--------------------------------------------------------------
-    tosend = 0
+    CALL SParNumberSharedEntities( enb, gnum, Mesh, ncorn, cnod, IsNeighbour, &
+        1470, 'SParEdgeNumbering' )
 
-    DO i = 1, COUNT(isNeighbour)
-       CALL MPI_RECV( DataSize, 1, MPI_INTEGER, &
-          MPI_ANY_SOURCE, 100, ELMER_COMM_WORLD, status, ierr )
-
-       proc=status(MPI_SOURCE)
-
-       ALLOCATE( gindices(3*DataSize) )
-
-       IF( datasize > 0 ) THEN
-         CALL MPI_RECV( gindices, 3*DataSize, MPI_INTEGER, &
-            proc, 101, ELMER_COMM_WORLD, status, ierr )
-
-         DO l = 1, datasize
-           Found=.FALSE.
-           m = 3*l-2
-           DO k_intf = 1,n_intf
-             k = Iedges(k_intf)
-             IF( GDofs(ParentNodes(k,1)) == GIndices(m+1) .AND. &
-                 GDofs(ParentNodes(k,2)) == GIndices(m+2) .OR.  &
-                 GDofs(ParentNodes(k,1)) == GIndices(m+2) .AND. &
-                 GDofs(parentNodes(k,2)) == GIndices(m+1) ) THEN
-               Found=.TRUE.
-               Edgen(k) % n = GIndices(m) ! global DOF number
-               EXIT
-             END IF
-           END DO
-
-           IF (.NOT.Found) THEN
-             tosend(proc+1) = tosend(proc+1)+1
-             gindices(tosend(proc+1))=gindices(m)
-           END IF
-         END DO
-       END IF
-
-
-       !
-       ! we don't have these edges, ask to remove us from
-       ! share lists:
-       ! ------------------------------------------------
-       CALL MPI_BSEND( tosend(proc+1), 1, MPI_INTEGER, &
-            proc, 200, ELMER_COMM_WORLD, ierr )
-
-       IF ( tosend(proc+1)>0 ) THEN
-         CALL MPI_BSEND( gindices, tosend(proc+1), MPI_INTEGER, &
-            proc, 201, ELMER_COMM_WORLD, ierr )
-       END IF
-       DEALLOCATE(gindices)
+    DO i = 1, n
+      Edgen(i) % n = gnum(i)
+      Edgen(i) % Neighbours => enb(i) % Neighbours
+      Edgen(i) % Interface = SIZE(enb(i) % Neighbours) > 1
     END DO
-
-    DO i = 1, COUNT(isNeighbour)
-
-      CALL MPI_RECV( DataSize, 1, MPI_INTEGER, &
-       MPI_ANY_SOURCE, 200, ELMER_COMM_WORLD, status, ierr )
-
-      proc=status(MPI_SOURCE)
-      IF( datasize < 1 ) CYCLE
-
-      ALLOCATE( gindices(DataSize) )
-      CALL MPI_RECV( gindices, DataSize, MPI_INTEGER, &
-         proc, 201, ELMER_COMM_WORLD, status, ierr )
-
-      DO k_intf=1,n_intf
-        j=Iedges(k_intf)
-        DO k=1,Datasize
-          IF (Edgen(j) % n==gindices(k)) THEN
-            l = SIZE(Edgen(j) % Neighbours)
-            DO m=2,l
-              IF (Edgen(j) % Neighbours(m)==proc) THEN
-                Edgen(j)%Neighbours(m)=-ABS(Edgen(j)%Neighbours(m))-1
-                EXIT
-              END IF
-            END DO
-            EXIT
-          END IF
-        END DO
-      END DO
-      DEALLOCATE(gindices)
-    END DO
-
-
-    !
-    ! Sync neighbour tables from owners
-    !--------------------------------------------------------------
-    tosend=0
-    DO k_intf=1,n_intf
-      j = Iedges(k_intf)
-      IF (Edgen(j) % n==0 ) CYCLE
-      IF (Edgen(j) % Neighbours(1)/=ParEnv % MyPE) CYCLE
-
-      mm=COUNT(Edgen(j) % Neighbours>=0)
-      commonlist=>Edgen(j) % Neighbours
-      ALLOCATE(Edgen(j) % Neighbours(mm))
-
-      Edgen(j) % Neighbours(1)=ParEnv % MyPE
-      l=1
-      DO k=2,SIZE(commonlist)
-        m=commonlist(k)
-        IF (m>=0) THEN
-          tosend(m+1) = tosend(m+1)+mm
-          l=l+1
-          Edgen(j) % Neighbours(l)=commonlist(k)
-        END IF
-      END DO
-      DEALLOCATE(commonlist)
-      IF(mm==1) Edgen(j) % Interface=.FALSE.
-    END DO
-
-    n_intf=0
-    DO i=1,n
-      IF(Edgen(i) % Interface) THEN
-        n_intf=n_intf+1
-        Iedges(n_intf)=i
-      END IF
-    END DO
-
-    DO i = 1, ParEnv % PEs
-      IF( i-1 == ParEnv % MyPE ) CYCLE
-      IF( .NOT. IsNeighbour(i) ) CYCLE
-
-      CALL MPI_BSEND( tosend(i), 1, MPI_INTEGER, &
-           i-1, 300, ELMER_COMM_WORLD, ierr )
-
-      IF (tosend(i)<=0 ) CYCLE
-
-      ALLOCATE(Gindices(tosend(i)))
-      l=0
-      DO k_intf=1,n_intf
-        j=Iedges(k_intf)
-        IF (Edgen(j)%n==0) CYCLE
-        IF (Edgen(j) % Neighbours(1)/=ParEnv % MyPE) CYCLE
-        IF (ANY(Edgen(j) % Neighbours==i-1)) THEN
-          l=l+1
-          gindices(l)=-Edgen(j) % n
-          DO k=2,SIZE(Edgen(j) % Neighbours)
-            l=l+1
-            gindices(l) = Edgen(j) % Neighbours(k)
-          END DO
-        END IF
-      END DO
-
-      CALL MPI_BSEND( gindices, tosend(i), MPI_INTEGER, &
-             i-1, 301, ELMER_COMM_WORLD, ierr )
-
-      DEALLOCATE(gindices)
-    END DO
-
-    DO i = 1,COUNT(isNeighbour)
-
-       CALL MPI_RECV( DataSize, 1, MPI_INTEGER, &
-        MPI_ANY_SOURCE, 300, ELMER_COMM_WORLD, status, ierr )
-
-       proc=status(MPI_SOURCE)
-
-       IF( datasize > 0 ) THEN
-         ALLOCATE( gindices(DataSize) )
-         CALL MPI_RECV( gindices, DataSize, MPI_INTEGER, &
-            proc, 301, ELMER_COMM_WORLD, status, ierr )
-
-         j=0
-         DO WHILE(j<Datasize)
-           j=j+1
-           k=-gindices(j)
-           Found=.FALSE.
-           DO k_intf=1,n_intf
-             l = Iedges(k_intf)
-             IF (Edgen(l) % n==0) CYCLE
-             IF (Edgen(l) % n==k) THEN
-               DO m=j+1,Datasize
-                 IF (gindices(m)<0) EXIT
-               END DO
-               DEALLOCATE(Edgen(l) % Neighbours)
-               ALLOCATE(Edgen(l) % Neighbours(m-j))
-               Edgen(l) % Neighbours(1)=proc
-               Edgen(l) % Neighbours(2:)=gindices(j+1:m-1)
-               j = m-1
-               Found=.TRUE.
-               EXIT
-             END IF
-           END DO
-         END DO
-         DEALLOCATE(gindices)
-       END IF
-    END DO
-
-    !
-    ! Check that all edges have global numbers. If we haven't
-    ! received a new global number, the 'owner' supposedly
-    ! doesn't have the edge (even if it has the edge nodes!),
-    ! so remove the previous owner and try a new one from the
-    ! list of PEs sharing the edge nodes.
-    !------------------------------------------------------
-    m=0
-    DO i=1,n
-      IF ( Edgen(i) % n == 0 ) THEN
-        m=m+1
-        k = SIZE(Edgen(i) % Neighbours)
-        ALLOCATE(commonlist(k-1))
-        commonlist = Edgen(i) % neighbours(2:)
-        DEALLOCATE( Edgen(i) % neighbours )
-        Edgen(i) % Neighbours => commonlist
-        IF (k<=2) Edgen(i) % Interface=.FALSE.
-      END IF
-    END DO
-
-    CALL MPI_ALLREDUCE( m, retry, 1, &
-        MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-
-    ! if some of the edges don't have global numbers, retry.
-    ! ------------------------------------------------------
-    DEALLOCATE(Iedges)
-
-    IF ( retry>0 ) GOTO 10
-
-20  CONTINUE
-
-    ! Deallocate temp arrays:
-    !------------------------
-
-    DEALLOCATE( owned_edges, owned_edges2, &
-      parentnodes, toreceive )
+    DEALLOCATE( ncorn, cnod, gnum, enb )
     !-------------------------------------------------------------------
     ! Now, the numbering should be unique. It remains to sort the edges.
     !-------------------------------------------------------------------
@@ -1431,26 +1266,18 @@ CONTAINS
      TYPE(Element_t) :: copyface
      TYPE(Facen_t), ALLOCATABLE :: facen(:)
 
-     TYPE flist_t
-       INTEGER, POINTER :: Pes(:)
-     END TYPE flist_t
-     TYPE(flist_t) :: list(4)
+     INTEGER, ALLOCATABLE :: Ifaces(:), tosend(:), gorder(:), grevorder(:), buf(:), &
+      ncorn(:), cnod(:,:), gnum(:)
+     TYPE(NeighbourList_t), ALLOCATABLE :: fnb(:)
 
-     INTEGER, ALLOCATABLE :: owned_faces(:), owned_faces2(:), Ifaces(:), &
-      parentnodes(:,:), tosend(:), toreceive(:), gorder(:), grevorder(:),buf(:)
+     INTEGER, POINTER :: gdofs(:)
 
-     INTEGER, POINTER :: commonlist(:), gindices(:), gdofs(:)
+     INTEGER :: i,j,k,l,m,n,mm,gi,bd,proc,datasize,ierr,status(MPI_STATUS_SIZE), &
+                k_intf,n_intf
 
-     INTEGER :: i,j,k,l,m,n,mm,nd,edofs,maxedofs,ind,gi,bd,proc, &
-                p,q,r,datasize, ierr,status(MPI_STATUS_SIZE), k_intf,n_intf
-
-     LOGICAL, POINTER :: ig(:)
-     TYPE(NeighbourList_t), POINTER :: nb(:)
-
-     LOGICAL :: AllM, Intf
+     LOGICAL :: AllM
      LOGICAL, POINTER :: IsNeighbour(:)
      TYPE(Element_t), POINTER :: Element, Edge
-     REAL(kind=dp) :: tstart
 !-------------------------------------------------------------------------------
 
     IF ( .NOT. ASSOCIATED(Mesh % Faces) ) RETURN
@@ -1471,324 +1298,34 @@ CONTAINS
 
     n = Mesh % NumberOfFaces
 
-    ALLOCATE(  &
-         Facen(n), parentnodes(n,4),   &
-         owned_faces ( ParEnv % PEs ), &
-         owned_faces2( ParEnv % PEs ), &
-         tosend( ParEnv % PEs ),       &
-         toreceive( ParEnv % PEs ) )
-
-    owned_faces  = 0
-    owned_faces2 = 0
-    tosend       = 0
-    toreceive    = 0
-    parentnodes  = 0
-
-    Facen(:) % n = 0
-    gdofs => Mesh % ParallelInfo % GlobalDOFs
-    ig => Mesh % ParallelInfo % GInterface
-    nb => Mesh % ParallelInfo % NeighbourList
+    ALLOCATE( Facen(n), ncorn(n), cnod(4,n), gnum(n), fnb(n), tosend(ParEnv % PEs) )
+    tosend = 0
+    isNeighbour(ParEnv % myPE+1) = .FALSE.
 
     !
-    ! Find neighbours and parent nodes for all new interface faces:
-    ! =============================================================
-    !
-    ! Loop over faces:
-    !-----------------
+    ! Exact numbering of the faces by their sorted global corner nodes,
+    ! see SParNumberSharedEntities:
+    ! =================================================================
+    cnod = 0
     DO i = 1, n
       Element => Mesh % Faces(i)
-      Facen(i) % Interface = .FALSE.
-
-      nd = Element % Type % ElementCode/100
-
-      ! Check that this is an internal face
-      Intf = ALL(ig(Element % NodeIndexes(1:nd)))
-      Intf = Intf .AND..NOT. &
-           (ASSOCIATED(Element % BoundaryInfo % Left) .AND. &
-            ASSOCIATED(Element % BoundaryInfo % Right))
-
-      IF ( Intf ) THEN
-        !
-        ! This is an perhaps an interface face:
-        !--------------------------------------
-
-        commonlist => NULL() ! intersection of pe lists
-        DO j=1,nd
-          l = Element % NodeIndexes(j)
-          parentnodes(i,j) =  l
-          list(j) % pes => Mesh % ParallelInfo % NeighbourList(l) % Neighbours
-        END DO
-        !
-        ! Determine the intersection of the PE-lists:
-        ! We should find as many shared hits as there are nodes in the face.
-        !-------------------------------------------------------------------
-        DO p = 1,SIZE(list(1) % pes)
-          j = 1
-          DO k = 2,nd
-            DO q=1,SIZE(list(k) % pes)
-              IF( list(1)% pes(p)==list(k) % pes(q) ) THEN
-                j=j+1;
-                EXIT
-              END IF
-            END DO
-          END DO
-          IF (j==nd) CALL AddToCommonList(commonlist, list(1) % Pes(p))
-        END DO
-
-        ! Now, we should have a list of PEs common to the parents:
-        !----------------------------------------------------------
-        IF( ASSOCIATED(commonlist) ) THEN
-          IF ( SIZE(commonlist)<2 ) THEN
-            DEALLOCATE(commonlist); Commonlist=>Null()
-          END IF
-        END IF
-
-        IF( ASSOCIATED(commonlist) ) THEN
-          Facen(i) % Interface = .TRUE.
-
-          q = MAXVAL(commonlist)
-
-          DO p=1,SIZE(commonlist)
-            IF (commonlist(p)==q) THEN
-              j = commonlist(1)
-              commonlist(1) = commonlist(p)
-              commonlist(p) = j
-              EXIT
-            END IF
-          END DO
-          Facen(i) % Neighbours => commonlist
-
-          ! Finalize by sorting the parent table:
-          !---------------------------------------
-          CALL Sort(nd,parentnodes(i,:))
-        END IF
-      END IF
-
-      IF ( .NOT. Facen(i) % Interface ) THEN
-        ALLOCATE(Facen(i) % Neighbours(1))
-        Facen(i) % Neighbours(1) = ParEnv % myPE
-      END IF
-    END DO
-
-10  CONTINUE
-
-    ! count faces owned by each PE:
-    ! -----------------------------
-    owned_faces=0
-    j = Parenv % MyPE
-    DO i=1,n
-      Facen(i) % n = 0
-      l = Facen(i) % Neighbours(1)
-      IF (l==j) owned_faces(j+1)=owned_faces(j+1)+1
-    END DO
-
-    owned_faces2=0
-    CALL MPI_ALLREDUCE( owned_faces, owned_faces2, ParEnv % PEs, &
-        MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-    !
-    ! Number the faces:
-    !------------------
-    ! Start numbering from index k, above the #faces owned
-    ! by PEs numbered below us.
-    ! -----------------------------------------------------
-    j = ParEnv % MyPE
-    k = SUM( owned_faces2(1:j) )
-    DO i = 1, n
-       l = Facen(i) % Neighbours(1)
-       IF( l == j ) THEN
-         k = k+1
-         Facen(i) % n = k
-       END IF
-    END DO
-
-    !
-    ! Some new interface nodes may still lack a global number, if
-    ! we are not the owner of these nodes. Hence, we'll have to make
-    ! a query to all neighbour PEs to find these numbers.
-    !===============================================================
-    !
-    ! Determine the size of data to exchange between neighbours:
-    !-----------------------------------------------------------
-    isNeighbour(ParEnv % myPE+1)=.FALSE.
-
-    n_intf=COUNT(Facen(:) % Interface)
-    ALLOCATE(Ifaces(n_intf));
-    n_intf=0
-    DO i=1,n
-      IF(Facen(i) % Interface) THEN
-        n_intf=n_intf+1
-        Ifaces(n_intf)=i
-      END IF
-    END DO
-
-    tosend = 0
-    toreceive = 0
-    DO k_intf = 1, n_intf
-      i=Ifaces(k_intf)
-      j = Facen(i) % Neighbours(1)
-      IF( j /= ParEnv % MyPE ) THEN
-         toreceive(j+1) = toreceive(j+1)+1
+      ncorn(i) = Element % Type % ElementCode/100
+      IF ( ncorn(i) < 3 .OR. ncorn(i) > 4 ) THEN
+        ncorn(i) = 0
       ELSE
-         DO j = 2,SIZE(Facen(i) % Neighbours)
-           k = Facen(i) % Neighbours(j)
-           tosend(k+1) = tosend(k+1)+1
-         END DO
+        cnod(1:ncorn(i),i) = Element % NodeIndexes(1:ncorn(i))
       END IF
     END DO
 
-    !
-    ! Distribute the interface data:
-    !--------------------------------
-    DO i = 1, ParEnv % PEs
-      IF( i-1 == ParEnv % MyPE ) CYCLE
-      IF( .NOT. IsNeighbour(i) ) CYCLE
+    CALL SParNumberSharedEntities( fnb, gnum, Mesh, ncorn, cnod, IsNeighbour, &
+        1460, 'SParFaceNumbering' )
 
-      CALL MPI_BSEND( tosend(i), 1, MPI_INTEGER, i-1, &
-            100, ELMER_COMM_WORLD, ierr)
-      IF(tosend(i)<1) CYCLE
-
-      datasize = 4*tosend(i)
-      ALLOCATE(gindices(datasize))
-      k = 1
-      DO l = 1, n
-         m = Facen(l) % Neighbours(1)
-         IF( m /= ParEnv % MyPE ) CYCLE
-
-         DO m = 2,SIZE(Facen(l) % Neighbours)
-            mm = Facen(l) %  Neighbours(m)
-            IF( mm+1 /= i ) CYCLE
-            gindices(k) = facen(l) % n
-            gindices(k+1) = gdofs(parentnodes(l,1))
-            gindices(k+2) = gdofs(parentnodes(l,2))
-            gindices(k+3) = gdofs(parentnodes(l,3))
-            k = k+4
-         END DO
-      END DO
-
-      CALL MPI_BSEND( gindices, DataSize, MPI_INTEGER, &
-            i-1, 101, ELMER_COMM_WORLD, ierr )
-      DEALLOCATE( gindices )
+    DO i = 1, n
+      Facen(i) % n = gnum(i)
+      Facen(i) % Neighbours => fnb(i) % Neighbours
+      Facen(i) % Interface = SIZE(fnb(i) % Neighbours) > 1
     END DO
-
-    !
-    ! Retrieve missing interface node numbers from our neighbours:
-    !--------------------------------------------------------------
-    tosend = 0
-    DO i = 1, COUNT(isNeighbour)
-      CALL MPI_RECV( DataSize, 1, MPI_INTEGER, MPI_ANY_SOURCE, 100, &
-                  ELMER_COMM_WORLD, status, ierr )
-      proc=status(MPI_SOURCE)
-
-      ALLOCATE( gindices(4*DataSize) )
-      IF( datasize > 0 ) THEN
-        CALL MPI_RECV( gindices, 4*DataSize, MPI_INTEGER, &
-           proc, 101, ELMER_COMM_WORLD, status, ierr )
-
-        DO l = 1, datasize
-          m = 4*l-3
-          DO k_intf = 1,n_intf
-            k=Ifaces(k_intf)
-            IF( Facen(k) % n>0 ) CYCLE
-            IF( gdofs(parentnodes(k,1)) == gindices(m+1) .AND. &
-                gdofs(parentnodes(k,2)) == gindices(m+2) .AND. &
-                gdofs(parentnodes(k,3)) == gindices(m+3) ) THEN
-               Facen(k) % n = gindices(m) ! global DOF number
-               EXIT
-            END IF
-          END DO
-          IF (k>n) THEN
-            tosend(proc+1) = tosend(proc+1)+1
-            gindices(tosend(proc+1))=gindices(m)
-          END IF
-        END DO
-      END IF
-      !
-      ! we don't have these edges, ask to remove us from
-      ! share lists:
-      ! ------------------------------------------------
-      CALL MPI_BSEND( tosend(proc+1), 1, MPI_INTEGER, &
-           proc, 200, ELMER_COMM_WORLD, ierr )
-
-      IF ( tosend(proc+1)>0 ) THEN
-        CALL MPI_BSEND( gindices, tosend(proc+1), MPI_INTEGER, &
-                proc, 201, ELMER_COMM_WORLD, ierr )
-      END IF
-      DEALLOCATE(gindices)
-    END DO
-
-    DO i = 1, COUNT(isNeighbour)
-       CALL MPI_RECV( DataSize, 1, MPI_INTEGER, &
-          MPI_ANY_SOURCE, 200, ELMER_COMM_WORLD, status, ierr )
-       IF( datasize < 1 ) CYCLE
-
-       proc=status(MPI_SOURCE)
-
-       ALLOCATE( gindices(DataSize) )
-       CALL MPI_RECV( gindices, DataSize, MPI_INTEGER, &
-          proc, 201, ELMER_COMM_WORLD, status, ierr )
-
-       DO k_intf=1,n_intf
-         j = Ifaces(k_intf)
-         DO k=1,Datasize
-           IF (Facen(j) % n==gindices(k)) THEN
-             l = SIZE(Facen(j) % Neighbours)
-             ALLOCATE(commonlist(l-1))
-             p = 0
-             DO m=1,l
-               IF (Facen(j) % Neighbours(m)==proc) CYCLE
-               p = p + 1
-               commonlist(p)=Facen(j) % Neighbours(m)
-             END DO
-             DEALLOCATE(Facen(j) % neighbours)
-             Facen(j) % Neighbours => commonlist
-             IF ( l==2 ) Facen(j) % Interface=.FALSE.
-             EXIT
-           END IF
-         END DO
-       END DO
-       DEALLOCATE(gindices)
-    END DO
-
-    n_intf=0
-    DO i=1,n
-      IF(Facen(i) % Interface) THEN
-        n_intf=n_intf+1
-        Ifaces(n_intf)=i
-      END IF
-    END DO
-    !
-    ! Check that all faces have global numbers. If we haven't
-    ! received a new global number, the 'owner' supposedly
-    ! doesn't have the face (even if it has the face nodes!),
-    ! so remove the previous owner and try a new one from the
-    ! list of PEs sharing the face nodes.
-    !------------------------------------------------------
-    m=0
-    DO i=1,n
-      IF ( Facen(i) % n == 0 ) THEN
-        m=m+1
-        k = SIZE(Facen(i) % Neighbours)
-        ALLOCATE(commonlist(k-1))
-        commonlist = Facen(i) % Neighbours(2:)
-        DEALLOCATE(Facen(i) % Neighbours)
-        Facen(i) % Neighbours => commonlist
-        IF ( k==2 ) Facen(i) % Interface=.FALSE.
-      END IF
-    END DO
-
-    CALL MPI_ALLREDUCE( m, mm, 1, &
-        MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-
-    ! if some of the faces miss a global number, retry.
-    ! -------------------------------------------------
-    DEALLOCATE(Ifaces)
-
-    IF ( mm>0 ) GOTO 10
-
-    ! Deallocate temp arrays:
-    !------------------------
-    DEALLOCATE( owned_faces, owned_faces2, &
-       parentnodes, toreceive )
+    DEALLOCATE( ncorn, cnod, gnum, fnb )
 
     !-------------------------------------------------------------------
     ! Now, the numbering should be unique. It remains to sort the faces.
@@ -1953,6 +1490,7 @@ CONTAINS
     DEALLOCATE( gorder, grevorder, gdofs, facen )
     IF ( ALLM ) DEALLOCATE(IsNeighbour)
     CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
+
 !--------------------------------------------------------------------
   END SUBROUTINE SParFaceNumbering
 !--------------------------------------------------------------------

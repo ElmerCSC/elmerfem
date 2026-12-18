@@ -1339,9 +1339,29 @@ MODULE Types
     ! real history (0..2) since the structures were built.
     REAL(KIND=dp), ALLOCATABLE :: Crt(:), CrtPrev(:)
     INTEGER :: CrtHist = 0
+    ! For an A solver second order in time: every circuit variable x is treated
+    ! as the Newmark velocity of a time integral of it, so that its rate dx/dt
+    ! is discretized exactly as the acceleration of the field. CrtAcc and
+    ! CrtAcc2 are that integral's acceleration history (the columns 2 and 6 of
+    ! a 2nd order PrevValues), valid once CrtAccValid is set; CrtDt is the
+    ! timestep size of the last assembly.
+    REAL(KIND=dp), ALLOCATABLE :: CrtAcc(:), CrtAcc2(:)
+    LOGICAL :: CrtAccValid = .FALSE.
+    REAL(KIND=dp) :: CrtDt = 0.0_dp
     INTEGER :: Tstep = -1
     LOGICAL :: Parallel = .FALSE.
     CHARACTER(:), ALLOCATABLE :: MultName
+
+    ! State of the CircuitsOutput solver reporting on this instance, formerly
+    ! SAVEd in it and so shared between two such solvers: EEC (steady state
+    ! forcing) settings, the half period count, its start time and the A
+    ! solution of the last half period. OutGen is the Generation it was set up
+    ! for; it is re-read when the instance is rebuilt.
+    INTEGER :: OutGen = -1
+    LOGICAL :: EEC = .FALSE.
+    INTEGER :: EEC_max = 0, EEC_cnt = 0
+    REAL(KIND=dp) :: EEC_freq = 0.0_dp, EEC_time_0 = 0.0_dp
+    REAL(KIND=dp), ALLOCATABLE :: EEC_Az0(:)
   END TYPE CircuitModel_t
 !-------------------Circuit stuff----------------------------------------------
 
@@ -1471,6 +1491,11 @@ MODULE Types
     END TYPE Model_t
 
     TYPE(Model_t),  POINTER :: CurrentModel => NULL()
+
+    ! Bumped whenever input is (re)read into a model (LoadInputFile), so that
+    ! caches of body -> material / body force / component ids know when the
+    ! body lists may have changed, even if the Model_t address is reused.
+    INTEGER, SAVE :: ModelInputGeneration = 0
     TYPE(Matrix_t), POINTER :: GlobalMatrix => NULL()
 
     INTEGER :: ELMER_COMM_WORLD = -1

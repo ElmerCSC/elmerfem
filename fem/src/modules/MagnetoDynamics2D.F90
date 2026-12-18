@@ -147,9 +147,11 @@ SUBROUTINE MagnetoDynamics2D( Model,Solver,dt,Transient ) ! {{{
   ! name — referenced as HandlesState(tid) % PrevMaterial directly instead.
   TYPE :: MagDyn2DHandles_t
     TYPE(ValueHandle_t) :: SourceCoeff_h, CondCoeff_h, PermCoeff_h, &
-        RelPermCoeff_h, RelucCoeff_h, Mag1Coeff_h, Mag2Coeff_h, CoilType_h, nu_h
+        RelPermCoeff_h, RelucCoeff_h, Mag1Coeff_h, Mag2Coeff_h, CoilType_h, nu_h, &
+        LondonLambda_h, Permittivity_h, LondonEq_h
     REAL(KIND=dp) :: Nu0 = 0.0_dp
     LOGICAL :: HBCurve = .FALSE., HasReluctivityFunction = .FALSE.
+    LOGICAL :: LegacyReady = .FALSE., Zirka = .FALSE.
     INTEGER :: PrevElemInd = HUGE(1)
     TYPE(ValueList_t), POINTER :: PrevMaterial => NULL()
   END TYPE MagDyn2DHandles_t
@@ -157,6 +159,7 @@ SUBROUTINE MagnetoDynamics2D( Model,Solver,dt,Transient ) ! {{{
 
   LOGICAL :: NewtonRaphson = .FALSE., CSymmetry, SkipDegenerate, &
       HandleAsm, MassAsm, ConstantMassInUse = .FALSE.
+  LOGICAL :: HasLorentzVelocity, HasAngularVelocity
   LOGICAL :: SliceAverage, HasZirka
   TYPE(Variable_t), POINTER :: CoordVar
 
@@ -184,6 +187,8 @@ SUBROUTINE MagnetoDynamics2D( Model,Solver,dt,Transient ) ! {{{
   SolverParams => GetSolverParams()
 
   ElectroDynamics = GetLogical (SolverParams, 'Electrodynamics Model', Found)
+  HasLorentzVelocity = ListCheckPrefixAnyBodyForce(Model,'Lorentz velocity')
+  HasAngularVelocity = ListCheckPrefixAnyBodyForce(Model,'Angular velocity')
 
   IF( ListGetLogical( SolverParams,'Store Basis Functions',Found ) ) THEN
     CALL TabulateBasisFunctions()
@@ -819,21 +824,20 @@ CONTAINS
 !------------------------------------------------------------------------------
     TYPE(ValueList_t), POINTER :: Material, BodyForce
     TYPE(GaussIntegrationPoints_t) :: IP
-    TYPE(ValueList_t), POINTER :: CompParams
 
     TYPE(Nodes_t) :: Nodes
 
     REAL(KIND=dp) :: Basis(nd),dBasisdx(nd,3),DetJ,LoadAtIP
     REAL(KIND=dp) :: MASS(nd,nd), DAMP(nd,nd), STIFF(nd,nd), FORCE(nd), &
-        LOAD(nd),R(2,2,n),LondonLambda(nd), C(n), mu,muder,Babs,POT(nd), &
-        JAC(nd,nd),Agrad(3),C_ip,M(2,n),M_ip(2),x, y, Lorentz_velo(3,nd), Velo(3), omega_velo
+        R(2,2,n), mu,muder,Babs,POT(nd), &
+        JAC(nd,nd),Agrad(3),C_ip,M_ip(2),x, y, Lorentz_velo(3,nd), Velo(3), omega_velo
 
-    REAL(KIND=dp) :: LondonLambda_ip, P_ip, Permittivity(nd)
+    REAL(KIND=dp) :: LondonLambda_ip, P_ip
     REAL(KIND=dp) :: Bt(nd,2), Ht(nd,2)
     REAL(KIND=dp) :: nu_tensor(2,2)
     REAL(KIND=dp) :: B_ip(2), Alocal, H_ip(2)
 
-    INTEGER :: i,p,q,t
+    INTEGER :: i,p,q,t,tid
 
     LOGICAL :: CoilBody, StrandedCoil
     LOGICAL :: HBcurve, WithVelocity, WithAngularVelocity, Found, Stat
@@ -872,10 +876,31 @@ CONTAINS
       MASS = 0._dp; DAMP=0._dp
     END IF
 
+    tid = 1
+    !$ tid = omp_get_thread_num() + 1
+    IF (.NOT. HandlesState(tid) % LegacyReady) THEN
+      CALL ListInitElementKeyword( HandlesState(tid)%SourceCoeff_h,'Body Force','Current Density',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( HandlesState(tid)%CondCoeff_h,'Material','Electric Conductivity',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( HandlesState(tid)%Mag1Coeff_h,'Material','Magnetization 1',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( HandlesState(tid)%Mag2Coeff_h,'Material','Magnetization 2',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( HandlesState(tid)%CoilType_h,'Component','Coil Type',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( HandlesState(tid)%LondonLambda_h,'Material','London Lambda',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( HandlesState(tid)%Permittivity_h,'Material','Permittivity',ThreadWork=.FALSE.)
+      ! A massive coil uses London equations only when asked to (default False),
+      ! as in the harmonic solver.
+      CALL ListInitElementKeyword( HandlesState(tid)%LondonEq_h,'Component','London Equations',ThreadWork=.FALSE.)
+      HandlesState(tid)%LegacyReady = .TRUE.
+    END IF
+
     Material => GetMaterial(Element)
 
-    HBCurve = ListCheckPresent(Material,'H-B Curve')
-    Zirka = ListGetLogical(Material, 'Zirka material', Zirka)
+    IF (.NOT. ASSOCIATED(Material, HandlesState(tid) % PrevMaterial)) THEN
+      HandlesState(tid) % PrevMaterial => Material
+      HandlesState(tid) % HBCurve = ListCheckPresent(Material,'H-B Curve')
+      HandlesState(tid) % Zirka = ListGetLogical(Material, 'Zirka material', Found)
+    END IF
+    HBCurve = HandlesState(tid) % HBCurve
+    Zirka = HandlesState(tid) % Zirka
 
     IF (zirka) THEN
       CALL GetLocalSolution(POT,UElement=Element,USolver=Solver)
@@ -887,60 +912,33 @@ CONTAINS
       CALL GetReluctivity(Material,R,n,Element)
     END IF
 
-    C = GetReal( Material, 'Electric Conductivity', Found, Element)
-
-    M(1,:) = GetReal( Material, 'Magnetization 1', Found, Element)
-    M(2,:) = GetReal( Material, 'Magnetization 2', Found, Element)
-
-    Load = 0.0d0
-
     WithVelocity = .FALSE.
     WithAngularVelocity = .FALSE.
 
     BodyForce => GetBodyForce(Element)
     IF ( ASSOCIATED(BodyForce) ) THEN
-      Load(1:n) = GetReal(BodyForce, 'Current Density', Found, Element)
-      CALL GetRealVector(BodyForce, Lorentz_velo, 'Lorentz velocity', WithVelocity)
-      omega_velo = ListGetCReal(BodyForce, 'Angular velocity', WithAngularVelocity)
+      IF (HasLorentzVelocity) CALL GetRealVector(BodyForce, Lorentz_velo, 'Lorentz velocity', WithVelocity)
+      IF (HasAngularVelocity) omega_velo = ListGetCReal(BodyForce, 'Angular velocity', WithAngularVelocity)
     END IF
 
     CoilBody = .FALSE.
     StrandedCoil = .FALSE.
     LondonEquations = .TRUE.
-    CompParams => GetComponentParams( Element )
-    IF (ASSOCIATED(CompParams)) THEN
-      ! This used to be, and in spirit still is,
-      !   !$OMP CRITICAL
-      !   CoilType = GetString(CompParams, 'Coil Type', Found)
-      !   !$OMP END CRITICAL
-      ! the critical section being needed because gfortran implements the
-      ! ALLOCATABLE deferred-length CHARACTER result of GetString with a hidden
-      ! length in static, thread shared storage. GetStringThreadSafe does the
-      ! same thing one level down, where it only has to be got right once.
-      CALL GetStringThreadSafe(CompParams, 'Coil Type', CoilType, Found)
-      IF (Found) THEN
-        CoilBody = .TRUE.
-        SELECT CASE (CoilType)
-        CASE ('stranded')
-          StrandedCoil = .TRUE.
-        CASE ('massive')
-          LondonEquations = GetLogical(CompParams, 'London Equations', LondonEquations)
-        CASE ('foil winding')
+    CoilType = ListGetElementString(HandlesState(tid)%CoilType_h, Element, Found)
+    IF (Found) THEN
+      CoilBody = .TRUE.
+      SELECT CASE (CoilType)
+      CASE ('stranded')
+        StrandedCoil = .TRUE.
+      CASE ('massive')
+        LondonEquations = ListGetElementLogical(HandlesState(tid)%LondonEq_h, Element, Found)
+      CASE ('foil winding')
 !          CALL GetElementRotM(Element, RotM, n)
-        CASE DEFAULT
-          CALL Info( Caller, 'Coil Type: ' // TRIM(CoilType) )
-          CALL Fatal (Caller, 'Non existent Coil Type Chosen 1!')
-        END SELECT
-      END IF
+      CASE DEFAULT
+        CALL Info( Caller, 'Coil Type: ' // TRIM(CoilType) )
+        CALL Fatal (Caller, 'Non existent Coil Type Chosen 1!')
+      END SELECT
     END IF
-
-    IF ( LondonEquations ) THEN
-      ! Lambda = m/(n_s * e^2):
-      ! -------------------
-      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
-    END IF
-
-    Permittivity(1:n) = GetReal( Material, 'Permittivity', Found )
 
     !Numerical integration:
     !----------------------
@@ -958,7 +956,7 @@ CONTAINS
 
       ! The source term at the integration point:
       !------------------------------------------
-      LoadAtIP = SUM( Basis(1:n) * LOAD(1:n) )
+      LoadAtIP = ListGetElementReal(HandlesState(tid)%SourceCoeff_h, Basis, Element, Found, GaussPoint=t)
 
       nu_tensor = 0.0_dp
 
@@ -999,9 +997,10 @@ CONTAINS
         END DO
       END IF
 
-      C_ip = SUM( Basis(1:n) * C(1:n) )
-      M_ip = MATMUL( M,Basis(1:n) )
-      P_ip = SUM( Basis(1:n) * Permittivity(1:n) )
+      C_ip = ListGetElementReal(HandlesState(tid)%CondCoeff_h, Basis, Element, Found, GaussPoint=t)
+      M_ip(1) = ListGetElementReal(HandlesState(tid)%Mag1Coeff_h, Basis, Element, Found, GaussPoint=t)
+      M_ip(2) = ListGetElementReal(HandlesState(tid)%Mag2Coeff_h, Basis, Element, Found, GaussPoint=t)
+      P_ip = ListGetElementReal(HandlesState(tid)%Permittivity_h, Basis, Element, Found, GaussPoint=t)
 
       ! Finally, the elemental matrix & vector:
       !----------------------------------------
@@ -1019,14 +1018,18 @@ CONTAINS
       END IF
 
       IF ( LondonEquations ) THEN
-        LondonLambda_ip = SUM( Basis(1:n) * LondonLambda(1:n) )
-        DO p=1,nd
-          DO q=1,nd
-            ! (LondonLambda a,  a'):
-            ! --------------
-            STIFF(p,q) = STIFF(p,q) + IP % s(t) * detJ / LondonLambda_ip * Basis(q)*Basis(p)
+        LondonLambda_ip = ListGetElementReal(HandlesState(tid)%LondonLambda_h, Basis, Element, Found, GaussPoint=t)
+        IF (Found) THEN
+          DO p=1,nd
+            DO q=1,nd
+              ! (LondonLambda a,  a'):
+              ! --------------
+              STIFF(p,q) = STIFF(p,q) + IP % s(t) * detJ / LondonLambda_ip * Basis(q)*Basis(p)
+            END DO
           END DO
-        END DO
+        ELSE
+          LondonEquations = .FALSE.
+        END IF
       END IF
 
       ! Is the sign correct?
@@ -1762,6 +1765,19 @@ SUBROUTINE MagnetoDynamics2DHarmonic( Model,Solver,dt,Transient )
   CHARACTER(*), PARAMETER :: Caller = 'MagnetoDynamics2DHarmonic'
   ! Exact Newton: conjugate part of the Jacobian must be considered
   LOGICAL :: ExactNewton
+  LOGICAL :: HasAngularVelocityKeyword, HasLorentzVelocityKeyword, &
+      HasCurrentDensityKeyword, HasMagnetizationKeyword, &
+      HasHBKeyword, HasLondonLambdaKeyword
+
+  ! Per-thread value handles for the bulk assembly, indexed by thread (not
+  ! THREADPRIVATE). Material and body force data are evaluated at the
+  ! integration points as in the transient solver. The array is SAVEd so that
+  ! re-initialization every call reuses the handles' own storage.
+  TYPE :: MagDyn2DHarmHandles_t
+    TYPE(ValueHandle_t) :: Load_h, Cond_h, Mag1_h, Mag2_h, Perm_h, LondonLambda_h
+  END TYPE MagDyn2DHarmHandles_t
+  TYPE(MagDyn2DHarmHandles_t), ALLOCATABLE, SAVE :: HarmHandles(:)
+  INTEGER :: nthr, ithr
 
 !------------------------------------------------------------------------------
 
@@ -1779,6 +1795,13 @@ SUBROUTINE MagnetoDynamics2DHarmonic( Model,Solver,dt,Transient )
 
   CSymmetry = ( CurrentCoordinateSystem() == AxisSymmetric .OR. &
       CurrentCoordinateSystem() == CylindricSymmetric )
+
+  HasAngularVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Angular velocity')
+  HasLorentzVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Lorentz velocity')
+  HasCurrentDensityKeyword = ListCheckPrefixAnyBodyForce(Model,'Current Density')
+  HasMagnetizationKeyword = ListCheckPrefixAnyMaterial(Model,'Magnetization')
+  HasHBKeyword = ListCheckPrefixAnyMaterial(Model,'H-B Curve')
+  HasLondonLambdaKeyword = ListCheckPrefixAnyMaterial(Model,'London Lambda')
 
   ! Allocate some permanent storage, this is done first time only:
   ! --------------------------------------------------------------
@@ -1811,6 +1834,23 @@ SUBROUTINE MagnetoDynamics2DHarmonic( Model,Solver,dt,Transient )
   END IF
 
   Omega = GetAngularFrequency()
+
+  ! Initialize the handles here, outside the threaded assembly and after the
+  ! possible "harmonic:" namespace has been pushed.
+  nthr = 1
+  !$ nthr = omp_get_max_threads()
+  IF( ALLOCATED( HarmHandles ) ) THEN
+    IF( SIZE( HarmHandles ) < nthr ) DEALLOCATE( HarmHandles )
+  END IF
+  IF( .NOT. ALLOCATED( HarmHandles ) ) ALLOCATE( HarmHandles(nthr) )
+  DO ithr = 1, SIZE( HarmHandles )
+    CALL ListInitElementKeyword( HarmHandles(ithr) % Load_h,'Body Force','Current Density',InitIm=.TRUE.,ThreadWork=.FALSE.)
+    CALL ListInitElementKeyword( HarmHandles(ithr) % Cond_h,'Material','Electric Conductivity',InitIm=.TRUE.,ThreadWork=.FALSE.)
+    CALL ListInitElementKeyword( HarmHandles(ithr) % Mag1_h,'Material','Magnetization 1',InitIm=.TRUE.,ThreadWork=.FALSE.)
+    CALL ListInitElementKeyword( HarmHandles(ithr) % Mag2_h,'Material','Magnetization 2',InitIm=.TRUE.,ThreadWork=.FALSE.)
+    CALL ListInitElementKeyword( HarmHandles(ithr) % Perm_h,'Material','Permittivity',ThreadWork=.FALSE.)
+    CALL ListInitElementKeyword( HarmHandles(ithr) % LondonLambda_h,'Material','London Lambda',ThreadWork=.FALSE.)
+  END DO
 
   ElectroDynamics = GetLogical( GetSolverParams(), 'Electrodynamics Model', Found)
   NonlinIter = GetInteger(Params,'Nonlinear system max iterations',Found)
@@ -2258,7 +2298,7 @@ CONTAINS
     TYPE(ValueList_t), POINTER :: CompParams
 
     COMPLEX(KIND=dp) :: MASS(nd,nd), STIFF(nd,nd), FORCE(nd), LoadAtIp,&
-        JAC(nd,nd),Agrad(3),Load(n),M(2,n),M_ip(2),POTC(nd), C(n), C_ip, JACC(nd,nd)
+        JAC(nd,nd),Agrad(3),M_ip(2),POTC(nd), C_ip, JACC(nd,nd)
     COMPLEX(KIND=dp) :: nu_tensor(2,2)
     COMPLEX(KIND=dp) :: R(2,2,n)
     COMPLEX(KIND=dp) :: Bt(nd,2)
@@ -2273,9 +2313,8 @@ CONTAINS
     REAL(KIND=dp) :: foilthickness, coilthickness, nofturns, skindepth, mu0
     REAL(KIND=dp) :: Lorentz_velo(3,nd), Velo(3), omega_velo
     REAL(KIND=dp) :: LondonLambda_ip, P_ip
-    REAL(KIND=dp) :: LondonLambda(nd), Permittivity(nd)
 
-    INTEGER :: i,p,q,t
+    INTEGER :: i,p,q,t,tid
 
     LOGICAL :: HBcurve, Found, Stat, StrandedHomogenization
     LOGICAL :: CoilBody
@@ -2285,6 +2324,9 @@ CONTAINS
 
     CHARACTER(LEN=MAX_NAME_LEN) :: CoilType
 !------------------------------------------------------------------------------
+    tid = 1
+    !$ tid = omp_get_thread_num() + 1
+
     CALL GetElementNodes( Nodes,Element )
     STIFF = 0._dp
     JAC  = 0._dp
@@ -2334,7 +2376,7 @@ CONTAINS
           END IF
 
         CASE ('massive')
-          LondonEquations = GetLogical(CompParams, 'London Equations', LondonEquations)
+          LondonEquations = GetLogical(CompParams, 'London Equations', Found)
         CASE ('foil winding')
   !         CALL GetElementRotM(Element, RotM, n)
           InPlaneProximity = GetLogical(CompParams, 'Foil In Plane Proximity', Found)
@@ -2352,13 +2394,10 @@ CONTAINS
       END IF
     END IF
 
-    IF ( LondonEquations ) THEN
-      ! Lambda = m/(n_s * e^2):
-      ! -------------------
-      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
-    END IF
+    ! Lambda = m/(n_s * e^2), evaluated at the integration points below.
+    IF ( .NOT. HasLondonLambdaKeyword ) LondonEquations = .FALSE.
 
-    HBCurve = ListCheckPresent(Material,'H-B Curve')
+    HBCurve = HasHBKeyword .AND. ListCheckPresent(Material,'H-B Curve')
     IF(HBcurve) THEN
       CALL GetLocalSolution(POT,UElement=Element)
       POTC=POT(1,:)+im*POT(2,:)
@@ -2366,29 +2405,17 @@ CONTAINS
       CALL GetReluctivity(Material,R,n,Element)
     END IF
 
-    C = GetReal( Material, 'Electric Conductivity', Found, Element)
-    C = C + im * GetReal( Material, 'Electric Conductivity im', Found, Element)
-
-    M(1,:) = GetReal( Material, 'Magnetization 1', Found, Element)
-    M(1,:) = M(1,:) + im*GetReal( Material, 'Magnetization 1 im', Found, Element)
-
-    M(2,:) = GetReal( Material, 'Magnetization 2', Found, Element)
-    M(2,:) = M(2,:) + im*GetReal( Material, 'Magnetization 2 im', Found, Element)
-
-    IF(ElectroDynamics) THEN
-      Permittivity(1:n) = GetReal(Material, 'Permittivity', Found)
-    END IF
-
-    Load = 0.0d0
     WithVelocity = .FALSE.
     WithAngularVelocity = .FALSE.
 
     BodyForce => GetBodyForce(Element)
     IF ( ASSOCIATED(BodyForce) ) THEN
-      Load(1:n) = GetReal( BodyForce, 'Current Density', Found, Element )
-      Load(1:n) = Load(1:n) + im*GetReal( BodyForce, 'Current Density im', Found, Element )
-      CALL GetRealVector(BodyForce, Lorentz_velo, 'Lorentz velocity', WithVelocity)
-      omega_velo = ListGetCReal(BodyForce,'Angular velocity', WithAngularVelocity)
+      IF ( HasLorentzVelocityKeyword ) THEN
+        CALL GetRealVector(BodyForce, Lorentz_velo, 'Lorentz velocity', WithVelocity)
+      END IF
+      IF ( HasAngularVelocityKeyword ) THEN
+        omega_velo = ListGetCReal(BodyForce,'Angular velocity', WithAngularVelocity)
+      END IF
     END IF
 
     !Numerical integration:
@@ -2407,7 +2434,9 @@ CONTAINS
 
       ! The source term at the integration point:
       !------------------------------------------
-      LoadAtIP = SUM( LOAD(1:n)*Basis(1:n) )
+      LoadAtIP = 0._dp
+      IF ( HasCurrentDensityKeyword ) LoadAtIP = ListGetElementComplex( &
+          HarmHandles(tid) % Load_h, Basis, Element, Found, GaussPoint=t )
       nu_tensor = 0.0_dp
       IF (HBcurve) THEN
         Agrad = 0.0_dp
@@ -2449,9 +2478,14 @@ CONTAINS
      END IF
 
 
-      C_ip = SUM( Basis(1:n) * C(1:n) )
-      M_ip = MATMUL( M,Basis(1:n) )
-      P_ip = SUM( Basis(1:n)*Permittivity(1:n) )
+      C_ip = ListGetElementComplex( HarmHandles(tid) % Cond_h, Basis, Element, Found, GaussPoint=t )
+      M_ip = 0._dp
+      IF ( HasMagnetizationKeyword ) THEN
+        M_ip(1) = ListGetElementComplex( HarmHandles(tid) % Mag1_h, Basis, Element, Found, GaussPoint=t )
+        M_ip(2) = ListGetElementComplex( HarmHandles(tid) % Mag2_h, Basis, Element, Found, GaussPoint=t )
+      END IF
+      P_ip = 0._dp
+      IF ( ElectroDynamics ) P_ip = ListGetElementReal( HarmHandles(tid) % Perm_h, Basis, Element, Found, GaussPoint=t )
 
       IF(.NOT. StrandedCoil ) THEN
         DO p=1,nd
@@ -2468,14 +2502,18 @@ CONTAINS
       END IF
 
       IF ( LondonEquations ) THEN
-        LondonLambda_ip = SUM( Basis(1:n) * LondonLambda(1:n) )
-        DO p=1,nd
-          DO q=1,nd
-            ! (LondonLambda a,  a'):
-            ! --------------
-            STIFF(p,q) = STIFF(p,q) + IP % s(t) * detJ / LondonLambda_ip * Basis(q)*Basis(p)
+        LondonLambda_ip = ListGetElementReal( HarmHandles(tid) % LondonLambda_h, Basis, Element, Found, GaussPoint=t )
+        IF ( Found ) THEN
+          DO p=1,nd
+            DO q=1,nd
+              ! (LondonLambda a,  a'):
+              ! --------------
+              STIFF(p,q) = STIFF(p,q) + IP % s(t) * detJ / LondonLambda_ip * Basis(q)*Basis(p)
+            END DO
           END DO
-        END DO
+        ELSE
+          LondonEquations = .FALSE.
+        END IF
       END IF
 
       Bt(:,1) = -dbasisdx(:,2)

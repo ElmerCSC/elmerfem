@@ -74,9 +74,11 @@ PROGRAM Solver
    ! Get number of command line arguments
    nargs = COMMAND_ARGUMENT_COUNT()
 
-   ! Collect command line arguments
+   ! Collect command line arguments. Allocate args also when there are none:
+   ! an unallocated array may not be passed to the assumed-shape dummy of
+   ! ElmerSolver.
+   ALLOCATE(args(nargs))
    IF( nargs > 0 ) THEN
-     ALLOCATE(args(nargs))
      ALLOCATE(CHARACTER(MAX_PATH_LEN)::buf)
 
      iargc = 0
