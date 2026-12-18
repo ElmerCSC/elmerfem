@@ -6645,6 +6645,21 @@ CONTAINS
      IF( ASSOCIATED( Slot % RtensorValues ) ) DEALLOCATE( Slot % RtensorValues )
      IF( ASSOCIATED( Slot % ValuesVec ) ) DEALLOCATE( Slot % ValuesVec )
 
+     ! The slot may be the handle itself and used again
+     Slot % Values => NULL()
+     Slot % ParValues => NULL()
+     Slot % ParUsed => NULL()
+     Slot % Rtensor => NULL()
+     Slot % RtensorValues => NULL()
+     Slot % ValuesVec => NULL()
+     Slot % nValuesVec = 0
+     Slot % Element => NULL()
+     Slot % Nodes => NULL()
+     Slot % Indexes => NULL()
+     Slot % ParNo = 0
+     Slot % LastIdx = 0
+     Slot % AllocationsDone = .FALSE.
+
    END SUBROUTINE ListFreeWorkHandle
 
 
@@ -6654,6 +6669,9 @@ CONTAINS
    SUBROUTINE ListFreeHandleWork( Handle )
      TYPE(ValueHandle_t) :: Handle
      INTEGER :: i
+
+     ! The handle itself is the work space when there is just one thread
+     CALL ListFreeWorkHandle( Handle )
 
      IF( ASSOCIATED( Handle % Work ) ) THEN
        DO i=1,SIZE( Handle % Work )
@@ -6680,13 +6698,20 @@ CONTAINS
 
      nthr = 1
      !$ nthr = omp_get_max_threads()
-     IF( PRESENT( ThreadWork ) ) THEN
-       IF( .NOT. ThreadWork ) nthr = 1
-     END IF
 
-     ALLOCATE( Handle % Work(nthr) )
+     Handle % OwnerOnly = .FALSE.
+     IF( PRESENT( ThreadWork ) ) THEN
+       IF( .NOT. ThreadWork ) THEN
+         nthr = 1
+         Handle % OwnerOnly = .TRUE.
+       END IF
+     END IF
      Handle % nWork = nthr
 
+     ! With one thread the handle itself is the work space, there are no copies
+     IF( nthr == 1 ) RETURN
+
+     ALLOCATE( Handle % Work(nthr) )
      DO i=1,nthr
        CALL ListNewHandleWork( Handle, Handle % Work(i) )
      END DO
@@ -6695,29 +6720,41 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-!> The index of the copy of the handle for the present thread, 1 if there is no threading.
+!> The handle that the present thread works with: a copy of the handle for the thread, or
+!> the handle itself if it was initialized for one thread only.
 !------------------------------------------------------------------------------
-   FUNCTION ListThreadSlot( Handle ) RESULT( tid )
-     TYPE(ValueHandle_t) :: Handle
+   FUNCTION ListThreadHandle( Handle ) RESULT( H )
+     TYPE(ValueHandle_t), TARGET :: Handle
+     TYPE(ValueHandle_t), POINTER :: H
      INTEGER :: tid
 
      tid = 1
      !$ tid = omp_get_thread_num() + 1
 
-     ! With just one copy all the threads use it, they have a handle of their own.
-     IF( Handle % nWork == 1 ) THEN
-       tid = 1
-     ELSE IF( tid > Handle % nWork ) THEN
-       IF( Handle % nWork == 0 ) THEN
-         CALL Fatal('ListGetElement','Handle has not been initialized: '//TRIM(Handle % Name))
-       ELSE
-         CALL Fatal('ListThreadSlot','Handle has a copy for '//I2S(Handle % nWork)//&
+     IF( Handle % nWork == 0 ) THEN
+       CALL Fatal('ListGetElement','Handle has not been initialized: '//TRIM(Handle % Name))
+     END IF
+
+     IF( Handle % OwnerOnly ) THEN
+       ! Each thread has a handle of its own
+       H => Handle
+     ELSE IF( ASSOCIATED( Handle % Work ) ) THEN
+       IF( tid > Handle % nWork ) THEN
+         CALL Fatal('ListThreadHandle','Handle has a copy for '//I2S(Handle % nWork)//&
              ' threads but it is used by thread '//I2S(tid)//'. The number of threads has &
              &changed since the handle was initialized!')
        END IF
+       H => Handle % Work(tid)
+     ELSE
+       IF( tid > 1 ) THEN
+         CALL Fatal('ListThreadHandle','Handle was initialized for one thread but it is used by &
+             &thread '//I2S(tid)//'. The number of threads has changed since the handle was &
+             &initialized!')
+       END IF
+       H => Handle
      END IF
 
-   END FUNCTION ListThreadSlot
+   END FUNCTION ListThreadHandle
 
 
 !------------------------------------------------------------------------------
@@ -6729,13 +6766,12 @@ CONTAINS
 !> uses, so it may be called inside the parallel regions.
 !------------------------------------------------------------------------------
    SUBROUTINE ListRefreshHandle( Handle )
-     TYPE(ValueHandle_t) :: Handle
-     INTEGER :: tid
+     TYPE(ValueHandle_t), TARGET :: Handle
+     TYPE(ValueHandle_t), POINTER :: H
 
-     tid = ListThreadSlot( Handle )
-
-     Handle % Work(tid) % Element => NULL()
-     Handle % Work(tid) % LastIdx = 0
+     H => ListThreadHandle( Handle )
+     H % Element => NULL()
+     H % LastIdx = 0
 
    END SUBROUTINE ListRefreshHandle
 
@@ -7406,7 +7442,7 @@ CONTAINS
    FUNCTION ListGetElementReal( Handle,Basis,Element,Found,Indexes,&
        GaussPoint,Rdim,Rtensor,DummyVals,tstep) RESULT(Rvalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: Handle
      REAL(KIND=dp), OPTIONAL :: Basis(:)
      LOGICAL, OPTIONAL :: Found
      TYPE(Element_t), POINTER, OPTIONAL :: Element
@@ -7417,11 +7453,11 @@ CONTAINS
      REAL(KIND=dp), OPTIONAL :: DummyVals(:)
      INTEGER, OPTIONAL :: tstep
      REAL(KIND=dp)  :: Rvalue
-     INTEGER :: tid
+     TYPE(ValueHandle_t), POINTER :: H
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
-     tid = ListThreadSlot( Handle )
-     Rvalue = ListGetElementRealW( Handle % Work(tid), Basis,Element,Found,Indexes,GaussPoint,Rdim,Rtensor,DummyVals,tstep )
+     H => ListThreadHandle( Handle )
+     Rvalue = ListGetElementRealW( H, Basis,Element,Found,Indexes,GaussPoint,Rdim,Rtensor,DummyVals,tstep )
 
    END FUNCTION ListGetElementReal
 !------------------------------------------------------------------------------
@@ -8342,17 +8378,17 @@ CONTAINS
 !------------------------------------------------------------------------------
    FUNCTION ListGetElementRealVec( Handle,ngp,BasisVec,Element,Found ) RESULT( Rvalues )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: Handle
      INTEGER :: ngp
      REAL(KIND=dp), OPTIONAL :: BasisVec(:,:)
      LOGICAL, OPTIONAL :: Found
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      REAL(KIND=dp), POINTER  :: Rvalues(:)
-     INTEGER :: tid
+     TYPE(ValueHandle_t), POINTER :: H
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
-     tid = ListThreadSlot( Handle )
-     Rvalues => ListGetElementRealVecW( Handle % Work(tid), ngp,BasisVec,Element,Found )
+     H => ListThreadHandle( Handle )
+     Rvalues => ListGetElementRealVecW( H, ngp,BasisVec,Element,Found )
 
    END FUNCTION ListGetElementRealVec
 !------------------------------------------------------------------------------
@@ -8751,15 +8787,15 @@ CONTAINS
 !------------------------------------------------------------------------------
    FUNCTION ListGetElementLogical( Handle, Element, Found ) RESULT(Lvalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: Handle
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      LOGICAL  :: Lvalue
-     INTEGER :: tid
+     TYPE(ValueHandle_t), POINTER :: H
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
-     tid = ListThreadSlot( Handle )
-     Lvalue = ListGetElementLogicalW( Handle % Work(tid), Element,Found )
+     H => ListThreadHandle( Handle )
+     Lvalue = ListGetElementLogicalW( H, Element,Found )
 
    END FUNCTION ListGetElementLogical
 !------------------------------------------------------------------------------
@@ -8840,15 +8876,15 @@ CONTAINS
 !------------------------------------------------------------------------------
    FUNCTION ListGetElementInteger( Handle, Element, Found ) RESULT(Ivalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: Handle
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      INTEGER  :: Ivalue
-     INTEGER :: tid
+     TYPE(ValueHandle_t), POINTER :: H
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
-     tid = ListThreadSlot( Handle )
-     Ivalue = ListGetElementIntegerW( Handle % Work(tid), Element,Found )
+     H => ListThreadHandle( Handle )
+     Ivalue = ListGetElementIntegerW( H, Element,Found )
 
    END FUNCTION ListGetElementInteger
 !------------------------------------------------------------------------------
@@ -8942,15 +8978,15 @@ CONTAINS
 !------------------------------------------------------------------------------
    FUNCTION ListGetElementString( Handle, Element, Found ) RESULT( CValue )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: Handle
      CHARACTER(LEN=MAX_NAME_LEN) :: CValue
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
-     INTEGER :: tid
+     TYPE(ValueHandle_t), POINTER :: H
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
-     tid = ListThreadSlot( Handle )
-     CValue = ListGetElementStringW( Handle % Work(tid), Element,Found )
+     H => ListThreadHandle( Handle )
+     CValue = ListGetElementStringW( H, Element,Found )
 
    END FUNCTION ListGetElementString
 !------------------------------------------------------------------------------
@@ -9050,16 +9086,16 @@ CONTAINS
 !------------------------------------------------------------------------------
    FUNCTION ListCompareElementString( Handle, CValue2, Element, Found ) RESULT( SameString )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: Handle
      CHARACTER(LEN=*) :: CValue2
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      LOGICAL :: SameString
-     INTEGER :: tid
+     TYPE(ValueHandle_t), POINTER :: H
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
-     tid = ListThreadSlot( Handle )
-     SameString = ListCompareElementStringW( Handle % Work(tid), CValue2,Element,Found )
+     H => ListThreadHandle( Handle )
+     SameString = ListCompareElementStringW( H, CValue2,Element,Found )
 
    END FUNCTION ListCompareElementString
 !------------------------------------------------------------------------------

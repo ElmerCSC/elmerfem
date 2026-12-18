@@ -675,8 +675,9 @@ MODULE Types
    ! The ListGetElement* routines cache information in the handle and are therefore not thread
    ! safe on a shared handle by themselves. For this reason the handle has a copy of itself for
    ! each thread to work with. The copies are indexed 1,2,...,nWork by the thread number plus one.
-   ! There is a copy for each thread unless ThreadWork=.FALSE. is given in the initialization.
-   ! In that case there is just one copy, and each thread should have a handle of its own.
+   ! There is a copy for each thread when more than one thread is used. With one thread the handle
+   ! itself is used and no copies are made. This is also what ThreadWork=.FALSE. in the
+   ! initialization gives, and then each thread should have a handle of its own.
    ! The scalar routines and the vectorized ListGetElementRealVec share the values cached for the
    ! last element. A handle should be used with one kind of call only, or else ListRefreshHandle
    ! should be called when switching between the two kinds on the same element.
@@ -729,6 +730,7 @@ MODULE Types
      ! The latest entry that was used, in the work space of a thread
      INTEGER :: LastIdx = 0
      INTEGER :: nWork = 0
+     LOGICAL :: OwnerOnly = .FALSE.
      TYPE(ValueHandle_t), POINTER :: Work(:) => NULL()
    END TYPE ValueHandle_t
 
