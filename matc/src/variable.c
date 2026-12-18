@@ -92,6 +92,58 @@ $  usage of the function and type of the parameters
 
 #include "elmer/matc.h"
 
+static LIST *lst_find_cached(int which, char *name);
+
+/* Pool block header, see the pool functions below. */
+typedef struct pool_hdr {
+    struct pool_hdr *prev, *next;
+    unsigned long seq;
+} POOL_HDR;
+
+#define VCACHE_N       8
+#define VCACHE_NAMELEN 32
+#define VAR_OR_CONST   (-1)
+
+typedef struct {
+    LIST *ptr;
+    int  which, hash, gen, bgen;
+    char name[VCACHE_NAMELEN];
+} VCACHE;
+
+/*
+ * This file's per-thread state, grouped in one thread-local struct so that
+ * each function computes its address once (see MTC_TLS in matc.h).
+ */
+static struct vtls_s {
+    POOL_HDR     *scalar_live_, *wrapper_live_;   /* live pool blocks         */
+    unsigned long live_seq_;
+    VARIABLE     *scalar_pool_head_, *wrapper_pool_head_;  /* free blocks     */
+    int           scalar_pool_count_, wrapper_pool_count_;
+    int           var_pprec_, var_pinp_, var_rowintime_;    /* print format    */
+    int           var_capture_, var_cap_n_, var_cap_size_;  /* mtc_eval_real   */
+    double       *var_cap_buf_;
+    int           vcache_next_;
+    VCACHE        vcache_[VCACHE_N];             /* recent lookups           */
+} vtls = { .var_pprec_ = 3 };
+#pragma omp threadprivate (vtls)
+
+#define scalar_live        (vtls.scalar_live_)
+#define wrapper_live       (vtls.wrapper_live_)
+#define live_seq           (vtls.live_seq_)
+#define scalar_pool_head   (vtls.scalar_pool_head_)
+#define wrapper_pool_head  (vtls.wrapper_pool_head_)
+#define scalar_pool_count  (vtls.scalar_pool_count_)
+#define wrapper_pool_count (vtls.wrapper_pool_count_)
+#define var_pprec          (vtls.var_pprec_)
+#define var_pinp           (vtls.var_pinp_)
+#define var_rowintime      (vtls.var_rowintime_)
+#define var_capture        (vtls.var_capture_)
+#define var_cap_n          (vtls.var_cap_n_)
+#define var_cap_size       (vtls.var_cap_size_)
+#define var_cap_buf        (vtls.var_cap_buf_)
+#define vcache_next        (vtls.vcache_next_)
+#define vcache             (vtls.vcache_)
+
 /* --------------------------------------------------------------------------
  * Per-thread freelist for combined VARIABLE+MATRIX+double scalar temporaries.
  * Pool blocks are allocated with malloc() directly (no ALLOC_LIST prefix),
@@ -100,29 +152,68 @@ $  usage of the function and type of the parameters
 #define SCALAR_POOL_CAP  32
 #define SCALAR_BLOCK_SZ  (VARIABLESIZE + MATRIXSIZE + sizeof(double))
 
-static VARIABLE *scalar_pool_head  = NULL;
-static int       scalar_pool_count = 0;
-#pragma omp threadprivate(scalar_pool_head, scalar_pool_count)
+/*
+ * Every pool block carries a POOL_HDR in front of it.  While a block is in
+ * use it is on a per-thread doubly linked "live" list (newest first) with an
+ * increasing sequence number, so that error recovery can release the
+ * temporaries an aborted evaluation left behind (see mtc_live_mark in
+ * matc.h).  Free blocks sit on the pool freelists, linked through NEXT().
+ */
+
+#define PHDR(v) ((POOL_HDR *)(v) - 1)
+#define PBLK(h) ((VARIABLE *)((POOL_HDR *)(h) + 1))
+
+
+static void live_link(POOL_HDR **head, POOL_HDR *h, unsigned long *seq)
+{
+    h->seq  = ++*seq;
+    h->prev = NULL;
+    h->next = *head;
+    if (*head) (*head)->prev = h;
+    *head = h;
+}
+
+static void live_unlink(POOL_HDR **head, POOL_HDR *h)
+{
+    if (h->prev) h->prev->next = h->next; else *head = h->next;
+    if (h->next) h->next->prev = h->prev;
+}
+
+unsigned long var_live_seq(void)
+{
+    return live_seq;
+}
+
 
 static VARIABLE *scalar_pool_pop(void)
 {
-    if (scalar_pool_head) {
-        VARIABLE *ptr = scalar_pool_head;
-        scalar_pool_head = (VARIABLE *)NEXT(ptr);
-        scalar_pool_count--;
-        return ptr;
+    struct vtls_s *V = &vtls;
+    MTC_TLS_PIN(V);
+    VARIABLE *ptr;
+    if (V->scalar_pool_head_) {
+        ptr = V->scalar_pool_head_;
+        V->scalar_pool_head_ = (VARIABLE *)NEXT(ptr);
+        V->scalar_pool_count_--;
+    } else {
+        POOL_HDR *h = (POOL_HDR *)malloc(sizeof(POOL_HDR) + SCALAR_BLOCK_SZ);
+        if (!h) error("Can't alloc mem.\n");
+        ptr = PBLK(h);
     }
-    return (VARIABLE *)malloc(SCALAR_BLOCK_SZ);
+    live_link(&V->scalar_live_, PHDR(ptr), &V->live_seq_);
+    return ptr;
 }
 
 static void scalar_pool_push(VARIABLE *ptr)
 {
-    if (scalar_pool_count < SCALAR_POOL_CAP) {
-        NEXT(ptr) = (struct variable *)scalar_pool_head;
-        scalar_pool_head = ptr;
-        scalar_pool_count++;
+    struct vtls_s *V = &vtls;
+    MTC_TLS_PIN(V);
+    live_unlink(&V->scalar_live_, PHDR(ptr));
+    if (V->scalar_pool_count_ < SCALAR_POOL_CAP) {
+        NEXT(ptr) = (struct variable *)V->scalar_pool_head_;
+        V->scalar_pool_head_ = ptr;
+        V->scalar_pool_count_++;
     } else {
-        free(ptr);
+        free(PHDR(ptr));
     }
 }
 
@@ -132,18 +223,18 @@ static void scalar_pool_push(VARIABLE *ptr)
  * --------------------------------------------------------------------------*/
 #define WRAPPER_POOL_CAP  32
 
-static VARIABLE *wrapper_pool_head  = NULL;
-static int       wrapper_pool_count = 0;
-#pragma omp threadprivate(wrapper_pool_head, wrapper_pool_count)
 
 static void wrapper_pool_push(VARIABLE *ptr)
 {
-    if (wrapper_pool_count < WRAPPER_POOL_CAP) {
-        NEXT(ptr) = (struct variable *)wrapper_pool_head;
-        wrapper_pool_head = ptr;
-        wrapper_pool_count++;
+    struct vtls_s *V = &vtls;
+    MTC_TLS_PIN(V);
+    live_unlink(&V->wrapper_live_, PHDR(ptr));
+    if (V->wrapper_pool_count_ < WRAPPER_POOL_CAP) {
+        NEXT(ptr) = (struct variable *)V->wrapper_pool_head_;
+        V->wrapper_pool_head_ = ptr;
+        V->wrapper_pool_count_++;
     } else {
-        free(ptr);
+        free(PHDR(ptr));
     }
 }
 
@@ -153,14 +244,19 @@ VARIABLE *var_wrapper_new(MATRIX *m)
 |  Increments m->refcount. Free with var_delete_temp / var_delete_temp_el.
 ^=====================================================================*/
 {
+    struct vtls_s *V = &vtls;
+    MTC_TLS_PIN(V);
     VARIABLE *ptr;
-    if (wrapper_pool_head) {
-        ptr = wrapper_pool_head;
-        wrapper_pool_head = (VARIABLE *)NEXT(ptr);
-        wrapper_pool_count--;
+    if (V->wrapper_pool_head_) {
+        ptr = V->wrapper_pool_head_;
+        V->wrapper_pool_head_ = (VARIABLE *)NEXT(ptr);
+        V->wrapper_pool_count_--;
     } else {
-        ptr = (VARIABLE *)malloc(VARIABLESIZE);
+        POOL_HDR *h = (POOL_HDR *)malloc(sizeof(POOL_HDR) + VARIABLESIZE);
+        if (!h) error("Can't alloc mem.\n");
+        ptr = PBLK(h);
     }
+    live_link(&V->wrapper_live_, PHDR(ptr), &V->live_seq_);
     NEXT(ptr) = NULL;
     NAME(ptr) = NULL;
     ptr->changed = VAR_WRAPPER_POOL_FLAG;
@@ -239,7 +335,7 @@ VARIABLE *var_rename(VARIABLE *ptr, char *str)
 
   if (ptr == (VARIABLE *)NULL) return NULL;
 
-  res = (VARIABLE *)lst_find( VARIABLES, str );
+  res = (VARIABLE *)lst_find_cached( VARIABLES, str );
 
   if (res == NULL && REFCNT(ptr) > 1)
   {
@@ -269,9 +365,14 @@ VARIABLE *var_rename(VARIABLE *ptr, char *str)
      if ( res != ptr )
      {
 #if 1
-         if ( NROW(res) == NROW(ptr) && NCOL(res) == NCOL(ptr) )
+         /* In-place copy only if res owns its matrix: a matrix shared
+          * with another variable (e.g. after "a = b") must not be
+          * overwritten, or the other variable changes too. */
+         if ( NROW(res) == NROW(ptr) && NCOL(res) == NCOL(ptr) &&
+              TYPE(res) == TYPE(ptr) && REFCNT(res) == 1 )
          {
-             memcpy( MATR(res),MATR(ptr), NROW(res)*NCOL(res)*sizeof(double) );
+             if ( MATR(res) != MATR(ptr) )
+               memcpy( MATR(res),MATR(ptr), NROW(res)*NCOL(res)*sizeof(double) );
          }
          else
 #endif
@@ -289,6 +390,7 @@ VARIABLE *var_rename(VARIABLE *ptr, char *str)
               res->this = ptr->this;
               REFCNT(res)++;
             }
+            MTC_SET_DIRTY();
          }
      }
   }
@@ -298,12 +400,34 @@ VARIABLE *var_rename(VARIABLE *ptr, char *str)
   return res;
 }
 
-static int var_pprec = 3,
-    var_pinp = FALSE, var_rowintime = FALSE;
-#pragma omp threadprivate (var_pprec, var_pinp, var_rowintime)
+
+
+/*
+ * Capture mode for mtc_eval_real(): while on, var_print() of a real matrix
+ * appends its values (row by row, i.e. in the order "rowform" would print
+ * them) to a buffer instead of formatting text.  This gives the caller the
+ * same numbers the text path would, without sprintf/strtod and without
+ * truncating to the print precision.  Only used in "rowform" output mode,
+ * where the text output is nothing but the numbers.
+ */
+
+void var_capture_begin(void)
+{
+  var_capture = TRUE;
+  var_cap_n = 0;
+}
+
+double *var_capture_end(int *n)
+{
+  var_capture = FALSE;
+  *n = var_cap_n;
+  return var_cap_buf;
+}
 
 VARIABLE *var_format(VARIABLE *var)
 {
+  mtc_tls.fmt_gen++;    /* see var_batch_ans() */
+
   if (*MATR(var) > 0 && *MATR(var) < 20)
   {
     var_pprec = *MATR(var);
@@ -331,6 +455,72 @@ VARIABLE *var_format(VARIABLE *var)
   return (VARIABLE *)NULL;
 }
 
+/*
+ * Fast path of mtc_eval() for a scalar statement: what put_result() does
+ * for a real scalar result going to "ans" and printed in capture mode, when
+ * that needs no allocation (capture mode on and room in its buffer, "ans" an
+ * unshared real scalar).  var_scalar_ans(nout) returns "ans" if so and
+ * nout more values can be captured, else NULL; var_scalar_capture() then
+ * captures a value.
+ */
+static VARIABLE *var_ans_scalar(MTC_TLS *T);
+
+VARIABLE *var_scalar_ans(int nout)
+{
+  MTC_TLS *T = &mtc_tls;
+
+  MTC_TLS_PIN(T);
+  if (!(var_capture && var_rowintime && !var_pinp) || var_cap_n + nout > var_cap_size)
+    return NULL;
+  return var_ans_scalar(T);
+}
+
+/*
+ * The same check for the bytecode batches of mtc_eval_batch(), which stand
+ * for mtc_eval_real() calls (capture mode on, buffer empty) without turning
+ * capture mode on: "ans" if a value printed by a scalar statement would be
+ * captured and "ans" is an unshared real scalar, else NULL.  The output
+ * mode part stays true until format() changes it (mtc_tls.fmt_gen): the
+ * capture buffer never shrinks.
+ */
+VARIABLE *var_batch_ans(void)
+{
+  MTC_TLS *T = &mtc_tls;
+
+  MTC_TLS_PIN(T);
+  if (!(var_rowintime && !var_pinp) || var_cap_size < 1) return NULL;
+  return var_ans_scalar(T);
+}
+
+/* "ans" if it is an unshared real scalar, else NULL. */
+static VARIABLE *var_ans_scalar(MTC_TLS *T)
+{
+  /* "ans" lookup, valid while the symbol generations are unchanged */
+  static VARIABLE *ans_ptr = NULL;
+  static int ans_gen = 0, ans_bgen = 0, ans_hash = -1;
+#pragma omp threadprivate(ans_ptr, ans_gen, ans_bgen, ans_hash)
+  VARIABLE *ans;
+
+  if (ans_hash < 0) ans_hash = symgen_hash("ans");
+  if (ans_ptr && ans_gen == T->symgen && ans_bgen == T->symgen_bucket[ans_hash])
+    ans = ans_ptr;
+  else
+  {
+    ans = ans_ptr = (VARIABLE *)lst_find_cached(VARIABLES, "ans");
+    ans_gen = T->symgen;
+    ans_bgen = T->symgen_bucket[ans_hash];
+  }
+  if (!ans || TYPE(ans) != TYPE_DOUBLE || NROW(ans) != 1 || NCOL(ans) != 1 ||
+      REFCNT(ans) != 1)
+    return NULL;
+  return ans;
+}
+
+void var_scalar_capture(double v)
+{
+  var_cap_buf[var_cap_n++] = v;
+}
+
 void var_print(VARIABLE *ptr)
 {
   double maxp, minp, maxx;
@@ -338,6 +528,20 @@ void var_print(VARIABLE *ptr)
   char fmt[80];
 
   if (ptr == (VARIABLE *)NULL) return;
+
+  if (var_capture && var_rowintime && !var_pinp && TYPE(ptr) == TYPE_DOUBLE)
+  {
+    k = NROW(ptr) * NCOL(ptr);
+    if (var_cap_n + k > var_cap_size)
+    {
+      var_cap_size = 2 * (var_cap_n + k) + 16;
+      var_cap_buf = (double *)realloc(var_cap_buf, var_cap_size * sizeof(double));
+      if (!var_cap_buf) error("Can't alloc mem.\n");
+    }
+    memcpy(var_cap_buf + var_cap_n, MATR(ptr), k * sizeof(double));
+    var_cap_n += k;
+    return;
+  }
 
   if (TYPE(ptr) == TYPE_STRING)
   {
@@ -433,17 +637,17 @@ void var_free(void)
         if ( NAME(ptr) ) FREEMEM(NAME(ptr));
 
         if (VAR_SCALAR_COMBINED(ptr)) {
-            /* VARIABLE+MATRIX+data packed in one plain-malloc block — no ALLOC_LIST
-             * header, so FREEMEM would subtract 16 bytes and corrupt the heap. */
-            free((char *)ptr);
+            /* VARIABLE+MATRIX+data packed in one pool block (no ALLOC_LIST
+             * header: never FREEMEM it). */
+            scalar_pool_push(ptr);
         } else if (VAR_WRAPPER_POOLED(ptr)) {
-            /* VARIABLE is plain-malloc; MATRIX is shared (owned by another var). */
+            /* Pool block view wrapper; MATRIX is shared (owned by another var). */
             if ( --REFCNT(ptr) == 0 ) {
                 if (!MAT_DATA_EMBEDDED(ptr->this))
                     FREEMEM((char *)MATR(ptr));
                 FREEMEM((char *)ptr->this);
             }
-            free((char *)ptr);
+            wrapper_pool_push(ptr);
         } else {
             /* Normal ALLOCMEM-allocated VARIABLE — FREEMEM is correct. */
             if ( --REFCNT(ptr) == 0 ) {
@@ -456,7 +660,7 @@ void var_free(void)
         ptr = ptrn;
     }
 
-    listheaders[VARIABLES].next = (LIST *)NULL;
+    listheaders[VARIABLES].next = (LIST *)NULL; SYMGEN_BUMP();
 
     return;
 }
@@ -524,6 +728,56 @@ VARIABLE *var_ccheck(VARIABLE *var)
     return res;
 }
 
+/*
+ * Small per-thread cache of recent successful variable lookups, so that
+ * names looked up on every evaluation ("tx", "ans") don't cost a strcmp walk
+ * through the variable list each time.  An entry is valid while the symbol
+ * generation counters for its name are unchanged (see mtc_symgen in matc.h):
+ * any add/remove of an item of that name, or any list head swap, invalidates.
+ * Only found items are cached.  'which' is VARIABLES, or VAR_OR_CONST for the
+ * var_check() lookup order (VARIABLES, then CONSTANTS).
+ */
+
+
+static LIST *lst_find_cached(int which, char *name)
+{
+    struct vtls_s *V = &vtls;   /* thread-local addresses once (see MTC_TLS) */
+    MTC_TLS *T = &mtc_tls;
+    MTC_TLS_PIN(V); MTC_TLS_PIN(T);
+    VCACHE *e;
+    LIST *res;
+    int i;
+
+    for(i = 0; i < VCACHE_N; i++)
+    {
+        e = &V->vcache_[i];
+        if (e->ptr && e->which == which && e->gen == T->symgen &&
+            e->bgen == T->symgen_bucket[e->hash] && strcmp(e->name, name) == 0)
+            return e->ptr;
+    }
+
+    if (which == VAR_OR_CONST)
+    {
+        if ((res = lst_find(VARIABLES, name)) == NULL)
+            res = lst_find(CONSTANTS, name);
+    }
+    else
+        res = lst_find(which, name);
+
+    if (res && strlen(name) < VCACHE_NAMELEN)
+    {
+        e = &V->vcache_[V->vcache_next_];
+        V->vcache_next_ = (V->vcache_next_ + 1) % VCACHE_N;
+        strcpy(e->name, name);
+        e->which = which;
+        e->hash  = symgen_hash(name);
+        e->gen   = T->symgen;
+        e->bgen  = T->symgen_bucket[e->hash];
+        e->ptr   = res;
+    }
+    return res;
+}
+
 VARIABLE *var_check(char *str)
 /*======================================================================
 ?  look for a VARIABLE from the global list of VARIABLES and return
@@ -533,14 +787,7 @@ VARIABLE *var_check(char *str)
 &  lst_find()
 ^=====================================================================*/
 {
-    VARIABLE *res;
-
-    if ( (res = (VARIABLE *)lst_find(VARIABLES, str)) == NULL )
-    {
-        res = (VARIABLE *)lst_find(CONSTANTS, str);
-    }
-
-  return res;
+  return (VARIABLE *)lst_find_cached(VAR_OR_CONST, str);
 }
 
 VARIABLE *var_temp_copy(VARIABLE *from)
@@ -664,6 +911,34 @@ void var_delete_temp( VARIABLE *head )
         ptr = ptr1;
     }
     return;
+}
+
+void var_release_live_temps(unsigned long mark)
+/*======================================================================
+?  Error recovery: release the pooled temporaries allocated after 'mark'
+|  that the aborted evaluation left live.  Wrappers first: a wrapper may
+|  borrow the MATRIX embedded in a scalar block (a function parameter),
+|  whose own reference keeps it alive until the block itself is released.
+|  Must run before mem_free_all(), as a wrapper may hold the last reference
+|  to a MATRIX on the ALLOC_HEAD list.
+^=====================================================================*/
+{
+    VARIABLE *ptr;
+
+    while (wrapper_live && wrapper_live->seq > mark)
+    {
+        ptr = PBLK(wrapper_live);
+        if ( --REFCNT(ptr) == 0 )
+        {
+            if (!MAT_DATA_EMBEDDED(ptr->this))
+                FREEMEM((char *)MATR(ptr));
+            FREEMEM((char *)ptr->this);
+        }
+        wrapper_pool_push(ptr);
+    }
+
+    while (scalar_live && scalar_live->seq > mark)
+        scalar_pool_push(PBLK(scalar_live));
 }
 
 char *var_to_string(VARIABLE *ptr)

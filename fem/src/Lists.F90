@@ -130,23 +130,40 @@ CONTAINS
      REAL(KIND=dp) :: params(:)
      CHARACTER(*), OPTIONAL :: resul
 
-     INTEGER :: i,j,l
-     CHARACTER(LEN=MAX_STRING_LEN) :: pcmd,res
-     CHARACTER(LEN=MAX_NAME_LEN) :: varname
-     REAL(KIND=dp) :: zero(1)
-
+     ! This is called for every MATC evaluation: avoid copying the name into
+     ! fixed-length buffers or scanning padded strings here.
      IF(PRESENT(resul)) THEN
-       varname = TRIM(resul)
+       IF( INDEX(resul,'(') > 0 ) THEN
+         CALL SetGetMatcParamsIndexed(TRIM(resul))
+       ELSE
+         CALL SetDirect(resul)
+       END IF
      ELSE
-       varname = 'tx'
+       CALL SetDirect('tx')
      END IF
 
-     ! Names containing '(' (e.g. "tx(0)") are indexed assignments in MATC —
-     ! use the old string-based path which produces "tx(0)=val" and parses
-     ! correctly as an indexed write.  Simple names use the direct C path.
-     IF( INDEX(varname,'(') > 0 ) THEN
+   CONTAINS
+
+     SUBROUTINE SetDirect(varname)
+       CHARACTER(*) :: varname
+       REAL(KIND=dp) :: zero(1)
        IF(nparams==0) THEN
-         pcmd = TRIM(varname)//'=0'
+         zero(1) = 0.0_dp
+         CALL MatcSetParams(varname, zero, 0)
+       ELSE
+         CALL MatcSetParams(varname, params, nparams)
+       END IF
+     END SUBROUTINE SetDirect
+
+     ! Names containing '(' (e.g. "tx(0)") are indexed assignments in MATC:
+     ! use the string-based path which produces "tx(0)=val" and parses
+     ! correctly as an indexed write.
+     SUBROUTINE SetGetMatcParamsIndexed(varname)
+       CHARACTER(*) :: varname
+       INTEGER :: i,j,l
+       CHARACTER(LEN=MAX_STRING_LEN) :: pcmd,res
+       IF(nparams==0) THEN
+         pcmd = varname//'=0'
        ELSE
          j = 1
          DO i=1,nparams
@@ -156,17 +173,10 @@ CONTAINS
            IF(pcmd(j-1:j-1)=='.') pcmd(j-1:j-1) = ' '
            j = j + 1
          END DO
-         pcmd = TRIM(varname)//'='//TRIM(pcmd)
+         pcmd = varname//'='//TRIM(pcmd)
        END IF
        l = Matc(pcmd,res)
-     ELSE
-       IF(nparams==0) THEN
-         zero(1) = 0.0_dp
-         CALL MatcSetParams(varname, zero, 0)
-       ELSE
-         CALL MatcSetParams(varname, params, nparams)
-       END IF
-     END IF
+     END SUBROUTINE SetGetMatcParamsIndexed
    END SUBROUTINE SetGetMatcParams
 
 
@@ -181,12 +191,23 @@ CONTAINS
      INTEGER :: i,j,l
      CHARACTER(LEN=MAX_STRING_LEN) :: res
 
+     REAL(KIND=dp) :: v(n*m)
+     INTEGER :: k
+
      IF (PRESENT(nparams).AND.PRESENT(params))THEN
        CALL SetGetMatcParams(nparams,params,resul)
      END IF
-     l = MatcCached(cmd,res)
      ALLOCATE(g(n,m))
-     READ(res(1:l),*) ((g(i,j),j=1,m),i=1,n)
+     k = MatcCachedReal(cmd,v,n*m,res,l)
+     IF(k < 0) THEN
+       READ(res(1:l),*) ((g(i,j),j=1,m),i=1,n)
+     ELSE
+       IF(k < n*m) CALL MatcTooFewValues(cmd,k,n*m)
+       ! MATC values come row by row
+       DO i=1,n
+         g(i,1:m) = v((i-1)*m+1:i*m)
+       END DO
+     END IF
    END FUNCTION GetMatcRealArray
 
 
@@ -201,12 +222,18 @@ CONTAINS
     INTEGER :: i,j,l
     CHARACTER(LEN=MAX_NAME_LEN) :: res
 
+    INTEGER :: k
+
     IF (PRESENT(nparams).AND.PRESENT(params))THEN
       CALL SetGetMatcParams(nparams,params,resul)
     END IF
-    l = MatcCached(cmd,res)
     ALLOCATE(g(n))
-    READ(res(1:l),*) (g(i),i=1,n)
+    k = MatcCachedReal(cmd,g,n,res,l)
+    IF(k < 0) THEN
+      READ(res(1:l),*) (g(i),i=1,n)
+    ELSE IF(k < n) THEN
+      CALL MatcTooFewValues(cmd,k,n)
+    END IF
   END FUNCTION GetMatcRealVector
 
 
@@ -220,12 +247,96 @@ CONTAINS
     CHARACTER(LEN=MAX_STRING_LEN) :: pcmd, res
     INTEGER :: i,l
 
+    REAL(KIND=dp) :: v(1)
+    INTEGER :: k
+
     IF (PRESENT(nparams).AND.PRESENT(params))THEN
       CALL SetGetMatcParams(nparams,params,resul)
     END IF
-    l = MatcCached(cmd,res)
-    READ(res(1:l), *) g
+    k = MatcCachedReal(cmd,v,1,res,l)
+    IF(k < 0) THEN
+      READ(res(1:l), *) g
+    ELSE
+      IF(k < 1) CALL MatcTooFewValues(cmd,k,1)
+      g = v(1)
+    END IF
   END FUNCTION GetMatcReal
+
+
+  !> Evaluates MATC expression cmd for nn parameter sets params(1:np,i),
+  !> i=1..nn (leading dimension ld), into g(1:nn): the same as
+  !> g(i) = GetMatcReal(cmd,np,params(1:np,i)) for each i, with less
+  !> overhead per evaluation.
+  SUBROUTINE GetMatcRealBatch(cmd,np,nn,params,ld,g)
+    CHARACTER(*) :: cmd
+    INTEGER :: np, nn, ld
+    REAL(KIND=dp) :: params(ld,*), g(*)
+
+    CHARACTER(LEN=MAX_STRING_LEN) :: res
+    REAL(KIND=dp) :: v(1)
+    INTEGER :: i, k, l, nd
+
+    i = 1
+    DO WHILE( i <= nn )
+      nd = MatcCachedRealBatch(cmd,'tx',params(1,i),np,ld,nn-i+1,g(i),v,1,k,res,l)
+      i = i + nd
+      IF( i > nn ) EXIT
+
+      ! Item i was not a plain single value: handle it as GetMatcReal does.
+      IF( k == -2 ) THEN
+        g(i) = GetMatcReal(cmd,np,params(1:np,i))
+      ELSE IF( k < 0 ) THEN
+        READ(res(1:l), *) g(i)
+      ELSE
+        IF(k < 1) CALL MatcTooFewValues(cmd,k,1)
+        g(i) = v(1)
+      END IF
+      i = i + 1
+    END DO
+  END SUBROUTINE GetMatcRealBatch
+
+
+  !> Values of the MATC expression keyword ptr at nodes NodeIndexes(1:n),
+  !> times its coefficient, into F(1:n): the same as evaluating GetMatcReal
+  !> node by node, in one batch.  Nodes where some parameter is undefined
+  !> (HUGE) are left untouched.
+  SUBROUTINE MatcNodalBatch( Handle, ptr, n, NodeIndexes, F )
+    TYPE(ValueHandle_t) :: Handle
+    TYPE(ValueListEntry_t), POINTER :: ptr
+    INTEGER :: n, NodeIndexes(:)
+    REAL(KIND=dp) :: F(:)
+
+    REAL(KIND=dp) :: T(MAX_FNC), Tb(MAX_FNC,n), Fb(n)
+    INTEGER :: Ib(n), i, j, jb, nb
+
+    nb = 0
+    jb = -1
+    DO i=1,n
+      CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, NodeIndexes(i), T, j )
+      IF( ANY( T(1:j)==HUGE(1.0_dp) ) ) CYCLE
+      IF( jb < 0 ) jb = j
+      IF( j /= jb ) THEN
+        F(i) = ptr % Coeff * GetMatcReal(ptr % Cvalue,j,T)
+        CYCLE
+      END IF
+      nb = nb + 1
+      Ib(nb) = i
+      Tb(1:j,nb) = T(1:j)
+    END DO
+
+    IF( nb > 0 ) THEN
+      CALL GetMatcRealBatch( ptr % Cvalue, jb, nb, Tb, MAX_FNC, Fb )
+      F(Ib(1:nb)) = ptr % Coeff * Fb(1:nb)
+    END IF
+  END SUBROUTINE MatcNodalBatch
+
+
+  SUBROUTINE MatcTooFewValues(cmd,k,n)
+    CHARACTER(*) :: cmd
+    INTEGER :: k, n
+    WRITE(Message,'(A,I0,A,I0,A)') 'MATC expression gave ',k,' value(s), expected ',n,': '
+    CALL Fatal('GetMatcReal', TRIM(Message)//' '//TRIM(cmd))
+  END SUBROUTINE MatcTooFewValues
 !------------------------------------------------------------------------------
 
 
@@ -3901,7 +4012,7 @@ CONTAINS
      ptr % DepNameLen = StringToLowerCase( ptr % DependName,DependName )
 
      IF ( PRESENT( Cvalue ) ) THEN
-        ptr % CValue = CValue
+        ptr % CValue = TRIM(CValue)
         ptr % TYPE = LIST_TYPE_VARIABLE_SCALAR_STR
      END IF
 
@@ -3945,7 +4056,7 @@ CONTAINS
       END IF
 
       IF ( PRESENT( Cvalue ) ) THEN
-        ptr % CValue = CValue
+        ptr % CValue = TRIM(CValue)
         IF( ptr % Fdim == 0 ) THEN
           ptr % TYPE  = LIST_TYPE_CONSTANT_SCALAR_STR
         ELSE
@@ -3993,7 +4104,7 @@ CONTAINS
      IF( m > 1 ) ptr % fdim = ptr % fdim + 1
 
      IF ( PRESENT( Cvalue ) ) THEN
-        ptr % CValue = CValue
+        ptr % CValue = TRIM(CValue)
         ptr % TYPE = LIST_TYPE_VARIABLE_TENSOR_STR
      END IF
 
@@ -7547,6 +7658,9 @@ CONTAINS
 
          CASE( LIST_TYPE_VARIABLE_SCALAR_STR )
 
+           IF ( .NOT. ptr % LuaFun .AND. .NOT. Handle % GlobalInList .AND. ni > 1 ) THEN
+             CALL MatcNodalBatch( Handle, ptr, ni, NodeIndexes, F )
+           ELSE
            DO i=1,ni
              k = NodeIndexes(i)
              CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, &
@@ -7561,6 +7675,7 @@ CONTAINS
 
              IF( Handle % GlobalInList ) EXIT
            END DO
+           END IF
 
          CASE( LIST_TYPE_CONSTANT_SCALAR_PROC )
 
@@ -8213,6 +8328,23 @@ CONTAINS
          ! there is no node index, so use zero
          node = 0
 
+         IF ( .NOT. ptr % LuaFun .AND. ngp > 1 ) THEN
+           ! Collect the parameters of all points, then evaluate them in one go.
+           BLOCK
+             REAL(KIND=dp) :: Tb(MAX(1,Handle % ParNo),ngp)
+             DO gp = 1, ngp
+               DO j=1,Handle % ParNo
+                 T(j) = SUM( BasisVec(gp,1:n) *  Handle % ParValues(j,1:n) )
+               END DO
+               IF( Handle % SomeVarAtIp ) THEN
+                 CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, gp, BasisVec(gp,1:n), &
+                     CurrElement=Handle % Element )
+               END IF
+               Tb(1:Handle % ParNo,gp) = T(1:Handle % ParNo)
+             END DO
+             CALL GetMatcRealBatch(ptr % Cvalue,Handle % ParNo,ngp,Tb,SIZE(Tb,1),Handle % ValuesVec)
+           END BLOCK
+         ELSE
          DO gp = 1, ngp
            DO j=1,Handle % ParNo
              T(j) = SUM( BasisVec(gp,1:n) *  Handle % ParValues(j,1:n) )
@@ -8231,6 +8363,7 @@ CONTAINS
            END IF
            Handle % ValuesVec(gp) = RValue
          END DO
+         END IF
 
 
        CASE( LIST_TYPE_CONSTANT_SCALAR_PROC )
@@ -8331,6 +8464,9 @@ CONTAINS
 
        CASE( LIST_TYPE_VARIABLE_SCALAR_STR )
 
+         IF ( .NOT. ptr % LuaFun .AND. .NOT. Handle % GlobalInList .AND. n > 1 ) THEN
+           CALL MatcNodalBatch( Handle, ptr, n, NodeIndexes, F )
+         ELSE
          DO i=1,n
            k = NodeIndexes(i)
 
@@ -8346,6 +8482,7 @@ CONTAINS
            END IF
            IF( Handle % GlobalInList ) EXIT
          END DO
+         END IF
 
          IF( Handle % GlobalInList ) THEN
            Handle % ValuesVec = F(1)

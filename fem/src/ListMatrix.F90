@@ -379,6 +379,7 @@ CONTAINS
     ! the structure of the matrix, other factors have their own.
     IF( ASSOCIATED( A % ILUValues ) ) DEALLOCATE( A % ILUValues )
     IF( ASSOCIATED( A % ILUValues4 ) ) DEALLOCATE( A % ILUValues4 )
+    IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
     IF( ALLOCATED( A % ILUBlocks ) ) DEALLOCATE( A % ILUBlocks )
     IF( ASSOCIATED( A % ILURows ) ) THEN
       IF( .NOT. ASSOCIATED( A % ILURows, A % Rows ) ) DEALLOCATE( A % ILURows )

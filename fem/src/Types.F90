@@ -281,6 +281,20 @@ MODULE Types
   END TYPE Cudss_t
 #endif
 
+  ! Real ILU factors split into separate L and U arrays ('Linear System ILU Split Factors', on by default),
+  ! so that both triangular solves read their factor contiguously and forward in memory.
+  ! Row i of L is LPtr(i):LPtr(i+1)-1 (strictly lower part). U is stored with the rows in
+  ! reverse order: row i is UPtr(i+1):UPtr(i)-1, first the pre-inverted diagonal, then the
+  ! strictly upper part. Only one of the value arrays is allocated: real or complex,
+  ! double or single precision.
+  TYPE ILUSplit_t
+    INTEGER, ALLOCATABLE :: LPtr(:), LCols(:), UPtr(:), UCols(:)
+    REAL(KIND=dp), ALLOCATABLE :: LVals(:), UVals(:)
+    REAL(KIND=4), ALLOCATABLE :: LVals4(:), UVals4(:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: CLVals(:), CUVals(:)
+    COMPLEX(KIND=4), ALLOCATABLE :: CLVals4(:), CUVals4(:)
+  END TYPE ILUSplit_t
+
   TYPE Matrix_t
     ! PrecMatrix: matrix factorized by the "direct" preconditioner (VankaCreate.F90)
     TYPE(Matrix_t), POINTER :: PrecMatrix => NULL()
@@ -389,6 +403,7 @@ MODULE Types
     ! Row ranges ILUBlocks(k):ILUBlocks(k+1)-1 of a block diagonal incomplete factorization
     ! ('Linear System ILU Blocks'); the triangular solves then run the blocks in parallel.
     INTEGER, ALLOCATABLE :: ILUBlocks(:)
+    TYPE(ILUSplit_t), ALLOCATABLE :: ILUSplit
 
 !   For Complex systems, not used yet!:
 !   -----------------------------------
@@ -1291,9 +1306,29 @@ MODULE Types
     ! real history (0..2) since the structures were built.
     REAL(KIND=dp), ALLOCATABLE :: Crt(:), CrtPrev(:)
     INTEGER :: CrtHist = 0
+    ! For an A solver second order in time: every circuit variable x is treated
+    ! as the Newmark velocity of a time integral of it, so that its rate dx/dt
+    ! is discretized exactly as the acceleration of the field. CrtAcc and
+    ! CrtAcc2 are that integral's acceleration history (the columns 2 and 6 of
+    ! a 2nd order PrevValues), valid once CrtAccValid is set; CrtDt is the
+    ! timestep size of the last assembly.
+    REAL(KIND=dp), ALLOCATABLE :: CrtAcc(:), CrtAcc2(:)
+    LOGICAL :: CrtAccValid = .FALSE.
+    REAL(KIND=dp) :: CrtDt = 0.0_dp
     INTEGER :: Tstep = -1
     LOGICAL :: Parallel = .FALSE.
     CHARACTER(:), ALLOCATABLE :: MultName
+
+    ! State of the CircuitsOutput solver reporting on this instance, formerly
+    ! SAVEd in it and so shared between two such solvers: EEC (steady state
+    ! forcing) settings, the half period count, its start time and the A
+    ! solution of the last half period. OutGen is the Generation it was set up
+    ! for; it is re-read when the instance is rebuilt.
+    INTEGER :: OutGen = -1
+    LOGICAL :: EEC = .FALSE.
+    INTEGER :: EEC_max = 0, EEC_cnt = 0
+    REAL(KIND=dp) :: EEC_freq = 0.0_dp, EEC_time_0 = 0.0_dp
+    REAL(KIND=dp), ALLOCATABLE :: EEC_Az0(:)
   END TYPE CircuitModel_t
 !-------------------Circuit stuff----------------------------------------------
 

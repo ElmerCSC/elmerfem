@@ -640,14 +640,15 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
 
    TYPE(Variable_t), POINTER :: Var, MFD, MFS, CD, SCD, EF, MST, ESP, &
                                 JH, NJH, VP, FWP, MPerm, JXB, ML, ML2, &
-                                LagrangeVar, NF, PL
+                                LagrangeVar, NF, PL, PotVar
 
    TYPE(Variable_t), POINTER :: EL_MFD, EL_MFS, EL_CD, EL_EF, &
                                 EL_MST, EL_JH, EL_VP, EL_FWP, EL_MPerm, EL_JXB, EL_ML, EL_ML2, &
                                 EL_NF, EL_SL, EL_PL
 
    INTEGER :: Active,i,j,k,l,m,n,nd,np,p,q,DOFs,vDOFs,dim,BodyId,&
-              VvarDofs,VvarId,IvarId,Reindex,Imindex,EdgeBasisDegree,eq_n, Indexes(100)
+              VvarDofs,VvarId,IvarId,Reindex,Imindex,EdgeBasisDegree,eq_n,PotNDofs, Indexes(100)
+   INTEGER, ALLOCATABLE, TARGET :: PotIndexes(:)
 
    TYPE(Solver_t), POINTER :: pSolver, ElPotSolver
    CHARACTER(LEN=MAX_NAME_LEN) :: Pname, CoilType, ElectricPotName, LossFile, CurrPathPotName, str
@@ -662,6 +663,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
               HomogenizationModel, CalculateFluxLinkage, NodalForceJxB
    LOGICAL :: PiolaVersion, ElementalFields, NodalFields, RealField, pRef
    LOGICAL :: CSymmetry, HasHBCurve, LorentzConductivity, HasThinLines=.FALSE., NewMaterial
+   LOGICAL :: HasMagnetizationKeyword, HasVelocityKeyword, HasTensorReluctivityKeyword
    LOGICAL :: AxiFluxCorr   ! axisymmetric flux integral correction (see ProjectorUtils)
 
    TYPE(GaussIntegrationPoints_t) :: IP
@@ -687,7 +689,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    REAL(KIND=dp) :: DetF, F(3,3), G(3,3), GT(3,3)
    REAL(KIND=dp), ALLOCATABLE :: EBasis(:,:), CurlEBasis(:,:)
 
-   REAL(KIND=dp) :: xcoord, grads_coeff, val
+   REAL(KIND=dp) :: xcoord, grads_coeff, val, ModelDepth
    REAL(KIND=dp) :: HarmPowerCoeff
    REAL(KIND=dp) :: line_tangent(3)
    INTEGER :: IOUnit, pIndex
@@ -705,7 +707,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    LOGICAL :: LayerBC, CircuitDrivenBC
    REAL(KIND=dp) :: SurfPower, corr
    INTEGER :: jh_k, ComponentId
-   REAL, ALLOCATABLE :: SurfWeight(:)
+   REAL(KIND=dp), ALLOCATABLE :: SurfWeight(:)
    TYPE(ValueHandle_t), SAVE :: mu_h
    REAL(KIND=dp), POINTER :: muTensor(:,:)
    LOGICAL :: HasReluctivityFunction, HBIntegProblem, MaterialExponents, TopoOptNu
@@ -731,6 +733,13 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    CALL Info(Caller,'Computing postprocessed fields',Level=5)
 
    SolverParams => GetSolverParams()
+   ModelDepth = GetCircuitModelDepth()
+   HasMagnetizationKeyword = ListCheckPrefixAnyBodyForce(Model,'Magnetization') .OR. &
+       ListCheckPrefixAnyMaterial(Model,'Magnetization')
+   HasVelocityKeyword = ListCheckPrefixAnyBodyForce(Model,'Angular velocity') .OR. &
+       ListCheckPrefixAnyBodyForce(Model,'Lorentz velocity')
+   HasTensorReluctivityKeyword = ListCheckPrefixAnyMaterial(Model,'Reluctivity') .OR. &
+       ListCheckPrefixAnyMaterial(Model,'Relative Reluctivity')
 
    Parallel = ( ParEnv % PEs > 1 )
    NoSlices = MAX(1,ListGetInteger( Model % Simulation,'Number Of Slices', Found ) )
@@ -754,6 +763,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    pIndex = ListGetInteger( SolverParams,'Target Variable Solver Index',UnfoundFatal=.TRUE.)
    pSolver => Model % Solvers(pIndex)
    pname = getVarName(pSolver % Variable)
+   PotVar => pSolver % Variable
 
    CALL Info(Caller,'Using potential variable: '//TRIM(Pname),Level=7)
 
@@ -968,7 +978,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
 
 !------------------------------------------------------------------------------
    ALLOCATE( WBasis(n,3), RotWBasis(n,3), Basis(n), dBasisdx(n,3), lBasis(n) )
-   ALLOCATE( SOL(2,n), PSOL(n), ElPotSol(1,n), C(n) )
+   ALLOCATE( SOL(2,n), PSOL(n), ElPotSol(1,n), C(n), PotIndexes(n) )
    ALLOCATE( Wbase(n), alpha(n), NF_ip(n,3) )
    ALLOCATE( PR(n), omega_velo(3,n), lorentz_velo(3,n) )
    ALLOCATE( Magnetization(3,n), BodyForceCurrDens(3,n), R_Z(n) )
@@ -1106,7 +1116,13 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      END IF
 
      np = n*pSolver % Def_Dofs(GetElementFamily(Element),Element % BodyId,1)
-     nd = GetElementNOFDOFs(uSolver=pSolver)
+     IF ( pSolver % DG ) THEN
+       nd = GetElementNOFDOFs(uSolver=pSolver)
+       PotNDofs = GetElementDOFs(PotIndexes, Element, pSolver)
+     ELSE
+       nd = GetElementDOFs(PotIndexes, Element, pSolver)
+       PotNDofs = nd
+     END IF
 
      IF (SIZE(Tcoef,3) /= n) THEN
        DEALLOCATE(Tcoef)
@@ -1143,7 +1159,8 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      END IF
 
 
-     CALL GetVectorLocalSolution(SOL,Pname,uSolver=pSolver)
+     CALL GetVectorLocalSolution(SOL,UVariable=PotVar,uElement=Element,uSolver=pSolver, &
+         DofIndexes=PotIndexes,NDofs=PotNDofs)
      IF (PrecomputedElectricPot) THEN
        CALL GetScalarLocalSolution(ElPotSol(1,:),ElectricPotName,uSolver=ElPotSolver)
      END IF
@@ -1153,7 +1170,8 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      END IF
 
      IF ( Transient ) THEN
-       CALL GetLocalSolution(PSOL,Pname,uSolver=pSolver,Tstep=-1)
+       CALL GetScalarLocalSolution(PSOL,UVariable=PotVar,uElement=Element,uSolver=pSolver, &
+           Tstep=-1,DofIndexes=PotIndexes,NDofs=PotNDofs)
        IF (pSolver % TimeOrder==1) THEN
          PSOL(1:nd) = (SOL(1,1:nd)-PSOL(1:nd)) / dt
        END IF
@@ -1166,7 +1184,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      END IF
      Freq = Omega / (2*PI)
 
-     IF ( ASSOCIATED(MFS) .OR. ASSOCIATED(EL_MFS)) THEN
+     IF ( HasMagnetizationKeyword .AND. (ASSOCIATED(MFS) .OR. ASSOCIATED(EL_MFS)) ) THEN
        FoundMagnetization = .FALSE.
        IF(ASSOCIATED(BodyForce)) THEN
          CALL GetComplexVector( BodyForce,Magnetization(1:3,1:n),'Magnetization',FoundMagnetization)
@@ -1336,7 +1354,9 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
 
      IF ( .NOT. ( HasHBCurve .OR. HasReluctivityFunction ) ) THEN
        ! Seek reluctivity as complex-valued: A given reluctivity can be a tensor
-       CALL GetReluctivity(Material,Reluct_Z,n,HasTensorReluctivity)
+       IF ( HasTensorReluctivityKeyword ) THEN
+         CALL GetReluctivity(Material,Reluct_Z,n,HasTensorReluctivity)
+       END IF
        IF (HasTensorReluctivity) THEN
          IF (SIZE(Reluct_Z,1)==1 .AND. SIZE(Reluct_Z,2)==1) THEN
            l = MIN(SIZE(R_Z), SIZE(Reluct_Z,3))
@@ -1355,7 +1375,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
      HasVelocity = .FALSE.
      HasLorenzVelocity = .FALSE.
      HasAngularVelocity = .FALSE.
-     IF(ASSOCIATED(BodyForce)) THEN
+     IF(HasVelocityKeyword .AND. ASSOCIATED(BodyForce)) THEN
        CALL GetRealVector( BodyForce, omega_velo, 'Angular velocity', HasAngularVelocity)
        CALL GetRealVector( BodyForce, lorentz_velo, 'Lorentz velocity', HasLorenzVelocity)
        HasVelocity = HasAngularVelocity .OR. HasLorenzVelocity
@@ -1394,7 +1414,7 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
        END IF
        s = IP % s(j) * detJ
 
-       grads_coeff = -1._dp/GetCircuitModelDepth()
+       grads_coeff = -1._dp/ModelDepth
        IF( CSymmetry ) THEN
          xcoord = SUM( Basis(1:n) * Nodes % x(1:n) )
          grads_coeff = grads_coeff/xcoord
@@ -2181,13 +2201,11 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
            k = k + fdim
          END IF
 
-         CompParams => GetComponentParams( Element )
-         IF (ASSOCIATED(CompParams)) THEN
-           IF ( CalculateFluxLinkage ) THEN
+         IF ( CalculateFluxLinkage .AND. ASSOCIATED(CompParams) ) THEN
              BLOCK
                INTEGER :: CompId
-               REAL :: virtual_current(3)
-               REAL :: electrode_area
+               REAL(KIND=dp) :: virtual_current(3)
+               REAL(KIND=dp) :: electrode_area
                COMPLEX(KIND=dp) :: curdens(3)
                LOGICAL :: UseVirtualCurrent
                UseVirtualCurrent=.false.
@@ -2221,7 +2239,6 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
                END IF
              END Block
            END IF
-         END IF
        END DO ! p
      END DO ! j
 

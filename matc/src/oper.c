@@ -877,7 +877,7 @@ MATRIX *opr_not(MATRIX *A)
 
   C = mat_new(TYPE(A),nrowa,ncola); c = MATR(C);
   nrowa *= ncola;
-  for(i = 0; i < nrowa; i++,c++) if (*a == 0) *c = 1;
+  for(i = 0; i < nrowa; i++) c[i] = (a[i] == 0) ? 1 : 0;
 
   return C;
 }

@@ -1859,7 +1859,13 @@ CONTAINS
        IF(  SIZE( A % ILUValues) /= SIZE(A % Values) ) &
            DEALLOCATE(A % ILUCols, A % ILURows, A % ILUDiag)
        DEALLOCATE(A % ILUValues)
+     ELSE IF( ALLOCATED(A % ILUSplit) .OR. ASSOCIATED(A % ILUValues4) ) THEN
+       ! Pattern of split or single precision factors: ILU(0) shares the matrix structure
+       IF( .NOT. ASSOCIATED(A % ILURows, A % Rows) ) DEALLOCATE(A % ILURows)
+       IF( .NOT. ASSOCIATED(A % ILUCols, A % Cols) ) DEALLOCATE(A % ILUCols)
+       IF( .NOT. ASSOCIATED(A % ILUDiag, A % Diag) ) DEALLOCATE(A % ILUDiag)
      END IF
+     IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
      IF( ASSOCIATED(A % ILUValues4) ) DEALLOCATE(A % ILUValues4)
      IF( ALLOCATED(A % ILUBlocks) ) DEALLOCATE(A % ILUBlocks)
 

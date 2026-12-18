@@ -95,6 +95,21 @@ $  usage of the function and type of the parameters
  */
 
 #include <locale.h>
+#if !defined(_WIN32)
+#include <langinfo.h>
+#endif
+
+/* Make LC_NUMERIC "C" for MATC's number formatting and parsing.  Where the
+ * current radix character can be queried cheaply, setlocale() (~150
+ * instructions even when nothing changes) is called only when needed. */
+static void mtc_c_numeric(void)
+{
+#if !defined(_WIN32)
+  const char *radix = nl_langinfo(RADIXCHAR);
+  if (radix && radix[0] == '.' && radix[1] == '\0') return;
+#endif
+  setlocale(LC_NUMERIC, "C");
+}
 
 #define MODULE_MATC
 #include "elmer/matc.h"
@@ -120,13 +135,13 @@ void mtc_init( FILE *input_file, FILE *output_file, FILE *error_file )
    static char *evalHelp =
    {
        "eval( str )\n\n"
-       "Evaluate content variable. Another form of this command is @str.\n"
+       "Evaluate content of the variable named in \"str\". Another form of this command is @str.\n"
    };
 
    static char *sourceHelp =
    {
        "source( name )\n\n"
-       "Execute commands from file given name.\n"
+       "Execute commands from file given \"name\".\n"
    };
 
    static char *helpHelp =
@@ -146,16 +161,16 @@ void mtc_init( FILE *input_file, FILE *output_file, FILE *error_file )
 	   listheaders[ALLOCATIONS].next = NULL;
 	   listheaders[ALLOCATIONS].name = "Allocations";
 	   /* global CONSTANTS */
-	   listheaders[CONSTANTS].next = NULL;
+	   listheaders[CONSTANTS].next = NULL; SYMGEN_BUMP();
 	   listheaders[CONSTANTS].name = "Constants";
 	   /* global VARIABLES */
-	   listheaders[VARIABLES].next = NULL;
+	   listheaders[VARIABLES].next = NULL; SYMGEN_BUMP();
 	   listheaders[VARIABLES].name = "Currently defined VARIABLES";
 	   /* internal commands */
-	   listheaders[COMMANDS].next = NULL;
+	   listheaders[COMMANDS].next = NULL; SYMGEN_BUMP();
 	   listheaders[COMMANDS].name = "Builtin Functions";
 	   /* user defined functions */
-	   listheaders[FUNCTIONS].next = NULL;
+	   listheaders[FUNCTIONS].next = NULL; SYMGEN_BUMP();
 	   listheaders[FUNCTIONS].name = "User Functions";
    }
 #endif /* _OPENMP */
@@ -260,7 +275,9 @@ char * mtc_domath( const char *str )
 {
   setlocale(LC_NUMERIC, "C");
 
-  VARIABLE *headsave;            /* this should not be here */
+  int depth0 = mtc_fnc_depth, dirty0 = mtc_cmd_dirty;
+  unsigned long mark0 = mtc_live_mark;
+  int cdepth0 = mtc_cmd_depth0;
 
   jmp_buf jmp, *savejmp;         /* save program context */
 
@@ -288,7 +305,9 @@ char * mtc_domath( const char *str )
   if (*str != '\0')
   {
      ALLOC_HEAD = (LIST *)NULL;
-     headsave = (VARIABLE *)VAR_HEAD;
+     mtc_cmd_dirty = 0;
+     mtc_live_mark = var_live_seq(); mtc_cmd_seq++;
+     mtc_cmd_depth0 = mtc_fnc_depth;
 
     /*
      *  normal return takes branch 1,
@@ -306,7 +325,7 @@ char * mtc_domath( const char *str )
       break;
 
       case 2:
-        VAR_HEAD = (LIST *)headsave;
+        mtc_recover_heads(depth0);
       break;
 
       case 3:
@@ -316,6 +335,9 @@ char * mtc_domath( const char *str )
     }
   }
 
+  mtc_cmd_dirty |= dirty0;
+  mtc_live_mark = mark0;
+  mtc_cmd_depth0 = cdepth0;
   jmpbuf = savejmp;
 
   signal( SIGINT, sigfunc );
@@ -323,11 +345,38 @@ char * mtc_domath( const char *str )
   return math_out_str;
 }
 
-#ifdef _OPENMP
-  /* Data with thread-local storage cannot be reliably accessed across DLL
-     borders.  Use an accessor function instead.  */
-  LIST * mtc_get_listheaders(void) { return listheaders; }
-#endif /* _OPENMP */
+/* listheaders is not an exported symbol (it lives in thread-local mtc_tls);
+   external users (ElmerGUI) must go through this accessor. */
+LIST * mtc_get_listheaders(void) { return listheaders; }
+
+void mtc_fnc_push(LIST *head)
+{
+  if (mtc_fnc_depth == mtc_fnc_cap)
+  {
+    mtc_fnc_cap = mtc_fnc_cap ? 2*mtc_fnc_cap : 16;
+    mtc_fnc_heads = (LIST **)realloc(mtc_fnc_heads, mtc_fnc_cap*sizeof(LIST *));
+  }
+  mtc_fnc_heads[mtc_fnc_depth++] = head;
+}
+
+void mtc_fnc_pop(void)
+{
+  if (mtc_fnc_depth > 0) mtc_fnc_depth--;
+}
+
+void mtc_recover_heads(int depth0)
+/*
+ * After an error: if it happened inside user function call(s) started
+ * after the handler was entered (at depth0), the VARIABLES head is still
+ * that of a function's local list; restore the caller's list.
+ */
+{
+  if (mtc_fnc_depth > depth0)
+  {
+    VAR_HEAD = mtc_fnc_heads[depth0]; SYMGEN_BUMP();
+    mtc_fnc_depth = depth0;
+  }
+}
 
 char *doread(void)
 /*======================================================================
@@ -349,7 +398,9 @@ char *doread(void)
 ~  doit(), quit(), error()
 ^=====================================================================*/
 {
-  VARIABLE *headsave;            /* this should not be here */
+  int depth0 = mtc_fnc_depth, dirty0 = mtc_cmd_dirty;
+  unsigned long mark0 = mtc_live_mark;
+  int cdepth0 = mtc_cmd_depth0;
 
   jmp_buf jmp, *savejmp;         /* save program context */
 
@@ -370,7 +421,9 @@ char *doread(void)
     if (*p != '\0')
     {
       ALLOC_HEAD = (LIST *)NULL;
-      headsave = (VARIABLE *)VAR_HEAD;
+      mtc_cmd_dirty = 0;
+      mtc_live_mark = var_live_seq(); mtc_cmd_seq++;
+      mtc_cmd_depth0 = mtc_fnc_depth;
 
       /*
        *  normal return takes branch 1,
@@ -388,7 +441,7 @@ char *doread(void)
 	break;
 
         case 2:
-          VAR_HEAD = (LIST *)headsave;
+          mtc_recover_heads(depth0);
         break;
 
         case 3:
@@ -400,6 +453,9 @@ char *doread(void)
 
  ret:
 
+  mtc_cmd_dirty |= dirty0;
+  mtc_live_mark = mark0;
+  mtc_cmd_depth0 = cdepth0;
   jmpbuf = savejmp;
 
   FREEMEM(q);
@@ -832,9 +888,11 @@ VARIABLE *com_el(VARIABLE *ptr)
   */
   for(i = 0; i < size1; i++)
   {
+    /* truncated to int, so in range iff in (-1, rows); also rejects NaN */
+    if (!(ind1[i] > -1.0 && ind1[i] < rows)) error("Index out of bounds.\n");
     ind = (int)ind1[i];
     for(j = 0; j < size2; j++)
-      if (ind < rows && (int)ind2[j] < cols)
+      if (ind2[j] > -1.0 && ind2[j] < cols)
         memcpy(&M(res,i,j),&M(ptr,ind,(int)ind2[j]),sizeof(double));
       else
         error("Index out of bounds.\n");
@@ -929,6 +987,7 @@ VARIABLE *com_apply(VARIABLE *ptr)
 typedef struct {
     CLAUSE *root;
     LIST   *alloc_head;
+    void   *bc[2];      /* bytecode (eval.c): [0] no parameter variable, [1] with one */
 } MTC_COMPILED;
 
 void *mtc_compile(char *str)
@@ -936,6 +995,7 @@ void *mtc_compile(char *str)
     MTC_COMPILED *compiled;
     LIST *saved;
     jmp_buf jmp, *savejmp;
+    int dirty0 = mtc_cmd_dirty;
 
     if (!str || !*str) return NULL;
 
@@ -945,10 +1005,11 @@ void *mtc_compile(char *str)
     saved = (LIST *)ALLOC_HEAD;
     ALLOC_HEAD = (LIST *)NULL;
 
+    mtc_cmd_dirty = 0;  /* parsing changes no persistent state */
     savejmp = jmpbuf;
     jmpbuf = &jmp;
 
-    compiled = (MTC_COMPILED *)malloc(sizeof(MTC_COMPILED));
+    compiled = (MTC_COMPILED *)calloc(1, sizeof(MTC_COMPILED));
 
     switch (setjmp(jmp))
     {
@@ -964,6 +1025,7 @@ void *mtc_compile(char *str)
         break;
     }
 
+    mtc_cmd_dirty = dirty0;
     jmpbuf     = savejmp;
     ALLOC_HEAD = saved;
 
@@ -973,10 +1035,24 @@ void *mtc_compile(char *str)
 char *mtc_eval(void *handle)
 {
     MTC_COMPILED *compiled = (MTC_COMPILED *)handle;
-    VARIABLE *headsave;
+    MTC_TLS *T = &mtc_tls;
+    int depth0, dirty0, cdepth0;
+    unsigned long mark0;
     jmp_buf jmp, *savejmp;
 
+    MTC_TLS_PIN(T);
+    depth0 = T->fnc_depth; dirty0 = T->cmd_dirty;
+    mark0 = T->live_mark; cdepth0 = T->cmd_depth0;
+
     if (!compiled) return NULL;
+
+    /* Small scalar program: no temporaries, no error exits. */
+    if (mtc_scalar_program(compiled->root))
+    {
+        if (T->math_out_str_) T->math_out_str_[0] = '\0';
+        T->math_out_count_ = 0;
+        return T->math_out_str_;
+    }
 
     /* Force period-decimal formatting for the result string regardless of
      * the process's ambient locale. mtc_compile() does the same before
@@ -986,21 +1062,22 @@ char *mtc_eval(void *handle)
      * comma), the number this formats (e.g. "2,857142857") gets misread by
      * Fortran's list-directed READ, which treats the comma as an item
      * separator and silently truncates the value at the decimal point
-     * (2,857142857 -> 2.0). setlocale() is a cheap no-op when the locale
-     * hasn't actually changed, so this isn't the hot-path cost the removal
-     * was chasing. */
-    setlocale(LC_NUMERIC, "C");
+     * (2,857142857 -> 2.0).  mtc_c_numeric() only calls setlocale() when
+     * the radix character isn't already '.', keeping the hot path cheap. */
+    mtc_c_numeric();
 
-    savejmp = jmpbuf;
-    jmpbuf = &jmp;
+    savejmp = T->jmpbuf_;
+    T->jmpbuf_ = &jmp;
 
-    if (math_out_str) math_out_str[0] = '\0';
-    math_out_count = 0;
+    if (T->math_out_str_) T->math_out_str_[0] = '\0';
+    T->math_out_count_ = 0;
 
-    ALLOC_HEAD = (LIST *)NULL;
-    headsave = (VARIABLE *)VAR_HEAD;
+    T->listheaders_[ALLOCATIONS].next = (LIST *)NULL;
+    T->cmd_dirty = 0;
+    T->live_mark = var_live_seq(); T->cmd_seq++;
+    T->cmd_depth0 = T->fnc_depth;
 
-    switch (setjmp(*jmpbuf))
+    switch (setjmp(jmp))
     {
         case 0:
             (void)evalclause(compiled->root);
@@ -1011,15 +1088,62 @@ char *mtc_eval(void *handle)
         break;
 
         case 2:
-            VAR_HEAD = (LIST *)headsave;
+            mtc_recover_heads(depth0);
         break;
 
         case 3:
         break;
     }
 
-    jmpbuf = savejmp;
-    return math_out_str;
+    T = &mtc_tls;   /* T is not volatile: don't rely on it after longjmp */
+    T->cmd_dirty |= dirty0;
+    T->live_mark = mark0;
+    T->cmd_depth0 = cdepth0;
+    T->jmpbuf_ = savejmp;
+    return T->math_out_str_;
+}
+
+char *mtc_eval_real(void *handle, double **values, int *n)
+/*
+ * Like mtc_eval(), but printed real results are returned as doubles in
+ * *values (*n of them, in print order; buffer owned by MATC, valid until the
+ * next call) instead of as text.  The returned string holds whatever text
+ * was still printed (error messages, warnings, strings); it is empty in the
+ * normal case.
+ */
+{
+    void var_capture_begin(void);
+    double *var_capture_end(int *);
+    char *str;
+
+    var_capture_begin();
+    str = mtc_eval(handle);
+    *values = var_capture_end(n);
+    return str;
+}
+
+int mtc_eval_batch(void *handle, const char *name, double *params,
+                   int np, int ld, int nn, double *out)
+/*
+ * Evaluate a compiled program for nn parameter sets: for k = 0..nn-1 the
+ * same as mtc_set_real_array(name, params + k*ld, np) followed by
+ * mtc_eval_real(handle, ...) giving exactly one real value, stored in
+ * out[k].  Small scalar programs are run as bytecode (see eval.c).
+ * Returns the number of items done, which is less than nn if item k could
+ * not be done this way (any other kind of program, other or more output,
+ * errors): the state is then as after items 0..k-1, and the caller should
+ * evaluate item k with mtc_set_real_array() and mtc_eval_real().
+ * With name NULL there is no parameter variable: params, np and ld are not
+ * used, and nn should be 1.
+ */
+{
+    int mtc_bc_batch(CLAUSE *, void **, const char *, double *, int, int, int, double *);
+    MTC_COMPILED *compiled = (MTC_COMPILED *)handle;
+
+    if (!compiled) return 0;
+    if (!name) nn = (nn > 1) ? 1 : nn;
+    return mtc_bc_batch(compiled->root, &compiled->bc[name ? 1 : 0], name,
+                        params, np, ld, nn, out);
 }
 
 void mtc_set_real_array(const char *name, double *values, int n)
@@ -1030,11 +1154,59 @@ void mtc_set_real_array(const char *name, double *values, int n)
  * subsequent call with the same size it is just a memcpy — no allocation.
  */
 {
+    /* Detached data buffers of n doubles (n < SPARE_N), kept for reuse by
+     * the size change below.  A MATRIX's data is always nrow*ncol long. */
+#define SPARE_N 9
+    static double *spare[SPARE_N];
+#pragma omp threadprivate(spare)
+    /* last name looked up, valid while the symbol generations for it are
+     * unchanged (see mtc_symgen) */
+    static char last_name[32];
+    static VARIABLE *last_ptr = NULL;
+    static int last_gen = 0, last_bgen = 0, last_hash = 0;
+#pragma omp threadprivate(last_name, last_ptr, last_gen, last_bgen, last_hash)
     VARIABLE *ptr;
     LIST *saved;
-    int target_n = (n > 0) ? n : 1;
+    int old_n, target_n = (n > 0) ? n : 1;
 
-    ptr = var_check((char *)name);
+    if (last_ptr && last_gen == mtc_symgen &&
+        last_bgen == mtc_symgen_bucket[last_hash] && strcmp(name, last_name) == 0)
+        ptr = last_ptr;
+    else {
+        ptr = var_check((char *)name);
+        last_ptr = NULL;
+        if (ptr && strlen(name) < sizeof(last_name)) {
+            strcpy(last_name, name);
+            last_ptr = ptr;
+            last_hash = symgen_hash(name);
+            last_gen  = mtc_symgen;
+            last_bgen = mtc_symgen_bucket[last_hash];
+        }
+    }
+
+    /* Size change of an unshared 1×m real array (e.g. keywords with one and
+     * two parameters evaluated in turn): swap just the data buffer.  Re-
+     * creating the variable would also invalidate the name caches. */
+    if (ptr && NROW(ptr) == 1 && NCOL(ptr) != target_n &&
+        TYPE(ptr) == TYPE_DOUBLE && REFCNT(ptr) == 1) {
+        saved = (LIST *)ALLOC_HEAD;
+        ALLOC_HEAD = (LIST *)NULL;
+        old_n = NCOL(ptr);
+        if (!MAT_DATA_EMBEDDED(ptr->this)) {
+            if (old_n < SPARE_N && !spare[old_n])
+                spare[old_n] = MATR(ptr);
+            else
+                FREEMEM((char *)MATR(ptr));
+        }
+        if (target_n < SPARE_N && spare[target_n]) {
+            MATR(ptr) = spare[target_n];
+            spare[target_n] = NULL;
+        } else {
+            MATR(ptr) = (double *)ALLOCMEM(target_n * sizeof(double));
+        }
+        NCOL(ptr) = target_n;
+        ALLOC_HEAD = saved;
+    }
 
     if (ptr && NROW(ptr) == 1 && NCOL(ptr) == target_n) {
         if (n > 0)
@@ -1065,6 +1237,12 @@ void mtc_free_compiled(void *handle)
     LIST *saved;
 
     if (!compiled) return;
+
+    {
+        void mtc_bc_free(void *);
+        mtc_bc_free(compiled->bc[0]);
+        mtc_bc_free(compiled->bc[1]);
+    }
 
     /* Expose compile-time allocations so mem_free_all() can bulk-free them */
     saved = (LIST *)ALLOC_HEAD;
@@ -1184,7 +1362,8 @@ void *mem_alloc(size_t size)
    */
   if ((lst = (ALLOC_LIST *)calloc(size+sizeof(ALLOC_LIST), 1)) != NULL)
   {
-    NEXT(lst) = (ALLOC_LIST *)ALLOC_HEAD; ALLOC_HEAD = (LIST *)lst;
+    LIST *lh = listheaders;   /* thread-local address once */
+    NEXT(lst) = (ALLOC_LIST *)lh[ALLOCATIONS].next; lh[ALLOCATIONS].next = (LIST *)lst;
   }
   else
     error("Can't alloc mem.\n");

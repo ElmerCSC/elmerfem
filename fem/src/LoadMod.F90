@@ -119,6 +119,26 @@ MODULE LoadMod
     END INTERFACE
 
     INTERFACE
+        SUBROUTINE matc_c_cached_real(cmd,cmdlen,values,maxn,n,res,reslen) &
+                   BIND(C,name='matc_c_cached_real')
+            USE, INTRINSIC :: ISO_C_BINDING
+            INTEGER(C_INT) :: cmdlen,maxn,n,reslen
+            REAL(C_DOUBLE) :: values(*)
+            CHARACTER(C_CHAR) :: cmd(*), res(*)
+        END SUBROUTINE matc_c_cached_real
+    END INTERFACE
+
+    INTERFACE
+        SUBROUTINE matc_c_cached_real_batch(cmd,cmdlen,name,namelen,params,np,ld,nn,out,ndone, &
+                   values,maxn,n,res,reslen) BIND(C,name='matc_c_cached_real_batch')
+            USE, INTRINSIC :: ISO_C_BINDING
+            INTEGER(C_INT) :: cmdlen,namelen,np,ld,nn,ndone,maxn,n,reslen
+            REAL(C_DOUBLE) :: params(*), out(*), values(*)
+            CHARACTER(C_CHAR) :: cmd(*), name(*), res(*)
+        END SUBROUTINE matc_c_cached_real_batch
+    END INTERFACE
+
+    INTERFACE
         SUBROUTINE matc_c_set_params(name,namelen,values,n) BIND(C,name='matc_c_set_params')
             USE, INTRINSIC :: ISO_C_BINDING
             INTEGER(C_INT) :: namelen, n
@@ -237,6 +257,47 @@ MODULE LoadMod
           END IF
           CALL matc_c_cached(cmd,cmdlen,res,reslen)
         END FUNCTION MatcCached
+
+        ! Like MatcCached but returns the result as doubles, without text
+        ! formatting/parsing and at full precision.  Returns the number of
+        ! values the expression produced; the first MIN(n,maxn) are stored in
+        ! values.  n = -1 means the expression printed text other than
+        ! numbers: res(1:reslen) then holds the old-style text result.
+        FUNCTION MatcCachedReal(cmd, values, maxn, res, reslen) RESULT(n)
+          INTEGER :: n
+          CHARACTER(*) :: cmd, res
+          REAL(KIND=dp) :: values(*)
+          INTEGER :: maxn, reslen
+
+          INTEGER :: cmdlen
+
+          cmdlen = LEN_TRIM(cmd)
+          reslen = LEN(res)
+          CALL matc_c_cached_real(cmd,cmdlen,values,maxn,n,res,reslen)
+        END FUNCTION MatcCachedReal
+
+        ! Evaluates cmd for nn parameter sets: variable name is set to
+        ! params(1:np,k) before evaluation k, whose single real result goes
+        ! to out(k).  Returns the number of results stored.  If that is less
+        ! than nn, the next evaluation did not give exactly one real value:
+        ! it has been done, and n, values, res(1:reslen) are as from
+        ! MatcCachedReal for it.  n = -2: nothing was evaluated, use
+        ! MatcCachedReal for the next item.
+        FUNCTION MatcCachedRealBatch(cmd, name, params, np, ld, nn, out, &
+                   values, maxn, n, res, reslen) RESULT(ndone)
+          INTEGER :: ndone
+          CHARACTER(*) :: cmd, name, res
+          INTEGER :: np, ld, nn, maxn, n, reslen
+          REAL(KIND=dp) :: params(*), out(*), values(*)
+
+          INTEGER :: cmdlen, namelen
+
+          cmdlen = LEN_TRIM(cmd)
+          namelen = LEN(name)
+          reslen = LEN(res)
+          CALL matc_c_cached_real_batch(cmd,cmdlen,name,namelen,params,np,ld,nn,out,ndone, &
+                 values,maxn,n,res,reslen)
+        END FUNCTION MatcCachedRealBatch
 
         SUBROUTINE systemc(cmd, Status)
             IMPLICIT NONE

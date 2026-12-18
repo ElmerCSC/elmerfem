@@ -3965,7 +3965,8 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
     Status = .FALSE.
 
-    IF( ASSOCIATED( B % IluValues ) ) THEN
+    IF( ASSOCIATED( B % IluValues ) .OR. ASSOCIATED( B % ILUValues4 ) .OR. &
+        ALLOCATED( B % ILUSplit ) ) THEN
 !      CALL Info('CRS_CopyMatrixPrec','ILU preconditioner already exists')
       Status = .TRUE.
     END IF
@@ -3983,13 +3984,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       RETURN
     END IF
 
-    IF( ASSOCIATED( A % IluValues ) ) THEN
+    IF( ASSOCIATED( A % IluValues ) .OR. ASSOCIATED( A % ILUValues4 ) .OR. &
+        ALLOCATED( A % ILUSplit ) ) THEN
       CALL Info('CRS_CopyMatrixPrec','Reusing ILU preconditioner topology',Level=9)
       B % IluRows => A % IluRows
       B % IluCols => A % IluCols
       B % IluDiag => A % IluDiag
 
-      n = SIZE( A % ILUValues )
+      n = A % ILURows( A % NumberOfRows + 1 ) - 1
       ALLOCATE( B % IluValues(n) )
       B % IluValues = 0.0_dp
       Status = .TRUE.
@@ -4240,7 +4242,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     TYPE(ValueList_t), POINTER, INTENT(in) :: Params !<
     LOGICAL :: Status            !< Whether or not the factorization succeeded.
 !------------------------------------------------------------------------------
-    LOGICAL :: Warned, Retry, Found
+    LOGICAL :: Warned, Retry, Found, HavePattern, Split
     INTEGER :: i,j,k,l,m,n,p,istat,nb,nd
     INTEGER, POINTER :: Cols(:),Rows(:),Diag(:)
     REAL(KIND=dp), POINTER :: ILUValues(:), Values(:)
@@ -4251,16 +4253,36 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     INTEGER, POINTER :: PRows(:),PCols(:),PDiag(:)
     INTEGER, ALLOCATABLE :: Blk(:)
     TYPE(Matrix_t), POINTER :: A1
+    CHARACTER(LEN=20) :: str
 !------------------------------------------------------------------------------
-    WRITE(Message,'(a,i1,a)')  &
-         'ILU(',ILUn,') (Real), Performing Factorization:'
-    CALL Info( 'CRS_IncompleteLU', Message, Level = 6 )
+
+    IF( A % Cholesky ) THEN
+      str = 'IC('//I2S(ILUn)//') (Real)'
+    ELSE
+      str = 'ILU('//I2S(ILUn)//') (Real)'
+    END IF
+
+    CALL Info( 'CRS_IncompleteLU', TRIM(str)//'  Performing Factorization:',Level=6)
     st = CPUTime()
 
     N = A % NumberOfRows
 
-    ! Any single precision copy is stale from here on:
+    ! The pattern of the factors exists if any of the factors do: the split factors, or
+    ! the single precision copy, replace the combined ones (see the end of this routine):
+    HavePattern = ASSOCIATED(A % ILUValues) .OR. ASSOCIATED(A % ILUValues4) .OR. &
+        ALLOCATED(A % ILUSplit)
+
+    ! Factorize directly into separate L and U arrays (see ILUSplit_t), by default.
+    ! Not for incomplete Cholesky, whose factor already has only the lower triangle.
+    Split = .NOT. A % Cholesky
+    IF( ASSOCIATED(Params) .AND. Split ) THEN
+      Split = ListGetLogical( Params, 'Linear System ILU Split Factors', Found )
+      IF( .NOT. Found ) Split = .TRUE.
+    END IF
+
+    ! Any single precision or split copy is stale from here on:
     IF( ASSOCIATED(A % ILUValues4) ) DEALLOCATE(A % ILUValues4)
+    IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
 
     IF(N == 0) THEN
        A % ILURows => A % Rows
@@ -4280,7 +4302,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       Values => A % Values
     END IF
 
-    IF ( .NOT. ASSOCIATED(A % ILUValues) ) THEN
+    IF ( .NOT. HavePattern ) THEN
 
        ! Optionally drop the couplings between contiguous row blocks, making the
        ! factors block diagonal, so that the triangular solves of the blocks can be
@@ -4387,15 +4409,24 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        ! ------------------------------------------------------------------------
        IF ( A % Cholesky ) CALL CRS_CompactLowerILUPattern( A, n )
 
-       m = A % ILURows(N+1)-1
-       ALLOCATE( A % ILUValues(A % ILURows(N+1)-1), STAT=istat )
+       IF ( .NOT. Split ) THEN
+         m = A % ILURows(N+1)-1
+         ALLOCATE( A % ILUValues(A % ILURows(N+1)-1), STAT=istat )
 
-       IF ( istat /= 0 ) THEN
-         CALL Fatal( 'CRS_IncompleteLU', 'Memory allocation error.' )
-       ELSE
-         CALL Info('CRS_IncompleteLU','Allocated LU matrix of size: '//i2s(m),Level=10 )
+         IF ( istat /= 0 ) THEN
+           CALL Fatal( 'CRS_IncompleteLU', 'Memory allocation error.' )
+         ELSE
+           CALL Info('CRS_IncompleteLU','Allocated LU matrix of size: '//i2s(m),Level=10 )
+         END IF
        END IF
+    ELSE IF ( .NOT. ASSOCIATED(A % ILUValues) .AND. .NOT. Split ) THEN
+       ! The pattern is kept, but the values went with earlier split factors:
+       ALLOCATE( A % ILUValues(A % ILURows(N+1)-1), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal( 'CRS_IncompleteLU', 'Memory allocation error.' )
     END IF
+
+    ! Combined factors from an earlier factorization without splitting:
+    IF ( Split .AND. ASSOCIATED(A % ILUValues) ) DEALLOCATE( A % ILUValues )
 
     ILURows   => A % ILURows
     ILUCols   => A % ILUCols
@@ -4498,6 +4529,11 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        END DO
      END DO
 
+    ELSE IF ( Split ) THEN
+      CALL Info('CRS_IncompleteLU','Performing incomplete LU into split factors',Level=12)
+      CALL SplitILUPattern()
+      CALL SplitILUFactorize( A % ILUSplit % LPtr, A % ILUSplit % LCols, A % ILUSplit % LVals, &
+          A % ILUSplit % UPtr, A % ILUSplit % UCols, A % ILUSplit % UVals )
     ELSE
       CALL Info('CRS_IncompleteLU','Performing incomplete LU',Level=12)
 
@@ -4566,27 +4602,35 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 
 !------------------------------------------------------------------------------
-    IF( InfoActive(20) ) THEN
+    IF( InfoActive(20) .AND. .NOT. Split ) THEN
       PRINT *,'ILU range:',MINVAL(ILUValues),MAXVAL(ILUValues),&
           SUM(ILUValues)/SIZE(ILUValues),SUM(ABS(ILUValues))/SIZE(ILUValues)
     END IF
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Real), NOF nonzeros: ',ILURows(n+1)
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', NOF nonzeros: ',ILURows(n+1)
     CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Real), filling (%) : ',   &
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', filling (%) : ', &
          FLOOR(ILURows(n+1)*(100.0d0/Rows(n+1)))
     CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(A,I1,A,F8.2)') 'ILU(',ILUn, &
-        ') (Real), Factorization time (s): ', CPUTime()-st
+    WRITE(Message,'(a,a,F8.2)') TRIM(str), ', Factorization time (s): ', CPUTime()-st
     CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
     ! The triangular solves are memory bound: optionally keep a single precision
     ! copy of the factors for them (the vectors and sums stay double precision).
-    IF( ASSOCIATED(Params) ) THEN
+    IF( ASSOCIATED(Params) .AND. Split ) THEN
+      IF( ListGetLogical( Params, 'Linear System ILU Single Precision', Found ) ) THEN
+        ASSOCIATE( SF => A % ILUSplit )
+          ALLOCATE( SF % LVals4(SIZE(SF % LVals)), SF % UVals4(SIZE(SF % UVals)), STAT=istat )
+          IF ( istat /= 0 ) CALL Fatal( 'CRS_IncompleteLU', 'Memory allocation error.' )
+          SF % LVals4 = REAL( SF % LVals, KIND=4 )
+          SF % UVals4 = REAL( SF % UVals, KIND=4 )
+          DEALLOCATE( SF % LVals, SF % UVals )
+        END ASSOCIATE
+        CALL Info('CRS_IncompleteLU','Using single precision factors in the solve',Level=10)
+      END IF
+    ELSE IF( ASSOCIATED(Params) ) THEN
       IF( ListGetLogical( Params, 'Linear System ILU Single Precision', Found ) ) THEN
         m = ILURows(n+1)-1
         ALLOCATE( A % ILUValues4(m), STAT=istat )
@@ -4596,6 +4640,9 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
           A % ILUValues4(i) = REAL(ILUValues(i),KIND=4)
         END DO
         !$OMP END PARALLEL DO
+        ! Only the single precision factors are used from here on. The pattern (ILURows,
+        ! ILUCols, ILUDiag) is kept for refactorizations.
+        DEALLOCATE( A % ILUValues )
         CALL Info('CRS_IncompleteLU','Using single precision factors in the solve',Level=10)
       END IF
     END IF
@@ -4604,6 +4651,132 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 !------------------------------------------------------------------------------
 
   CONTAINS
+
+!------------------------------------------------------------------------------
+!> Allocate A % ILUSplit for the pattern ILURows, ILUCols, ILUDiag, see ILUSplit_t.
+!> The values are double precision for the factorization.
+!------------------------------------------------------------------------------
+    SUBROUTINE SplitILUPattern()
+!------------------------------------------------------------------------------
+      INTEGER :: nl, nu, jl, ju
+!------------------------------------------------------------------------------
+      ALLOCATE( A % ILUSplit )
+      ASSOCIATE( SF => A % ILUSplit )
+
+      ALLOCATE( SF % LPtr(n+1), SF % UPtr(n+1), STAT=istat )
+      IF ( istat /= 0 ) CALL Fatal( 'CRS_IncompleteLU', 'Memory allocation error.' )
+
+      SF % LPtr(1) = 1
+      DO i=1,n
+        SF % LPtr(i+1) = SF % LPtr(i) + ILUDiag(i) - ILURows(i)
+      END DO
+      SF % UPtr(n+1) = 1
+      DO i=n,1,-1
+        SF % UPtr(i) = SF % UPtr(i+1) + ILURows(i+1) - ILUDiag(i)
+      END DO
+      nl = SF % LPtr(n+1) - 1
+      nu = SF % UPtr(1) - 1
+
+      ALLOCATE( SF % LCols(MAX(nl,1)), SF % UCols(nu), &
+          SF % LVals(MAX(nl,1)), SF % UVals(nu), STAT=istat )
+      IF ( istat /= 0 ) CALL Fatal( 'CRS_IncompleteLU', 'Memory allocation error.' )
+
+      !$OMP PARALLEL DO PRIVATE(j,jl,ju)
+      DO i=1,n
+        jl = SF % LPtr(i)
+        DO j=ILURows(i),ILUDiag(i)-1
+          SF % LCols(jl) = ILUCols(j)
+          jl = jl + 1
+        END DO
+        ! The diagonal first, then the strictly upper part:
+        ju = SF % UPtr(i+1)
+        DO j=ILUDiag(i),ILURows(i+1)-1
+          SF % UCols(ju) = ILUCols(j)
+          ju = ju + 1
+        END DO
+      END DO
+      !$OMP END PARALLEL DO
+
+      END ASSOCIATE
+      CALL Info('CRS_IncompleteLU','Allocated split L and U factors, nonzeros: '//I2S(nl+nu),Level=10)
+!------------------------------------------------------------------------------
+    END SUBROUTINE SplitILUPattern
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> The incomplete LU factorization of the "Performing incomplete LU" branch, done
+!> directly in the split storage (see ILUSplit_t). The arithmetic is the same.
+!------------------------------------------------------------------------------
+    SUBROUTINE SplitILUFactorize( LPtr, LCols, LVals, UPtr, UCols, UVals )
+!------------------------------------------------------------------------------
+      INTEGER :: LPtr(:), LCols(:), UPtr(:), UCols(:)
+      REAL(KIND=dp) :: LVals(:), UVals(:)
+!------------------------------------------------------------------------------
+      INTEGER :: dk
+!------------------------------------------------------------------------------
+      DO i=1,N
+        ! Convert current row to full form for speed, only flagging the nonzero entries:
+        DO k=Rows(i), Rows(i+1)-1
+          S(Cols(k)) = Values(k)
+        END DO
+        DO k=LPtr(i),LPtr(i+1)-1
+          C(LCols(k)) = .TRUE.
+        END DO
+        DO k=UPtr(i+1),UPtr(i)-1
+          C(UCols(k)) = .TRUE.
+        END DO
+
+        ! The factorization part for the current row: the strictly upper part of
+        ! row k follows its diagonal UVals(UPtr(k+1)).
+        DO m=LPtr(i),LPtr(i+1)-1
+          k = LCols(m)
+          IF ( S(k) == 0._dp ) CYCLE
+
+          dk = UPtr(k+1)
+          IF ( ABS(UVals(dk)) > AEPS ) S(k) = S(k) / UVals(dk)
+
+!DIR$ IVDEP
+          DO l=dk+1,UPtr(k)-1
+            j = UCols(l)
+            IF ( C(j) ) THEN
+              S(j) = S(j) - S(k) * UVals(l)
+            END IF
+          END DO
+        END DO
+
+        ! Convert the row back to the split format:
+        DO k=LPtr(i),LPtr(i+1)-1
+          j = LCols(k)
+          LVals(k) = S(j)
+          S(j) = 0.0_dp
+          C(j) = .FALSE.
+        END DO
+        DO k=UPtr(i+1),UPtr(i)-1
+          j = UCols(k)
+          UVals(k) = S(j)
+          S(j) = 0.0_dp
+          C(j) = .FALSE.
+        END DO
+
+        ! Entries of A outside the ILU pattern (block diagonal factors, or BILU
+        ! refactorization reading the full rows of A) must not leak to later rows:
+        DO k=Rows(i), Rows(i+1)-1
+          S(Cols(k)) = 0.0_dp
+        END DO
+      END DO
+
+      ! Prescale the diagonal for the LU solve:
+      DO i=1,N
+        dk = UPtr(i+1)
+        IF ( ABS(UVals(dk)) < AEPS ) THEN
+          UVals(dk) = 1.0_dp
+        ELSE
+          UVals(dk) = 1.0_dp / UVals(dk)
+        END IF
+      END DO
+!------------------------------------------------------------------------------
+    END SUBROUTINE SplitILUFactorize
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
     SUBROUTINE InitializeILU1( A, n )
@@ -4730,7 +4903,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     LOGICAL :: Status  !< Whether or not the factorization succeeded.
 !------------------------------------------------------------------------------
     INTEGER :: i,j,k,l,m,n,p,istat
-    LOGICAL :: SinglePrec, Found
+    LOGICAL :: SinglePrec, Found, HavePattern, Split
     INTEGER, POINTER :: Cols(:),Rows(:),Diag(:)
     REAL(KIND=dp), POINTER ::  Values(:)
     ! Scattering a row of A into the dense work row is the only place the
@@ -4749,16 +4922,38 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     COMPLEX(KIND=dp) :: r1, r2, r3, r4
     LOGICAL, ALLOCATABLE :: C(:)
     COMPLEX(KIND=dp), ALLOCATABLE :: S(:), T(:)
+    CHARACTER(LEN=20) :: str
 !------------------------------------------------------------------------------
 
-    WRITE(Message,'(a,i1,a)') 'ILU(',ILUn,') (Complex), Performing Factorization:'
-    CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+    IF( A % Cholesky ) THEN
+      str = 'IC('//I2S(ILUn)//') (Complex)'
+    ELSE
+      str = 'ILU('//I2S(ILUn)//') (Complex)'
+    END IF
+
+    CALL Info( 'CRS_ComplexIncompleteLU', TRIM(str)//'  Performing Factorization:',Level=6)
     st = CPUTime()
 
     N = A % NumberOfRows
 
-    ! Any single precision copy is stale from here on:
+    ! The pattern of the factors exists if any of the factors do: the split factors, or
+    ! the single precision copy, replace the combined ones (see the end of this routine):
+    HavePattern = ASSOCIATED(A % CILUValues) .OR. ASSOCIATED(A % CILUValues4) .OR. &
+        ALLOCATED(A % ILUSplit)
+
+    ! Factorize directly into separate L and U arrays (see ILUSplit_t), by default.
+    ! Not for incomplete Cholesky, whose factor already has only the lower triangle.
+    Split = .NOT. A % Cholesky
+    IF( Split .AND. PRESENT(Params) ) THEN
+      IF( ASSOCIATED(Params) ) THEN
+        Split = ListGetLogical( Params, 'Linear System ILU Split Factors', Found )
+        IF( .NOT. Found ) Split = .TRUE.
+      END IF
+    END IF
+
+    ! Any single precision or split copy is stale from here on:
     IF( ASSOCIATED(A % CILUValues4) ) DEALLOCATE(A % CILUValues4)
+    IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
 
     Diag   => A % Diag
     Rows   => A % Rows
@@ -4789,7 +4984,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
       CALL Info( 'CRS_ComplexIncompleteLU', 'Reading rows from the block view', Level=20 )
     END IF
 
-    IF ( .NOT.ASSOCIATED(A % CILUValues) ) THEN
+    IF ( .NOT. HavePattern ) THEN
 
        ALLOCATE( A1 )
        A1 % NumberOfRows = N / 2
@@ -4849,12 +5044,21 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        ! Incomplete Cholesky only needs the lower triangle of the factor:
        IF ( A % Cholesky ) CALL CRS_CompactLowerILUPattern( A, n/2 )
 
-       ALLOCATE( A % CILUValues(A % ILURows(N/2+1)),STAT=istat )
+       IF ( .NOT. Split ) THEN
+         ALLOCATE( A % CILUValues(A % ILURows(N/2+1)),STAT=istat )
 
-       IF ( istat /= 0 ) THEN
-          CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
+         IF ( istat /= 0 ) THEN
+            CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
+         END IF
        END IF
+    ELSE IF ( .NOT. ASSOCIATED(A % CILUValues) .AND. .NOT. Split ) THEN
+       ! The pattern is kept, but the values went with earlier split or single factors:
+       ALLOCATE( A % CILUValues(A % ILURows(N/2+1)), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
     END IF
+
+    ! Combined factors from an earlier factorization without splitting:
+    IF ( Split .AND. ASSOCIATED(A % CILUValues) ) DEALLOCATE( A % CILUValues )
 
     ILURows   => A % ILURows
     ILUCols   => A % ILUCols
@@ -4936,6 +5140,11 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
        END DO
      END DO
 
+    ELSE IF ( Split ) THEN
+      CALL Info('CRS_ComplexIncompleteLU','Performing incomplete LU into split factors',Level=12)
+      CALL ComplexSplitILUPattern()
+      CALL ComplexSplitILUFactorize( A % ILUSplit % LPtr, A % ILUSplit % LCols, A % ILUSplit % CLVals, &
+          A % ILUSplit % UPtr, A % ILUSplit % UCols, A % ILUSplit % CUVals )
     ELSE
 
      ! The factorization row by row:
@@ -4999,17 +5208,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 !------------------------------------------------------------------------------
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Complex), NOF nonzeros: ',ILURows(n/2+1)
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', NOF nonzeros: ',ILURows(n/2+1)
     CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Complex), filling (%) : ',   &
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', filling (%) : ', &
          FLOOR(ILURows(n/2+1)*(400.0d0/Rows(n+1)))
     CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(A,I1,A,F8.2)') 'ILU(',ILUn, &
-        ') (Complex), Factorization ready at (s): ', CPUTime()-st
+    WRITE(Message,'(a,a,F8.2)') TRIM(str), ', Factorization ready at (s): ', CPUTime()-st
     CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
     ! Optionally keep a single precision copy of the factors for the
@@ -5020,7 +5226,16 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
         SinglePrec = ListGetLogical( Params, 'Linear System ILU Single Precision', Found )
       END IF
     END IF
-    IF( SinglePrec ) THEN
+    IF( SinglePrec .AND. Split ) THEN
+      ASSOCIATE( SF => A % ILUSplit )
+        ALLOCATE( SF % CLVals4(SIZE(SF % CLVals)), SF % CUVals4(SIZE(SF % CUVals)), STAT=istat )
+        IF ( istat /= 0 ) CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
+        SF % CLVals4 = CMPLX( SF % CLVals, KIND=4 )
+        SF % CUVals4 = CMPLX( SF % CUVals, KIND=4 )
+        DEALLOCATE( SF % CLVals, SF % CUVals )
+      END ASSOCIATE
+      CALL Info('CRS_ComplexIncompleteLU','Using single precision factors in the solve',Level=10)
+    ELSE IF( SinglePrec ) THEN
       m = ILURows(n/2+1)-1
       ALLOCATE( A % CILUValues4(m), STAT=istat )
       IF ( istat /= 0 ) CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
@@ -5029,6 +5244,9 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
         A % CILUValues4(i) = CMPLX(ILUValues(i),KIND=4)
       END DO
       !$OMP END PARALLEL DO
+      ! Only the single precision factors are used from here on. The pattern (ILURows,
+      ! ILUCols, ILUDiag) is kept for refactorizations.
+      DEALLOCATE( A % CILUValues )
       CALL Info('CRS_ComplexIncompleteLU','Using single precision factors in the solve',Level=10)
     END IF
 
@@ -5036,6 +5254,134 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 !------------------------------------------------------------------------------
 
   CONTAINS
+
+!------------------------------------------------------------------------------
+!> Allocate A % ILUSplit for the pattern ILURows, ILUCols, ILUDiag of the n/2
+!> complex rows, see ILUSplit_t. The values are double precision.
+!------------------------------------------------------------------------------
+    SUBROUTINE ComplexSplitILUPattern()
+!------------------------------------------------------------------------------
+      INTEGER :: nr, nl, nu, jl, ju
+!------------------------------------------------------------------------------
+      nr = n/2
+      ALLOCATE( A % ILUSplit )
+      ASSOCIATE( SF => A % ILUSplit )
+
+      ALLOCATE( SF % LPtr(nr+1), SF % UPtr(nr+1), STAT=istat )
+      IF ( istat /= 0 ) CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
+
+      SF % LPtr(1) = 1
+      DO i=1,nr
+        SF % LPtr(i+1) = SF % LPtr(i) + ILUDiag(i) - ILURows(i)
+      END DO
+      SF % UPtr(nr+1) = 1
+      DO i=nr,1,-1
+        SF % UPtr(i) = SF % UPtr(i+1) + ILURows(i+1) - ILUDiag(i)
+      END DO
+      nl = SF % LPtr(nr+1) - 1
+      nu = SF % UPtr(1) - 1
+
+      ALLOCATE( SF % LCols(MAX(nl,1)), SF % UCols(nu), &
+          SF % CLVals(MAX(nl,1)), SF % CUVals(nu), STAT=istat )
+      IF ( istat /= 0 ) CALL Fatal( 'CRS_ComplexIncompleteLU', 'Memory allocation error.' )
+
+      !$OMP PARALLEL DO PRIVATE(j,jl,ju)
+      DO i=1,nr
+        jl = SF % LPtr(i)
+        DO j=ILURows(i),ILUDiag(i)-1
+          SF % LCols(jl) = ILUCols(j)
+          jl = jl + 1
+        END DO
+        ! The diagonal first, then the strictly upper part:
+        ju = SF % UPtr(i+1)
+        DO j=ILUDiag(i),ILURows(i+1)-1
+          SF % UCols(ju) = ILUCols(j)
+          ju = ju + 1
+        END DO
+      END DO
+      !$OMP END PARALLEL DO
+
+      END ASSOCIATE
+      CALL Info('CRS_ComplexIncompleteLU','Allocated split L and U factors, nonzeros: '//I2S(nl+nu),Level=10)
+!------------------------------------------------------------------------------
+    END SUBROUTINE ComplexSplitILUPattern
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> The complex incomplete LU factorization done directly in the split storage
+!> (see ILUSplit_t). The arithmetic is that of the combined factorization.
+!------------------------------------------------------------------------------
+    SUBROUTINE ComplexSplitILUFactorize( LPtr, LCols, LVals, UPtr, UCols, UVals )
+!------------------------------------------------------------------------------
+      INTEGER :: LPtr(:), LCols(:), UPtr(:), UCols(:)
+      COMPLEX(KIND=dp) :: LVals(:), UVals(:)
+!------------------------------------------------------------------------------
+      INTEGER :: dk
+!------------------------------------------------------------------------------
+      DO i=1,N/2
+        ! Convert the current row to full form for speed, only flagging the nonzero entries:
+        DO k=LPtr(i),LPtr(i+1)-1
+          C(LCols(k)) = .TRUE.
+        END DO
+        DO k=UPtr(i+1),UPtr(i)-1
+          C(UCols(k)) = .TRUE.
+        END DO
+
+        IF( UseBlock ) THEN
+          DO k = BRows(i), BRows(i+1)-1
+            S(BCols(k)) = CValues(k)
+          END DO
+        ELSE
+          DO k = Rows(2*i-1), Rows(2*i)-1,2
+            S((Cols(k)+1)/2) = CMPLX( Values(k), -Values(k+1), KIND=dp )
+          END DO
+        END IF
+
+        ! The factorization part for the current row: the strictly upper part of
+        ! row k follows its diagonal UVals(UPtr(k+1)).
+        DO m=LPtr(i),LPtr(i+1)-1
+          k = LCols(m)
+          IF ( S(k) == 0._dp ) CYCLE
+
+          dk = UPtr(k+1)
+          IF ( ABS(UVals(dk)) > AEPS ) S(k) = S(k) / UVals(dk)
+
+!DIR$ IVDEP
+          DO l=dk+1,UPtr(k)-1
+            j = UCols(l)
+            IF ( C(j) ) THEN
+              S(j) = S(j) - S(k) * UVals(l)
+            END IF
+          END DO
+        END DO
+
+        ! Convert the row back to the split format:
+        DO k=LPtr(i),LPtr(i+1)-1
+          j = LCols(k)
+          LVals(k) = S(j)
+          S(j) = 0._dp
+          C(j) = .FALSE.
+        END DO
+        DO k=UPtr(i+1),UPtr(i)-1
+          j = UCols(k)
+          UVals(k) = S(j)
+          S(j) = 0._dp
+          C(j) = .FALSE.
+        END DO
+      END DO
+
+      ! Prescale the diagonal for the LU solve:
+      DO i=1,N/2
+        dk = UPtr(i+1)
+        IF ( ABS(UVals(dk)) < AEPS ) THEN
+          UVals(dk) = 1._dp
+        ELSE
+          UVals(dk) = 1._dp / UVals(dk)
+        END IF
+      END DO
+!------------------------------------------------------------------------------
+    END SUBROUTINE ComplexSplitILUFactorize
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
     SUBROUTINE InitializeComplexILU1( A, n )
@@ -5161,8 +5507,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
     IF ( ASSOCIATED( A % ILUValues ) ) THEN
        DEALLOCATE( A % ILURows, A % ILUDiag, A % ILUCols, A % ILUValues )
+    ELSE IF ( ALLOCATED( A % ILUSplit ) .OR. ASSOCIATED( A % ILUValues4 ) ) THEN
+       ! Pattern of split or single precision factors: ILU(0) shares the matrix structure
+       IF ( .NOT. ASSOCIATED( A % ILURows, A % Rows ) ) DEALLOCATE( A % ILURows )
+       IF ( .NOT. ASSOCIATED( A % ILUCols, A % Cols ) ) DEALLOCATE( A % ILUCols )
+       IF ( .NOT. ASSOCIATED( A % ILUDiag, A % Diag ) ) DEALLOCATE( A % ILUDiag )
     END IF
     IF ( ASSOCIATED( A % ILUValues4 ) ) DEALLOCATE( A % ILUValues4 )
+    IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
     IF ( ALLOCATED( A % ILUBlocks ) ) DEALLOCATE( A % ILUBlocks )
 !
 !   ... and then to the point:
@@ -5368,10 +5720,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
     n = A % NumberOfRows / 2
 
-    IF ( ASSOCIATED( A % CILUValues4 ) ) DEALLOCATE( A % CILUValues4 )
     IF ( ASSOCIATED( A % CILUValues ) ) THEN
        DEALLOCATE( A % ILURows, A % ILUCols, A % ILUDiag, A % CILUValues )
+    ELSE IF ( ALLOCATED( A % ILUSplit ) .OR. ASSOCIATED( A % CILUValues4 ) ) THEN
+       ! Pattern of split or single precision factors, never shared in the complex case
+       DEALLOCATE( A % ILURows, A % ILUCols, A % ILUDiag )
     END IF
+    IF ( ASSOCIATED( A % CILUValues4 ) ) DEALLOCATE( A % CILUValues4 )
+    IF ( ALLOCATED( A % ILUSplit ) ) DEALLOCATE( A % ILUSplit )
 !
 !   ... and then to the point:
 !   --------------------------
@@ -5676,10 +6032,25 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     Cols => A % ILUCols
     Values => A % ILUValues
 
+    IF ( ALLOCATED( A % ILUSplit ) ) THEN
+      ! Separate L and U factors (see ILUSplit_t):
+      IF ( ALLOCATED( A % ILUBlocks ) ) THEN
+        nb = SIZE( A % ILUBlocks ) - 1
+        !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(ib)
+        DO ib=1,nb
+          CALL CRS_LUSolveSplit( A % ILUBlocks(ib), A % ILUBlocks(ib+1)-1, A % ILUSplit, b )
+        END DO
+        !$OMP END PARALLEL DO
+      ELSE
+        CALL CRS_LUSolveSplit( 1, n, A % ILUSplit, b )
+      END IF
+      RETURN
+    END IF
+
 !
 !   if no ilu provided do diagonal solve:
 !   -------------------------------------
-    IF ( .NOT. ASSOCIATED( Values ) ) THEN
+    IF ( .NOT. ASSOCIATED( Values ) .AND. .NOT. ASSOCIATED( A % ILUValues4 ) ) THEN
        DO i=1,A % NumberOfRows
          s1 = A % Values(A % Diag(i))
          IF(s1 /= 0 ) b(i) = b(i) / s1
@@ -5733,6 +6104,129 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
   END SUBROUTINE CRS_LUSolve
 !------------------------------------------------------------------------------
 
+
+!------------------------------------------------------------------------------
+!> Triangular solves of CRS_LUSolve for rows i0..i1 with the split factors.
+!> The factors must not couple rows i0..i1 to other rows. Called from a parallel region.
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_LUSolveSplit( i0, i1, S, b )
+!------------------------------------------------------------------------------
+    INTEGER, INTENT(IN) :: i0, i1
+    TYPE(ILUSplit_t), INTENT(IN) :: S
+    REAL(KIND=dp) :: b(*)
+!------------------------------------------------------------------------------
+    IF ( ALLOCATED( S % LVals4 ) ) THEN
+      CALL CRS_LUSolveSplit4( i0, i1, S % LPtr, S % LCols, S % LVals4, &
+          S % UPtr, S % UCols, S % UVals4, b )
+    ELSE
+      CALL CRS_LUSolveSplit8( i0, i1, S % LPtr, S % LCols, S % LVals, &
+          S % UPtr, S % UCols, S % UVals, b )
+    END IF
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_LUSolveSplit
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_LUSolveSplit8( i0, i1, LPtr, LCols, LVals, UPtr, UCols, UVals, b )
+!------------------------------------------------------------------------------
+    INTEGER, INTENT(IN) :: i0, i1
+    INTEGER, INTENT(IN) :: LPtr(*), LCols(*), UPtr(*), UCols(*)
+    REAL(KIND=dp), INTENT(IN) :: LVals(*), UVals(*)
+    REAL(KIND=dp) :: b(*)
+!------------------------------------------------------------------------------
+    INTEGER :: i,j,j0,k
+    REAL(KIND=dp) :: s1,s2,s3,s4
+!------------------------------------------------------------------------------
+    ! Forward substitute (solve z from Lz = b), L unit lower triangular
+    DO i=i0,i1
+      s1 = b(i); s2 = 0.0_dp; s3 = 0.0_dp; s4 = 0.0_dp
+      j0 = LPtr(i)
+      k = LPtr(i+1) - j0
+!DIR$ IVDEP
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - LVals(j)   * b(LCols(j))
+        s2 = s2 - LVals(j+1) * b(LCols(j+1))
+        s3 = s3 - LVals(j+2) * b(LCols(j+2))
+        s4 = s4 - LVals(j+3) * b(LCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),LPtr(i+1)-1
+        s1 = s1 - LVals(j) * b(LCols(j))
+      END DO
+      b(i) = s1 + s2 + s3 + s4
+    END DO
+
+    ! Backward substitute (solve x from UDx = z), D is pre-inverted. The rows
+    ! are stored in reverse order: this reads UVals forward.
+    DO i=i1,i0,-1
+      s1 = b(i); s2 = 0.0_dp; s3 = 0.0_dp; s4 = 0.0_dp
+      j0 = UPtr(i+1) + 1
+      k = UPtr(i) - j0
+!DIR$ IVDEP
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - UVals(j)   * b(UCols(j))
+        s2 = s2 - UVals(j+1) * b(UCols(j+1))
+        s3 = s3 - UVals(j+2) * b(UCols(j+2))
+        s4 = s4 - UVals(j+3) * b(UCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),UPtr(i)-1
+        s1 = s1 - UVals(j) * b(UCols(j))
+      END DO
+      b(i) = UVals(UPtr(i+1)) * (s1 + s2 + s3 + s4)
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_LUSolveSplit8
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_LUSolveSplit4( i0, i1, LPtr, LCols, LVals, UPtr, UCols, UVals, b )
+!------------------------------------------------------------------------------
+    INTEGER, INTENT(IN) :: i0, i1
+    INTEGER, INTENT(IN) :: LPtr(*), LCols(*), UPtr(*), UCols(*)
+    REAL(KIND=4), INTENT(IN) :: LVals(*), UVals(*)
+    REAL(KIND=dp) :: b(*)
+!------------------------------------------------------------------------------
+    INTEGER :: i,j,j0,k
+    REAL(KIND=dp) :: s1,s2,s3,s4
+!------------------------------------------------------------------------------
+    ! Forward substitute (solve z from Lz = b), L unit lower triangular
+    DO i=i0,i1
+      s1 = b(i); s2 = 0.0_dp; s3 = 0.0_dp; s4 = 0.0_dp
+      j0 = LPtr(i)
+      k = LPtr(i+1) - j0
+!DIR$ IVDEP
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - LVals(j)   * b(LCols(j))
+        s2 = s2 - LVals(j+1) * b(LCols(j+1))
+        s3 = s3 - LVals(j+2) * b(LCols(j+2))
+        s4 = s4 - LVals(j+3) * b(LCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),LPtr(i+1)-1
+        s1 = s1 - LVals(j) * b(LCols(j))
+      END DO
+      b(i) = s1 + s2 + s3 + s4
+    END DO
+
+    ! Backward substitute (solve x from UDx = z), D is pre-inverted. The rows
+    ! are stored in reverse order: this reads UVals forward.
+    DO i=i1,i0,-1
+      s1 = b(i); s2 = 0.0_dp; s3 = 0.0_dp; s4 = 0.0_dp
+      j0 = UPtr(i+1) + 1
+      k = UPtr(i) - j0
+!DIR$ IVDEP
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - UVals(j)   * b(UCols(j))
+        s2 = s2 - UVals(j+1) * b(UCols(j+1))
+        s3 = s3 - UVals(j+2) * b(UCols(j+2))
+        s4 = s4 - UVals(j+3) * b(UCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),UPtr(i)-1
+        s1 = s1 - UVals(j) * b(UCols(j))
+      END DO
+      b(i) = UVals(UPtr(i+1)) * (s1 + s2 + s3 + s4)
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_LUSolveSplit4
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
 !> Triangular solves of CRS_LUSolve for rows i0..i1, which the factors must not
@@ -5918,10 +6412,24 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     Cols => A % ILUCols
     Values => A % CILUValues
 
+    IF ( ALLOCATED( A % ILUSplit ) ) THEN
+      ! Separate L and U factors (see ILUSplit_t):
+      ASSOCIATE( SF => A % ILUSplit )
+        IF ( ALLOCATED( SF % CLVals4 ) ) THEN
+          CALL CRS_ComplexLUSolveSplit4( n, SF % LPtr, SF % LCols, SF % CLVals4, &
+              SF % UPtr, SF % UCols, SF % CUVals4, b )
+        ELSE
+          CALL CRS_ComplexLUSolveSplit8( n, SF % LPtr, SF % LCols, SF % CLVals, &
+              SF % UPtr, SF % UCols, SF % CUVals, b )
+        END IF
+      END ASSOCIATE
+      RETURN
+    END IF
+
 !
 !   if no ilu provided do diagonal solve:
 !   -------------------------------------
-    IF ( .NOT. ASSOCIATED( Values ) ) RETURN
+    IF ( .NOT. ASSOCIATED( Values ) .AND. .NOT. ASSOCIATED( A % CILUValues4 ) ) RETURN
 
     IF ( ASSOCIATED( A % CILUValues4 ) ) THEN
       CALL CRS_ComplexLUSolve4( n, A % Cholesky, Rows, Cols, Diag, A % CILUValues4, b )
@@ -5930,6 +6438,108 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     END IF
 
   END SUBROUTINE CRS_ComplexLUSolve
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Triangular solves of CRS_ComplexLUSolve with the split factors (see ILUSplit_t).
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_ComplexLUSolveSplit8( n, LPtr, LCols, LVals, UPtr, UCols, UVals, b )
+!------------------------------------------------------------------------------
+    INTEGER, INTENT(IN) :: n
+    INTEGER, INTENT(IN) :: LPtr(*), LCols(*), UPtr(*), UCols(*)
+    COMPLEX(KIND=dp), INTENT(IN) :: LVals(*), UVals(*)
+    COMPLEX(KIND=dp) :: b(*)
+!------------------------------------------------------------------------------
+    INTEGER :: i,j,j0,k
+    COMPLEX(KIND=dp) :: s1,s2,s3,s4
+!------------------------------------------------------------------------------
+    ! Forward substitute, L unit lower triangular
+    DO i=1,n
+      s1 = b(i); s2 = (0.0_dp,0.0_dp); s3 = (0.0_dp,0.0_dp); s4 = (0.0_dp,0.0_dp)
+      j0 = LPtr(i)
+      k = LPtr(i+1) - j0
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - LVals(j)   * b(LCols(j))
+        s2 = s2 - LVals(j+1) * b(LCols(j+1))
+        s3 = s3 - LVals(j+2) * b(LCols(j+2))
+        s4 = s4 - LVals(j+3) * b(LCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),LPtr(i+1)-1
+        s1 = s1 - LVals(j) * b(LCols(j))
+      END DO
+      b(i) = s1 + s2 + s3 + s4
+    END DO
+
+    ! Backward substitute, D is pre-inverted. The rows are stored in reverse
+    ! order: this reads UVals forward.
+    DO i=n,1,-1
+      s1 = b(i); s2 = (0.0_dp,0.0_dp); s3 = (0.0_dp,0.0_dp); s4 = (0.0_dp,0.0_dp)
+      j0 = UPtr(i+1) + 1
+      k = UPtr(i) - j0
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - UVals(j)   * b(UCols(j))
+        s2 = s2 - UVals(j+1) * b(UCols(j+1))
+        s3 = s3 - UVals(j+2) * b(UCols(j+2))
+        s4 = s4 - UVals(j+3) * b(UCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),UPtr(i)-1
+        s1 = s1 - UVals(j) * b(UCols(j))
+      END DO
+      b(i) = UVals(UPtr(i+1)) * (s1 + s2 + s3 + s4)
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_ComplexLUSolveSplit8
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Triangular solves of CRS_ComplexLUSolve with the split factors (see ILUSplit_t).
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_ComplexLUSolveSplit4( n, LPtr, LCols, LVals, UPtr, UCols, UVals, b )
+!------------------------------------------------------------------------------
+    INTEGER, INTENT(IN) :: n
+    INTEGER, INTENT(IN) :: LPtr(*), LCols(*), UPtr(*), UCols(*)
+    COMPLEX(KIND=4), INTENT(IN) :: LVals(*), UVals(*)
+    COMPLEX(KIND=dp) :: b(*)
+!------------------------------------------------------------------------------
+    INTEGER :: i,j,j0,k
+    COMPLEX(KIND=dp) :: s1,s2,s3,s4
+!------------------------------------------------------------------------------
+    ! Forward substitute, L unit lower triangular
+    DO i=1,n
+      s1 = b(i); s2 = (0.0_dp,0.0_dp); s3 = (0.0_dp,0.0_dp); s4 = (0.0_dp,0.0_dp)
+      j0 = LPtr(i)
+      k = LPtr(i+1) - j0
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - LVals(j)   * b(LCols(j))
+        s2 = s2 - LVals(j+1) * b(LCols(j+1))
+        s3 = s3 - LVals(j+2) * b(LCols(j+2))
+        s4 = s4 - LVals(j+3) * b(LCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),LPtr(i+1)-1
+        s1 = s1 - LVals(j) * b(LCols(j))
+      END DO
+      b(i) = s1 + s2 + s3 + s4
+    END DO
+
+    ! Backward substitute, D is pre-inverted. The rows are stored in reverse
+    ! order: this reads UVals forward.
+    DO i=n,1,-1
+      s1 = b(i); s2 = (0.0_dp,0.0_dp); s3 = (0.0_dp,0.0_dp); s4 = (0.0_dp,0.0_dp)
+      j0 = UPtr(i+1) + 1
+      k = UPtr(i) - j0
+      DO j=j0,j0+4*(k/4)-1,4
+        s1 = s1 - UVals(j)   * b(UCols(j))
+        s2 = s2 - UVals(j+1) * b(UCols(j+1))
+        s3 = s3 - UVals(j+2) * b(UCols(j+2))
+        s4 = s4 - UVals(j+3) * b(UCols(j+3))
+      END DO
+      DO j=j0+4*(k/4),UPtr(i)-1
+        s1 = s1 - UVals(j) * b(UCols(j))
+      END DO
+      b(i) = UVals(UPtr(i+1)) * (s1 + s2 + s3 + s4)
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_ComplexLUSolveSplit4
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------

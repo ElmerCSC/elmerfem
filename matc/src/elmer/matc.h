@@ -60,14 +60,92 @@ typedef struct list {
 /*
     pointers to start of global lists
 */
+/* listheaders: per-thread pointer to the list headers, in struct MTC_TLS
+   below (allocated in matc.c::mtc_init() for thread safety). */
+
+  /* Data with thread-local storage cannot be reliably accessed across DLL
+     borders.  Use an accessor function instead (always available).  */
+  LIST * mtc_get_listheaders(void);
+
+/*
+    Symbol list generation counters, used to validate the name resolutions
+    cached in TREE nodes (see TREEENTRY.res_*).
+
+    Adding or removing a named item only changes how that one name resolves,
+    so it bumps just the hash bucket of the name (SYMGEN_BUMP_NAME); this
+    keeps e.g. the per-evaluation delete/re-add of "ans" from invalidating
+    every cache.  Changes that may affect any name (purging a list, swapping
+    a list head as user function calls do) bump the global counter
+    (SYMGEN_BUMP).  A cached resolution is valid only while both its global
+    and its bucket generation are unchanged.  mtc_symgen starts at 1 so zeroed
+    (fresh) tree nodes never match.
+*/
+#define SYMGEN_NBUCKETS 512
+
+static inline int symgen_hash(const char *s)
+{
+  unsigned int h = 2166136261u;
+  while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
+  return (int)(h % SYMGEN_NBUCKETS);
+}
+
+/*
+    Error recovery state.
+
+    mtc_cmd_dirty is set when the command being executed changes persistent
+    state: any symbol list change (all go through the SYMGEN_BUMP macros) or
+    an existing variable getting a new matrix (MTC_SET_DIRTY).  On error,
+    the command's allocations are freed only if it is not dirty; otherwise
+    they may be referenced from persistent state and are kept (the effects of
+    the statements completed before the error remain).
+
+    User function calls (fnc_exec) push the caller's VARIABLES list head
+    onto mtc_fnc_heads; an error handler that saw depth d0 on entry restores
+    the head saved at d0 if the error happened inside a function call.
+*/
+void mtc_fnc_push(LIST *head);
+void mtc_fnc_pop(void);
+void mtc_recover_heads(int depth0);
+
+/*
+    Pooled temporaries (scalar blocks, matrix view wrappers; see variable.c)
+    are plain malloc blocks outside ALLOC_HEAD tracking.  Live ones are kept
+    on per-thread lists, each block stamped with an allocation sequence
+    number.  An error handler records mtc_live_mark (the sequence number at
+    entry); on error, var_release_live_temps() releases the blocks allocated
+    after the mark: wrappers drop their reference to the borrowed matrix,
+    scalar blocks go back to the pool.
+*/
+unsigned long var_live_seq(void);
+void var_release_live_temps(unsigned long mark);
+/*
+    Hot per-thread state, grouped in one thread-local struct: in a -fPIC
+    library each distinct thread-local variable costs a __tls_get_addr call
+    per access, while one struct's address is computed once per function.
+    The macros keep the individual names.
+*/
+typedef struct {
+  LIST *listheaders_;
+  int   symgen;
+  int   cmd_dirty, cmd_depth0;
+  int   fnc_depth, fnc_cap;
+  LIST **fnc_heads;
+  unsigned long live_mark;
+  unsigned int cmd_seq;
+  unsigned int fmt_gen;         /* bumped by format(): output mode changes */
+  void *scalar_shadow;          /* eval.c: mtc_scalar_program() state */
+  FILE *math_in_, *math_out_, *math_err_;
+  jmp_buf *jmpbuf_;
+  char *math_out_str_;
+  int   math_out_count_, math_out_allocated_;
+  int   symgen_bucket[SYMGEN_NBUCKETS];
+} MTC_TLS;
+
 #ifdef MODULE_MATC
 #ifdef _OPENMP
-  /* Move initialization to matc.c::mtc_init() for thread safety */
-  EXT LIST * listheaders;
-#pragma omp threadprivate(listheaders)
-
+  EXT MTC_TLS mtc_tls = { .symgen = 1 };
 #else
-  EXT LIST listheaders[5] = {
+  static LIST mtc_listheaders_static[5] = {
       {
         NULL, "Allocations"                   /* memory allocations */
       }, {
@@ -80,22 +158,54 @@ typedef struct list {
         NULL, "User Functions"                /* user defined functions */
       }
     };
-#endif /* _OPENMP */
+  EXT MTC_TLS mtc_tls = { .listheaders_ = mtc_listheaders_static, .symgen = 1 };
+#endif
 #else
+  EXT MTC_TLS mtc_tls;
+#endif
 #ifdef _OPENMP
-  /* Move initialization to matc.c::mtc_init() for thread safety */
-  EXT LIST * listheaders;
-#pragma omp threadprivate(listheaders)
-#else
-  EXT LIST listheaders[];
-#endif /* _OPENMP */
-#endif /* MODULE_MATC */
+#pragma omp threadprivate(mtc_tls)
+#endif
 
-#ifdef _OPENMP
-  /* Data with thread-local storage cannot be reliably accessed across DLL
-     borders.  Use an accessor function instead.  */
-  LIST * mtc_get_listheaders(void);
-#endif /* _OPENMP */
+/* Take a thread-local address into a local pointer once: the empty asm
+   stops GCC from rematerializing it (a __tls_get_addr call in -fPIC code)
+   at every use. */
+#if defined(__GNUC__)
+#define MTC_TLS_PIN(p) __asm__("" : "+r"(p))
+#else
+#define MTC_TLS_PIN(p) ((void)0)
+#endif
+
+#define listheaders        (mtc_tls.listheaders_)
+#define mtc_symgen         (mtc_tls.symgen)
+#define mtc_symgen_bucket  (mtc_tls.symgen_bucket)
+#define mtc_cmd_dirty      (mtc_tls.cmd_dirty)
+#define mtc_cmd_depth0     (mtc_tls.cmd_depth0)
+#define mtc_fnc_heads      (mtc_tls.fnc_heads)
+#define mtc_fnc_depth      (mtc_tls.fnc_depth)
+#define mtc_fnc_cap        (mtc_tls.fnc_cap)
+#define mtc_live_mark      (mtc_tls.live_mark)
+#define mtc_cmd_seq        (mtc_tls.cmd_seq)
+#define math_in            (mtc_tls.math_in_)
+#define math_out           (mtc_tls.math_out_)
+#define math_err           (mtc_tls.math_err_)
+#define jmpbuf             (mtc_tls.jmpbuf_)
+#define math_out_str       (mtc_tls.math_out_str_)
+#define math_out_count     (mtc_tls.math_out_count_)
+#define math_out_allocated (mtc_tls.math_out_allocated_)
+
+/* Changes to VARIABLES and to variables' matrices made inside user function
+ * calls started by the command (depth > mtc_cmd_depth0) only touch the
+ * calls' local lists, which error recovery discards: they don't make the
+ * command dirty.  Changes to the other symbol lists always do (lists.c), as
+ * do a function's exports to its caller (funcs.c). */
+#define MTC_SET_DIRTY() \
+  ((void)(mtc_fnc_depth <= mtc_cmd_depth0 ? (mtc_cmd_dirty = 1) : 0))
+
+#define SYMGEN_BUMP() (mtc_symgen++, MTC_SET_DIRTY())
+#define SYMGEN_BUMP_NAME(name) \
+  do { if (name) mtc_symgen_bucket[symgen_hash(name)]++; else mtc_symgen++; \
+       MTC_SET_DIRTY(); } while (0)
 
 #define ALLOCATIONS 0
 #define CONSTANTS   1
@@ -105,7 +215,10 @@ typedef struct list {
 
 #define MAX_HEADERS 5
 
-#ifdef _OPENMP
+#if defined(_OPENMP) && defined(_WIN32)
+/* Windows: avoid direct thread-local access (see mtc_get_listheaders).
+   Elsewhere libmatc accesses its own thread-local data directly, which
+   avoids a function call on every list access in the evaluation loop. */
 #define LISTHEADERS (mtc_get_listheaders())
 #else
 #define LISTHEADERS listheaders
@@ -311,6 +424,26 @@ typedef struct treeentry
      MATRIX *(*v_data)();   /* function address (for builtin operations)      */
   } entrydata;
 
+  /*
+   * ETYPE_NAME resolution cache: what SDATA resolved to (command, variable
+   * or user function) the last time this node was evaluated, valid while
+   * res_gen == mtc_symgen.  Avoids linear strcmp name lookups on every
+   * evaluation of a compiled expression.
+   */
+  int  res_gen;              /* mtc_symgen at resolution time           */
+  int  res_bgen;             /* mtc_symgen_bucket[res_hash] at that time */
+  int  res_hash;             /* symgen_hash(s_data)                      */
+  int  res_kind;
+  void *res_ptr;
+
+  /* Statement (mtc_cmd_seq) in which the scalar fast evaluation of this
+   * node last failed: not retried while evaluating it (see eval.c). */
+  unsigned int scalar_fail;
+
+  /* ETYPE_OPER: scalar operator code for eval_scalar(), 0 = not yet known,
+   * -1 = none (eval.c). */
+  int scalar_op;
+
 } TREEENTRY;
 
 #define ETYPE_NAME   0
@@ -319,6 +452,13 @@ typedef struct treeentry
 #define ETYPE_OPER   3
 #define ETYPE_CONST  4
 #define ETYPE_EQUAT  5
+
+/* res_kind values for the ETYPE_NAME resolution cache */
+#define RES_NONE     0
+#define RES_COMMAND  1
+#define RES_VARIABLE 2
+#define RES_FUNCTION 3
+#define RES_ASSIGN_OK 4   /* assignment target: no name conflict */
 
 /*
  *   four leaf tree, isn't that odd
@@ -360,6 +500,8 @@ typedef struct clause
    TREE *this;
    SYMTYPE data;
 } CLAUSE;
+
+int mtc_scalar_program(CLAUSE *root);   /* eval.c */
 
 #define LINK(ptr)  (ptr)->link
 
@@ -403,13 +545,8 @@ typedef struct clause
 #define PMODE_BLOCK "....> "
 #define PMODE_CONT  "####> "
 
-EXT FILE *math_in, *math_out, *math_err;
-#pragma omp threadprivate(math_in, math_out, math_err)
-/*
-     see doread(), error() in matc.c
-*/
-EXT jmp_buf *jmpbuf;
-#pragma omp threadprivate(jmpbuf)
+/* math_in, math_out, math_err, jmpbuf (see doread(), error() in matc.c):
+   in struct MTC_TLS above. */
 
 EXT int term;
 #pragma omp threadprivate(term)
@@ -428,19 +565,13 @@ struct desc
 #define STRING_OUTPUT
 
 #ifdef STRING_OUTPUT
-#ifdef MODULE_MATC
-static char *math_out_str = NULL;
-static int math_out_count;
-#pragma omp threadprivate (math_out_str, math_out_count)
-#endif
+/* math_out_str, math_out_count: in struct MTC_TLS above. */
 #endif
 
 void mem_free_all(void);
 
 
 #ifdef MODULE_MATC
-static int math_out_allocated  = 0;
-#pragma omp threadprivate (math_out_allocated)
 void error_matc( char *format, ... )
 {
     va_list args;
@@ -460,7 +591,16 @@ void error_matc( char *format, ... )
 #endif
     va_end( args );
 
-    (void)mem_free_all();
+    /* Release pooled temporaries of the failed command (before freeing
+     * ALLOC_HEAD: a released wrapper may free a matrix on that list). */
+    var_release_live_temps(mtc_live_mark);
+
+    /* Free the failed command's allocations only if nothing persistent
+     * may refer to them (see mtc_cmd_dirty). */
+    if (!mtc_cmd_dirty)
+      (void)mem_free_all();
+    else
+      ALLOC_HEAD = (LIST *)NULL;
     longjmp( *jmpbuf, 2 );
 }
 

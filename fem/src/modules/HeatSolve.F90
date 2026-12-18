@@ -318,11 +318,24 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   ! above, just between these two ListGetElementReal* accessors instead of two
   ! ListGetElementVectorSolutionVec/ScalarSolutionVec ones. See
   ! StatCurrentSolve.F90's CondScalarCoeff_h/CondCoeff_h split for precedent.
+  ! Per-thread work arrays of LocalMatrixVec, kept between elements (and
+  ! visits) so that they are not allocated and freed for every element.
+  ! LocalMatrixVec moves them into its own allocatable locals on entry
+  ! (MOVE_ALLOC is a pointer swap) and back on exit, reallocating only when
+  ! the number of integration points or element dofs changes.
+  TYPE HeatVecWork_t
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), &
+        MASS(:,:), STIFF(:,:), FORCE(:), ConvVelo(:,:), TmpVec(:), TmpVec2(:), &
+        StreamVec(:,:), TauVec(:), CompRhoAtIpVec(:), PcoeffVec(:), GradPVec(:,:), &
+        CondScalarVec(:), CondGvec(:,:)
+  END TYPE HeatVecWork_t
+  TYPE(HeatVecWork_t), ALLOCATABLE, SAVE :: VecWork(:)
+
   TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: &
       Source_h(:), Cond_h(:), CondScalar_h(:), Cp_h(:), Rho_h(:), ConvFlag_h(:), &
       VecConvVelo_h(:,:), PerfRate_h(:), PerfDens_h(:), PerfCp_h(:), &
       PerfRefTemp_h(:), VolSource_h(:), OrigMesh_h(:), &
-      LM_ConvVelo_h(:), PlateSpeed_h(:), HTMult_h(:), &
+      LM_ConvVelo_h(:), PlateSpeed_h(:), HTMult_h(:), JouleFlag_h(:), &
       HeatFlux_h(:), HeatTrans_h(:), ExtTemp_h(:), Farfield_h(:), &
       RadFlag_h(:), RadExtTemp_h(:), EmisBC_h(:), EmisMat_h(:), TorBC_h(:), &
       InfBCFlag_h(:), InfBCText_h(:), &
@@ -456,11 +469,12 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
 
   ! Allocated once, or again only if the thread count ever changes.
   IF( .NOT. ALLOCATED( Source_h ) ) THEN
+    ALLOCATE( VecWork(nthr) )
     ALLOCATE( Source_h(nthr), Cond_h(nthr), CondScalar_h(nthr), Cp_h(nthr), Rho_h(nthr), &
         ConvFlag_h(nthr), VecConvVelo_h(3,nthr), PerfRate_h(nthr), &
         PerfDens_h(nthr), PerfCp_h(nthr), PerfRefTemp_h(nthr), &
         VolSource_h(nthr), OrigMesh_h(nthr), ConvField_h(nthr), &
-        LM_ConvVelo_h(nthr), PlateSpeed_h(nthr), HTMult_h(nthr), &
+        LM_ConvVelo_h(nthr), PlateSpeed_h(nthr), HTMult_h(nthr), JouleFlag_h(nthr), &
         HeatFlux_h(nthr), HeatTrans_h(nthr), ExtTemp_h(nthr), Farfield_h(nthr), &
         RadFlag_h(nthr), RadExtTemp_h(nthr), EmisBC_h(nthr), EmisMat_h(nthr), &
         TorBC_h(nthr), InfBCFlag_h(nthr), InfBCText_h(nthr), &
@@ -472,9 +486,11 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
         PhaseChangeFlag_h(nthr), PhaseVel1_h(nthr), PhaseVel2_h(nthr), PhaseVel3_h(nthr), &
         PhaseLatentHeat_h(nthr), PhaseDensity_h(nthr) )
   ELSE IF( SIZE( Source_h ) /= nthr ) THEN
+    DEALLOCATE( VecWork )
+    ALLOCATE( VecWork(nthr) )
     DEALLOCATE( Source_h, Cond_h, CondScalar_h, Cp_h, Rho_h, ConvFlag_h, VecConvVelo_h, &
         PerfRate_h, PerfDens_h, PerfCp_h, PerfRefTemp_h, VolSource_h, &
-        OrigMesh_h, ConvField_h, LM_ConvVelo_h, PlateSpeed_h, HTMult_h, &
+        OrigMesh_h, ConvField_h, LM_ConvVelo_h, PlateSpeed_h, HTMult_h, JouleFlag_h, &
         HeatFlux_h, HeatTrans_h, ExtTemp_h, Farfield_h, RadFlag_h, RadExtTemp_h, &
         EmisBC_h, EmisMat_h, TorBC_h, InfBCFlag_h, InfBCText_h, &
         CompressModel_h, SpecHeatRatio_h, RefTemp_h, HeatExpCoeff_h, &
@@ -487,7 +503,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
         ConvFlag_h(nthr), VecConvVelo_h(3,nthr), PerfRate_h(nthr), &
         PerfDens_h(nthr), PerfCp_h(nthr), PerfRefTemp_h(nthr), &
         VolSource_h(nthr), OrigMesh_h(nthr), ConvField_h(nthr), &
-        LM_ConvVelo_h(nthr), PlateSpeed_h(nthr), HTMult_h(nthr), &
+        LM_ConvVelo_h(nthr), PlateSpeed_h(nthr), HTMult_h(nthr), JouleFlag_h(nthr), &
         HeatFlux_h(nthr), HeatTrans_h(nthr), ExtTemp_h(nthr), Farfield_h(nthr), &
         RadFlag_h(nthr), RadExtTemp_h(nthr), EmisBC_h(nthr), EmisMat_h(nthr), &
         TorBC_h(nthr), InfBCFlag_h(nthr), InfBCText_h(nthr), &
@@ -1047,11 +1063,10 @@ CONTAINS
         SourceAtIpVec(:), RhoAtIpVec(:),VeloAtIpVec(:,:),ConvVelo_i(:), &
         TemperatureAtIpVec(:), RefTempAtIpVec(:), HeatExpAtIpVec(:), &
         PressAtIpVec(:), PrevPressAtIpVec(:), MeshVeloAtIpVec(:,:)
-    ! These two are work arrays that this routine allocates itself. As locals
-    ! without SAVE they used to be pointers, and nothing released them on return:
-    ! a leak of (1+3)*ngp reals per element per assembly. Allocatables are freed
-    ! automatically. ConvVelo needs TARGET because VeloAtIpVec is pointer
-    ! assigned to it below.
+    ! Work arrays of this routine. They are allocatables taken from and
+    ! returned to the per-thread VecWork store (see HeatVecWork_t), not
+    ! pointers: as pointers they used to leak per element. ConvVelo needs
+    ! TARGET because VeloAtIpVec is pointer assigned to it below.
     REAL(KIND=dp), ALLOCATABLE :: TmpVec(:), TmpVec2(:)
     REAL(KIND=dp), ALLOCATABLE, TARGET :: ConvVelo(:,:)
 
@@ -1104,6 +1119,7 @@ CONTAINS
 
     LOGICAL :: Stat,Found,ConvComp,ConvConst,HaveCond
     INTEGER :: i,p,q,j,t,k,ngp,allocstat,tid
+    LOGICAL :: GotWork
     CHARACTER(LEN=MAX_NAME_LEN) :: str
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
@@ -1113,6 +1129,7 @@ CONTAINS
     !DIR$ ATTRIBUTES ALIGN:64 :: MASS, STIFF, FORCE
 !------------------------------------------------------------------------------
 
+    GotWork = .FALSE.
     tid = 1
     !$ tid = omp_get_thread_num() + 1
 
@@ -1125,6 +1142,7 @@ CONTAINS
         PerfCp_h      => PerfCp_h(tid),     PerfRefTemp_h => PerfRefTemp_h(tid),&
         VolSource_h   => VolSource_h(tid),  OrigMesh_h    => OrigMesh_h(tid),   &
         ConvField_h   => ConvField_h(tid),  HTMult_h      => HTMult_h(tid),     &
+        JouleFlag_h   => JouleFlag_h(tid), &
         CompressModel_h => CompressModel_h(tid), SpecHeatRatio_h => SpecHeatRatio_h(tid), &
         RefTemp_h     => RefTemp_h(tid),    HeatExpCoeff_h => HeatExpCoeff_h(tid), &
         RefPressure_h => RefPressure_h(tid), TempField_h  => TempField_h(tid),  &
@@ -1144,6 +1162,7 @@ CONTAINS
       CALL ListInitElementKeyword( Cp_h,'Material','Heat Capacity')
       CALL ListInitElementKeyword( Rho_h,'Material','Density')
       CALL ListInitElementKeyword( HTMult_h,'Material','Heat Transfer Multiplier')
+      CALL ListInitElementKeyword( JouleFlag_h,'Body Force','Joule Heat')
       CALL ListInitElementKeyword( CompressModel_h,'Material','Compressibility Model')
       CALL ListInitElementKeyword( SpecHeatRatio_h,'Material','Specific Heat Ratio')
       CALL ListInitElementKeyword( RefTemp_h,'Material','Reference Temperature')
@@ -1223,14 +1242,41 @@ CONTAINS
       CALL Info(Caller,'Number of 1st integration points: '//I2S(IP % n), Level=10)
     END IF
 
-    ALLOCATE(Basis(ngp,nd), dBasisdx(ngp,nd,3), DetJVec(ngp), &
-        MASS(nd,nd), STIFF(nd,nd), FORCE(nd), ConvVelo(ngp,3), &
-        TmpVec(ngp), TmpVec2(ngp), StreamVec(ngp,nd), TauVec(ngp), &
-        CompRhoAtIpVec(ngp), PcoeffVec(ngp), GradPVec(ngp,3), &
-        CondScalarVec(ngp), CondGvec(nd,3), &
-        STAT=allocstat)
-    IF (allocstat /= 0) THEN
-      CALL Fatal(Caller,'Local storage allocation failed')
+    ! Take this thread's work arrays (see HeatVecWork_t); all of them are
+    ! sized by (ngp,nd) only, so Basis tells whether they still fit.
+    CALL MOVE_ALLOC( VecWork(tid) % Basis, Basis )
+    CALL MOVE_ALLOC( VecWork(tid) % dBasisdx, dBasisdx )
+    CALL MOVE_ALLOC( VecWork(tid) % DetJVec, DetJVec )
+    CALL MOVE_ALLOC( VecWork(tid) % MASS, MASS )
+    CALL MOVE_ALLOC( VecWork(tid) % STIFF, STIFF )
+    CALL MOVE_ALLOC( VecWork(tid) % FORCE, FORCE )
+    CALL MOVE_ALLOC( VecWork(tid) % ConvVelo, ConvVelo )
+    CALL MOVE_ALLOC( VecWork(tid) % TmpVec, TmpVec )
+    CALL MOVE_ALLOC( VecWork(tid) % TmpVec2, TmpVec2 )
+    CALL MOVE_ALLOC( VecWork(tid) % StreamVec, StreamVec )
+    CALL MOVE_ALLOC( VecWork(tid) % TauVec, TauVec )
+    CALL MOVE_ALLOC( VecWork(tid) % CompRhoAtIpVec, CompRhoAtIpVec )
+    CALL MOVE_ALLOC( VecWork(tid) % PcoeffVec, PcoeffVec )
+    CALL MOVE_ALLOC( VecWork(tid) % GradPVec, GradPVec )
+    CALL MOVE_ALLOC( VecWork(tid) % CondScalarVec, CondScalarVec )
+    CALL MOVE_ALLOC( VecWork(tid) % CondGvec, CondGvec )
+    GotWork = .TRUE.
+    IF( ALLOCATED( Basis ) ) THEN
+      IF( SIZE(Basis,1) /= ngp .OR. SIZE(Basis,2) /= nd ) THEN
+        DEALLOCATE( Basis, dBasisdx, DetJVec, MASS, STIFF, FORCE, ConvVelo, TmpVec, &
+            TmpVec2, StreamVec, TauVec, CompRhoAtIpVec, PcoeffVec, GradPVec, CondScalarVec, CondGvec )
+      END IF
+    END IF
+    IF( .NOT. ALLOCATED( Basis ) ) THEN
+      ALLOCATE(Basis(ngp,nd), dBasisdx(ngp,nd,3), DetJVec(ngp), &
+          MASS(nd,nd), STIFF(nd,nd), FORCE(nd), ConvVelo(ngp,3), &
+          TmpVec(ngp), TmpVec2(ngp), StreamVec(ngp,nd), TauVec(ngp), &
+          CompRhoAtIpVec(ngp), PcoeffVec(ngp), GradPVec(ngp,3), &
+          CondScalarVec(ngp), CondGvec(nd,3), &
+          STAT=allocstat)
+      IF (allocstat /= 0) THEN
+        CALL Fatal(Caller,'Local storage allocation failed')
+      END IF
     END IF
 
     IF( ListGetElementLogical( OrigMesh_h ) ) THEN
@@ -1545,13 +1591,17 @@ CONTAINS
     END IF
 
     ! Joule heating from a coupled electric/magnetic solver ("Joule Heat = True"
-    ! on this element's body force).
-    DO t=1,ngp
-      JouleH = JouleHeat( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), n )
-      IF( JouleH /= 0._dp ) THEN
-        FORCE(1:nd) = FORCE(1:nd) + DetJVec(t) * JouleH * Basis(t,1:nd)
-      END IF
-    END DO
+    ! on this element's body force). Checked once per element through the
+    ! cached handle: JouleHeat() would otherwise look up the body force and
+    ! the flag by name at every integration point just to return zero.
+    IF( ListGetElementLogical( JouleFlag_h, Element ) ) THEN
+      DO t=1,ngp
+        JouleH = JouleHeat( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), n )
+        IF( JouleH /= 0._dp ) THEN
+          FORCE(1:nd) = FORCE(1:nd) + DetJVec(t) * JouleH * Basis(t,1:nd)
+        END IF
+      END DO
+    END IF
 
     ! The heat equation may have lower dimensional elements active also.
     ! For example, heat transfer through a pipe could be expressed by 1d
@@ -1586,6 +1636,26 @@ CONTAINS
     END IF
 
 10  CALL DefaultUpdateEquations(STIFF,FORCE,UElement=Element, VecAssembly=VecAsm)
+
+    ! Give the work arrays back for the next element.
+    IF( GotWork ) THEN
+      CALL MOVE_ALLOC( Basis, VecWork(tid) % Basis )
+      CALL MOVE_ALLOC( dBasisdx, VecWork(tid) % dBasisdx )
+      CALL MOVE_ALLOC( DetJVec, VecWork(tid) % DetJVec )
+      CALL MOVE_ALLOC( MASS, VecWork(tid) % MASS )
+      CALL MOVE_ALLOC( STIFF, VecWork(tid) % STIFF )
+      CALL MOVE_ALLOC( FORCE, VecWork(tid) % FORCE )
+      CALL MOVE_ALLOC( ConvVelo, VecWork(tid) % ConvVelo )
+      CALL MOVE_ALLOC( TmpVec, VecWork(tid) % TmpVec )
+      CALL MOVE_ALLOC( TmpVec2, VecWork(tid) % TmpVec2 )
+      CALL MOVE_ALLOC( StreamVec, VecWork(tid) % StreamVec )
+      CALL MOVE_ALLOC( TauVec, VecWork(tid) % TauVec )
+      CALL MOVE_ALLOC( CompRhoAtIpVec, VecWork(tid) % CompRhoAtIpVec )
+      CALL MOVE_ALLOC( PcoeffVec, VecWork(tid) % PcoeffVec )
+      CALL MOVE_ALLOC( GradPVec, VecWork(tid) % GradPVec )
+      CALL MOVE_ALLOC( CondScalarVec, VecWork(tid) % CondScalarVec )
+      CALL MOVE_ALLOC( CondGvec, VecWork(tid) % CondGvec )
+    END IF
 
     END ASSOCIATE
 !------------------------------------------------------------------------------
@@ -1973,7 +2043,7 @@ CONTAINS
     ! ConvVec/StreamVec split this mirrors. Tau is the Franca et al.
     ! stabilization parameter.
     REAL(KIND=dp) :: StreamVec(nd), Tau, hK, mK, VNorm, CondScalar, JouleH, HTMultAtIp
-    LOGICAL :: HTMultFound
+    LOGICAL :: HTMultFound, DoJoule
     ! Phase Change Model: PhaseChangeElementSetup (shared with LocalMatrixVec)
     ! resolves which model is active and this element's nodal Enthalpy/
     ! Temperature/FallbackCp once, before the Gauss loop; PhaseChangeCL turns
@@ -1999,6 +2069,7 @@ CONTAINS
         PerfRefTemp_h => PerfRefTemp_h(tid),  VolSource_h   => VolSource_h(tid),      &
         OrigMesh_h    => OrigMesh_h(tid),     ConvField_h   => ConvField_h(tid),      &
         HTMult_h      => HTMult_h(tid),       CompressModel_h => CompressModel_h(tid), &
+        JouleFlag_h   => JouleFlag_h(tid), &
         SpecHeatRatio_h => SpecHeatRatio_h(tid), RefTemp_h   => RefTemp_h(tid),       &
         HeatExpCoeff_h => HeatExpCoeff_h(tid), RefPressure_h => RefPressure_h(tid),   &
         TempField_h   => TempField_h(tid),    PrevFlowField_h => PrevFlowField_h(tid), &
@@ -2016,6 +2087,7 @@ CONTAINS
       CALL ListInitElementKeyword( Cp_h,'Material','Heat Capacity')
       CALL ListInitElementKeyword( Rho_h,'Material','Density')
       CALL ListInitElementKeyword( HTMult_h,'Material','Heat Transfer Multiplier')
+      CALL ListInitElementKeyword( JouleFlag_h,'Body Force','Joule Heat')
       CALL ListInitElementKeyword( CompressModel_h,'Material','Compressibility Model')
       CALL ListInitElementKeyword( SpecHeatRatio_h,'Material','Specific Heat Ratio')
       CALL ListInitElementKeyword( RefTemp_h,'Material','Reference Temperature')
@@ -2095,6 +2167,8 @@ CONTAINS
       CALL PhaseChangeElementSetup( Element, n, nd, tid, DoPhaseChange, UseGradient, &
           NodalTemp, NodalEnthalpy, FallbackCp )
     END IF
+
+    DoJoule = ListGetElementLogical( JouleFlag_h, Element )
 
     DO t=1,IP % n
       ! Basis function values & derivatives at the integration point:
@@ -2352,11 +2426,13 @@ CONTAINS
 
       ! Joule heating from a coupled electric/magnetic solver -- see the
       ! matching comment in LocalMatrixVec. JouleHeat() does its own
-      ! ElementInfo call internally and cheaply no-ops via early return when
-      ! this element's body force does not set "Joule Heat".
-      JouleH = JouleHeat( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), n )
-      IF( JouleH /= 0._dp ) THEN
-        FORCE(1:nd) = FORCE(1:nd) + Weight * JouleH * Basis(1:nd)
+      ! ElementInfo call internally; DoJoule is this element's "Joule Heat"
+      ! flag, fetched once before the integration loop.
+      IF( DoJoule ) THEN
+        JouleH = JouleHeat( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), n )
+        IF( JouleH /= 0._dp ) THEN
+          FORCE(1:nd) = FORCE(1:nd) + Weight * JouleH * Basis(1:nd)
+        END IF
       END IF
     END DO
 

@@ -67,6 +67,7 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
   REAL(KIND=dp), POINTER :: fixpot(:),fixpotim(:),tmpsol(:),pJfixSurfaceVec(:)
   TYPE(Variable_t), POINTER :: jfixpot, jfixpotim, svar, IterV
   LOGICAL :: ComplexSystem, Visited = .FALSE.
+  LOGICAL, SAVE :: BulkAssembled = .FALSE.
 
   SAVE :: A, Def_Dofs, jfixPot, jfixPotim
 
@@ -139,6 +140,7 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
     ! Set namespace for matrix creation (to omit conforming BCs)
     CALL ListPushNameSpace('jfix:')
     IF(ASSOCIATED(A)) CALL FreeMatrix(A)
+    BulkAssembled = .FALSE.
     A => CreateMatrix( CurrentModel, Solver, Solver % Mesh, &
         Perm, 1, MATRIX_CRS, .TRUE., Equation, .FALSE., .FALSE.,NodalDofsOnly = .TRUE.)
     CALL ListPopNameSpace()
@@ -203,14 +205,21 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
   n = A % NumberOfRows
 
   IF( JfixPhase == 1 ) THEN
-    A % Values = 0.0_dp
     A % rhs = 0.0_dp
     IF( ComplexSystem ) THEN
       JfixRhsC = CMPLX( 0.0_dp, 0.0_dp,KIND=dp )
     END IF
 
     CALL DefaultInitialize()
-    CALL JfixBulkAssembly()
+    ! The bulk Laplacian depends only on the mesh, so keep it between calls.
+    IF ( BulkAssembled ) THEN
+      CALL RestoreBulkMatrix( A )
+    ELSE
+      A % Values = 0.0_dp
+      CALL JfixBulkAssembly()
+      CALL CopyBulkMatrix( A )
+      BulkAssembled = .TRUE.
+    END IF
 
     IF(.NOT. ASSOCIATED( JfixSurfacePerm ) ) THEN
       EnsureBC = .NOT. ListGetLogical( SolverParams,'Jfix without boundaries',Found)

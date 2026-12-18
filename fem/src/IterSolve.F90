@@ -1185,7 +1185,10 @@ END FUNCTION MaskedNorm
         Refactorize = ListGetLogical( Params, 'Linear System Refactorize', Gotit )
         IF ( .NOT. Gotit ) Refactorize = .TRUE.
 
-        IF (.NOT.(ASSOCIATED(A % ILUValues).OR.ASSOCIATED(A % CILUValues)).OR. &
+        ! The real factors may exist only as the split or single precision ones:
+        IF (.NOT.(ASSOCIATED(A % ILUValues).OR.ASSOCIATED(A % ILUValues4).OR. &
+                  ALLOCATED(A % ILUSplit).OR.ASSOCIATED(A % CILUValues).OR. &
+                  ASSOCIATED(A % CILUValues4)).OR. &
                   (Refactorize.AND.MOD(A % SolveCount, n)==0) ) THEN
 
 
@@ -1217,6 +1220,7 @@ END FUNCTION MaskedNorm
                   IF(ASSOCIATED(A % ILUDiag)) DEALLOCATE(A % ILUDiag)
                   IF(ASSOCIATED(A % CILUValues)) DEALLOCATE(A % CILUValues)
                   IF(ASSOCIATED(A % CILUValues4)) DEALLOCATE(A % CILUValues4)
+                  IF(ALLOCATED(A % ILUSplit)) DEALLOCATE(A % ILUSplit)
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
@@ -1277,6 +1281,7 @@ END FUNCTION MaskedNorm
                   A % ILUDiag => PrecMat % IluDiag
                   A % CILUvalues => PrecMat % CIluValues
                   A % CILUValues4 => PrecMat % CILUValues4
+                  IF(ALLOCATED(PrecMat % ILUSplit)) CALL MOVE_ALLOC(PrecMat % ILUSplit, A % ILUSplit)
 
                   DEALLOCATE(PrecMat % Values)
                   IF(.NOT.ASSOCIATED(A % ILURows,PrecMat % Rows)) DEALLOCATE(PrecMat % Rows)
@@ -1305,6 +1310,7 @@ END FUNCTION MaskedNorm
                   IF(ASSOCIATED(A % ILUDiag)) DEALLOCATE(A % ILUDiag)
                   IF(ASSOCIATED(A % ILUValues)) DEALLOCATE(A % ILUValues)
                   IF(ASSOCIATED(A % ILUValues4)) DEALLOCATE(A % ILUValues4)
+                  IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
 
                   PrecMat => AllocateMatrix()
                   PrecMat % FORMAT = MATRIX_LIST
@@ -1351,6 +1357,8 @@ END FUNCTION MaskedNorm
                   A % ILUValues4 => PrecMat % ILUValues4
                   IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
                   IF(ALLOCATED(PrecMat % ILUBlocks)) CALL MOVE_ALLOC(PrecMat % ILUBlocks, A % ILUBlocks)
+                  IF(ALLOCATED(A % ILUSplit)) DEALLOCATE(A % ILUSplit)
+                  IF(ALLOCATED(PrecMat % ILUSplit)) CALL MOVE_ALLOC(PrecMat % ILUSplit, A % ILUSplit)
 
                   DEALLOCATE(PrecMat % Values)
                   IF(.NOT.ASSOCIATED(A % ILURows,PrecMat % Rows)) DEALLOCATE(PrecMat % Rows)
@@ -1367,7 +1375,8 @@ END FUNCTION MaskedNorm
                 IF ( Blocks <= 1 ) THEN
                   Condition = CRS_IncompleteLU(A,ILUn,Params)
                 ELSE
-                  IF( .NOT. ASSOCIATED( A % ILUValues ) ) THEN
+                  IF( .NOT. ASSOCIATED( A % ILUValues ) .AND. .NOT. ASSOCIATED( A % ILUValues4 ) &
+                      .AND. .NOT. ALLOCATED( A % ILUSplit ) ) THEN
                     Adiag => AllocateMatrix()
                     CALL CRS_BlockDiagonal(A,Adiag,Blocks)
                     Condition = CRS_IncompleteLU(Adiag,ILUn,Params)
@@ -1377,6 +1386,8 @@ END FUNCTION MaskedNorm
                     A % ILUValues4 => Adiag % ILUValues4
                     IF(ALLOCATED(A % ILUBlocks)) DEALLOCATE(A % ILUBlocks)
                     IF(ALLOCATED(Adiag % ILUBlocks)) CALL MOVE_ALLOC(Adiag % ILUBlocks, A % ILUBlocks)
+                    IF(ALLOCATED(A % ILUSplit)) DEALLOCATE(A % ILUSplit)
+                    IF(ALLOCATED(Adiag % ILUSplit)) CALL MOVE_ALLOC(Adiag % ILUSplit, A % ILUSplit)
                     A % ILUDiag   => Adiag % ILUDiag
                     IF (ILUn > 0) THEN
                       DEALLOCATE(Adiag % Rows,Adiag % Cols, Adiag % Diag, Adiag % Values)

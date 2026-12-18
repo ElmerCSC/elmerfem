@@ -132,6 +132,15 @@ MODULE DefUtils
    INTEGER, PARAMETER, PRIVATE :: ISTORE_MAX_SIZE = 1024
    INTEGER, PARAMETER, PRIVATE :: VSTORE_MAX_SIZE = 1024
    PRIVATE :: GetIndexStore, GetPermIndexStore, GetValueStore
+  ! Per-thread one-entry caches for the common body-to-material and
+  ! body-to-body-force lookups, which are queried for every element.
+  TYPE(Model_t), POINTER, SAVE :: BodyLookupModel => NULL()
+  INTEGER, SAVE :: MatCacheBodyId = -HUGE(0), MatCacheId = 0
+  INTEGER, SAVE :: BfCacheBodyId = -HUGE(0), BfCacheId = 0
+  LOGICAL, SAVE :: MatCacheFound = .FALSE., BfCacheFound = .FALSE.
+  !$omp threadprivate(BodyLookupModel, MatCacheBodyId, MatCacheId, BfCacheBodyId, &
+  !$omp               BfCacheId, MatCacheFound, BfCacheFound)
+
 CONTAINS
 
 
@@ -585,7 +594,8 @@ CONTAINS
   END FUNCTION GetNOFBoundaryElements
 
 !> Returns a scalar field in the nodes of the element
-  SUBROUTINE GetScalarLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found)
+  SUBROUTINE GetScalarLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found, &
+       DofIndexes, NDofs)
      REAL(KIND=dp) :: x(:)
      CHARACTER(LEN=*), OPTIONAL :: name
      TYPE(Solver_t)  , OPTIONAL, TARGET :: USolver
@@ -593,6 +603,8 @@ CONTAINS
      TYPE(Variable_t), OPTIONAL, TARGET :: UVariable
      INTEGER, OPTIONAL :: tStep
      LOGICAL, OPTIONAL :: Found
+     INTEGER, OPTIONAL, TARGET :: DofIndexes(:)
+     INTEGER, OPTIONAL :: NDofs
 
      REAL(KIND=dp), POINTER :: Values(:)
      TYPE(Variable_t), POINTER :: Variable
@@ -734,11 +746,17 @@ CONTAINS
        RETURN
      END IF
 
-     Indexes => GetIndexStore()
-     IF ( ASSOCIATED(Variable % Solver) ) THEN
-       n = GetElementDOFs( Indexes, Element, Variable % Solver )
+     IF ( PRESENT( DofIndexes ) ) THEN
+       Indexes => DofIndexes
+       n = SIZE( DofIndexes )
+       IF ( PRESENT( NDofs ) ) n = NDofs
      ELSE
-       n = GetElementDOFs( Indexes, Element, Solver )
+       Indexes => GetIndexStore()
+       IF ( ASSOCIATED(Variable % Solver) ) THEN
+         n = GetElementDOFs( Indexes, Element, Variable % Solver )
+       ELSE
+         n = GetElementDOFs( Indexes, Element, Solver )
+       END IF
      END IF
      n = MIN( n, SIZE(x) )
 
@@ -785,7 +803,8 @@ CONTAINS
 
 
 !> Returns a vector field in the nodes of the element
-  SUBROUTINE GetVectorLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found)
+  SUBROUTINE GetVectorLocalSolution( x,name,UElement,USolver,tStep, UVariable, Found, &
+       DofIndexes, NDofs)
      REAL(KIND=dp) :: x(:,:)
      CHARACTER(LEN=*), OPTIONAL :: name
      TYPE(Solver_t),  OPTIONAL, TARGET :: USolver
@@ -793,6 +812,8 @@ CONTAINS
      TYPE(Variable_t), OPTIONAL, TARGET :: UVariable
      INTEGER, OPTIONAL :: tStep
      LOGICAL, OPTIONAL :: Found
+     INTEGER, OPTIONAL, TARGET :: DofIndexes(:)
+     INTEGER, OPTIONAL :: NDofs
 
      TYPE(Variable_t), POINTER :: Variable
      TYPE(Solver_t)  , POINTER :: Solver
@@ -955,11 +976,17 @@ CONTAINS
      END IF
 
 
-     Indexes => GetIndexStore()
-     IF ( ASSOCIATED(Variable % Solver ) ) THEN
-       n = GetElementDOFs( Indexes, Element, Variable % Solver )
+     IF ( PRESENT( DofIndexes ) ) THEN
+       Indexes => DofIndexes
+       n = SIZE( DofIndexes )
+       IF ( PRESENT( NDofs ) ) n = NDofs
      ELSE
-       n = GetElementDOFs( Indexes, Element, Solver )
+       Indexes => GetIndexStore()
+       IF ( ASSOCIATED(Variable % Solver ) ) THEN
+         n = GetElementDOFs( Indexes, Element, Variable % Solver )
+       ELSE
+         n = GetElementDOFs( Indexes, Element, Solver )
+       END IF
      END IF
      n = MIN( n, SIZE(x,2) )
 
@@ -1830,10 +1857,13 @@ CONTAINS
                  Element % NodeIndexes, lFound )
           IF(PRESENT(Found)) Found=lFound
           x = xr
-          CALL ListGetRealvector( List, TRIM(Name)//' im', &
-              xr, n, Element % NodeIndexes, lFound )
-          IF(PRESENT(Found)) Found=Found.OR.lFound
-          x = CMPLX(REAL(x), xr, KIND=dp)
+          ! Most real properties have no imaginary keyword; avoid the extra scans.
+          IF ( ListCheckPrefix(List, TRIM(Name)//' im') ) THEN
+            CALL ListGetRealvector( List, TRIM(Name)//' im', &
+                xr, n, Element % NodeIndexes, lFound )
+            IF(PRESENT(Found)) Found=Found.OR.lFound
+            x = CMPLX(REAL(x), xr, KIND=dp)
+          END IF
        END IF
      END IF
   END SUBROUTINE GetComplexVector
@@ -2237,6 +2267,13 @@ CONTAINS
        EdgesDone = .FALSE.; FacesDone = .FALSE.
        IF ( ASSOCIATED( Element % EdgeIndexes ) ) THEN
          EdgesDone = .TRUE.
+         EDOFs = 0
+         IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
+           EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
+         ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
+! TO DO: This is not yet perfect; cf. what is done in InitialPermutation
+           EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
+         END IF
          DO j=1,Element % Type % NumberOFEdges
            Edge => Solver % Mesh % Edges( Element % EdgeIndexes(j) )
            IF (Edge % Type % ElementCode == Element % Type % ElementCode) THEN
@@ -2250,13 +2287,6 @@ CONTAINS
              END IF
            END IF
 
-           EDOFs = 0
-           IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
-             EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
-           ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
-! TO DO: This is not yet perfect; cf. what is done in InitialPermutation
-             EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
-           END IF
            n = n + EDOFs
          END DO
        END IF
@@ -2840,8 +2870,18 @@ CONTAINS
      body_id = CurrElement % BodyId
 
      IF ( PRESENT( Found ) ) THEN
+       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
+           BfCacheBodyId == body_id ) THEN
+         bf_id = BfCacheId
+         Found = BfCacheFound
+         RETURN
+       END IF
        bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Body Force', Found, minv=1,maxv=CurrentModel % NumberOfBodyForces )
+       BodyLookupModel => CurrentModel
+       BfCacheBodyId = body_id
+       BfCacheId = bf_id
+       BfCacheFound = Found
      ELSE
         bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
             'Body Force', minv=1,maxv=CurrentModel % NumberOfBodyForces )
@@ -2872,11 +2912,21 @@ CONTAINS
      END IF
 
      IF ( PRESENT( Found ) ) THEN
-        mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
+       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
+           MatCacheBodyId == body_id ) THEN
+         mat_id = MatCacheId
+         Found = MatCacheFound
+         RETURN
+       END IF
+       mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Material', Found, minv=1,maxv=CurrentModel % NumberOfMaterials )
+       BodyLookupModel => CurrentModel
+       MatCacheBodyId = body_id
+       MatCacheId = mat_id
+       MatCacheFound = Found
      ELSE
         mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
-           'Material', minv=1,maxv=CurrentModel % NumberOfMaterials )
+            'Material', minv=1,maxv=CurrentModel % NumberOfMaterials )
      END IF
 !------------------------------------------------------------------------------
   END FUNCTION GetMaterialId

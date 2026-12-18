@@ -54,6 +54,11 @@ MODULE StatCurrentSolveFront
   USE LoadMod, ONLY: ExecSolver
   IMPLICIT NONE
 
+  TYPE StatCurrentVecScratch_t
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), &
+        MASS(:,:), STIFF(:,:), FORCE(:), CondGvec(:,:)
+  END TYPE StatCurrentVecScratch_t
+
 CONTAINS
 
   FUNCTION LegacyAssembly( Solver ) RESULT( Legacy )
@@ -243,6 +248,7 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
   TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: SourceCoeff_h(:), CondCoeff_h(:), EpsCoeff_h(:)
   TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: Flux_h(:), Robin_h(:), Ext_h(:), Farfield_h(:)
   REAL(KIND=dp), ALLOCATABLE, SAVE :: VecEps0(:), Eps0(:)
+  TYPE(StatCurrentVecScratch_t), ALLOCATABLE, TARGET, SAVE :: VecScratch(:)
 !------------------------------------------------------------------------------
 
   INTERFACE
@@ -310,6 +316,11 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
         SourceCoeff_h(nthr), CondCoeff_h(nthr), EpsCoeff_h(nthr), Eps0(nthr), &
         Flux_h(nthr), Robin_h(nthr), Ext_h(nthr), Farfield_h(nthr) )
   END IF
+
+  IF (ALLOCATED(VecScratch)) THEN
+    IF (SIZE(VecScratch) /= nthr) DEALLOCATE(VecScratch)
+  END IF
+  IF (.NOT. ALLOCATED(VecScratch)) ALLOCATE(VecScratch(nthr))
 
   nColours = GetNOFColours(Solver)
 
@@ -445,19 +456,15 @@ CONTAINS
     LOGICAL, INTENT(IN) :: VecAsm
     LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
-    REAL(KIND=dp), ALLOCATABLE :: Basis(:,:),dBasisdx(:,:,:), DetJVec(:)
-    REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:)
     REAL(KIND=dp), POINTER  :: CondAtIpVec(:), EpsAtIpVec(:), SourceAtIpVec(:)
     REAL(KIND=dp), POINTER :: CondTensor(:,:)
-    REAL(KIND=dp), ALLOCATABLE :: CondGvec(:,:)
     REAL(KIND=dp) :: weight, A, CondScalarDummy
     LOGICAL :: Stat,Found, Pref
     INTEGER :: i,j,t,p,q,dim,ngp,allocstat,tid,CondRank
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
+    TYPE(StatCurrentVecScratch_t), POINTER :: S
     ! Handles/Eps0 live in parent scope as thread-indexed arrays; see ASSOCIATE below.
-    !DIR$ ATTRIBUTES ALIGN:64 :: Basis, dBasisdx, DetJVec
-    !DIR$ ATTRIBUTES ALIGN:64 :: MASS, STIFF, FORCE
 !------------------------------------------------------------------------------
 
     tid = 1
@@ -496,11 +503,24 @@ CONTAINS
 
     ngp = IP % n
 
-    ALLOCATE(Basis(ngp,nd), dBasisdx(ngp,nd,3), DetJVec(ngp), &
-        MASS(nd,nd), STIFF(nd,nd), FORCE(nd), CondGvec(nd,3), STAT=allocstat)
-    IF (allocstat /= 0) THEN
-      CALL Fatal(Caller,'Local storage allocation failed')
+    S => VecScratch(tid)
+    IF (.NOT. ALLOCATED(S % Basis)) THEN
+      ALLOCATE(S % Basis(ngp,nd), S % dBasisdx(ngp,nd,3), S % DetJVec(ngp), &
+          S % MASS(nd,nd), S % STIFF(nd,nd), S % FORCE(nd), S % CondGvec(nd,3), &
+          STAT=allocstat)
+      IF (allocstat /= 0) CALL Fatal(Caller,'Local storage allocation failed')
+    ELSE IF (SIZE(S % Basis,1) /= ngp .OR. SIZE(S % Basis,2) /= nd .OR. &
+             SIZE(S % MASS,1) /= nd .OR. SIZE(S % MASS,2) /= nd) THEN
+      DEALLOCATE(S % Basis, S % dBasisdx, S % DetJVec, S % MASS, S % STIFF, &
+          S % FORCE, S % CondGvec)
+      ALLOCATE(S % Basis(ngp,nd), S % dBasisdx(ngp,nd,3), S % DetJVec(ngp), &
+          S % MASS(nd,nd), S % STIFF(nd,nd), S % FORCE(nd), S % CondGvec(nd,3), &
+          STAT=allocstat)
+      IF (allocstat /= 0) CALL Fatal(Caller,'Local storage allocation failed')
     END IF
+
+    ASSOCIATE( Basis => S % Basis, dBasisdx => S % dBasisdx, DetJVec => S % DetJVec, &
+        MASS => S % MASS, STIFF => S % STIFF, FORCE => S % FORCE, CondGvec => S % CondGvec )
 
     CALL GetElementNodesVec( Nodes, UElement=Element )
 
@@ -594,6 +614,7 @@ CONTAINS
 
     CALL DefaultUpdateEquations(STIFF,FORCE,UElement=Element, VecAssembly=VecAsm)
 
+    END ASSOCIATE
     END ASSOCIATE
     END ASSOCIATE
 !------------------------------------------------------------------------------
