@@ -1,0 +1,29 @@
+! Hollow rectangular waveguide 20 mm x 10 mm along z with a thin PEC iris
+! (material 2 is not meshed) covering half of the width at z = 10..12 mm.
+Version = 210903
+Coordinate System = Cartesian 3D
+Subcell Divisions in 3D = 2 1 3
+Subcell Limits 1 = 0 10 20
+Subcell Limits 2 = 0 10
+Subcell Limits 3 = 0 10 12 16
+Material Structure in 2D
+  1    2
+End
+Materials Interval = 1 2
+Extruded Structure
+# 1stmat   lastmat  newmat
+  1        2        1
+  2        2        1
+  1        2        1
+End
+Boundary Definitions
+# type     out      int
+  1        0        1        1
+  1        0        2        1
+End
+Numbering = Horizontal
+Element Degree = 1
+Triangles = False
+Element Divisions 1 = 5 5
+Element Divisions 2 = 5
+Element Divisions 3 = 5 1 2
