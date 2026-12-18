@@ -68,6 +68,7 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
   TYPE(Variable_t), POINTER :: jfixpot, jfixpotim, svar, IterV
   LOGICAL :: ComplexSystem, Visited = .FALSE.
   LOGICAL, SAVE :: BulkAssembled = .FALSE.
+  REAL(KIND=dp), ALLOCATABLE, SAVE :: BulkCoord(:,:)
 
   SAVE :: A, Def_Dofs, jfixPot, jfixPotim
 
@@ -211,13 +212,17 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
     END IF
 
     CALL DefaultInitialize()
-    ! The bulk Laplacian depends only on the mesh, so keep it between calls.
+    ! The bulk Laplacian depends only on the mesh geometry, so keep it between
+    ! calls while the node coordinates stay put (a moving/deforming mesh
+    ! needs a fresh assembly).
+    IF ( BulkAssembled ) BulkAssembled = .NOT. JfixMeshMoved()
     IF ( BulkAssembled ) THEN
       CALL RestoreBulkMatrix( A )
     ELSE
       A % Values = 0.0_dp
       CALL JfixBulkAssembly()
       CALL CopyBulkMatrix( A )
+      CALL JfixStoreCoordinates()
       BulkAssembled = .TRUE.
     END IF
 
@@ -317,6 +322,44 @@ CONTAINS
 !------------------------------------------------------------------------------
 ! Assemble nodal Poisson equation (matrix part only) for the solution of the
 ! Jfix field. The complex system is solved component-wise so this is always real.
+!------------------------------------------------------------------------------
+!> Remember the node coordinates the bulk matrix was assembled with.
+!------------------------------------------------------------------------------
+  SUBROUTINE JfixStoreCoordinates()
+!------------------------------------------------------------------------------
+    INTEGER :: nn
+
+    nn = Mesh % NumberOfNodes
+    IF ( ALLOCATED( BulkCoord ) ) THEN
+      IF ( SIZE( BulkCoord, 2 ) /= nn ) DEALLOCATE( BulkCoord )
+    END IF
+    IF ( .NOT. ALLOCATED( BulkCoord ) ) ALLOCATE( BulkCoord(3,nn) )
+    BulkCoord(1,:) = Mesh % Nodes % x(1:nn)
+    BulkCoord(2,:) = Mesh % Nodes % y(1:nn)
+    BulkCoord(3,:) = Mesh % Nodes % z(1:nn)
+!------------------------------------------------------------------------------
+  END SUBROUTINE JfixStoreCoordinates
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> True if the node coordinates differ from those of the stored bulk matrix.
+!------------------------------------------------------------------------------
+  FUNCTION JfixMeshMoved() RESULT( Moved )
+!------------------------------------------------------------------------------
+    LOGICAL :: Moved
+    INTEGER :: nn
+
+    Moved = .TRUE.
+    IF ( .NOT. ALLOCATED( BulkCoord ) ) RETURN
+    nn = Mesh % NumberOfNodes
+    IF ( SIZE( BulkCoord, 2 ) /= nn ) RETURN
+    Moved = ANY( BulkCoord(1,:) /= Mesh % Nodes % x(1:nn) ) .OR. &
+        ANY( BulkCoord(2,:) /= Mesh % Nodes % y(1:nn) ) .OR. &
+        ANY( BulkCoord(3,:) /= Mesh % Nodes % z(1:nn) )
+!------------------------------------------------------------------------------
+  END FUNCTION JfixMeshMoved
+!------------------------------------------------------------------------------
+
 !------------------------------------------------------------------------------
   SUBROUTINE JfixBulkAssembly()
 !------------------------------------------------------------------------------
