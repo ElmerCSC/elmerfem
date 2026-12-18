@@ -4253,10 +4253,16 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     INTEGER, POINTER :: PRows(:),PCols(:),PDiag(:)
     INTEGER, ALLOCATABLE :: Blk(:)
     TYPE(Matrix_t), POINTER :: A1
+    CHARACTER(LEN=20) :: str
 !------------------------------------------------------------------------------
-    WRITE(Message,'(a,i1,a)')  &
-         'ILU(',ILUn,') (Real), Performing Factorization:'
-    CALL Info( 'CRS_IncompleteLU', Message, Level = 6 )
+
+    IF( A % Cholesky ) THEN
+      str = 'IC('//I2S(ILUn)//') (Real)'
+    ELSE
+      str = 'ILU('//I2S(ILUn)//') (Real)'
+    END IF
+
+    CALL Info( 'CRS_IncompleteLU', TRIM(str)//'  Performing Factorization:',Level=6)
     st = CPUTime()
 
     N = A % NumberOfRows
@@ -4601,17 +4607,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
           SUM(ILUValues)/SIZE(ILUValues),SUM(ABS(ILUValues))/SIZE(ILUValues)
     END IF
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Real), NOF nonzeros: ',ILURows(n+1)
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', NOF nonzeros: ',ILURows(n+1)
     CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Real), filling (%) : ',   &
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', filling (%) : ', &
          FLOOR(ILURows(n+1)*(100.0d0/Rows(n+1)))
     CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(A,I1,A,F8.2)') 'ILU(',ILUn, &
-        ') (Real), Factorization time (s): ', CPUTime()-st
+    WRITE(Message,'(a,a,F8.2)') TRIM(str), ', Factorization time (s): ', CPUTime()-st
     CALL Info( 'CRS_IncompleteLU', Message, Level=6 )
 
     ! The triangular solves are memory bound: optionally keep a single precision
@@ -4919,10 +4922,16 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     COMPLEX(KIND=dp) :: r1, r2, r3, r4
     LOGICAL, ALLOCATABLE :: C(:)
     COMPLEX(KIND=dp), ALLOCATABLE :: S(:), T(:)
+    CHARACTER(LEN=20) :: str
 !------------------------------------------------------------------------------
 
-    WRITE(Message,'(a,i1,a)') 'ILU(',ILUn,') (Complex), Performing Factorization:'
-    CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
+    IF( A % Cholesky ) THEN
+      str = 'IC('//I2S(ILUn)//') (Complex)'
+    ELSE
+      str = 'ILU('//I2S(ILUn)//') (Complex)'
+    END IF
+
+    CALL Info( 'CRS_ComplexIncompleteLU', TRIM(str)//'  Performing Factorization:',Level=6)
     st = CPUTime()
 
     N = A % NumberOfRows
@@ -5199,17 +5208,14 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 !------------------------------------------------------------------------------
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Complex), NOF nonzeros: ',ILURows(n/2+1)
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', NOF nonzeros: ',ILURows(n/2+1)
     CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(a,i1,a,i9)') 'ILU(', ILUn, &
-        ') (Complex), filling (%) : ',   &
+    WRITE(Message,'(a,a,i9)') TRIM(str), ', filling (%) : ', &
          FLOOR(ILURows(n/2+1)*(400.0d0/Rows(n+1)))
     CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
-    WRITE(Message,'(A,I1,A,F8.2)') 'ILU(',ILUn, &
-        ') (Complex), Factorization ready at (s): ', CPUTime()-st
+    WRITE(Message,'(a,a,F8.2)') TRIM(str), ', Factorization ready at (s): ', CPUTime()-st
     CALL Info( 'CRS_ComplexIncompleteLU', Message, Level=6 )
 
     ! Optionally keep a single precision copy of the factors for the

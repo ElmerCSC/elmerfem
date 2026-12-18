@@ -9894,7 +9894,9 @@ CONTAINS
         coordprod = (x1-x2)*(xm1-xm2) + (y1-y2)*(ym1-ym2)
       END IF
 
-      indexprod = (k1-k2)*(km1-km2)
+      ! Form the product in double precision: for large meshes (or global indices in parallel)
+      ! the default integer product overflows and gives the wrong sign.
+      indexprod = REAL(k1-k2,dp) * REAL(km1-km2,dp)
 
       ! When Gradient Basis Functions = True, only the first edge DOF
       ! depends on the orientation of the edge

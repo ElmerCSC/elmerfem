@@ -1830,10 +1830,13 @@ CONTAINS
                  Element % NodeIndexes, lFound )
           IF(PRESENT(Found)) Found=lFound
           x = xr
-          CALL ListGetRealvector( List, TRIM(Name)//' im', &
-              xr, n, Element % NodeIndexes, lFound )
-          IF(PRESENT(Found)) Found=Found.OR.lFound
-          x = CMPLX(REAL(x), xr, KIND=dp)
+          ! Most real properties have no imaginary keyword; avoid the extra scans.
+          IF ( ListCheckPrefix(List, TRIM(Name)//' im') ) THEN
+            CALL ListGetRealvector( List, TRIM(Name)//' im', &
+                xr, n, Element % NodeIndexes, lFound )
+            IF(PRESENT(Found)) Found=Found.OR.lFound
+            x = CMPLX(REAL(x), xr, KIND=dp)
+          END IF
        END IF
      END IF
   END SUBROUTINE GetComplexVector
@@ -2237,6 +2240,13 @@ CONTAINS
        EdgesDone = .FALSE.; FacesDone = .FALSE.
        IF ( ASSOCIATED( Element % EdgeIndexes ) ) THEN
          EdgesDone = .TRUE.
+         EDOFs = 0
+         IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
+           EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
+         ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
+! TO DO: This is not yet perfect; cf. what is done in InitialPermutation
+           EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
+         END IF
          DO j=1,Element % Type % NumberOFEdges
            Edge => Solver % Mesh % Edges( Element % EdgeIndexes(j) )
            IF (Edge % Type % ElementCode == Element % Type % ElementCode) THEN
@@ -2250,13 +2260,6 @@ CONTAINS
              END IF
            END IF
 
-           EDOFs = 0
-           IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
-             EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
-           ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
-! TO DO: This is not yet perfect; cf. what is done in InitialPermutation
-             EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
-           END IF
            n = n + EDOFs
          END DO
        END IF

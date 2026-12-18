@@ -9683,6 +9683,13 @@ BLOCK
 
        IF ( ASSOCIATED(Element % EdgeIndexes) ) THEN
          EdgesDone = .TRUE.
+         EDOFs = 0
+         IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
+           EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
+         ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
+! TO DO: This is not yet perfect when p varies over mesh; cf. what is done in InitialPermutation
+           EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
+         END IF
          DO j=1,Element % TYPE % NumberOfEdges
            Edge => Mesh % Edges( Element % EdgeIndexes(j) )
            IF( Edge % Type % ElementCode == Element % Type % ElementCode) THEN
@@ -9691,14 +9698,6 @@ BLOCK
                EdgesDone = .FALSE.
                CYCLE
              END IF
-           END IF
-
-           EDOFs = 0
-           IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
-             EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
-           ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
-! TO DO: This is not yet perfect when p varies over mesh; cf. what is done in InitialPermutation
-             EDOFs = getEdgeDOFs(Element, Solver % Def_Dofs(ElemFamily,id,6))
            END IF
 
            DO i=1,EDOFs
