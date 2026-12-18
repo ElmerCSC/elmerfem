@@ -713,9 +713,9 @@ CONTAINS
         B = 1.0_dp/SurfImp
       ELSE IF(GotPort) THEN
         IF(PrecUse) THEN
-          CALL ElectricPortModel(3,Solver,Element,GotPort,B,Basis=Basis,dBasisdx=dBasisdx)
+          CALL ElectricPortModel(3,Solver,Element,GotPort,B,Basis=Basis,dBasisdx=dBasisdx,muinv=muinvAtIp)
         ELSE
-          CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis=Basis,dBasisdx=dBasisdx)
+          CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis=Basis,dBasisdx=dBasisdx,muinv=muinvAtIp)
         END IF
       ELSE
         IF( .NOT. PrecUse ) THEN

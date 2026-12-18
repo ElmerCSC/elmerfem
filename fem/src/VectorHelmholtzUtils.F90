@@ -241,7 +241,7 @@
 
 !------------------------------------------------------------------------------
   SUBROUTINE ElectricPortModel(Phase,Solver,Element,GotPort,&
-      B,L,Basis,dBasisdx,WBasis,Etan,Etil)
+      B,L,Basis,dBasisdx,WBasis,Etan,Etil,muinv)
 !------------------------------------------------------------------------------
      INTEGER :: Phase
      TYPE(Solver_t) :: Solver
@@ -254,6 +254,9 @@
      ! field of the mode (here e_p is the component of the mode along the direction
      ! of propagation):
      COMPLEX(KIND=dp), OPTIONAL :: Etan(3), Etil(3)
+     ! The reluctivity by which the caller multiplies B and L in the assembly. If given, the
+     ! admittance of a rectangular port does not depend on the material next to the port.
+     COMPLEX(KIND=dp), OPTIONAL :: muinv
      COMPLEX(KIND=dp) :: Et(3), Eg(3)
 
      LOGICAL :: Found, UseV, ModeProjection
@@ -263,7 +266,7 @@
      INTEGER :: EigenInd, PortDirection, PortTypeIndex, p, n, nd, m, i, ndofs, np
      INTEGER, ALLOCATABLE :: DofInds(:)
      COMPLEX(KIND=dp) :: PortZ, PortBeta
-     REAL(KIND=dp) :: Omega, PortLength, PortScale, PortCenter(3), mu0inv, muinv, eps0, rob0, &
+     REAL(KIND=dp) :: Omega, PortLength, PortScale, PortCenter(3), mu0inv, eps0, rob0, &
          epsr, mur
      LOGICAL :: PortPassive !, ThinSheet, GoodConductor, Absorb, EigenSource, EigenWave
      TYPE(ValueHandle_t), SAVE :: EigenInd_h, PortTypeIndex_h, PortZ_h, PortLength_h, PortScale_h, &
@@ -391,7 +394,12 @@
      CASE( 3 )  ! Visit new integration point
 
        IF( PortTypeIndex == 1 ) THEN
-         B = im * ( omega / mu0inv ) / (PortScale * PortZ )
+         ! The sheet admittance muinv*B/(i*omega) = 1/(PortScale*PortZ):
+         IF( PRESENT(muinv) ) THEN
+           B = im * ( omega / muinv ) / (PortScale * PortZ )
+         ELSE
+           B = im * ( omega / mu0inv ) / (PortScale * PortZ )
+         END IF
          IF(PRESENT(L)) THEN
            L(ABS(PortDirection)) = SIGN(1,PortDirection) / ( PortLength * SQRT(PortScale) )
          END IF

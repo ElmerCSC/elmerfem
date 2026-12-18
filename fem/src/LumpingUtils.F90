@@ -2094,7 +2094,7 @@ MODULE LumpingUtils
 
         L = (0_dp, 0_dp)
         IF(GotPort) THEN
-          CALL ElectricPortModel(3,pSolver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,Etan,Etil)
+          CALL ElectricPortModel(3,pSolver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,Etan,Etil,muinv)
 
           !IF(t==1) PRINT *,'B1:',Element % ElementIndex,B,SUM(ABS(L)),Element % BoundaryInfo % Constraint
         ELSE IF( ListGetElementLogical( Absorb_h, Element, Found ) ) THEN
@@ -2123,9 +2123,9 @@ MODULE LumpingUtils
         ! Power of the incident wave of unit amplitude, 1/2 Re Int E x conj(H) . n dA:
         ! For an eigenmode port the tangential trace of the magnetic field of the mode is
         ! (beta/(omega*mu)) n x Etil with beta = B/i. For a rectangular port L is the incident
-        ! field and B/(i*omega*mu0) = 1/(Port Scale * Port Impedance) is the sheet admittance.
+        ! field and muinv*B/(i*omega) = 1/(Port Scale * Port Impedance) is the sheet admittance.
         IF (PortTypeIndex == 1) THEN
-          pow = pow + weight * REAL(B * mu0inv / (imu*omega)) * REAL(SUM(L * CONJG(L))) / 2
+          pow = pow + weight * REAL(B * muinv / (imu*omega)) * REAL(SUM(L * CONJG(L))) / 2
         ELSE IF (PortTypeIndex == 3) THEN
           pow = pow + weight * REAL(CONJG(B * muinv / (imu*omega)) * SUM(Etan * CONJG(Etil))) / 2
         END IF
