@@ -8816,6 +8816,57 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
+!> Tells whether the keyword of the handle is present in the list of the element,
+!> in the section that the handle was initialized for. The value or the type of the
+!> keyword is not looked at, and it is not an error if the keyword is missing even if
+!> the handle was initialized with UnfoundFatal. This is the handle version of
+!> ListCheckPresent, and it is as thread safe as the other ListGetElement* routines.
+!------------------------------------------------------------------------------
+   FUNCTION ListGetElementPresent( HandleIn, Element ) RESULT( HasKeyword )
+!------------------------------------------------------------------------------
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
+     TYPE(Element_t), POINTER, OPTIONAL :: Element
+     LOGICAL  :: HasKeyword
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: PElement
+     INTEGER :: idx
+!------------------------------------------------------------------------------
+     ! Also checks that the handle has been initialized
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
+
+     HasKeyword = .FALSE.
+
+     ! If the keyword is not present anywhere then it is not present in the element either
+     IF( Handle % NotPresentAnywhere ) RETURN
+
+     ! If the keyword is known to be everywhere there is no need to look at the element
+     IF( Handle % ConstantEverywhere ) THEN
+       HasKeyword = .TRUE.
+       RETURN
+     END IF
+
+     ! Find the pointer to the element, if not given
+     IF( PRESENT( Element ) ) THEN
+       PElement => Element
+     ELSE
+       PElement => CurrentModel % CurrentElement
+     END IF
+
+     ! Find the list of the element and the keyword in it from the table of the handle.
+     idx = ListEntryIndex( Handle, PElement )
+     IF( idx == 0 ) RETURN
+
+     HasKeyword = ASSOCIATED( Handle % Entry(idx) % Ptr )
+
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementPresent
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> Gets a integer valued parameter in elements.
 !------------------------------------------------------------------------------
    FUNCTION ListGetElementInteger( HandleIn, Element, Found ) RESULT(Ivalue)
