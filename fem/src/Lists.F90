@@ -6708,11 +6708,12 @@ CONTAINS
      END IF
      Handle % nWork = nthr
 
-     ! With one thread the handle itself is the work space, there are no copies
+     ! The first thread works with the handle itself, the others have a copy each.
+     ! There are no copies if there is just one thread.
      IF( nthr == 1 ) RETURN
 
-     ALLOCATE( Handle % Work(nthr) )
-     DO i=1,nthr
+     ALLOCATE( Handle % Work(nthr-1) )
+     DO i=1,nthr-1
        CALL ListNewHandleWork( Handle, Handle % Work(i) )
      END DO
 
@@ -6720,8 +6721,8 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-!> The handle that the present thread works with: a copy of the handle for the thread, or
-!> the handle itself if it was initialized for one thread only.
+!> The handle that the present thread works with. The first thread uses the handle itself,
+!> and the thread number n > 1 uses the copy n-1 in the table Work.
 !------------------------------------------------------------------------------
    FUNCTION ListThreadHandle( Handle ) RESULT( H )
      TYPE(ValueHandle_t), TARGET :: Handle
@@ -6731,27 +6732,18 @@ CONTAINS
      tid = 1
      !$ tid = omp_get_thread_num() + 1
 
-     IF( Handle % nWork == 0 ) THEN
-       CALL Fatal('ListGetElement','Handle has not been initialized: '//TRIM(Handle % Name))
-     END IF
-
-     IF( Handle % OwnerOnly ) THEN
-       ! Each thread has a handle of its own
+     IF( tid == 1 .OR. Handle % OwnerOnly ) THEN
+       ! Each thread has a handle of its own if OwnerOnly
        H => Handle
-     ELSE IF( ASSOCIATED( Handle % Work ) ) THEN
-       IF( tid > Handle % nWork ) THEN
-         CALL Fatal('ListThreadHandle','Handle has a copy for '//I2S(Handle % nWork)//&
-             ' threads but it is used by thread '//I2S(tid)//'. The number of threads has &
-             &changed since the handle was initialized!')
+       IF( Handle % nWork == 0 ) THEN
+         CALL Fatal('ListGetElement','Handle has not been initialized: '//TRIM(Handle % Name))
        END IF
-       H => Handle % Work(tid)
+     ELSE IF( tid > Handle % nWork ) THEN
+       CALL Fatal('ListThreadHandle','Handle was initialized for '//I2S(Handle % nWork)//&
+           ' threads but it is used by thread '//I2S(tid)//'. The number of threads has &
+           &changed since the handle was initialized!')
      ELSE
-       IF( tid > 1 ) THEN
-         CALL Fatal('ListThreadHandle','Handle was initialized for one thread but it is used by &
-             &thread '//I2S(tid)//'. The number of threads has changed since the handle was &
-             &initialized!')
-       END IF
-       H => Handle
+       H => Handle % Work(tid-1)
      END IF
 
    END FUNCTION ListThreadHandle
