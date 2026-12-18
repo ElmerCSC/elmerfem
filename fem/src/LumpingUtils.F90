@@ -1797,7 +1797,7 @@ MODULE LumpingUtils
 
 
 !------------------------------------------------------------------------------
-!> Compute integrals for determining the S parameters.
+!> Compute integrals for determining the S-parameters.
 !------------------------------------------------------------------------------
   FUNCTION BoundaryWaveFlux(Model, Mesh, MasterEntities, Avar, InFlux, PortImp, PortBC ) &
       RESULT ( OutFlux )
@@ -1820,7 +1820,7 @@ MODULE LumpingUtils
     LOGICAL :: Stat, PiolaVersion, EdgeBasis, UseGaussLaw
     TYPE(ValueList_t), POINTER :: BC
     CHARACTER(LEN=MAX_NAME_LEN) :: str
-    REAL(KIND=dp) :: area, omega, pow
+    REAL(KIND=dp) :: area, omega, pow, powim
     TYPE(Solver_t), POINTER :: pSolver
     COMPLEX(KIND=dp) :: int_norm, int_el, vol, curr, port_curr, trans, Zimp
     CHARACTER(*), PARAMETER :: Caller = 'BoundaryWaveFlux'
@@ -1830,6 +1830,7 @@ MODULE LumpingUtils
     int_norm = 0.0_dp
     int_el = 0.0_dp
     pow = 0.0_dp
+    powim = 0.0_dp
 
     vol = 0.0_dp
     curr = 0.0_dp
@@ -1917,6 +1918,16 @@ MODULE LumpingUtils
       int_el = ParallelReduction(int_el)
       int_norm = ParallelReduction(int_norm)
       pow = ParallelReduction(pow)
+      powim = ParallelReduction(powim)
+
+      ! The power normalization below gives S-parameters that are symmetric for reciprocal and
+      ! unitary for lossless structures only if the lumped ports have real impedances (complex
+      ! impedances would require Kurokawa's power waves). powim vanishes up to rounding for a
+      ! real Port Impedance; 1.0e-8 relative to pow is far above rounding errors.
+      IF( PortBC .AND. ABS(powim) > 1.0d-8 * ABS(pow) ) THEN
+        CALL Warn(Caller,'Complex "Port Impedance" on BCs '//TRIM(str)//&
+            ': S-parameters are power-normalized only for real port impedances!')
+      END IF
       OutFlux = int_el
       InFlux = int_norm
 
@@ -2126,6 +2137,7 @@ MODULE LumpingUtils
         ! field and muinv*B/(i*omega) = 1/(Port Scale * Port Impedance) is the sheet admittance.
         IF (PortTypeIndex == 1) THEN
           pow = pow + weight * REAL(B * muinv / (imu*omega)) * REAL(SUM(L * CONJG(L))) / 2
+          powim = powim + weight * AIMAG(B * muinv / (imu*omega)) * REAL(SUM(L * CONJG(L))) / 2
         ELSE IF (PortTypeIndex == 3) THEN
           pow = pow + weight * REAL(CONJG(B * muinv / (imu*omega)) * SUM(Etan * CONJG(Etil))) / 2
         END IF
