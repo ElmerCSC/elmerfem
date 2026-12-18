@@ -886,7 +886,9 @@ CONTAINS
       CALL ListInitElementKeyword( HandlesState(tid)%CoilType_h,'Component','Coil Type')
       CALL ListInitElementKeyword( HandlesState(tid)%LondonLambda_h,'Material','London Lambda')
       CALL ListInitElementKeyword( HandlesState(tid)%Permittivity_h,'Material','Permittivity')
-      CALL ListInitElementKeyword( HandlesState(tid)%LondonEq_h,'Component','London Equations', DefLValue=.TRUE.)
+      ! A massive coil uses London equations only when asked to (default False),
+      ! as in the harmonic solver.
+      CALL ListInitElementKeyword( HandlesState(tid)%LondonEq_h,'Component','London Equations')
       HandlesState(tid)%LegacyReady = .TRUE.
     END IF
 
@@ -2345,7 +2347,7 @@ CONTAINS
           END IF
 
         CASE ('massive')
-          LondonEquations = GetLogical(CompParams, 'London Equations', LondonEquations)
+          LondonEquations = GetLogical(CompParams, 'London Equations', Found)
         CASE ('foil winding')
   !         CALL GetElementRotM(Element, RotM, n)
           InPlaneProximity = GetLogical(CompParams, 'Foil In Plane Proximity', Found)
