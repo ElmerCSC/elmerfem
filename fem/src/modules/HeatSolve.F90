@@ -269,7 +269,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   TYPE(Element_t),POINTER :: Element
   INTEGER :: n, nb, nd, t, active, dim
   INTEGER :: iter, maxiter, nColours, col, totelem, nthr
-  LOGICAL :: Found, VecAsm, InitHandles, InitDiscontHandles, AxiSymmetric, &
+  LOGICAL :: Found, VecAsm, InitDiscontHandles, AxiSymmetric, &
       DG, DB, Newton, HaveFactors, DiffuseGray, Radiosity, Spectral, &
       HaveRadNewtonRelax, Converged, PostCalc = .FALSE., Stabilize, RadRankOne, RankOneActive, &
       RankOneGiven
@@ -297,16 +297,13 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   INTEGER :: LocalNodes
   LOGICAL :: HaveCheckLatentHeat, FirstSubstep
 
-  ! Thread-local handle storage indexed 1..nthr for LocalMatrixVec, LocalMatrix,
-  ! and LocalMatrixBC. Replaces SAVE+THREADPRIVATE; accessed via ASSOCIATE(tid).
-  ! VecConvVelo_h: 3-component per thread for LocalMatrixVec (Vec path).
-  ! LM_ConvVelo_h: scalar per thread for LocalMatrix (non-Vec path).
-  ! SAVEd on purpose: each ValueHandle_t owns a scratch ValueList_t that
-  ! ListInitElementKeyword allocates on first use and reuses afterwards. If the
-  ! arrays are re-created on every visit to this solver, that list is dropped
-  ! unfreed -- a leak of one list per handle per timestep. They are rebound to
-  ! the current solver's keywords through InitHandles on every visit, so keeping
-  ! them is also what the SAVE+THREADPRIVATE version effectively did.
+  ! The ValueHandle_t handles are initialized once per visit, in serial, before the
+  ! parallel regions (InitBulkHandles, InitBCHandles). They are shared by the threads:
+  ! the ListGetElement* routines keep the thread private state in the copies that the
+  ! handle has made for each thread. The VariableHandle_t handles below do not do that,
+  ! and are therefore still indexed 1..nthr and accessed via ASSOCIATE(tid).
+  ! VecConvVelo_h: 3 components for LocalMatrixVec (Vec path).
+  ! LM_ConvVelo_h: vector valued for LocalMatrix (non-Vec path).
   ! CondScalar_h is a SEPARATE handle from Cond_h even though both are bound to
   ! the same "Heat Conductivity" keyword: ListGetElementReal (the nodal Rdim/
   ! Rtensor rank probe used in LocalMatrixVec for the anisotropic case) and
@@ -331,18 +328,18 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   END TYPE HeatVecWork_t
   TYPE(HeatVecWork_t), ALLOCATABLE, SAVE :: VecWork(:)
 
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: &
-      Source_h(:), Cond_h(:), CondScalar_h(:), Cp_h(:), Rho_h(:), ConvFlag_h(:), &
-      VecConvVelo_h(:,:), PerfRate_h(:), PerfDens_h(:), PerfCp_h(:), &
-      PerfRefTemp_h(:), VolSource_h(:), OrigMesh_h(:), &
-      LM_ConvVelo_h(:), PlateSpeed_h(:), HTMult_h(:), JouleFlag_h(:), &
-      HeatFlux_h(:), HeatTrans_h(:), ExtTemp_h(:), Farfield_h(:), &
-      RadFlag_h(:), RadExtTemp_h(:), EmisBC_h(:), EmisMat_h(:), TorBC_h(:), &
-      InfBCFlag_h(:), InfBCText_h(:), &
-      CompressModel_h(:), SpecHeatRatio_h(:), RefTemp_h(:), HeatExpCoeff_h(:), &
-      RefPressure_h(:), PhaseModelEq_h(:), PhaseModelMat_h(:), Enthalpy_h(:), &
-      SpecEnthalpy_h(:), EnthRho_h(:), PhaseChangeFlag_h(:), PhaseVel1_h(:), &
-      PhaseVel2_h(:), PhaseVel3_h(:), PhaseLatentHeat_h(:), PhaseDensity_h(:)
+  TYPE(ValueHandle_t), SAVE :: &
+      Source_h, Cond_h, CondScalar_h, Cp_h, Rho_h, ConvFlag_h, &
+      VecConvVelo_h(3), PerfRate_h, PerfDens_h, PerfCp_h, &
+      PerfRefTemp_h, VolSource_h, OrigMesh_h, &
+      LM_ConvVelo_h, PlateSpeed_h, HTMult_h, JouleFlag_h, &
+      HeatFlux_h, HeatTrans_h, ExtTemp_h, Farfield_h, &
+      RadFlag_h, RadExtTemp_h, EmisBC_h, EmisMat_h, TorBC_h, &
+      InfBCFlag_h, InfBCText_h, &
+      CompressModel_h, SpecHeatRatio_h, RefTemp_h, HeatExpCoeff_h, &
+      RefPressure_h, PhaseModelEq_h, PhaseModelMat_h, Enthalpy_h, &
+      SpecEnthalpy_h, EnthRho_h, PhaseChangeFlag_h, PhaseVel1_h, &
+      PhaseVel2_h, PhaseVel3_h, PhaseLatentHeat_h, PhaseDensity_h
   ! PressureField_h is a SEPARATE handle from ConvField_h even though both are
   ! bound to the same "Flow Solution" variable: ListGetElementVectorSolutionVec
   ! and ListGetElementScalarSolutionVec each cache their own result under
@@ -367,7 +364,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   ! values instead of re-evaluating at tstep=-1, making the previous value
   ! equal the current one and the secant's numerator zero. Separate handles,
   ! each only ever called with one fixed tstep, avoid this entirely.
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: EnthalpyPrev_h(:), SpecEnthalpyPrev_h(:)
+  TYPE(ValueHandle_t), SAVE :: EnthalpyPrev_h, SpecEnthalpyPrev_h
 
   ! Per-element bubble history (current and previous timestep), needed to
   ! form a consistent BDF(1) time derivative for a condensed p-bubble: see
@@ -468,52 +465,15 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   !$ nthr = omp_get_max_threads()
 
   ! Allocated once, or again only if the thread count ever changes.
-  IF( .NOT. ALLOCATED( Source_h ) ) THEN
-    ALLOCATE( VecWork(nthr) )
-    ALLOCATE( Source_h(nthr), Cond_h(nthr), CondScalar_h(nthr), Cp_h(nthr), Rho_h(nthr), &
-        ConvFlag_h(nthr), VecConvVelo_h(3,nthr), PerfRate_h(nthr), &
-        PerfDens_h(nthr), PerfCp_h(nthr), PerfRefTemp_h(nthr), &
-        VolSource_h(nthr), OrigMesh_h(nthr), ConvField_h(nthr), &
-        LM_ConvVelo_h(nthr), PlateSpeed_h(nthr), HTMult_h(nthr), JouleFlag_h(nthr), &
-        HeatFlux_h(nthr), HeatTrans_h(nthr), ExtTemp_h(nthr), Farfield_h(nthr), &
-        RadFlag_h(nthr), RadExtTemp_h(nthr), EmisBC_h(nthr), EmisMat_h(nthr), &
-        TorBC_h(nthr), InfBCFlag_h(nthr), InfBCText_h(nthr), &
-        CompressModel_h(nthr), SpecHeatRatio_h(nthr), RefTemp_h(nthr), &
-        HeatExpCoeff_h(nthr), RefPressure_h(nthr), TempField_h(nthr), &
-        PrevFlowField_h(nthr), PressureField_h(nthr), MeshVeloField_h(nthr), &
-        PhaseModelEq_h(nthr), PhaseModelMat_h(nthr), Enthalpy_h(nthr), &
-        SpecEnthalpy_h(nthr), EnthRho_h(nthr), EnthalpyPrev_h(nthr), SpecEnthalpyPrev_h(nthr), &
-        PhaseChangeFlag_h(nthr), PhaseVel1_h(nthr), PhaseVel2_h(nthr), PhaseVel3_h(nthr), &
-        PhaseLatentHeat_h(nthr), PhaseDensity_h(nthr) )
-  ELSE IF( SIZE( Source_h ) /= nthr ) THEN
-    DEALLOCATE( VecWork )
-    ALLOCATE( VecWork(nthr) )
-    DEALLOCATE( Source_h, Cond_h, CondScalar_h, Cp_h, Rho_h, ConvFlag_h, VecConvVelo_h, &
-        PerfRate_h, PerfDens_h, PerfCp_h, PerfRefTemp_h, VolSource_h, &
-        OrigMesh_h, ConvField_h, LM_ConvVelo_h, PlateSpeed_h, HTMult_h, JouleFlag_h, &
-        HeatFlux_h, HeatTrans_h, ExtTemp_h, Farfield_h, RadFlag_h, RadExtTemp_h, &
-        EmisBC_h, EmisMat_h, TorBC_h, InfBCFlag_h, InfBCText_h, &
-        CompressModel_h, SpecHeatRatio_h, RefTemp_h, HeatExpCoeff_h, &
-        RefPressure_h, TempField_h, PrevFlowField_h, PressureField_h, MeshVeloField_h, &
-        PhaseModelEq_h, PhaseModelMat_h, Enthalpy_h, SpecEnthalpy_h, EnthRho_h, &
-        EnthalpyPrev_h, SpecEnthalpyPrev_h, &
-        PhaseChangeFlag_h, PhaseVel1_h, PhaseVel2_h, PhaseVel3_h, &
-        PhaseLatentHeat_h, PhaseDensity_h )
-    ALLOCATE( Source_h(nthr), Cond_h(nthr), CondScalar_h(nthr), Cp_h(nthr), Rho_h(nthr), &
-        ConvFlag_h(nthr), VecConvVelo_h(3,nthr), PerfRate_h(nthr), &
-        PerfDens_h(nthr), PerfCp_h(nthr), PerfRefTemp_h(nthr), &
-        VolSource_h(nthr), OrigMesh_h(nthr), ConvField_h(nthr), &
-        LM_ConvVelo_h(nthr), PlateSpeed_h(nthr), HTMult_h(nthr), JouleFlag_h(nthr), &
-        HeatFlux_h(nthr), HeatTrans_h(nthr), ExtTemp_h(nthr), Farfield_h(nthr), &
-        RadFlag_h(nthr), RadExtTemp_h(nthr), EmisBC_h(nthr), EmisMat_h(nthr), &
-        TorBC_h(nthr), InfBCFlag_h(nthr), InfBCText_h(nthr), &
-        CompressModel_h(nthr), SpecHeatRatio_h(nthr), RefTemp_h(nthr), &
-        HeatExpCoeff_h(nthr), RefPressure_h(nthr), TempField_h(nthr), &
-        PrevFlowField_h(nthr), PressureField_h(nthr), MeshVeloField_h(nthr), &
-        PhaseModelEq_h(nthr), PhaseModelMat_h(nthr), Enthalpy_h(nthr), &
-        SpecEnthalpy_h(nthr), EnthRho_h(nthr), EnthalpyPrev_h(nthr), SpecEnthalpyPrev_h(nthr), &
-        PhaseChangeFlag_h(nthr), PhaseVel1_h(nthr), PhaseVel2_h(nthr), PhaseVel3_h(nthr), &
-        PhaseLatentHeat_h(nthr), PhaseDensity_h(nthr) )
+  IF( ALLOCATED( ConvField_h ) ) THEN
+    IF( SIZE( ConvField_h ) /= nthr ) THEN
+      DEALLOCATE( VecWork, ConvField_h, TempField_h, PrevFlowField_h, &
+          PressureField_h, MeshVeloField_h )
+    END IF
+  END IF
+  IF( .NOT. ALLOCATED( ConvField_h ) ) THEN
+    ALLOCATE( VecWork(nthr), ConvField_h(nthr), TempField_h(nthr), PrevFlowField_h(nthr), &
+        PressureField_h(nthr), MeshVeloField_h(nthr) )
   END IF
 
   ! Per-element bubble history for the transient condensed-bubble case:
@@ -590,12 +550,13 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
 
     totelem = 0
 
+    ! The handles are initialized in serial, and then shared by the threads
+    CALL InitBulkHandles( VecAsm )
+
     !$OMP PARALLEL &
     !$OMP SHARED(Solver, Active, nColours, VecAsm) &
-    !$OMP PRIVATE(t, Element, n, nd, nb,col, InitHandles) &
+    !$OMP PRIVATE(t, Element, n, nd, nb,col) &
     !$OMP REDUCTION(+:totelem) DEFAULT(NONE)
-    InitHandles = .TRUE.
-
     DO col=1,nColours
 
       !$OMP SINGLE
@@ -611,9 +572,9 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
         nd = GetElementNOFDOFs(Element)
         nb = GetElementNOFBDOFs(Element)
         IF( VecAsm ) THEN
-          CALL LocalMatrixVec(  Element, n, nd+nb, nb, VecAsm, InitHandles )
+          CALL LocalMatrixVec(  Element, n, nd+nb, nb, VecAsm )
         ELSE
-          CALL LocalMatrix(  Element, n, nd+nb, nb, InitHandles )
+          CALL LocalMatrix(  Element, n, nd+nb, nb )
         END IF
       END DO
       !$OMP END DO
@@ -669,11 +630,12 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
     ! threads (see GetStringThreadSafe's comment in DefUtils.F90 for the full
     ! mechanism). Fixed at the source in ListCompareElementString itself, so no
     ! serialization is needed here.
+    CALL InitBCHandles()
+
     !$OMP PARALLEL &
     !$OMP SHARED(Active, Solver, nColours, VecAsm, RadiatorPowers ) &
-    !$OMP PRIVATE(t, Element, n, nd, nb, col, InitHandles, DiffuseGray) &
+    !$OMP PRIVATE(t, Element, n, nd, nb, col, DiffuseGray) &
     !$OMP DEFAULT(NONE)
-    InitHandles = .TRUE.
     DO col=1,nColours
       !$OMP SINGLE
       CALL Info(Caller,'Assembly of boundary colour: '//I2S(col),Level=10)
@@ -687,7 +649,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
           nd = GetElementNOFDOFs(Element)
           nb = GetElementNOFBDOFs(Element)
 
-          CALL LocalMatrixBC(  Element, n, nd+nb, nb, VecAsm, DiffuseGray, InitHandles )
+          CALL LocalMatrixBC(  Element, n, nd+nb, nb, VecAsm, DiffuseGray )
           IF( DiffuseGray ) THEN
             CALL LocalMatrixDiffuseGray(  Element, n, nd+nb, nb )
           END IF
@@ -835,6 +797,132 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
  END IF
 
 CONTAINS
+
+!------------------------------------------------------------------------------
+!> Initialize the handles of the bulk assembly. This is done in serial, before the
+!> parallel region, as the handles are shared by the threads.
+!------------------------------------------------------------------------------
+  SUBROUTINE InitBulkHandles( VecAsm )
+!------------------------------------------------------------------------------
+    LOGICAL, INTENT(IN) :: VecAsm
+    INTEGER :: i, tid
+    CHARACTER(LEN=MAX_NAME_LEN) :: str
+    LOGICAL :: Found
+!------------------------------------------------------------------------------
+    CALL ListInitElementKeyword( Source_h,'Body Force','Heat Source')
+    CALL ListInitElementKeyword( VolSource_h,'Body Force','Volumetric Heat Source')
+    CALL ListInitElementKeyword( Cond_h,'Material','Heat Conductivity')
+    CALL ListInitElementKeyword( Cp_h,'Material','Heat Capacity')
+    CALL ListInitElementKeyword( Rho_h,'Material','Density')
+    CALL ListInitElementKeyword( HTMult_h,'Material','Heat Transfer Multiplier')
+    CALL ListInitElementKeyword( JouleFlag_h,'Body Force','Joule Heat')
+    CALL ListInitElementKeyword( CompressModel_h,'Material','Compressibility Model')
+    CALL ListInitElementKeyword( SpecHeatRatio_h,'Material','Specific Heat Ratio')
+    CALL ListInitElementKeyword( RefTemp_h,'Material','Reference Temperature')
+    CALL ListInitElementKeyword( HeatExpCoeff_h,'Material','Heat Expansion Coefficient')
+    CALL ListInitElementKeyword( RefPressure_h,'Material','Reference Pressure')
+    CALL ListInitElementKeyword( ConvFlag_h,'Equation','Convection')
+
+    CALL ListInitElementKeyword( PerfRate_h,'Body Force','Perfusion Rate')
+    CALL ListInitElementKeyword( PerfDens_h,'Body Force','Perfusion Density')
+    CALL ListInitElementKeyword( PerfRefTemp_h,'Body Force','Perfusion Reference Temperature')
+    CALL ListInitElementKeyword( PerfCp_h,'Body Force','Perfusion Heat Capacity')
+    CALL ListInitElementKeyword( OrigMesh_h,'Equation','Convection Original Mesh')
+
+    IF( VecAsm ) THEN
+      ! CondScalar_h is a separate handle from Cond_h, see above
+      CALL ListInitElementKeyword( CondScalar_h,'Material','Heat Conductivity')
+
+      IF( ListCheckPresentAnyMaterial( Model,'Draw Velocity' ) ) THEN
+        CALL Fatal(Caller,'Vectorized assembly not implemented for "Draw Velocity"')
+      END IF
+      DO i=1,3
+        CALL ListInitElementKeyword( VecConvVelo_h(i),'Material','Convection Velocity '//I2S(i))
+      END DO
+    ELSE
+      CALL ListInitElementKeyword( LM_ConvVelo_h,'Material','Convection Velocity',InitVec3D=.TRUE.)
+      CALL ListInitElementKeyword( PlateSpeed_h,'Material','Draw Velocity')
+    END IF
+
+    ! Phase Change Model "Spatial 2" (DiffuseConvectiveAnisotropic.F90's
+    ! PhaseChange branch): checked at Equation level first, then Material,
+    ! matching HeatSolve.F90's own two-tier lookup. Enthalpy_h/SpecEnthalpy_h
+    ! are evaluated at element NODES (not Gauss points, unlike every other
+    ! handle here) via a one-hot Basis trick, since the model needs a
+    ! piecewise-linear nodal Enthalpy field to form its gradient the same
+    ! way Temperature's own gradient is formed. EnthRho_h is a dedicated
+    ! Density handle for that same nodal use: sharing Rho_h (already used at
+    ! Gauss-point resolution elsewhere) would hit the same handle-caching
+    ! hazard as the ConvField_h/PressureField_h split above.
+    CALL ListInitElementKeyword( PhaseModelEq_h,'Equation','Phase Change Model')
+    CALL ListInitElementKeyword( PhaseModelMat_h,'Material','Phase Change Model')
+    CALL ListInitElementKeyword( Enthalpy_h,'Material','Enthalpy')
+    CALL ListInitElementKeyword( SpecEnthalpy_h,'Material','Specific Enthalpy')
+    CALL ListInitElementKeyword( EnthRho_h,'Material','Density')
+    CALL ListInitElementKeyword( EnthalpyPrev_h,'Material','Enthalpy')
+    CALL ListInitElementKeyword( SpecEnthalpyPrev_h,'Material','Specific Enthalpy')
+
+    ! The variable handles still have a copy for each thread
+    str = GetString( Params, 'Temperature Convection Field', Found )
+    IF(.NOT. Found ) str = 'Flow Solution'
+    DO tid=1,nthr
+      CALL ListInitElementVariable( ConvField_h(tid), str )
+      CALL ListInitElementVariable( PrevFlowField_h(tid), str, tStep=-1 )
+      CALL ListInitElementVariable( PressureField_h(tid), str )
+      CALL ListInitElementVariable( TempField_h(tid), UVariable=Solver % Variable )
+
+      ! ALE: the convective transport (and the pressure-work term) is relative
+      ! to the moving mesh, not the lab frame. "Mesh Velocity" may legitimately
+      ! not exist, in which case the subtraction is skipped.
+      CALL ListInitElementVariable( MeshVeloField_h(tid), 'Mesh Velocity' )
+    END DO
+
+  END SUBROUTINE InitBulkHandles
+
+
+!------------------------------------------------------------------------------
+!> Initialize the handles of the boundary assembly, in serial.
+!------------------------------------------------------------------------------
+  SUBROUTINE InitBCHandles()
+!------------------------------------------------------------------------------
+    CALL ListInitElementKeyword( HeatFlux_h,'Boundary Condition','Heat Flux')
+    CALL ListInitElementKeyword( HeatTrans_h,'Boundary Condition','Heat Transfer Coefficient')
+    CALL ListInitElementKeyword( ExtTemp_h,'Boundary Condition','External Temperature')
+    CALL ListInitElementKeyword( Farfield_h,'Boundary Condition','Farfield Temperature')
+    CALL ListInitElementKeyword( RadFlag_h,'Boundary Condition','Radiation')
+    CALL ListInitElementKeyword( RadExtTemp_h,'Boundary Condition','Radiation External Temperature')
+    CALL ListInitElementKeyword( EmisBC_h,'Boundary Condition','Emissivity')
+    CALL ListInitElementKeyword( EmisMat_h,'Material','Emissivity')
+    CALL ListInitElementKeyword( TorBC_h,'Boundary Condition','Radiator BC')
+
+    ! "Infinity BC <variable>[ Offset]", e.g. "Infinity BC Temperature": a
+    ! far-field Robin condition whose conductance is derived from the
+    ! parent element's own conductivity and the boundary's distance from
+    ! the coordinate origin -- see AddHeatFluxBC and DiffuseConvectiveBoundary
+    ! (DiffuseConvectiveAnisotropic.F90).
+    CALL ListInitElementKeyword( Cond_h,'Material','Heat Conductivity')
+    CALL ListInitElementKeyword( InfBCFlag_h,'Boundary Condition', &
+        'Infinity BC '//TRIM(GetVarName(Solver % Variable)))
+    CALL ListInitElementKeyword( InfBCText_h,'Boundary Condition', &
+        'Infinity BC '//TRIM(GetVarName(Solver % Variable))//' Offset')
+
+    ! "Phase Change" BC: the boundary between a pulled solid/liquid marks a
+    ! moving Stefan interface, and this adds the latent-heat flux carried
+    ! across it, -k dT/dn = rho*L*(v.n). "Phase Velocity 1/2/3" default to
+    ! zero when absent, so a sif that only sets "Phase Change" to mark the
+    ! interface for another solver adds no extra term here.
+    CALL ListInitElementKeyword( PhaseChangeFlag_h,'Boundary Condition','Phase Change')
+    CALL ListInitElementKeyword( PhaseVel1_h,'Boundary Condition','Phase Velocity 1')
+    CALL ListInitElementKeyword( PhaseVel2_h,'Boundary Condition','Phase Velocity 2')
+    CALL ListInitElementKeyword( PhaseVel3_h,'Boundary Condition','Phase Velocity 3')
+    ! Density and Latent Heat should come from the same (solid or liquid)
+    ! parent side; ListGetElementRealParent's left/right search order is
+    ! only a heuristic, same as Cond_h/EmisMat_h above.
+    CALL ListInitElementKeyword( PhaseLatentHeat_h,'Material','Latent Heat')
+    CALL ListInitElementKeyword( PhaseDensity_h,'Material','Density')
+
+  END SUBROUTINE InitBCHandles
+
 
 !------------------------------------------------------------------------------
 !> "Check Latent Heat Release": has any node crossed a "Phase Change
@@ -1043,7 +1131,7 @@ CONTAINS
 !------------------------------------------------------------------------------
 ! Assembly of the matrix entries arising from the bulk elements. SIMD version.
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrixVec( Element, n, nd, nb, VecAsm, InitHandles )
+  SUBROUTINE LocalMatrixVec( Element, n, nd, nb, VecAsm )
 !------------------------------------------------------------------------------
     USE LinearForms
     USE Differentials, ONLY: JouleHeat
@@ -1052,7 +1140,6 @@ CONTAINS
     INTEGER, INTENT(IN) :: n, nd, nb
     TYPE(Element_t), POINTER :: Element
     LOGICAL, INTENT(IN) :: VecAsm
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     REAL(KIND=dp), ALLOCATABLE :: Basis(:,:),dBasisdx(:,:,:), DetJVec(:)
     REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:)
@@ -1134,100 +1221,11 @@ CONTAINS
     !$ tid = omp_get_thread_num() + 1
 
     ASSOCIATE( &
-        Source_h      => Source_h(tid),     Cond_h        => Cond_h(tid),      &
-        CondScalar_h  => CondScalar_h(tid), &
-        Cp_h          => Cp_h(tid),         Rho_h         => Rho_h(tid),       &
-        ConvFlag_h    => ConvFlag_h(tid),   ConvVelo_h    => VecConvVelo_h(:,tid), &
-        PerfRate_h    => PerfRate_h(tid),   PerfDens_h    => PerfDens_h(tid),   &
-        PerfCp_h      => PerfCp_h(tid),     PerfRefTemp_h => PerfRefTemp_h(tid),&
-        VolSource_h   => VolSource_h(tid),  OrigMesh_h    => OrigMesh_h(tid),   &
-        ConvField_h   => ConvField_h(tid),  HTMult_h      => HTMult_h(tid),     &
-        JouleFlag_h   => JouleFlag_h(tid), &
-        CompressModel_h => CompressModel_h(tid), SpecHeatRatio_h => SpecHeatRatio_h(tid), &
-        RefTemp_h     => RefTemp_h(tid),    HeatExpCoeff_h => HeatExpCoeff_h(tid), &
-        RefPressure_h => RefPressure_h(tid), TempField_h  => TempField_h(tid),  &
+        ConvVelo_h    => VecConvVelo_h, &
+        ConvField_h   => ConvField_h(tid), TempField_h => TempField_h(tid), &
         PrevFlowField_h => PrevFlowField_h(tid), PressureField_h => PressureField_h(tid), &
-        MeshVeloField_h => MeshVeloField_h(tid), &
-        PhaseModelEq_h => PhaseModelEq_h(tid), PhaseModelMat_h => PhaseModelMat_h(tid), &
-        Enthalpy_h => Enthalpy_h(tid), SpecEnthalpy_h => SpecEnthalpy_h(tid), &
-        EnthRho_h => EnthRho_h(tid), EnthalpyPrev_h => EnthalpyPrev_h(tid), &
-        SpecEnthalpyPrev_h => SpecEnthalpyPrev_h(tid) )
+        MeshVeloField_h => MeshVeloField_h(tid) )
 
-    ! This InitHandles flag might be false on threaded 1st call
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( Source_h,'Body Force','Heat Source')
-      CALL ListInitElementKeyword( VolSource_h,'Body Force','Volumetric Heat Source')
-      CALL ListInitElementKeyword( Cond_h,'Material','Heat Conductivity')
-      CALL ListInitElementKeyword( CondScalar_h,'Material','Heat Conductivity')
-      CALL ListInitElementKeyword( Cp_h,'Material','Heat Capacity')
-      CALL ListInitElementKeyword( Rho_h,'Material','Density')
-      CALL ListInitElementKeyword( HTMult_h,'Material','Heat Transfer Multiplier')
-      CALL ListInitElementKeyword( JouleFlag_h,'Body Force','Joule Heat')
-      CALL ListInitElementKeyword( CompressModel_h,'Material','Compressibility Model')
-      CALL ListInitElementKeyword( SpecHeatRatio_h,'Material','Specific Heat Ratio')
-      CALL ListInitElementKeyword( RefTemp_h,'Material','Reference Temperature')
-      CALL ListInitElementKeyword( HeatExpCoeff_h,'Material','Heat Expansion Coefficient')
-      CALL ListInitElementKeyword( RefPressure_h,'Material','Reference Pressure')
-
-      IF( ListCheckPresentAnyMaterial( Model,'Draw Velocity' ) ) THEN
-        CALL Fatal(Caller,'Vectorized assembly not implemented for "Draw Velocity"')
-      END IF
-
-      CALL ListInitElementKeyword( ConvFlag_h,'Equation','Convection')
-      DO i=1,3
-        CALL ListInitElementKeyword( ConvVelo_h(i),'Material','Convection Velocity '//I2S(i))
-      END DO
-
-      ! GetStringThreadSafe, not GetString: this InitHandles block runs once
-      ! per thread, concurrently, near the start of the parallel region (see
-      ! the note on GetStringThreadSafe in DefUtils.F90 -- GetString's
-      ! ALLOCATABLE deferred-length result races on gfortran's file-scope
-      ! static hidden length under concurrent calls).
-      CALL GetStringThreadSafe( Params, 'Temperature Convection Field', str, Found )
-      IF(.NOT. Found ) str = 'Flow Solution'
-      CALL ListInitElementVariable( ConvField_h, str )
-      CALL ListInitElementVariable( PrevFlowField_h, str, tStep=-1 )
-      CALL ListInitElementVariable( PressureField_h, str )
-      CALL ListInitElementVariable( TempField_h, UVariable=Solver % Variable )
-
-      ! ALE: the convective transport (and the pressure-work term below) is
-      ! relative to the moving mesh, not the lab frame -- HeatSolve.F90
-      ! subtracts "Mesh Velocity" from the convection velocity for exactly
-      ! this reason (AddHeatFluxBC/bulk assembly both use Velo = U - MeshVelo,
-      ! see DiffuseConvectiveCompose). May legitimately not exist (no mesh
-      ! motion in this case), in which case the subtraction below is skipped.
-      CALL ListInitElementVariable( MeshVeloField_h, 'Mesh Velocity' )
-
-      CALL ListInitElementKeyword( PerfRate_h,'Body Force','Perfusion Rate')
-      CALL ListInitElementKeyword( PerfDens_h,'Body Force','Perfusion Density')
-      CALL ListInitElementKeyword( PerfRefTemp_h,'Body Force','Perfusion Reference Temperature')
-      CALL ListInitElementKeyword( PerfCp_h,'Body Force','Perfusion Heat Capacity')
-
-      CALL ListInitElementKeyword( OrigMesh_h,'Equation','Convection Original Mesh')
-
-      ! Phase Change Model "Spatial 2" (DiffuseConvectiveAnisotropic.F90's
-      ! PhaseChange branch): checked at Equation level first, then Material,
-      ! matching HeatSolve.F90's own two-tier lookup. Enthalpy_h/SpecEnthalpy_h
-      ! are evaluated at element NODES (not Gauss points, unlike every other
-      ! handle here) via a one-hot Basis trick below, since the model needs a
-      ! piecewise-linear nodal Enthalpy field to form its gradient the same
-      ! way Temperature's own gradient is formed -- an IP-interpolated value
-      ! would not support that. EnthRho_h is a dedicated Density handle for
-      ! that same nodal use: sharing Rho_h (already used at Gauss-point
-      ! resolution elsewhere in this routine) would hit the same handle-
-      ! caching hazard as the ConvField_h/PressureField_h split above, since
-      ! it is keyed only by element identity, blind to the point count/Basis
-      ! shape a given call asks for.
-      CALL ListInitElementKeyword( PhaseModelEq_h,'Equation','Phase Change Model')
-      CALL ListInitElementKeyword( PhaseModelMat_h,'Material','Phase Change Model')
-      CALL ListInitElementKeyword( Enthalpy_h,'Material','Enthalpy')
-      CALL ListInitElementKeyword( SpecEnthalpy_h,'Material','Specific Enthalpy')
-      CALL ListInitElementKeyword( EnthRho_h,'Material','Density')
-      CALL ListInitElementKeyword( EnthalpyPrev_h,'Material','Enthalpy')
-      CALL ListInitElementKeyword( SpecEnthalpyPrev_h,'Material','Specific Enthalpy')
-
-      InitHandles = .FALSE.
-    END IF
 
     IF( UseLocalMatrixCopy( Solver, Element % ElementIndex ) ) GOTO 10
 
@@ -1706,21 +1704,17 @@ CONTAINS
     REAL(KIND=dp) :: NodalPrevTemp(n), NodalEnthalpyPrev(n), NodalRho(n), EnthFracNodal(n)
     INTEGER :: p, k
 !------------------------------------------------------------------------------
-    ASSOCIATE( &
-        PhaseModelEq_h => PhaseModelEq_h(tid), PhaseModelMat_h => PhaseModelMat_h(tid), &
-        Enthalpy_h => Enthalpy_h(tid), SpecEnthalpy_h => SpecEnthalpy_h(tid), &
-        EnthRho_h => EnthRho_h(tid), EnthalpyPrev_h => EnthalpyPrev_h(tid), &
-        SpecEnthalpyPrev_h => SpecEnthalpyPrev_h(tid), TempField_h => TempField_h(tid) )
+    ASSOCIATE( TempField_h => TempField_h(tid) )
 
     DoPhaseChange = .FALSE.
     UseGradient = .FALSE.
 
     PhaseSpatial2 = ListCompareElementString( PhaseModelEq_h,'spatial 2',Element,GotPhaseEq )
     IF( GotPhaseEq ) THEN
-      PhaseModelStr = PhaseModelEq_h % CValue(1:PhaseModelEq_h % CValueLen)
+      PhaseModelStr = ListGetElementString( PhaseModelEq_h, Element )
     ELSE
       PhaseSpatial2 = ListCompareElementString( PhaseModelMat_h,'spatial 2',Element,GotPhaseMat )
-      IF( GotPhaseMat ) PhaseModelStr = PhaseModelMat_h % CValue(1:PhaseModelMat_h % CValueLen)
+      IF( GotPhaseMat ) PhaseModelStr = ListGetElementString( PhaseModelMat_h, Element )
     END IF
 
     PhaseSpatial1 = .FALSE.
@@ -2008,14 +2002,13 @@ CONTAINS
 !------------------------------------------------------------------------------
 ! Assembly of the matrix entries arising from the bulk elements. Not vectorized.
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrix( Element, n, nd, nb, InitHandles )
+  SUBROUTINE LocalMatrix( Element, n, nd, nb )
 !------------------------------------------------------------------------------
     USE Differentials, ONLY: JouleHeat
     USE MaterialModels, ONLY: Incompressible, PerfectGas1, Thermal
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: n, nd, nb
     TYPE(Element_t), POINTER :: Element
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: Basis(nd),dBasisdx(nd,nd)
     REAL(KIND=dp) :: MASS(nd,nd), STIFF(nd,nd), FORCE(nd)
@@ -2061,75 +2054,11 @@ CONTAINS
     !$ tid = omp_get_thread_num() + 1
 
     ASSOCIATE( &
-        Source_h      => Source_h(tid),       Cond_h        => Cond_h(tid),          &
-        Cp_h          => Cp_h(tid),           Rho_h         => Rho_h(tid),           &
-        ConvFlag_h    => ConvFlag_h(tid),     ConvVelo_h    => LM_ConvVelo_h(tid),   &
-        PlateSpeed_h  => PlateSpeed_h(tid),   PerfRate_h    => PerfRate_h(tid),       &
-        PerfDens_h    => PerfDens_h(tid),     PerfCp_h      => PerfCp_h(tid),         &
-        PerfRefTemp_h => PerfRefTemp_h(tid),  VolSource_h   => VolSource_h(tid),      &
-        OrigMesh_h    => OrigMesh_h(tid),     ConvField_h   => ConvField_h(tid),      &
-        HTMult_h      => HTMult_h(tid),       CompressModel_h => CompressModel_h(tid), &
-        JouleFlag_h   => JouleFlag_h(tid), &
-        SpecHeatRatio_h => SpecHeatRatio_h(tid), RefTemp_h   => RefTemp_h(tid),       &
-        HeatExpCoeff_h => HeatExpCoeff_h(tid), RefPressure_h => RefPressure_h(tid),   &
-        TempField_h   => TempField_h(tid),    PrevFlowField_h => PrevFlowField_h(tid), &
-        PressureField_h => PressureField_h(tid), MeshVeloField_h => MeshVeloField_h(tid), &
-        PhaseModelEq_h => PhaseModelEq_h(tid), PhaseModelMat_h => PhaseModelMat_h(tid), &
-        Enthalpy_h => Enthalpy_h(tid), SpecEnthalpy_h => SpecEnthalpy_h(tid), &
-        EnthRho_h => EnthRho_h(tid), EnthalpyPrev_h => EnthalpyPrev_h(tid), &
-        SpecEnthalpyPrev_h => SpecEnthalpyPrev_h(tid) )
+        ConvVelo_h    => LM_ConvVelo_h, &
+        ConvField_h   => ConvField_h(tid), TempField_h => TempField_h(tid), &
+        PrevFlowField_h => PrevFlowField_h(tid), PressureField_h => PressureField_h(tid), &
+        MeshVeloField_h => MeshVeloField_h(tid) )
 
-    ! This InitHandles flag might be false on threaded 1st call
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( Source_h,'Body Force','Heat Source')
-      CALL ListInitElementKeyword( VolSource_h,'Body Force','Volumetric Heat Source')
-      CALL ListInitElementKeyword( Cond_h,'Material','Heat Conductivity')
-      CALL ListInitElementKeyword( Cp_h,'Material','Heat Capacity')
-      CALL ListInitElementKeyword( Rho_h,'Material','Density')
-      CALL ListInitElementKeyword( HTMult_h,'Material','Heat Transfer Multiplier')
-      CALL ListInitElementKeyword( JouleFlag_h,'Body Force','Joule Heat')
-      CALL ListInitElementKeyword( CompressModel_h,'Material','Compressibility Model')
-      CALL ListInitElementKeyword( SpecHeatRatio_h,'Material','Specific Heat Ratio')
-      CALL ListInitElementKeyword( RefTemp_h,'Material','Reference Temperature')
-      CALL ListInitElementKeyword( HeatExpCoeff_h,'Material','Heat Expansion Coefficient')
-      CALL ListInitElementKeyword( RefPressure_h,'Material','Reference Pressure')
-
-      CALL ListInitElementKeyword( ConvFlag_h,'Equation','Convection')
-
-      CALL ListInitElementKeyword( ConvVelo_h,'Material','Convection Velocity',InitVec3D=.TRUE.)
-      CALL ListInitElementKeyword( PlateSpeed_h,'Material','Draw Velocity')
-
-      ! GetStringThreadSafe, not GetString: see the matching comment in
-      ! LocalMatrixVec.
-      CALL GetStringThreadSafe( Params, 'Temperature Convection Field', str, Found )
-      IF(.NOT. Found ) str = 'Flow Solution'
-      CALL ListInitElementVariable( ConvField_h, str )
-      CALL ListInitElementVariable( PrevFlowField_h, str, tStep=-1 )
-      CALL ListInitElementVariable( PressureField_h, str )
-      CALL ListInitElementVariable( TempField_h, UVariable=Solver % Variable )
-
-      ! ALE: see the matching comment in LocalMatrixVec.
-      CALL ListInitElementVariable( MeshVeloField_h, 'Mesh Velocity' )
-
-      CALL ListInitElementKeyword( PerfRate_h,'Body Force','Perfusion Rate')
-      CALL ListInitElementKeyword( PerfDens_h,'Body Force','Perfusion Density')
-      CALL ListInitElementKeyword( PerfRefTemp_h,'Body Force','Perfusion Reference Temperature')
-      CALL ListInitElementKeyword( PerfCp_h,'Body Force','Perfusion Heat Capacity')
-
-      CALL ListInitElementKeyword( OrigMesh_h,'Equation','Convection Original Mesh')
-
-      ! Phase Change Model "Spatial 2" -- see the matching comment in
-      ! LocalMatrixVec.
-      CALL ListInitElementKeyword( PhaseModelEq_h,'Equation','Phase Change Model')
-      CALL ListInitElementKeyword( PhaseModelMat_h,'Material','Phase Change Model')
-      CALL ListInitElementKeyword( Enthalpy_h,'Material','Enthalpy')
-      CALL ListInitElementKeyword( SpecEnthalpy_h,'Material','Specific Enthalpy')
-      CALL ListInitElementKeyword( EnthRho_h,'Material','Density')
-      CALL ListInitElementKeyword( EnthalpyPrev_h,'Material','Enthalpy')
-      CALL ListInitElementKeyword( SpecEnthalpyPrev_h,'Material','Specific Enthalpy')
-
-      InitHandles = .FALSE.
-    END IF
 
     IF( UseLocalMatrixCopy( Solver, Element % ElementIndex ) ) GOTO 20
 
@@ -2506,13 +2435,12 @@ CONTAINS
 ! Assembly of the matrix entries arising from the Neumann and Robin conditions.
 ! Also farfield condition and idealized radiation are treated here.
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrixBC( Element, n, nd, nb, VecAsm, DiffuseGray, InitHandles )
+  SUBROUTINE LocalMatrixBC( Element, n, nd, nb, VecAsm, DiffuseGray )
 !------------------------------------------------------------------------------
     IMPLICIT NONE
     INTEGER :: n, nd, nb
     TYPE(Element_t), POINTER :: Element
     LOGICAL :: VecAsm, DiffuseGray
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: F,C,Weight, T0, &
         RadC, RadF, RadText, Text, Emis, AssFrac
@@ -2525,7 +2453,6 @@ CONTAINS
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(ValueList_t), POINTER :: BC
 
-    INTEGER :: tid
     TYPE(Nodes_t) :: Nodes
     ! Handles live in parent scope as thread-indexed arrays; see ASSOCIATE below.
 !------------------------------------------------------------------------------
@@ -2537,63 +2464,7 @@ CONTAINS
     BC => GetBC(Element)
     IF (.NOT.ASSOCIATED(BC) ) RETURN
 
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
 
-    ASSOCIATE( &
-        HeatFlux_h   => HeatFlux_h(tid),   HeatTrans_h  => HeatTrans_h(tid),  &
-        ExtTemp_h    => ExtTemp_h(tid),     Farfield_h   => Farfield_h(tid),   &
-        RadFlag_h    => RadFlag_h(tid),     RadExtTemp_h => RadExtTemp_h(tid),  &
-        EmisBC_h     => EmisBC_h(tid),      EmisMat_h    => EmisMat_h(tid),    &
-        TorBC_h      => TorBC_h(tid),       Cond_h       => Cond_h(tid),      &
-        InfBCFlag_h  => InfBCFlag_h(tid),   InfBCText_h  => InfBCText_h(tid), &
-        PhaseChangeFlag_h => PhaseChangeFlag_h(tid), PhaseVel1_h => PhaseVel1_h(tid), &
-        PhaseVel2_h  => PhaseVel2_h(tid),   PhaseVel3_h  => PhaseVel3_h(tid), &
-        PhaseLatentHeat_h => PhaseLatentHeat_h(tid), PhaseDensity_h => PhaseDensity_h(tid) )
-
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( HeatFlux_h,'Boundary Condition','Heat Flux')
-      CALL ListInitElementKeyword( HeatTrans_h,'Boundary Condition','Heat Transfer Coefficient')
-      CALL ListInitElementKeyword( ExtTemp_h,'Boundary Condition','External Temperature')
-      CALL ListInitElementKeyword( Farfield_h,'Boundary Condition','Farfield Temperature')
-      CALL ListInitElementKeyword( RadFlag_h,'Boundary Condition','Radiation')
-      CALL ListInitElementKeyword( RadExtTemp_h,'Boundary Condition','Radiation External Temperature')
-      CALL ListInitElementKeyword( EmisBC_h,'Boundary Condition','Emissivity')
-      CALL ListInitElementKeyword( EmisMat_h,'Material','Emissivity')
-      CALL ListInitElementKeyword( TorBC_h,'Boundary Condition','Radiator BC')
-
-      ! "Infinity BC <variable>[ Offset]", e.g. "Infinity BC Temperature": a
-      ! far-field Robin condition whose conductance is derived from the
-      ! parent element's own conductivity and the boundary's distance from
-      ! the coordinate origin -- see HeatSolve.F90's AddHeatFluxBC and
-      ! DiffuseConvectiveBoundary (DiffuseConvectiveAnisotropic.F90).
-      CALL ListInitElementKeyword( Cond_h,'Material','Heat Conductivity')
-      CALL ListInitElementKeyword( InfBCFlag_h,'Boundary Condition', &
-          'Infinity BC '//TRIM(GetVarName(Solver % Variable)))
-      CALL ListInitElementKeyword( InfBCText_h,'Boundary Condition', &
-          'Infinity BC '//TRIM(GetVarName(Solver % Variable))//' Offset')
-
-      ! "Phase Change" BC: the boundary between a pulled solid/liquid marks a
-      ! moving Stefan interface, and this adds the latent-heat flux carried
-      ! across it, -k dT/dn = rho*L*(v.n) -- matching HeatSolveLegacy's own
-      ! "Phase Change" AddHeatFluxBC branch. "Phase Velocity 1/2/3" default to
-      ! zero when absent, so a sif that only sets "Phase Change" to mark the
-      ! interface for another solver (e.g. SteadyPhaseChange, which supplies
-      ! its own "Heat Flux" via a real MeltingHeat procedure instead) adds no
-      ! extra term here.
-      CALL ListInitElementKeyword( PhaseChangeFlag_h,'Boundary Condition','Phase Change')
-      CALL ListInitElementKeyword( PhaseVel1_h,'Boundary Condition','Phase Velocity 1')
-      CALL ListInitElementKeyword( PhaseVel2_h,'Boundary Condition','Phase Velocity 2')
-      CALL ListInitElementKeyword( PhaseVel3_h,'Boundary Condition','Phase Velocity 3')
-      ! Density and Latent Heat should come from the same (solid or liquid)
-      ! parent side; ListGetElementRealParent's left/right search order is
-      ! only a heuristic (it remembers which side last succeeded), same as
-      ! Cond_h/EmisMat_h above, not an exact same-side guarantee.
-      CALL ListInitElementKeyword( PhaseLatentHeat_h,'Material','Latent Heat')
-      CALL ListInitElementKeyword( PhaseDensity_h,'Material','Density')
-
-      InitHandles = .FALSE.
-    END IF
 
     ! In parallel if we have halo the same BC element may occur several times.
     ! Fetch here the fraction of the assembly to be accounted in this occurrence.
@@ -2783,7 +2654,6 @@ CONTAINS
       CALL DefaultUpdateEquations(STIFF,FORCE,UElement=Element,VecAssembly=VecAsm)
     END IF
 
-    END ASSOCIATE
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrixBC
 !------------------------------------------------------------------------------

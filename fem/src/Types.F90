@@ -651,16 +651,39 @@ MODULE Types
    END TYPE VariableTable_t
 
 
+   ! One entry of the table of a ValueHandle_t. There is an entry for each list of the
+   ! section that the handle refers to (bodies, materials, boundary conditions, ...).
+   ! The entries are created when the handle is initialized and never changed afterwards,
+   ! so they may be used by all the threads at the same time.
+   !----------------------------------------------------------------------
+   TYPE ValueHandleEntry_t
+     TYPE(ValueList_t), POINTER :: List => NULL()
+     ! The keyword in the list, null if the keyword is not given in this list
+     TYPE(ValueListEntry_t), POINTER :: Ptr => NULL()
+     INTEGER :: Rdim = 0
+     LOGICAL :: GlobalInList = .FALSE.
+     LOGICAL :: EvaluateAtIp = .FALSE.
+     LOGICAL :: SomeVarAtIp = .FALSE.
+     INTEGER :: VarCount = 0
+     TYPE(VariableTable_t), POINTER :: VarTable(:) => NULL()
+   END TYPE ValueHandleEntry_t
+
    ! This is a tentative data type to speed up the retrieval of parameters
    ! at elements.
+   !
+   ! A handle is initialized once, outside the parallel regions, by ListInitElementKeyword.
+   ! The ListGetElement* routines cache information in the handle and are therefore not thread
+   ! safe on a shared handle by themselves. For this reason the handle has a copy of itself for
+   ! each thread to work with (Work for the scalar and tensor valued routines, and WorkVec for
+   ! ListGetElementRealVec). The copies are indexed 1,2,...,nWork by the thread number plus one.
+   ! There is a copy for each thread unless ThreadWork=.FALSE. is given in the initialization.
+   ! In that case there is just one copy, and each thread should have a handle of its own.
    !----------------------------------------------------------------------
    TYPE ValueHandle_t
      INTEGER :: ValueType = -1
      INTEGER :: SectionType = -1
-     INTEGER :: ListId = -9999
      LOGICAL :: BulkElement
      TYPE(Element_t), POINTER :: Element => NULL()
-     TYPE(ValueList_t), POINTER :: List => NULL()
      TYPE(ValueList_t), POINTER :: Ptr  => NULL()
      TYPE(Nodes_t), POINTER :: Nodes => NULL()
      INTEGER, POINTER :: Indexes => NULL()
@@ -673,7 +696,6 @@ MODULE Types
      INTEGER :: ParNo = 0
      INTEGER :: IValue, DefIValue = 0
      REAL(KIND=dp) :: RValue, DefRValue = 0.0_dp
-     INTEGER :: Rdim = 0
      REAL(KIND=dp), POINTER :: RTensor(:,:) => NULL()
      REAL(KIND=dp), POINTER :: RTensorValues(:,:,:) => NULL()
      LOGICAL :: LValue, DefLValue = .FALSE.
@@ -685,20 +707,28 @@ MODULE Types
      LOGICAL :: AllocationsDone = .FALSE.
      LOGICAL :: ConstantEverywhere = .FALSE.
      LOGICAL :: GlobalEverywhere = .FALSE.
-     LOGICAL :: GlobalInList = .FALSE.
      LOGICAL :: EvaluateAtIP = .FALSE.
-     LOGICAL :: SomeVarAtIp = .FALSE.
      LOGICAL :: SomewhereEvaluateAtIP = .FALSE.
      LOGICAL :: NotPresentAnywhere = .FALSE.
      LOGICAL :: UnfoundFatal = .FALSE.
      REAL(KIND=dp) :: minv, maxv
      LOGICAL :: GotMinv = .FALSE., GotMaxv = .FALSE.
-     TYPE(VariableTable_t) :: VarTable(32)
-     INTEGER :: VarCount = 0
      INTEGER :: IntVarCount = 0
      TYPE(ValueHandle_t), POINTER :: HandleIm => NULL()
      TYPE(ValueHandle_t), POINTER :: Handle2 => NULL()
      TYPE(ValueHandle_t), POINTER :: Handle3 => NULL()
+     ! The table of the lists of the section of the keyword, see ValueHandleEntry_t. 
+     ! BodyMap gives the index of the list for each body, and BCMap the index of the material
+     ! list for each boundary condition that has the material. 
+     INTEGER :: nEntry = 0
+     TYPE(ValueHandleEntry_t), POINTER :: Entry(:) => NULL()
+     INTEGER, POINTER :: BodyMap(:) => NULL()
+     INTEGER, POINTER :: BCMap(:) => NULL()
+     ! The latest entry that was used, in the work space of a thread
+     INTEGER :: LastIdx = 0
+     INTEGER :: nWork = 0
+     TYPE(ValueHandle_t), POINTER :: Work(:) => NULL()
+     TYPE(ValueHandle_t), POINTER :: WorkVec(:) => NULL()
    END TYPE ValueHandle_t
 
 

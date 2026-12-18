@@ -226,23 +226,18 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
   REAL(KIND=dp) :: Norm
   INTEGER :: n, nb, nd, t, active, dim, RelOrder
   INTEGER :: iter, maxiter, nColours, col, totelem, nthr
-  LOGICAL :: Found, VecAsm, InitHandles, AxiSymmetric, HarmonicMode
+  LOGICAL :: Found, VecAsm, AxiSymmetric, HarmonicMode
   TYPE(ValueList_t), POINTER :: Params
   TYPE(Mesh_t), POINTER :: Mesh
   CHARACTER(*), PARAMETER :: Caller = 'StatCurrentSolver'
 
-  ! Per-thread handle/cache storage for LocalMatrixVec, LocalMatrix and
-  ! LocalMatrixBC — NOT THREADPRIVATE (Windows/GCC emutls bug inherits the
-  ! master's ALLOCATABLE/POINTER THREADPRIVATE data into workers instead of
-  ! giving independent copies). Allocated once below, right after nthr is
-  ! known; each local subroutine only ever touches its own thread's slot.
-  ! SAVEd: each ValueHandle_t owns a scratch ValueList_t that is allocated on
-  ! first use and reused. Re-creating these arrays on every visit to the solver
-  ! dropped those lists unfreed, one per handle per timestep.
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: VecSourceCoeff_h(:), VecCondCoeff_h(:), VecEpsCoeff_h(:)
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: SourceCoeff_h(:), CondCoeff_h(:), EpsCoeff_h(:)
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: Flux_h(:), Robin_h(:), Ext_h(:), Farfield_h(:)
-  REAL(KIND=dp), ALLOCATABLE, SAVE :: VecEps0(:), Eps0(:)
+  ! The handles are initialized in serial before the parallel regions and shared by
+  ! the threads: the ListGetElement* routines keep the thread private state in the
+  ! copies that the handle has made for each thread.
+  TYPE(ValueHandle_t), SAVE :: VecSourceCoeff_h, VecCondCoeff_h, VecEpsCoeff_h
+  TYPE(ValueHandle_t), SAVE :: SourceCoeff_h, CondCoeff_h, EpsCoeff_h
+  TYPE(ValueHandle_t), SAVE :: Flux_h, Robin_h, Ext_h, Farfield_h
+  REAL(KIND=dp) :: Eps0
 !------------------------------------------------------------------------------
 
   INTERFACE
@@ -298,19 +293,6 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
   nthr = 1
   !$ nthr = omp_get_max_threads()
 
-  IF( ALLOCATED( VecSourceCoeff_h ) ) THEN
-    IF( SIZE( VecSourceCoeff_h ) /= nthr ) THEN
-      DEALLOCATE( VecSourceCoeff_h, VecCondCoeff_h, VecEpsCoeff_h, VecEps0, &
-          SourceCoeff_h, CondCoeff_h, EpsCoeff_h, Eps0, &
-          Flux_h, Robin_h, Ext_h, Farfield_h )
-    END IF
-  END IF
-  IF( .NOT. ALLOCATED( VecSourceCoeff_h ) ) THEN
-    ALLOCATE( VecSourceCoeff_h(nthr), VecCondCoeff_h(nthr), VecEpsCoeff_h(nthr), VecEps0(nthr), &
-        SourceCoeff_h(nthr), CondCoeff_h(nthr), EpsCoeff_h(nthr), Eps0(nthr), &
-        Flux_h(nthr), Robin_h(nthr), Ext_h(nthr), Farfield_h(nthr) )
-  END IF
-
   nColours = GetNOFColours(Solver)
 
   HarmonicMode = ListGetLogical( Params,'Harmonic Mode', Found )
@@ -339,11 +321,27 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
 
     totelem = 0
 
+    ! Initialize the handles in serial, they are shared by the threads
+    CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Source')
+    CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity', &
+        UnfoundFatal=.NOT. VecAsm )
+    CALL ListInitElementKeyword( EpsCoeff_h,'Material','Relative Permittivity')
+    IF( VecAsm ) THEN
+      CALL ListInitElementKeyword( VecSourceCoeff_h,'Body Force','Current Source')
+      CALL ListInitElementKeyword( VecCondCoeff_h,'Material','Electric Conductivity')
+      CALL ListInitElementKeyword( VecEpsCoeff_h,'Material','Relative Permittivity')
+    END IF
+    Found = .FALSE.
+    IF( ASSOCIATED( Model % Constants ) ) THEN
+      Eps0 = ListGetCReal( Model % Constants,'Permittivity Of Vacuum',Found )
+    END IF
+    IF( .NOT. Found ) Eps0 = 8.854187817d-12
+
     CALL ResetTimer( Caller//'BulkAssembly' )
 
     !$OMP PARALLEL &
     !$OMP SHARED(Solver, Active, nColours, VecAsm) &
-    !$OMP PRIVATE(t, Element, n, nd, nb,col, InitHandles) &
+    !$OMP PRIVATE(t, Element, n, nd, nb,col) &
     !$OMP REDUCTION(+:totelem) DEFAULT(NONE)
 
     DO col=1,nColours
@@ -353,7 +351,6 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
       Active = GetNOFActive(Solver)
       !$OMP END SINGLE
 
-      InitHandles = .TRUE.
       !$OMP DO
       DO t=1,Active
         Element => GetActiveElement(t)
@@ -362,9 +359,9 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
         nd = GetElementNOFDOFs(Element)
         nb = GetElementNOFBDOFs(Element)
         IF( VecAsm ) THEN
-          CALL LocalMatrixVec(  Element, n, nd+nb, nb, VecAsm, InitHandles )
+          CALL LocalMatrixVec(  Element, n, nd+nb, nb, VecAsm )
         ELSE
-          CALL LocalMatrix(  Element, n, nd+nb, nb, InitHandles )
+          CALL LocalMatrix(  Element, n, nd+nb, nb )
         END IF
       END DO
       !$OMP END DO
@@ -379,11 +376,16 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
     nColours = GetNOFBoundaryColours(Solver)
 
     CALL Info(Caller,'Performing boundary element assembly',Level=12)
+    CALL ListInitElementKeyword( Flux_h,'Boundary Condition','Current Density')
+    CALL ListInitElementKeyword( Robin_h,'Boundary Condition','External Conductivity')
+    CALL ListInitElementKeyword( Ext_h,'Boundary Condition','External Potential')
+    CALL ListInitElementKeyword( Farfield_h,'Boundary Condition','Farfield Potential')
+
     CALL ResetTimer(Caller//'BCAssembly')
 
     !$OMP PARALLEL &
     !$OMP SHARED(Active, Solver, nColours, VecAsm) &
-    !$OMP PRIVATE(t, Element, n, nd, nb, col, InitHandles) &
+    !$OMP PRIVATE(t, Element, n, nd, nb, col) &
     !$OMP REDUCTION(+:totelem) DEFAULT(NONE)
     DO col=1,nColours
       !$OMP SINGLE
@@ -391,7 +393,6 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
       Active = GetNOFBoundaryActive(Solver)
       !$OMP END SINGLE
 
-      InitHandles = .TRUE.
       !$OMP DO
       DO t=1,Active
         Element => GetBoundaryElement(t)
@@ -401,7 +402,7 @@ SUBROUTINE StatCurrentSolver( Model,Solver,dt,Transient )
           n  = GetElementNOFNodes(Element)
           nd = GetElementNOFDOFs(Element)
           nb = GetElementNOFBDOFs(Element)
-          CALL LocalMatrixBC(  Element, n, nd+nb, nb, VecAsm, InitHandles )
+          CALL LocalMatrixBC(  Element, n, nd+nb, nb, VecAsm )
         END IF
       END DO
       !$OMP END DO
@@ -436,14 +437,13 @@ CONTAINS
 
 ! Assembly of the matrix entries arising from the bulk elements. SIMD version.
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrixVec( Element, n, nd, nb, VecAsm, InitHandles )
+  SUBROUTINE LocalMatrixVec( Element, n, nd, nb, VecAsm )
 !------------------------------------------------------------------------------
     USE LinearForms
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: n, nd, nb
     TYPE(Element_t), POINTER :: Element
     LOGICAL, INTENT(IN) :: VecAsm
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     REAL(KIND=dp), ALLOCATABLE :: Basis(:,:),dBasisdx(:,:,:), DetJVec(:)
     REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:)
@@ -452,7 +452,7 @@ CONTAINS
     REAL(KIND=dp), ALLOCATABLE :: CondGvec(:,:)
     REAL(KIND=dp) :: weight, A, CondScalarDummy
     LOGICAL :: Stat,Found, Pref
-    INTEGER :: i,j,t,p,q,dim,ngp,allocstat,tid,CondRank
+    INTEGER :: i,j,t,p,q,dim,ngp,allocstat,CondRank
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
     ! Handles/Eps0 live in parent scope as thread-indexed arrays; see ASSOCIATE below.
@@ -460,31 +460,14 @@ CONTAINS
     !DIR$ ATTRIBUTES ALIGN:64 :: MASS, STIFF, FORCE
 !------------------------------------------------------------------------------
 
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
-
-    ! CondScalarCoeff_h aliases the plain, tensor-capable handle array also used by
+    ! CondScalarCoeff_h aliases the plain, tensor-capable handle also used by
     ! LocalMatrix (bound here, in the outer ASSOCIATE, before the inner one shadows
     ! the bare name "CondCoeff_h" with the isotropic-only Vec handle). It is used
     ! below only to probe/evaluate an anisotropic "Electric Conductivity", since
     ! ListGetElementRealVec has no tensor support and would Fatal on a rank>0 entry.
-    ASSOCIATE( CondScalarCoeff_h => CondCoeff_h(tid) )
-    ASSOCIATE( SourceCoeff_h => VecSourceCoeff_h(tid), CondCoeff_h => VecCondCoeff_h(tid), &
-        EpsCoeff_h => VecEpsCoeff_h(tid), Eps0 => VecEps0(tid) )
-
-    ! This InitHandles flag might be false on threaded 1st call
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Source')
-      CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity')
-      CALL ListInitElementKeyword( CondScalarCoeff_h,'Material','Electric Conductivity')
-      CALL ListInitElementKeyword( EpsCoeff_h,'Material','Relative Permittivity')
-      Found = .FALSE.
-      IF( ASSOCIATED( Model % Constants ) ) THEN
-        Eps0 = ListGetCReal( Model % Constants,'Permittivity Of Vacuum',Found )
-      END IF
-      IF( .NOT. Found ) Eps0 = 8.854187817d-12
-      InitHandles = .FALSE.
-    END IF
+    ASSOCIATE( CondScalarCoeff_h => CondCoeff_h )
+    ASSOCIATE( SourceCoeff_h => VecSourceCoeff_h, CondCoeff_h => VecCondCoeff_h, &
+        EpsCoeff_h => VecEpsCoeff_h )
 
     dim = CoordinateSystemDimension()
 
@@ -603,12 +586,11 @@ CONTAINS
 !------------------------------------------------------------------------------
 ! Assembly of the matrix entries arising from the bulk elements. Not vectorized.
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrix( Element, n, nd, nb, InitHandles )
+  SUBROUTINE LocalMatrix( Element, n, nd, nb )
 !------------------------------------------------------------------------------
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: n, nd, nb
     TYPE(Element_t), POINTER :: Element
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:)
     REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:)
@@ -617,30 +599,12 @@ CONTAINS
     REAL(KIND=dp), POINTER :: CondTensor(:,:)
     REAL(KIND=dp), ALLOCATABLE :: CondG(:,:)
     LOGICAL :: Stat,Found
-    INTEGER :: i,j,t,p,q,dim,m,allocstat,CondRank,tid
+    INTEGER :: i,j,t,p,q,dim,m,allocstat,CondRank
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
     ! Handles/Eps0 live in parent scope as thread-indexed arrays; see ASSOCIATE below.
 !------------------------------------------------------------------------------
 
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
-
-    ASSOCIATE( SourceCoeff_h => SourceCoeff_h(tid), CondCoeff_h => CondCoeff_h(tid), &
-        EpsCoeff_h => EpsCoeff_h(tid), Eps0 => Eps0(tid) )
-
-    ! This InitHandles flag might be false on threaded 1st call
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Source')
-      CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity',UnfoundFatal=.TRUE.)
-      CALL ListInitElementKeyword( EpsCoeff_h,'Material','Relative Permittivity')
-      Found = .FALSE.
-      IF( ASSOCIATED( Model % Constants ) ) THEN
-        Eps0 = ListGetCReal( Model % Constants,'Permittivity Of Vacuum',Found )
-      END IF
-      IF( .NOT. Found ) Eps0 = 8.854187817d-12
-      InitHandles = .FALSE.
-    END IF
 
     dim = CoordinateSystemDimension()
 
@@ -720,7 +684,6 @@ CONTAINS
 
     CALL DefaultUpdateEquations(STIFF,FORCE,UElement=Element, VecAssembly=VecAsm)
 
-    END ASSOCIATE
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrix
 !------------------------------------------------------------------------------
@@ -728,19 +691,18 @@ CONTAINS
 
 ! Assembly of the matrix entries arising from the Neumann and Robin conditions.
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrixBC( Element, n, nd, nb, VecAsm, InitHandles )
+  SUBROUTINE LocalMatrixBC( Element, n, nd, nb, VecAsm )
 !------------------------------------------------------------------------------
     IMPLICIT NONE
     INTEGER :: n, nd, nb
     TYPE(Element_t), POINTER :: Element
     LOGICAL :: VecAsm
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: F,C,Ext, Weight
     REAL(KIND=dp) :: Basis(nd),DetJ,Coord(3),Normal(3)
     REAL(KIND=dp) :: STIFF(nd,nd), FORCE(nd), LOAD(n)
     LOGICAL :: Stat,Found,RobinBC
-    INTEGER :: i,t,p,q,dim,tid
+    INTEGER :: i,t,p,q,dim
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(ValueList_t), POINTER :: BC
     TYPE(Nodes_t) :: Nodes
@@ -749,19 +711,6 @@ CONTAINS
     BC => GetBC(Element)
     IF (.NOT.ASSOCIATED(BC) ) RETURN
 
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
-
-    ASSOCIATE( Flux_h => Flux_h(tid), Robin_h => Robin_h(tid), &
-        Ext_h => Ext_h(tid), Farfield_h => Farfield_h(tid) )
-
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( Flux_h,'Boundary Condition','Current Density')
-      CALL ListInitElementKeyword( Robin_h,'Boundary Condition','External Conductivity')
-      CALL ListInitElementKeyword( Ext_h,'Boundary Condition','External Potential')
-      CALL ListInitElementKeyword( Farfield_h,'Boundary Condition','Farfield Potential')
-      InitHandles = .FALSE.
-    END IF
 
     dim = CoordinateSystemDimension()
 
@@ -822,7 +771,6 @@ CONTAINS
 
     CALL DefaultUpdateEquations(STIFF,FORCE,UElement=Element,VecAssembly=VecAsm)
 
-    END ASSOCIATE
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrixBC
 !------------------------------------------------------------------------------
@@ -850,8 +798,8 @@ SUBROUTINE StatCurrentSolver_post( Model,Solver,dt,Transient )
 ! Local variables
 !------------------------------------------------------------------------------
   TYPE(Element_t),POINTER :: Element
-  INTEGER :: i, dofs, n, nb, nd, t, active, CondRank, nthr
-  LOGICAL :: Found, InitHandles
+  INTEGER :: i, dofs, n, nb, nd, t, active, CondRank
+  LOGICAL :: Found
   TYPE(Mesh_t), POINTER :: Mesh
   REAL(KIND=dp), ALLOCATABLE :: WeightVector(:),MASS(:,:),FORCE(:,:),&
       PotInteg(:),PotVol(:)
@@ -863,13 +811,9 @@ SUBROUTINE StatCurrentSolver_post( Model,Solver,dt,Transient )
   REAL(KIND=dp) :: HeatingTot, Voltot
   REAL(KIND=dp), POINTER :: CondTensor(:,:)
 
-  ! Per-thread handle/cache storage for LocalPostAssembly; see StatCurrentSolver
-  ! above for why this is not THREADPRIVATE.
-  ! SAVEd: each ValueHandle_t owns a scratch ValueList_t that is allocated on
-  ! first use and reused. Re-creating these arrays on every visit to the solver
-  ! dropped those lists unfreed, one per handle per timestep.
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: SourceCoeff_h(:), CondCoeff_h(:), EpsCoeff_h(:)
-  REAL(KIND=dp), ALLOCATABLE, SAVE :: Eps0(:)
+  ! The handles are initialized in serial and shared by the threads
+  TYPE(ValueHandle_t), SAVE :: SourceCoeff_h, CondCoeff_h, EpsCoeff_h
+  REAL(KIND=dp) :: Eps0
 
 
   TYPE PostVars_t
@@ -963,15 +907,14 @@ SUBROUTINE StatCurrentSolver_post( Model,Solver,dt,Transient )
   n = Mesh % MaxElementDOFs
   ALLOCATE( MASS(n,n), FORCE(8,n) ) ! 1+1+3+3 components for force
 
-  nthr = 1
-  !$ nthr = omp_get_max_threads()
-  IF( ALLOCATED( SourceCoeff_h ) ) THEN
-    IF( SIZE( SourceCoeff_h ) /= nthr ) &
-        DEALLOCATE( SourceCoeff_h, CondCoeff_h, EpsCoeff_h, Eps0 )
+  CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Source')
+  CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity')
+  CALL ListInitElementKeyword( EpsCoeff_h,'Material','Relative Permittivity')
+  Found = .FALSE.
+  IF( ASSOCIATED( Model % Constants ) ) THEN
+    Eps0 = ListGetCReal( Model % Constants,'Permittivity Of Vacuum',Found )
   END IF
-  IF( .NOT. ALLOCATED( SourceCoeff_h ) ) THEN
-    ALLOCATE( SourceCoeff_h(nthr), CondCoeff_h(nthr), EpsCoeff_h(nthr), Eps0(nthr) )
-  END IF
+  IF( .NOT. Found ) Eps0 = 8.854187817d-12
 
   CALL Info(Caller,'Calculating local field values',Level=12)
   HeatingTot = 0.0_dp
@@ -979,13 +922,11 @@ SUBROUTINE StatCurrentSolver_post( Model,Solver,dt,Transient )
 
   !$OMP PARALLEL &
   !$OMP SHARED(Solver, Active) &
-  !$OMP PRIVATE(t,Element, n, InitHandles, MASS, FORCE)
+  !$OMP PRIVATE(t,Element, n, MASS, FORCE)
 
   !$OMP SINGLE
   Active = GetNOFActive(Solver)
   !$OMP END SINGLE
-  InitHandles = .TRUE.
-
   !$OMP DO
   DO t = 1, Active
     Element => GetActiveElement(t)
@@ -993,7 +934,7 @@ SUBROUTINE StatCurrentSolver_post( Model,Solver,dt,Transient )
       IF( ParEnv % MyPe /= Element % PartIndex ) CYCLE
     END IF
     n  = GetElementNOFNodes(Element)
-    CALL LocalPostAssembly( Element, n, InitHandles, MASS, FORCE )
+    CALL LocalPostAssembly( Element, n, MASS, FORCE )
     CALL LocalPostSolve( Element, n, MASS, FORCE )
   END DO
   !$OMP END DO
@@ -1035,12 +976,11 @@ SUBROUTINE StatCurrentSolver_post( Model,Solver,dt,Transient )
 
 CONTAINS
 
-  SUBROUTINE LocalPostAssembly( Element, n, InitHandles, MASS, FORCE )
+  SUBROUTINE LocalPostAssembly( Element, n, MASS, FORCE )
 !------------------------------------------------------------------------------
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: n
     TYPE(Element_t), POINTER :: Element
-    LOGICAL, INTENT(INOUT) :: InitHandles
     REAL(KIND=dp) :: MASS(:,:), FORCE(:,:)
 !------------------------------------------------------------------------------
     REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:),ElementPot(:)
@@ -1048,30 +988,12 @@ CONTAINS
     REAL(KIND=dp) :: SourceAtIp, EpsAtIp, CondAtIp, DetJ
     REAL(KIND=dp) :: Grad(3), CondGrad(3), Heat
     LOGICAL :: Stat,Found
-    INTEGER :: i,j,t,p,q,dim,m,allocstat,tid
+    INTEGER :: i,j,t,p,q,dim,m,allocstat
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t) :: Nodes
     ! Handles/Eps0 live in parent scope as thread-indexed arrays; see ASSOCIATE below.
 !------------------------------------------------------------------------------
 
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
-
-    ASSOCIATE( SourceCoeff_h => SourceCoeff_h(tid), CondCoeff_h => CondCoeff_h(tid), &
-        EpsCoeff_h => EpsCoeff_h(tid), Eps0 => Eps0(tid) )
-
-    ! This InitHandles flag might be false on threaded 1st call
-    IF( InitHandles ) THEN
-      CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Source')
-      CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity')
-      CALL ListInitElementKeyword( EpsCoeff_h,'Material','Relative Permittivity')
-      Found = .FALSE.
-      IF( ASSOCIATED( Model % Constants ) ) THEN
-        Eps0 = ListGetCReal( Model % Constants,'Permittivity Of Vacuum',Found )
-      END IF
-      IF( .NOT. Found ) Eps0 = 8.854187817d-12
-      InitHandles = .FALSE.
-    END IF
 
     dim = CoordinateSystemDimension()
 
@@ -1185,7 +1107,6 @@ CONTAINS
       !$OMP END CRITICAL
     END IF
 
-    END ASSOCIATE
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalPostAssembly
 !------------------------------------------------------------------------------

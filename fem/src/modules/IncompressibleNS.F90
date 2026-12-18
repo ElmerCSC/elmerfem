@@ -64,14 +64,10 @@ MODULE IncompressibleLocalForms
   ! elements read each other's bubbles. Only nb of the MaxBDOFs slots in a
   ! block are written; the rest stay zero.
 
-  ! Per-thread handle/cache storage for LocalBulkMatrix and EffectiveViscosityVec.
-  ! NOT THREADPRIVATE (Windows/GCC emutls bug inherits master's ALLOCATABLE/POINTER
-  ! THREADPRIVATE data into workers instead of giving independent copies). Instead,
-  ! this is a plain module-level array indexed by omp_get_thread_num()+1; each thread
-  ! only ever touches its own slot in the parallel bulk-assembly loop. Slot 1 is filled
-  ! by the serial InitHandles=.TRUE. pass (element 1); IncompressibleNSSolver then
-  ! broadcasts slot 1 to all other slots before the parallel region starts, so every
-  ! thread enters with identical resolved handle configuration.
+  ! Handles and cached settings of LocalBulkMatrix and EffectiveViscosityVec. They are
+  ! initialized once per assembly by the serial InitHandles=.TRUE. pass over element 1,
+  ! and then shared by the threads: the ListGetElement* routines keep the thread
+  ! private state in the copies that each handle has made for the threads.
   TYPE :: NSHandles_t
     TYPE(ValueHandle_t) :: Dens_h, Load_h(3)
     TYPE(ValueHandle_t) :: PorousRes_h, PorousResC_h(3)
@@ -96,7 +92,7 @@ MODULE IncompressibleLocalForms
     ! Subtracted from the convecting velocity, as FlowSolve.F90 does.
     TYPE(Variable_t), POINTER :: MeshVeloVar => NULL()
   END TYPE NSHandles_t
-  TYPE(NSHandles_t), ALLOCATABLE :: NSHandles(:)
+  TYPE(NSHandles_t), SAVE :: NSHandles
 
   ! The exported Shearrate/Viscosity/Viscosity Weight fields are GLOBAL mesh
   ! variables that the assembly accumulates into, so they must be zeroed exactly
@@ -234,7 +230,7 @@ CONTAINS
         JAC(ntot*(dim+1),ntot*(dim+1) )
 
     INTEGER :: t, i, j, k, p, q, ngp, allocstat, elemdim
-    INTEGER :: DOFs, tid, nProbe
+    INTEGER :: DOFs, nProbe
     REAL(KIND=dp) :: Kfam, hStab, VNorm, PeStab
     ! Set by LCondensate when the candidate rule the probe is walking cannot
     ! integrate the bubble block; see there.
@@ -246,19 +242,17 @@ CONTAINS
 !------------------------------------------------------------------------------
 
     ! Dens_h/Load_h and (inside EffectiveViscosityVec) the viscosity handles live in
-    ! NSHandles(tid) — a per-thread slot, not SAVE/THREADPRIVATE. See NSHandles_t above.
-    tid = 1
-    !$ tid = OMP_GET_THREAD_NUM() + 1
+    ! NSHandles — a per-thread slot, not SAVE/THREADPRIVATE. See NSHandles_t above.
 
-    ASSOCIATE( Dens_h => NSHandles(tid) % Dens_h, Load_h => NSHandles(tid) % Load_h, &
-        PorousRes_h => NSHandles(tid) % PorousRes_h, PorousResC_h => NSHandles(tid) % PorousResC_h, &
-        CompressModel_h => NSHandles(tid) % CompressModel_h, &
-        HeatExpansionCoeff_h => NSHandles(tid) % HeatExpansionCoeff_h, &
-        CompressRefTemp_h => NSHandles(tid) % CompressRefTemp_h, &
-        Boussinesq_h => NSHandles(tid) % Boussinesq_h, &
-        SpecHeatRatio_h => NSHandles(tid) % SpecHeatRatio_h, &
-        HeatCapacity_h => NSHandles(tid) % HeatCapacity_h, &
-        RefPressure_h => NSHandles(tid) % RefPressure_h )
+    ASSOCIATE( Dens_h => NSHandles % Dens_h, Load_h => NSHandles % Load_h, &
+        PorousRes_h => NSHandles % PorousRes_h, PorousResC_h => NSHandles % PorousResC_h, &
+        CompressModel_h => NSHandles % CompressModel_h, &
+        HeatExpansionCoeff_h => NSHandles % HeatExpansionCoeff_h, &
+        CompressRefTemp_h => NSHandles % CompressRefTemp_h, &
+        Boussinesq_h => NSHandles % Boussinesq_h, &
+        SpecHeatRatio_h => NSHandles % SpecHeatRatio_h, &
+        HeatCapacity_h => NSHandles % HeatCapacity_h, &
+        RefPressure_h => NSHandles % RefPressure_h )
 
     CALL GetElementNodesVec( Nodes )
     STIFF = 0._dp
@@ -327,9 +321,9 @@ CONTAINS
       CALL ListInitElementKeyword( SpecHeatRatio_h,'Material','Specific Heat Ratio',DefRValue=5._dp/3._dp)
       CALL ListInitElementKeyword( HeatCapacity_h,'Material','Heat Capacity')
       CALL ListInitElementKeyword( RefPressure_h,'Material','Reference Pressure',DefRValue=0._dp)
-      NSHandles(tid) % CompressTempVar => &
+      NSHandles % CompressTempVar => &
           VariableGet( CurrentModel % Mesh % Variables,'Temperature',ThisOnly=.TRUE.)
-      NSHandles(tid) % MeshVeloVar => &
+      NSHandles % MeshVeloVar => &
           VariableGet( CurrentModel % Mesh % Variables,'Mesh Velocity',ThisOnly=.TRUE.)
     END IF
 
@@ -445,8 +439,8 @@ CONTAINS
     MeshVeloOn = .FALSE.
     VeloVec = 0._dp
     IF( .NOT. LinearAssembly ) VeloVec(1:ngp,1:dim) = VeloPresVec(1:ngp,1:dim)
-    IF( .NOT. StokesFlow .AND. ASSOCIATED( NSHandles(tid) % MeshVeloVar ) ) THEN
-      ASSOCIATE( MVar => NSHandles(tid) % MeshVeloVar )
+    IF( .NOT. StokesFlow .AND. ASSOCIATED( NSHandles % MeshVeloVar ) ) THEN
+      ASSOCIATE( MVar => NSHandles % MeshVeloVar )
         NodalMeshVelo = 0._dp
         DO i = 1, n
           k = MVar % Perm( Element % NodeIndexes(i) )
@@ -485,7 +479,7 @@ CONTAINS
     ! what each does with it (and, for Perfect Gas, with dTempdx too) differs
     ! below.
     IF( ThermalCompressible .OR. BoussinesqOn .OR. PerfectGasCompressible ) THEN
-      IF( .NOT. ASSOCIATED( NSHandles(tid) % CompressTempVar ) ) THEN
+      IF( .NOT. ASSOCIATED( NSHandles % CompressTempVar ) ) THEN
         CALL Fatal(Caller,'"Compressibility Model = Thermal"/"Perfect Gas" and Body Force '// &
             '"Boussinesq" require a solved "Temperature" field')
       END IF
@@ -493,7 +487,7 @@ CONTAINS
       HeatExpansionCoeffVal = ListGetElementReal( HeatExpansionCoeff_h, Element = Element )
       CompressRefTempVal = ListGetElementReal( CompressRefTemp_h, Element = Element )
 
-      ASSOCIATE( TempVar => NSHandles(tid) % CompressTempVar )
+      ASSOCIATE( TempVar => NSHandles % CompressTempVar )
         DO i = 1, n
           k = TempVar % Perm( Element % NodeIndexes(i) )
           IF( k > 0 ) THEN
@@ -1767,27 +1761,26 @@ CONTAINS
       REAL(KIND=dp) :: hSmag
       CHARACTER(*), PARAMETER :: Caller = 'EffectiveViscosityVec'
 
-      ! All handle/cache state lives in NSHandles(tid) (see NSHandles_t, module scope)
-      ! — not SAVE/THREADPRIVATE. "tid" is host-associated from LocalBulkMatrix.
+      ! All handle/cache state lives in NSHandles (see NSHandles_t, module scope)
       ASSOCIATE( &
-          Visc_h => NSHandles(tid) % Visc_h, ViscModel_h => NSHandles(tid) % ViscModel_h, &
-          ViscExp_h => NSHandles(tid) % ViscExp_h, ViscCritical_h => NSHandles(tid) % ViscCritical_h, &
-          ViscNominal_h => NSHandles(tid) % ViscNominal_h, ViscDiff_h => NSHandles(tid) % ViscDiff_h, &
-          ViscTrans_h => NSHandles(tid) % ViscTrans_h, ViscYasuda_h => NSHandles(tid) % ViscYasuda_h, &
-          ViscSmag_h => NSHandles(tid) % ViscSmag_h, &
-          ViscGlenExp_h => NSHandles(tid) % ViscGlenExp_h, ViscGlenFactor_h => NSHandles(tid) % ViscGlenFactor_h, &
-          ViscArrSet_h => NSHandles(tid) % ViscArrSet_h, ViscArr_h => NSHandles(tid) % ViscArr_h, &
-          ViscTLimit_h => NSHandles(tid) % ViscTLimit_h, ViscRate1_h => NSHandles(tid) % ViscRate1_h, &
-          ViscRate2_h => NSHandles(tid) % ViscRate2_h, ViscEne1_h => NSHandles(tid) % ViscEne1_h, &
-          ViscEne2_h => NSHandles(tid) % ViscEne2_h, ViscTemp_h => NSHandles(tid) % ViscTemp_h, &
-          R => NSHandles(tid) % R, NewtonRelax => NSHandles(tid) % NewtonRelax, &
-          ConstantVisc => NSHandles(tid) % ConstantVisc, Visited => NSHandles(tid) % Visited, &
-          GotRelax => NSHandles(tid) % GotRelax, &
-          SaveShear => NSHandles(tid) % SaveShear, SaveVisc => NSHandles(tid) % SaveVisc, &
-          SaveWeight => NSHandles(tid) % SaveWeight )
+          Visc_h => NSHandles % Visc_h, ViscModel_h => NSHandles % ViscModel_h, &
+          ViscExp_h => NSHandles % ViscExp_h, ViscCritical_h => NSHandles % ViscCritical_h, &
+          ViscNominal_h => NSHandles % ViscNominal_h, ViscDiff_h => NSHandles % ViscDiff_h, &
+          ViscTrans_h => NSHandles % ViscTrans_h, ViscYasuda_h => NSHandles % ViscYasuda_h, &
+          ViscSmag_h => NSHandles % ViscSmag_h, &
+          ViscGlenExp_h => NSHandles % ViscGlenExp_h, ViscGlenFactor_h => NSHandles % ViscGlenFactor_h, &
+          ViscArrSet_h => NSHandles % ViscArrSet_h, ViscArr_h => NSHandles % ViscArr_h, &
+          ViscTLimit_h => NSHandles % ViscTLimit_h, ViscRate1_h => NSHandles % ViscRate1_h, &
+          ViscRate2_h => NSHandles % ViscRate2_h, ViscEne1_h => NSHandles % ViscEne1_h, &
+          ViscEne2_h => NSHandles % ViscEne2_h, ViscTemp_h => NSHandles % ViscTemp_h, &
+          R => NSHandles % R, NewtonRelax => NSHandles % NewtonRelax, &
+          ConstantVisc => NSHandles % ConstantVisc, Visited => NSHandles % Visited, &
+          GotRelax => NSHandles % GotRelax, &
+          SaveShear => NSHandles % SaveShear, SaveVisc => NSHandles % SaveVisc, &
+          SaveWeight => NSHandles % SaveWeight )
       ! ShearVar/ViscVar/WeightVar are reassigned (=>) below, so they cannot be ASSOCIATE
       ! names (Fortran does not let an associate-name for a POINTER component be
-      ! re-pointed) — referenced via NSHandles(tid)%... directly instead.
+      ! re-pointed) — referenced via NSHandles%... directly instead.
 
       IF(InitHandles ) THEN
         CALL Info(Caller,'Initializing handles for viscosity models',Level=8)
@@ -1847,48 +1840,48 @@ CONTAINS
           END IF
         END IF
 
-        NSHandles(tid) % ShearVar => VariableGet( CurrentModel % Mesh % Variables,'Shearrate',ThisOnly=.TRUE.)
-        SaveShear = ASSOCIATED(NSHandles(tid) % ShearVar)
+        NSHandles % ShearVar => VariableGet( CurrentModel % Mesh % Variables,'Shearrate',ThisOnly=.TRUE.)
+        SaveShear = ASSOCIATED(NSHandles % ShearVar)
         Found = .FALSE.
         IF(SaveShear) THEN
-          IF(NSHandles(tid) % ShearVar % TYPE == Variable_on_gauss_points ) THEN
+          IF(NSHandles % ShearVar % TYPE == Variable_on_gauss_points ) THEN
             CALL Info(Caller,'Saving "Shearrate" on ip points!',Level=10)
-          ELSE IF( NSHandles(tid) % ShearVar % TYPE == Variable_on_elements ) THEN
+          ELSE IF( NSHandles % ShearVar % TYPE == Variable_on_elements ) THEN
             CALL Info(Caller,'Saving "Shearrate" on elements!',Level=10)
-          ELSE IF( NSHandles(tid) % ShearVar % TYPE == Variable_on_nodes ) THEN
+          ELSE IF( NSHandles % ShearVar % TYPE == Variable_on_nodes ) THEN
             CALL Info(Caller,'Saving "Shearrate" on nodes!',Level=10)
             Found = .TRUE.
           ELSE
             CALL Fatal(Caller,'Invalid field type for "Shearrate"!')
           END IF
-          IF(.NOT. ViscVarsZeroed) NSHandles(tid) % ShearVar % Values = 0.0_dp
+          IF(.NOT. ViscVarsZeroed) NSHandles % ShearVar % Values = 0.0_dp
         END IF
 
-        NSHandles(tid) % ViscVar => VariableGet( CurrentModel % Mesh % Variables,'Viscosity',ThisOnly=.TRUE.)
-        SaveVisc = ASSOCIATED(NSHandles(tid) % ViscVar)
+        NSHandles % ViscVar => VariableGet( CurrentModel % Mesh % Variables,'Viscosity',ThisOnly=.TRUE.)
+        SaveVisc = ASSOCIATED(NSHandles % ViscVar)
         IF(SaveVisc) THEN
-          IF(NSHandles(tid) % ViscVar % TYPE == Variable_on_gauss_points ) THEN
+          IF(NSHandles % ViscVar % TYPE == Variable_on_gauss_points ) THEN
             CALL Info(Caller,'Saving "Viscosity" on ip points!',Level=10)
-          ELSE IF( NSHandles(tid) % ViscVar % TYPE == Variable_on_elements ) THEN
+          ELSE IF( NSHandles % ViscVar % TYPE == Variable_on_elements ) THEN
             CALL Info(Caller,'Saving "Viscosity" on elements!',Level=10)
-          ELSE IF( NSHandles(tid) % ViscVar % TYPE == Variable_on_nodes ) THEN
+          ELSE IF( NSHandles % ViscVar % TYPE == Variable_on_nodes ) THEN
             CALL Info(Caller,'Saving "Viscosity" on nodes!',Level=10)
             Found = .TRUE.
           ELSE
             CALL Fatal(Caller,'Invalid field type for "Shearrate"!')
           END IF
-          IF(.NOT. ViscVarsZeroed) NSHandles(tid) % ViscVar % Values = 0.0_dp
+          IF(.NOT. ViscVarsZeroed) NSHandles % ViscVar % Values = 0.0_dp
         END IF
 
         SaveWeight = .FALSE.
         IF( Found ) THEN
-          NSHandles(tid) % WeightVar => VariableGet( CurrentModel % Mesh % Variables,'Viscosity Weight',ThisOnly=.TRUE.)
-          IF( ASSOCIATED( NSHandles(tid) % WeightVar ) ) THEN
-            IF( NSHandles(tid) % WeightVar % TYPE /= Variable_on_nodes ) THEN
+          NSHandles % WeightVar => VariableGet( CurrentModel % Mesh % Variables,'Viscosity Weight',ThisOnly=.TRUE.)
+          IF( ASSOCIATED( NSHandles % WeightVar ) ) THEN
+            IF( NSHandles % WeightVar % TYPE /= Variable_on_nodes ) THEN
               CALL Fatal(Caller,'Invalid field type for "Viscosity Weight"!')
             END IF
             SaveWeight = .TRUE.
-            IF(.NOT. ViscVarsZeroed) NSHandles(tid) % WeightVar % Values = 0.0_dp
+            IF(.NOT. ViscVarsZeroed) NSHandles % WeightVar % Values = 0.0_dp
           END IF
         END IF
 
@@ -1945,23 +1938,23 @@ CONTAINS
       ! and the count check below would fatal on the probe's first candidate.
       ! That guard is doing its job; the probe simply must not reach it.
       IF(SaveShear .AND. .NOT. NSProbe % Override ) THEN
-        IF( NSHandles(tid) % ShearVar % TYPE == Variable_on_nodes ) THEN
+        IF( NSHandles % ShearVar % TYPE == Variable_on_nodes ) THEN
           DO i=1,n
-            NSHandles(tid) % ShearVar % Values(NSHandles(tid) % ShearVar % Perm(Element % NodeIndexes(i))) = &
-                NSHandles(tid) % ShearVar % Values(NSHandles(tid) % ShearVar % Perm(Element % NodeIndexes(i))) + &
+            NSHandles % ShearVar % Values(NSHandles % ShearVar % Perm(Element % NodeIndexes(i))) = &
+                NSHandles % ShearVar % Values(NSHandles % ShearVar % Perm(Element % NodeIndexes(i))) + &
                 SUM(BasisVec(1:ngp,i)*ss(1:ngp)*DetJVec(1:ngp))
           END DO
         ELSE
           i = Element % ElementIndex
-          IF( NSHandles(tid) % ShearVar % TYPE == Variable_on_gauss_points ) THEN
-            j = NSHandles(tid) % ShearVar % Perm(i+1) - NSHandles(tid) % ShearVar % Perm(i)
+          IF( NSHandles % ShearVar % TYPE == Variable_on_gauss_points ) THEN
+            j = NSHandles % ShearVar % Perm(i+1) - NSHandles % ShearVar % Perm(i)
             IF(j /= ngp) THEN
               CALL Fatal(Caller,'Expected '//I2S(j)//' gauss point for "Shearrate" got '//I2S(ngp))
             END IF
-            NSHandles(tid) % ShearVar % Values( &
-                NSHandles(tid) % ShearVar % Perm(i)+1 : NSHandles(tid) % ShearVar % Perm(i+1) ) = ss(1:ngp)
-          ELSE IF( NSHandles(tid) % ShearVar % TYPE == Variable_on_elements ) THEN
-            NSHandles(tid) % ShearVar % Values(NSHandles(tid) % ShearVar % Perm(i)) = SUM(ss(1:ngp)) / ngp
+            NSHandles % ShearVar % Values( &
+                NSHandles % ShearVar % Perm(i)+1 : NSHandles % ShearVar % Perm(i+1) ) = ss(1:ngp)
+          ELSE IF( NSHandles % ShearVar % TYPE == Variable_on_elements ) THEN
+            NSHandles % ShearVar % Values(NSHandles % ShearVar % Perm(i)) = SUM(ss(1:ngp)) / ngp
           END IF
         END IF
       END IF
@@ -2143,23 +2136,23 @@ CONTAINS
 
       ! If requested, save viscosity field (on nodes, ip points or elements).
       IF(SaveVisc .AND. .NOT. NSProbe % Override ) THEN
-        IF( NSHandles(tid) % ViscVar % TYPE == Variable_on_nodes ) THEN
+        IF( NSHandles % ViscVar % TYPE == Variable_on_nodes ) THEN
           DO i=1,n
-            NSHandles(tid) % ViscVar % Values(NSHandles(tid) % ViscVar % Perm(Element % NodeIndexes(i))) = &
-                NSHandles(tid) % ViscVar % Values(NSHandles(tid) % ViscVar % Perm(Element % NodeIndexes(i))) + &
+            NSHandles % ViscVar % Values(NSHandles % ViscVar % Perm(Element % NodeIndexes(i))) = &
+                NSHandles % ViscVar % Values(NSHandles % ViscVar % Perm(Element % NodeIndexes(i))) + &
                 SUM(BasisVec(1:ngp,i)*ViscVec(1:ngp)*detJVec(1:ngp))
           END DO
         ELSE
           i = Element % ElementIndex
-          IF( NSHandles(tid) % ViscVar % TYPE == Variable_on_gauss_points ) THEN
-            j = NSHandles(tid) % ViscVar % Perm(i+1) - NSHandles(tid) % ViscVar % Perm(i)
+          IF( NSHandles % ViscVar % TYPE == Variable_on_gauss_points ) THEN
+            j = NSHandles % ViscVar % Perm(i+1) - NSHandles % ViscVar % Perm(i)
             IF(j /= ngp) THEN
               CALL Fatal(Caller,'Expected '//I2S(j)//' gauss point for "Viscosity" got '//I2S(ngp))
             END IF
-            NSHandles(tid) % ViscVar % Values( &
-                NSHandles(tid) % ViscVar % Perm(i)+1 : NSHandles(tid) % ViscVar % Perm(i+1) ) = ViscVec(1:ngp)
+            NSHandles % ViscVar % Values( &
+                NSHandles % ViscVar % Perm(i)+1 : NSHandles % ViscVar % Perm(i+1) ) = ViscVec(1:ngp)
           ELSE
-            NSHandles(tid) % ViscVar % Values(NSHandles(tid) % ViscVar % Perm(i)) = SUM(ViscVec(1:ngp)) / ngp
+            NSHandles % ViscVar % Values(NSHandles % ViscVar % Perm(i)) = SUM(ViscVec(1:ngp)) / ngp
           END IF
         END IF
       END IF
@@ -2167,8 +2160,8 @@ CONTAINS
       ! If requested, save normalization weight associated to viscosity (and shearrate).
       IF(SaveWeight .AND. .NOT. NSProbe % Override ) THEN
         DO i=1,n
-          NSHandles(tid) % WeightVar % Values(NSHandles(tid) % WeightVar % Perm(Element % NodeIndexes(i))) = &
-              NSHandles(tid) % WeightVar % Values(NSHandles(tid) % WeightVar % Perm(Element % NodeIndexes(i))) + &
+          NSHandles % WeightVar % Values(NSHandles % WeightVar % Perm(Element % NodeIndexes(i))) = &
+              NSHandles % WeightVar % Values(NSHandles % WeightVar % Perm(Element % NodeIndexes(i))) + &
               SUM(BasisVec(1:ngp,i)*detJVec(1:ngp))
         END DO
       END IF
@@ -3204,7 +3197,7 @@ SUBROUTINE IncompressibleNSSolver(Model, Solver, dt, Transient)
   TYPE(GaussIntegrationPoints_t) :: IP
 
   INTEGER :: Element_id
-  INTEGER :: i, n, nb, nd, dim, Active, maxiter, miniter, iter, nthr
+  INTEGER :: i, n, nb, nd, dim, Active, maxiter, miniter, iter
 
   REAL(KIND=dp) :: Norm
 
@@ -3256,15 +3249,6 @@ SUBROUTINE IncompressibleNSSolver(Model, Solver, dt, Transient)
       END IF
     END DO
   END BLOCK
-
-  ! Per-thread ValueHandle_t/cache storage for LocalBulkMatrix and
-  ! EffectiveViscosityVec (see NSHandles_t, IncompressibleLocalForms module scope).
-  ! Not called concurrently from more than one thread, so no locking needed here.
-  IF (.NOT. ALLOCATED(NSHandles)) THEN
-    nthr = 1
-    !$ nthr = OMP_GET_MAX_THREADS()
-    ALLOCATE(NSHandles(nthr))
-  END IF
 
   !-----------------------------------------------------------------------------
   ! Allocate the velocity bubble history (current and previous timestep, on
@@ -3585,24 +3569,8 @@ SUBROUTINE IncompressibleNSSolver(Model, Solver, dt, Transient)
 
     ViscVarsZeroed = .TRUE.
 
-    ! EACH THREAD RESOLVES ITS OWN HANDLES. This used to broadcast the serially
-    ! resolved NSHandles(1) into every other slot, and that is a shallow copy of a
-    ! derived type whose components are POINTERS -- ValuesVec, Values, ParValues,
-    ! ParUsed, RTensor, and the Element/Nodes/Indexes "same element as last time"
-    ! caches. After the copy every thread's handle addressed ONE set of buffers.
-    !
-    ! ListGetElementRealVec grows its buffer by DEALLOCATE/ALLOCATE when an
-    ! element wants more integration points than the last, so on a mesh whose
-    ! elements differ in point count one thread frees the array the others are
-    ! still reading, and the run aborts in malloc. On a single family mesh the
-    ! grow branch fires once and the aliased writes all carry the same values, so
-    ! it stayed invisible: of 300 test meshes here, 283 are single family.
-    !
-    ! HeatSolveVec has had the right shape all along -- a per thread slot plus a
-    ! PRIVATE InitHandles set inside the parallel region -- and this now matches
-    ! it. The cost is one keyword resolution per thread instead of one per solve,
-    ! which is nothing beside an assembly.
-    InitHandles = .TRUE.
+    ! The handles were resolved by the serial pass above and are now shared by the
+    ! threads (InitHandles is .FALSE. now).
 
     !$OMP PARALLEL SHARED(Active, dim, SpecificLoad, StokesFlow, &
     !$OMP                 DivCurlForm, GradPVersion, &

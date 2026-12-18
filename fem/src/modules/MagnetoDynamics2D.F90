@@ -1173,18 +1173,19 @@ CONTAINS
     NULLIFY(Basis, dBasisdx)
 
     ! The elements should be in growing order. Hence we initialize if we start the list.
+    ! Each thread has handles of its own here, so no copies of them are made for the threads.
     IF( Element % ElementIndex < PrevElemInd ) THEN
-      CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Density')
-      CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity')
-      CALL ListInitElementKeyword( PermCoeff_h,'Material','Permeability')
-      CALL ListInitElementKeyword( RelPermCoeff_h,'Material','Relative Permeability')
-      CALL ListInitElementKeyword( RelucCoeff_h,'Material','Reluctivity')
-      CALL ListInitElementKeyword( Mag1Coeff_h,'Material','Magnetization 1')
-      CALL ListInitElementKeyword( Mag2Coeff_h,'Material','Magnetization 2')
-      CALL ListInitElementKeyword( CoilType_h,'Component','Coil Type')
+      CALL ListInitElementKeyword( SourceCoeff_h,'Body Force','Current Density',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( CondCoeff_h,'Material','Electric Conductivity',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( PermCoeff_h,'Material','Permeability',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( RelPermCoeff_h,'Material','Relative Permeability',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( RelucCoeff_h,'Material','Reluctivity',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( Mag1Coeff_h,'Material','Magnetization 1',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( Mag2Coeff_h,'Material','Magnetization 2',ThreadWork=.FALSE.)
+      CALL ListInitElementKeyword( CoilType_h,'Component','Coil Type',ThreadWork=.FALSE.)
       IF( ListCheckPresentAnyMaterial(Model,'Reluctivity Function') ) THEN
         CALL ListInitElementKeyword(nu_h,'Material','Reluctivity Function',&
-              EvaluateAtIp=.TRUE.,DummyCount=2)
+              EvaluateAtIp=.TRUE.,DummyCount=2,ThreadWork=.FALSE.)
       END IF
       Found = .FALSE.
       IF( ASSOCIATED( Model % Constants ) ) THEN
