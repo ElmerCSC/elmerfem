@@ -363,6 +363,9 @@ CONTAINS
     ALLOCATE(CHARACTER(MAX_STRING_LEN)::str)
     ALLOCATE(CHARACTER(MAX_STRING_LEN)::name)
 
+    ! Body lists may change: invalidate body lookup caches (DefUtils, CircuitUtils).
+    ModelInputGeneration = ModelInputGeneration + 1
+
     CheckAbort = 1
     IF ( .NOT. KeywordsLoaded ) THEN
        CALL CheckKeyword( 'coordinate system', 'string', &

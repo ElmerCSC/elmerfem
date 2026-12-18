@@ -134,12 +134,20 @@ MODULE DefUtils
    PRIVATE :: GetIndexStore, GetPermIndexStore, GetValueStore
   ! Per-thread one-entry caches for the common body-to-material and
   ! body-to-body-force lookups, which are queried for every element.
-  TYPE(Model_t), POINTER, SAVE :: BodyLookupModel => NULL()
-  INTEGER, SAVE :: MatCacheBodyId = -HUGE(0), MatCacheId = 0
-  INTEGER, SAVE :: BfCacheBodyId = -HUGE(0), BfCacheId = 0
-  LOGICAL, SAVE :: MatCacheFound = .FALSE., BfCacheFound = .FALSE.
-  !$omp threadprivate(BodyLookupModel, MatCacheBodyId, MatCacheId, BfCacheBodyId, &
-  !$omp               BfCacheId, MatCacheFound, BfCacheFound)
+  ! NOT THREADPRIVATE (GCC/emutls bug, see Stores above): indexed by
+  ! omp_get_thread_num()+1. The array is (re)allocated only outside active
+  ! parallel regions, so threads never race on its allocation; a thread
+  ! without an entry just does the uncached lookup.
+  TYPE, PRIVATE :: BodyLookupCache_t
+    TYPE(Model_t), POINTER :: MatModel => NULL(), BfModel => NULL()
+    INTEGER :: MatGeneration = -1, BfGeneration = -1
+    INTEGER :: MatBodyId = -HUGE(0), MatId = 0
+    INTEGER :: BfBodyId = -HUGE(0), BfId = 0
+    LOGICAL :: MatFound = .FALSE., BfFound = .FALSE.
+    INTEGER :: Pad(8) = 0   ! keep neighbouring threads' entries off one cache line
+  END TYPE BodyLookupCache_t
+  TYPE(BodyLookupCache_t), ALLOCATABLE, PRIVATE, TARGET, SAVE :: BodyLookupCache(:)
+  PRIVATE :: GetBodyLookupCache
 
 CONTAINS
 
@@ -214,6 +222,33 @@ CONTAINS
     END IF
     !$OMP END CRITICAL
   END SUBROUTINE EnsureStores
+
+  !> This thread's body lookup cache entry, or NULL() if it has none.
+  FUNCTION GetBodyLookupCache() RESULT(Cache)
+    IMPLICIT NONE
+    TYPE(BodyLookupCache_t), POINTER :: Cache
+    INTEGER :: tid, nthr
+    LOGICAL :: InParallel
+
+    Cache => NULL()
+    tid = 1
+    nthr = 1
+    InParallel = .FALSE.
+    !$ tid = OMP_GET_THREAD_NUM() + 1
+    !$ nthr = OMP_GET_MAX_THREADS()
+    !$ InParallel = OMP_IN_PARALLEL()
+
+    IF (.NOT. InParallel) THEN
+      IF (ALLOCATED(BodyLookupCache)) THEN
+        IF (SIZE(BodyLookupCache) < nthr) DEALLOCATE(BodyLookupCache)
+      END IF
+      IF (.NOT. ALLOCATED(BodyLookupCache)) ALLOCATE(BodyLookupCache(nthr))
+    END IF
+
+    IF (ALLOCATED(BodyLookupCache)) THEN
+      IF (tid <= SIZE(BodyLookupCache)) Cache => BodyLookupCache(tid)
+    END IF
+  END FUNCTION GetBodyLookupCache
 
   FUNCTION GetIndexStore() RESULT(ind)
     IMPLICIT NONE
@@ -2865,23 +2900,32 @@ CONTAINS
      TYPE(Element_t), POINTER :: CurrElement
 
      INTEGER :: bf_id, body_id
+     TYPE(BodyLookupCache_t), POINTER :: Cache
 
      CurrElement => GetCurrentElement(Element)
      body_id = CurrElement % BodyId
 
      IF ( PRESENT( Found ) ) THEN
-       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
-           BfCacheBodyId == body_id ) THEN
-         bf_id = BfCacheId
-         Found = BfCacheFound
-         RETURN
+       Cache => GetBodyLookupCache()
+       IF ( ASSOCIATED(Cache) ) THEN
+         IF ( ASSOCIATED(Cache % BfModel, CurrentModel) ) THEN
+           IF ( Cache % BfBodyId == body_id .AND. &
+               Cache % BfGeneration == ModelInputGeneration ) THEN
+             bf_id = Cache % BfId
+             Found = Cache % BfFound
+             RETURN
+           END IF
+         END IF
        END IF
        bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Body Force', Found, minv=1,maxv=CurrentModel % NumberOfBodyForces )
-       BodyLookupModel => CurrentModel
-       BfCacheBodyId = body_id
-       BfCacheId = bf_id
-       BfCacheFound = Found
+       IF ( ASSOCIATED(Cache) ) THEN
+         Cache % BfModel => CurrentModel
+         Cache % BfGeneration = ModelInputGeneration
+         Cache % BfBodyId = body_id
+         Cache % BfId = bf_id
+         Cache % BfFound = Found
+       END IF
      ELSE
         bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
             'Body Force', minv=1,maxv=CurrentModel % NumberOfBodyForces )
@@ -2901,6 +2945,7 @@ CONTAINS
      TYPE(Element_t), POINTER :: CurrElement
 
      INTEGER :: mat_id, body_id
+     TYPE(BodyLookupCache_t), POINTER :: Cache
 
      CurrElement => GetCurrentElement(Element)
      body_id = CurrElement % BodyId
@@ -2912,18 +2957,26 @@ CONTAINS
      END IF
 
      IF ( PRESENT( Found ) ) THEN
-       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
-           MatCacheBodyId == body_id ) THEN
-         mat_id = MatCacheId
-         Found = MatCacheFound
-         RETURN
+       Cache => GetBodyLookupCache()
+       IF ( ASSOCIATED(Cache) ) THEN
+         IF ( ASSOCIATED(Cache % MatModel, CurrentModel) ) THEN
+           IF ( Cache % MatBodyId == body_id .AND. &
+               Cache % MatGeneration == ModelInputGeneration ) THEN
+             mat_id = Cache % MatId
+             Found = Cache % MatFound
+             RETURN
+           END IF
+         END IF
        END IF
        mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Material', Found, minv=1,maxv=CurrentModel % NumberOfMaterials )
-       BodyLookupModel => CurrentModel
-       MatCacheBodyId = body_id
-       MatCacheId = mat_id
-       MatCacheFound = Found
+       IF ( ASSOCIATED(Cache) ) THEN
+         Cache % MatModel => CurrentModel
+         Cache % MatGeneration = ModelInputGeneration
+         Cache % MatBodyId = body_id
+         Cache % MatId = mat_id
+         Cache % MatFound = Found
+       END IF
      ELSE
         mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
             'Material', minv=1,maxv=CurrentModel % NumberOfMaterials )
