@@ -1458,6 +1458,11 @@ MODULE Types
     END TYPE Model_t
 
     TYPE(Model_t),  POINTER :: CurrentModel => NULL()
+
+    ! Bumped whenever input is (re)read into a model (LoadInputFile), so that
+    ! caches of body -> material / body force / component ids know when the
+    ! body lists may have changed, even if the Model_t address is reused.
+    INTEGER, SAVE :: ModelInputGeneration = 0
     TYPE(Matrix_t), POINTER :: GlobalMatrix => NULL()
 
     INTEGER :: ELMER_COMM_WORLD = -1

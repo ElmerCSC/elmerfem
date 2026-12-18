@@ -361,7 +361,7 @@
          PortCenter = ListGetElementReal( PortCenter_h, Element = Element )
          CALL Fatal(Caller,'Unfinished port type: '//I2S(PortTypeIndex))
        ELSE IF( PortTypeIndex == 3 ) THEN  ! eigenmode
-         PortBeta = ListGetElementReal( PortBeta_h, Element = Element )
+         PortBeta = ListGetElementComplex( PortBeta_h, Element = Element )
          EigenInd = MAX(1,ListGetElementInteger(EigenInd_h, Element, Found))
 
          n = Element % Type % NumberOfNodes
@@ -383,7 +383,7 @@
          END IF
          n = Element % Type % NumberOfNodes
        ELSE IF( PortTypeIndex == 5 ) THEN
-         PortBeta = ListGetElementReal( PortBeta_h, Element = Element, Found = Found )
+         PortBeta = ListGetElementComplex( PortBeta_h, Element = Element, Found = Found )
          IF(.NOT. Found) CALL Fatal(Caller,'"Port Beta" not found for port type "beta"')
        ELSE
          CALL Fatal(Caller,'Uncoded port type: '//I2S(PortTypeIndex))

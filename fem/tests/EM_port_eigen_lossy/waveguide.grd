@@ -1,0 +1,25 @@
+! Rectangular waveguide 20 mm x 10 mm, 10 mm long along z.
+Version = 210903
+Coordinate System = Cartesian 3D
+Subcell Divisions in 3D = 1 1 1
+Subcell Limits 1 = 0 20
+Subcell Limits 2 = 0 10
+Subcell Limits 3 = 0 10
+Material Structure in 2D
+  1
+End
+Materials Interval = 1 1
+Extruded Structure
+# 1stmat   lastmat  newmat
+  1        1        1
+End
+Boundary Definitions
+# type     out      int
+  1        0        1        1
+End
+Numbering = Horizontal
+Element Degree = 1
+Triangles = False
+Element Divisions 1 = 10
+Element Divisions 2 = 5
+Element Divisions 3 = 5

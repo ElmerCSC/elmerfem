@@ -48,24 +48,31 @@ MODULE CircuitUtils
     !> Ticket dispenser for circuit model generations. Never reset, so a number
     !> drawn from it identifies both an instance and one build of that instance.
     INTEGER, PRIVATE, SAVE :: CircuitsGenerationCounter = 0
-    TYPE(Model_t), POINTER, PRIVATE, SAVE :: DepthCacheModel => NULL()
-    INTEGER, PRIVATE, SAVE :: DepthCacheGeneration = -1
-    REAL(KIND=dp), PRIVATE, SAVE :: DepthCacheValue = 0.0_dp
-    LOGICAL, PRIVATE, SAVE :: DepthCacheValid = .FALSE.
-    TYPE(Solver_t), POINTER, PRIVATE, SAVE :: EdgeStyleSolver => NULL()
-    INTEGER, PRIVATE, SAVE :: EdgeStyleGeneration = -1
-    LOGICAL, PRIVATE, SAVE :: EdgeStylePiola = .FALSE.
-    INTEGER, PRIVATE, SAVE :: EdgeStyleDegree = 1
-    !$omp threadprivate(DepthCacheModel, DepthCacheGeneration, DepthCacheValue, DepthCacheValid)
-    !$omp threadprivate(EdgeStyleSolver, EdgeStyleGeneration, EdgeStylePiola, EdgeStyleDegree)
 
-    ! Last body component lookup per thread. Bulk elements of a body share the
-    ! same component parameters, so the repeated calls inside element loops
-    ! only need to translate the body id once.
-    TYPE(Model_t), POINTER, PRIVATE, SAVE :: ComponentCacheModel => NULL()
-    INTEGER, PRIVATE, SAVE :: ComponentCacheBodyId = -HUGE(0)
-    INTEGER, PRIVATE, SAVE :: ComponentCacheIndex = 0
-    !$omp threadprivate(ComponentCacheModel, ComponentCacheBodyId, ComponentCacheIndex)
+    ! Per-thread lookup caches: model depth, edge element style of the A solver,
+    ! and the last body component lookup (bulk elements of a body share the same
+    ! component parameters, so element loops only translate the body id once).
+    ! NOT THREADPRIVATE (GCC/emutls bug, see DefUtils): indexed by
+    ! omp_get_thread_num()+1. The array is (re)allocated only outside active
+    ! parallel regions, so threads never race on its allocation; a thread
+    ! without an entry just does the uncached lookup.
+    TYPE, PRIVATE :: CircuitsCache_t
+      TYPE(Model_t), POINTER :: DepthModel => NULL()
+      INTEGER :: DepthGeneration = -1, DepthInputGeneration = -1
+      REAL(KIND=dp) :: DepthValue = 0.0_dp
+      LOGICAL :: DepthValid = .FALSE., DepthParallel = .FALSE.
+      TYPE(Solver_t), POINTER :: EdgeStyleSolver => NULL()
+      INTEGER :: EdgeStyleGeneration = -1, EdgeStyleInputGeneration = -1
+      LOGICAL :: EdgeStylePiola = .FALSE.
+      INTEGER :: EdgeStyleDegree = 1
+      TYPE(Model_t), POINTER :: ComponentModel => NULL()
+      INTEGER :: ComponentBodyId = -HUGE(0)
+      INTEGER :: ComponentGeneration = -1
+      INTEGER :: ComponentIndex = 0
+      INTEGER :: Pad(8) = 0   ! keep neighbouring threads' entries off one cache line
+    END TYPE CircuitsCache_t
+    TYPE(CircuitsCache_t), ALLOCATABLE, PRIVATE, TARGET, SAVE :: CircuitsCache(:)
+    PRIVATE :: GetCircuitsCache
 
 CONTAINS
 
@@ -84,6 +91,38 @@ CONTAINS
 !> same test also catches a switch to a different circuit solver: its container
 !> carries a different generation, so the caches re-derive rather than serve the
 !> other instance's values.
+!------------------------------------------------------------------------------
+!> This thread's lookup cache entry, or NULL() if it has none.
+!------------------------------------------------------------------------------
+  FUNCTION GetCircuitsCache() RESULT (Cache)
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    TYPE(CircuitsCache_t), POINTER :: Cache
+    INTEGER :: tid, nthr
+    LOGICAL :: InParallel
+
+    Cache => NULL()
+    tid = 1
+    nthr = 1
+    InParallel = .FALSE.
+    !$ tid = OMP_GET_THREAD_NUM() + 1
+    !$ nthr = OMP_GET_MAX_THREADS()
+    !$ InParallel = OMP_IN_PARALLEL()
+
+    IF (.NOT. InParallel) THEN
+      IF (ALLOCATED(CircuitsCache)) THEN
+        IF (SIZE(CircuitsCache) < nthr) DEALLOCATE(CircuitsCache)
+      END IF
+      IF (.NOT. ALLOCATED(CircuitsCache)) ALLOCATE(CircuitsCache(nthr))
+    END IF
+
+    IF (ALLOCATED(CircuitsCache)) THEN
+      IF (tid <= SIZE(CircuitsCache)) Cache => CircuitsCache(tid)
+    END IF
+!------------------------------------------------------------------------------
+  END FUNCTION GetCircuitsCache
+!------------------------------------------------------------------------------
+
 !------------------------------------------------------------------------------
   FUNCTION CircuitsGeneration() RESULT (Gen)
 !------------------------------------------------------------------------------
@@ -555,19 +594,28 @@ CONTAINS
     TYPE(Solver_t), POINTER :: ASolver
     LOGICAL :: PiolaVersion
     INTEGER :: BasisDegree
+    TYPE(CircuitsCache_t), POINTER :: Cache
 
-    IF( ASSOCIATED(EdgeStyleSolver, ASolver) .AND. &
-        EdgeStyleGeneration == CircuitsGeneration() ) THEN
-      PiolaVersion = EdgeStylePiola
-      BasisDegree = EdgeStyleDegree
-      RETURN
+    Cache => GetCircuitsCache()
+    IF( ASSOCIATED(Cache) ) THEN
+      IF( ASSOCIATED(Cache % EdgeStyleSolver, ASolver) ) THEN
+        IF( Cache % EdgeStyleGeneration == CircuitsGeneration() .AND. &
+            Cache % EdgeStyleInputGeneration == ModelInputGeneration ) THEN
+          PiolaVersion = Cache % EdgeStylePiola
+          BasisDegree = Cache % EdgeStyleDegree
+          RETURN
+        END IF
+      END IF
     END IF
 
     CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree=BasisDegree)
-    EdgeStyleSolver => ASolver
-    EdgeStyleGeneration = CircuitsGeneration()
-    EdgeStylePiola = PiolaVersion
-    EdgeStyleDegree = BasisDegree
+    IF( ASSOCIATED(Cache) ) THEN
+      Cache % EdgeStyleSolver => ASolver
+      Cache % EdgeStyleGeneration = CircuitsGeneration()
+      Cache % EdgeStyleInputGeneration = ModelInputGeneration
+      Cache % EdgeStylePiola = PiolaVersion
+      Cache % EdgeStyleDegree = BasisDegree
+    END IF
 !------------------------------------------------------------------------------
   END SUBROUTINE GetCircuitsEdgeElementStyle
 
@@ -580,11 +628,24 @@ CONTAINS
     REAL(KIND=dp) :: depth
     LOGICAL :: Found, CSymmetry, Parallel
     INTEGER :: NoSlices
+    TYPE(CircuitsCache_t), POINTER :: Cache
 
-    IF( DepthCacheValid .AND. ASSOCIATED(DepthCacheModel, CurrentModel) .AND. &
-        DepthCacheGeneration == CircuitsGeneration() ) THEN
-      Depth = DepthCacheValue
-      RETURN
+    ! With "Number of Slices" the depth also depends on whether the calling
+    ! solver is parallel, so that is part of the cache key too.
+    Parallel = .FALSE.
+    IF( ASSOCIATED( CurrentModel % Solver ) ) Parallel = CurrentModel % Solver % Parallel
+
+    Cache => GetCircuitsCache()
+    IF( ASSOCIATED(Cache) ) THEN
+      IF( Cache % DepthValid .AND. (Cache % DepthParallel .EQV. Parallel) ) THEN
+        IF( ASSOCIATED(Cache % DepthModel, CurrentModel) ) THEN
+          IF( Cache % DepthGeneration == CircuitsGeneration() .AND. &
+              Cache % DepthInputGeneration == ModelInputGeneration ) THEN
+            Depth = Cache % DepthValue
+            RETURN
+          END IF
+        END IF
+      END IF
     END IF
 
     CSymmetry = ( CurrentCoordinateSystem() == AxisSymmetric .OR. &
@@ -596,17 +657,21 @@ CONTAINS
     IF( Found ) THEN
       NoSlices = ListGetInteger(simulation,'Number of Slices',Found)
       IF(NoSlices > 1) THEN
-        IF( CurrentModel % Solver % Parallel ) depth = depth / NoSlices
+        IF( Parallel ) depth = depth / NoSlices
       END IF
     ELSE
       depth = 1._dp
       IF (CSymmetry) depth = 2._dp * pi
     END IF
 
-    DepthCacheModel => CurrentModel
-    DepthCacheGeneration = CircuitsGeneration()
-    DepthCacheValue = Depth
-    DepthCacheValid = .TRUE.
+    IF( ASSOCIATED(Cache) ) THEN
+      Cache % DepthModel => CurrentModel
+      Cache % DepthGeneration = CircuitsGeneration()
+      Cache % DepthInputGeneration = ModelInputGeneration
+      Cache % DepthValue = Depth
+      Cache % DepthValid = .TRUE.
+      Cache % DepthParallel = Parallel
+    END IF
 !------------------------------------------------------------------------------
   END FUNCTION GetCircuitModelDepth
 !------------------------------------------------------------------------------
@@ -669,16 +734,22 @@ CONTAINS
     TYPE(Element_t) :: Element
     TYPE(Valuelist_t), POINTER :: ComponentParams, EntityParams
     LOGICAL :: Found
+    TYPE(CircuitsCache_t), POINTER :: Cache
 
     IF (.NOT. ASSOCIATED(Element % BoundaryInfo)) THEN
-      IF (ASSOCIATED(ComponentCacheModel, CurrentModel) .AND. &
-          ComponentCacheBodyId == Element % BodyId) THEN
-        IF (ComponentCacheIndex > 0) THEN
-          ComponentParams => CurrentModel % Components(ComponentCacheIndex) % Values
-        ELSE
-          ComponentParams => Null()
+      Cache => GetCircuitsCache()
+      IF (ASSOCIATED(Cache)) THEN
+        IF (ASSOCIATED(Cache % ComponentModel, CurrentModel)) THEN
+          IF (Cache % ComponentBodyId == Element % BodyId .AND. &
+              Cache % ComponentGeneration == ModelInputGeneration) THEN
+            IF (Cache % ComponentIndex > 0) THEN
+              ComponentParams => CurrentModel % Components(Cache % ComponentIndex) % Values
+            ELSE
+              ComponentParams => Null()
+            END IF
+            RETURN
+          END IF
         END IF
-        RETURN
       END IF
 
       EntityParams => CurrentModel % Bodies(Element % BodyId) % Values
@@ -692,9 +763,12 @@ CONTAINS
         ComponentParams => CurrentModel % Components(i) % Values
       END IF
 
-      ComponentCacheModel => CurrentModel
-      ComponentCacheBodyId = Element % BodyId
-      ComponentCacheIndex = i
+      IF (ASSOCIATED(Cache)) THEN
+        Cache % ComponentModel => CurrentModel
+        Cache % ComponentBodyId = Element % BodyId
+        Cache % ComponentGeneration = ModelInputGeneration
+        Cache % ComponentIndex = i
+      END IF
       RETURN
     END IF
 
