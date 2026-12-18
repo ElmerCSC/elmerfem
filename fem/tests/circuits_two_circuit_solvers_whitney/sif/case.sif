@@ -1,0 +1,223 @@
+! Two circuit solvers on two WhitneyAV solvers in 3D.
+!
+! The 3D counterpart of circuits2D_two_circuit_solvers. Two massive conductor
+! bars run through an air box (mesh from sif/makemesh.py), each fed by a
+! current source in its own circuit, on its own WhitneyAVHarmonicSolver. Both A
+! solvers cover the shared air, each its own bar only, so the two halves are
+! independent and each reference norm is what that half gives when run alone.
+!
+! Exercised: one circuit model per circuit solver, "Circuit Namespace", both
+! ways of binding a circuit solver to its host, distinct Lagrange multipliers,
+! and the per instance "Export Circuit Variables" names. The two currents have
+! different amplitudes and phases.
+
+Check Keywords "Warn"
+INCLUDE sif/circuits-a.definitions
+INCLUDE sif/circuits-b.definitions
+
+Header 1
+   Mesh DB "." "bars"
+End
+
+Simulation 1
+   Max Output Level = 5
+   Coordinate System = Cartesian 3D
+   Coordinate Scaling = 0.01
+   Simulation Type = Steady
+   Steady State Max Iterations = 1
+   Angular Frequency = 314.159265359
+End
+
+! Current direction in both bars.
+Solver 1
+   Exec Solver = Before All
+   Procedure = "WPotentialSolver" "Wsolve"
+   Equation = "Wire direction"
+   Variable = W
+   Linear System Solver = Iterative
+   Linear System Iterative Method = CG
+   Linear System Max Iterations = 10000
+   Linear System Convergence Tolerance = 1.0e-10
+   Linear System Preconditioning = ILU0
+   Linear System Abort Not Converged = True
+   Linear System Residual Output = 0
+End
+
+! ---------------- first circuit solver and its A solver ----------------
+Solver 2
+   Equation = Circuits A
+   Circuit Namespace = String "ca"
+   Master Solver = 3
+   Procedure = "CircuitsAndDynamics" "CircuitsAndDynamicsHarmonic"
+End
+
+Solver 3
+   Equation = "MGDynA"
+   Variable = "A1[A1 re:1 A1 im:1]"
+   Procedure = "MagnetoDynamics" "WhitneyAVHarmonicSolver"
+   Lagrange Multiplier Name = String "lagrange multiplier a"
+   Export Lagrange Multiplier = Logical True
+   Linear System Symmetric = Logical True
+   Linear System Complex = Logical True
+   Linear System Solver = Iterative
+   Linear System Iterative Method = BicgstabL
+   Linear System Preconditioning = Circuit
+   Linear System Convergence Tolerance = 1.e-10
+   Linear System Max Iterations = 3000
+   Linear System Residual Output = 0
+   BicgStabL Polynomial Degree = 4
+   Linear System Abort not Converged = True
+End
+
+Solver 4
+   Equation = Circuits Output A
+   Master Solver = 3
+   Export Circuit Variables = Logical True
+   Procedure = "CircuitsAndDynamics" "CircuitsOutput"
+End
+
+! ---------------- second circuit solver and its A solver ----------------
+Solver 5
+   Equation = Circuits B
+   Circuit Namespace = String "cb"
+   Procedure = "CircuitsAndDynamics" "CircuitsAndDynamicsHarmonic"
+End
+
+Solver 6
+   Equation = "MGDynB"
+   Circuit Solver(2) = 5 7
+   Variable = "A2[A2 re:1 A2 im:1]"
+   Procedure = "MagnetoDynamics" "WhitneyAVHarmonicSolver"
+   Lagrange Multiplier Name = String "lagrange multiplier b"
+   Export Lagrange Multiplier = Logical True
+   Linear System Symmetric = Logical True
+   Linear System Complex = Logical True
+   Linear System Solver = Iterative
+   Linear System Iterative Method = BicgstabL
+   Linear System Preconditioning = Circuit
+   Linear System Convergence Tolerance = 1.e-10
+   Linear System Max Iterations = 3000
+   Linear System Residual Output = 0
+   BicgStabL Polynomial Degree = 4
+   Linear System Abort not Converged = True
+End
+
+Solver 7
+   Equation = Circuits Output B
+   Export Circuit Variables = Logical True
+   Procedure = "CircuitsAndDynamics" "CircuitsOutput"
+End
+
+Equation 1
+   Name = "shared air"
+   Active Solvers(2) = 3 6
+End
+
+Equation 2
+   Name = "bar of circuit A"
+   Active Solvers(4) = 1 2 3 4
+End
+
+Equation 3
+   Name = "bar of circuit B"
+   Active Solvers(4) = 1 5 6 7
+End
+
+Material 1
+   Name = air
+   Electric Conductivity = Real 0
+   Relative Permeability = Real 1
+End
+
+Material 2
+   Name = aluminium
+   Electric Conductivity = Real 3.07e7
+   Relative Permeability = Real 1
+End
+
+Body 1
+   Name = air
+   Target Bodies(1) = 1
+   Equation = 1
+   Material = 1
+End
+
+Body 2
+   Name = bar a
+   Target Bodies(1) = 2
+   Equation = 2
+   Material = 2
+   Body Force = 1
+End
+
+Body 3
+   Name = bar b
+   Target Bodies(1) = 3
+   Equation = 3
+   Material = 2
+   Body Force = 1
+End
+
+Component 1
+   Name = String bar a
+   Master Bodies = Integer 2
+   Coil Type = String massive
+End
+
+Component 2
+   Name = String bar b
+   Master Bodies = Integer 3
+   Coil Type = String massive
+End
+
+Body Force 1
+   Name = "Circuit sources"
+   sourcea Re = Real 1000.0
+   sourcea Im = Real 0.0
+   sourceb Re = Real 0.0
+   sourceb Im = Real 2000.0
+End
+
+Boundary Condition 1
+   Name = "bar a, ground"
+   Target Boundaries(1) = 1
+   W = Real 0
+   A1 re {e} = Real 0
+   A1 im {e} = Real 0
+End
+
+Boundary Condition 2
+   Name = "bar a, electrode"
+   Target Boundaries(1) = 2
+   W = Real 1
+   A1 re {e} = Real 0
+   A1 im {e} = Real 0
+End
+
+Boundary Condition 3
+   Name = "bar b, ground"
+   Target Boundaries(1) = 3
+   W = Real 0
+   A2 re {e} = Real 0
+   A2 im {e} = Real 0
+End
+
+Boundary Condition 4
+   Name = "bar b, electrode"
+   Target Boundaries(1) = 4
+   W = Real 1
+   A2 re {e} = Real 0
+   A2 im {e} = Real 0
+End
+
+Boundary Condition 5
+   Name = "outer surface"
+   Target Boundaries(1) = 5
+   A1 re {e} = Real 0
+   A1 im {e} = Real 0
+   A2 re {e} = Real 0
+   A2 im {e} = Real 0
+End
+
+Solver 3 :: Reference Norm = 3.30519940E-07
+Solver 6 :: Reference Norm = 6.61039880E-07

@@ -433,6 +433,9 @@ CONTAINS
     Ckt % CrtAccValid = .FALSE.
     Ckt % CrtDt = 0.0_dp
     IF( ALLOCATED(Ckt % MultName) ) DEALLOCATE(Ckt % MultName)
+    ! EEC settings are re-read through OutGen, as the Generation changes below.
+    ! The half period count survives a rebuild, as it did when it was SAVEd.
+    IF( ALLOCATED(Ckt % EEC_Az0) ) DEALLOCATE(Ckt % EEC_Az0)
     Ckt % Tstep = -1
     Ckt % Parallel = .FALSE.
 
@@ -2591,13 +2594,31 @@ END FUNCTION isComponentName
     INTEGER :: p,i,n,nv,ni,m,iv,nsize
     TYPE(Mesh_t), POINTER :: Mesh
     LOGICAL :: Found
-    CHARACTER(:), ALLOCATABLE :: CrtName,VarName,VarnameIm
+    CHARACTER(:), ALLOCATABLE :: CrtName,VarName,VarnameIm,CrtBase
+    TYPE(CircuitModel_t), POINTER :: Ckt
 
     IF( .NOT. ListGetLogical( Solver % Values,'Export Circuit Variables',Found ) ) RETURN
 
     CALL Info('Circuit_ToMeshVariable','Adding circuit variables to be mesh variables')
 
     Mesh => Solver % Mesh
+
+    ! The variables are named after the circuit model, so that two circuit
+    ! solvers do not write into one set of variables: "<namespace> crt i" with a
+    ! "Circuit Namespace", "crt s<solver> i" without one when there are several
+    ! circuit solvers, and the historical "crt i" for a single one.
+    Ckt => CurrentModel % CircuitModel
+    CrtBase = 'crt'
+    IF( ALLOCATED(Ckt % MatcPrefix) ) THEN
+      n = LEN_TRIM(Ckt % MatcPrefix)
+      IF( n > 0 ) THEN
+        IF( Ckt % MatcPrefix(n:n) == '.' ) n = n - 1
+        IF( n > 0 ) CrtBase = Ckt % MatcPrefix(1:n)//' crt'
+      END IF
+    END IF
+    IF( CrtBase == 'crt' .AND. CircuitModelCount() > 1 ) THEN
+      CrtBase = 'crt s'//I2S(Ckt % SolverId)
+    END IF
 
     DO p=1,CurrentModel % CircuitModel % n_Circuits
       CALL Info('Circuit_ToMeshVariable','Adding circuit: '//I2S(p),Level=12)
@@ -2607,9 +2628,9 @@ END FUNCTION isComponentName
       n = Circuit % n
 
       IF( CurrentModel % CircuitModel % n_Circuits == 1) THEN
-        crtName = 'crt'
+        crtName = CrtBase
       ELSE
-        crtName = 'crt '//I2S(p)
+        crtName = CrtBase//' '//I2S(p)
       END IF
 
       ! Count the v and i variables of the circuit.
@@ -2658,6 +2679,7 @@ END FUNCTION isComponentName
               varname,dofs=nsize,global=.TRUE.)
           Var => VariableGet( Mesh % Variables,varname)
         END IF
+        CALL CheckSize(Var)
         CALL Info('Circuts_toMeshVariable','Filling variable: '//TRIM(VarName),Level=20)
 
         IF( Circuit % Harmonic ) THEN
@@ -2668,6 +2690,7 @@ END FUNCTION isComponentName
                 varnameim,dofs=nsize,global=.TRUE.)
             VarIm => VariableGet( Mesh % Variables,varnameim)
           END IF
+          CALL CheckSize(VarIm)
           CALL Info('Circuts_toMeshVariable','Filling variable: '//TRIM(VarNameim),Level=20)
        END IF
 
@@ -2691,6 +2714,19 @@ END FUNCTION isComponentName
         END DO
       END DO
     END DO
+
+  CONTAINS
+
+    ! An existing variable of another size was made for something else (or for
+    ! a circuit before a rebuild changed it): filling it would write past its end.
+    SUBROUTINE CheckSize(V)
+      TYPE(Variable_t), POINTER :: V
+      IF( SIZE(V % Values) /= nsize ) THEN
+        CALL Fatal('Circuits_ToMeshVariable','Variable "'//TRIM(V % Name)//&
+            '" exists with size '//I2S(SIZE(V % Values))//', the circuit needs '//&
+            I2S(nsize)//'. Give the circuit solvers distinct "Circuit Namespace".')
+      END IF
+    END SUBROUTINE CheckSize
 
   END SUBROUTINE Circuits_ToMeshVariable
 

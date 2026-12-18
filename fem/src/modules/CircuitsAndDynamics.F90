@@ -2880,19 +2880,17 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
 ! EEC variables
 !------------------------------------------------------------------------------
-  LOGICAL, SAVE :: EEC
-  INTEGER, SAVE :: MyGen = -1
+  ! The EEC state lives in the circuit model (Ckt % EEC*), one per circuit
+  ! solver: SAVEd here it was shared by two output solvers, which re-initialized
+  ! it whenever they took turns.
   LOGICAL :: EEC_lim
-  REAL(KIND=dp), SAVE :: EEC_freq, EEC_time_0
-  INTEGER, SAVE :: EEC_max, EEC_cnt = 0
   REAL(KIND=dp) :: TTime      ! GetTime() is double; single lost resolution as t grew
   TYPE(ValueList_t), POINTER :: SolverParams
   TYPE(Variable_t), POINTER :: AzVar
   REAL (KIND=dp), POINTER :: Az(:)
-  REAL (KIND=dp), ALLOCATABLE, SAVE :: Az0(:)
   REAL (KIND=dp), POINTER :: Acorr(:)
   CHARACTER(*), PARAMETER :: Caller = 'CircuitsOutput'
-  CHARACTER(LEN=MAX_NAME_LEN), SAVE :: CktPrefix, sname
+  CHARACTER(LEN=MAX_NAME_LEN) :: CktPrefix, sname
   LOGICAL :: Parallel
   TYPE(CircuitModel_t), POINTER :: Ckt
 !------------------------------------------------------------------------------
@@ -2918,56 +2916,52 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
    nm =  Asolver % Matrix % NumberOfRows
 
 
-  ! Re-read whenever the circuit model is rebuilt, and also whenever a different
-  ! one becomes active, since generation numbers are unique over all instances.
-  ! EEC's Az0 is re-sampled on such a switch; with one output solver per circuit
-  ! solver that never happens in practice, but these are the last saved values
-  ! in the package that are not in the container.
-  IF (MyGen /= CircuitsGeneration()) THEN
-    SolverParams => GetSolverParams(Solver)
+  SolverParams => GetSolverParams(Solver)
+  CktPrefix = ListGetString(SolverParams,'Scalars Prefix',Found )
+  IF(.NOT. Found) CktPrefix = 'res:'
+
+  ! Set up EEC when the circuit model is new or has been rebuilt.
+  IF (Ckt % OutGen /= Ckt % Generation) THEN
     ! Reading parameter for supply frequency
-    EEC_freq = GetConstReal( SolverParams, 'EEC Frequency', EEC)
-    IF (EEC) THEN
+    Ckt % EEC_freq = GetConstReal( SolverParams, 'EEC Frequency', Ckt % EEC)
+    IF (Ckt % EEC) THEN
       CALL Info(Caller, "Using EEC steady state forcing.", Level=4)
-      WRITE( Message,'(A,4G11.4,A)') 'EEC signal frequency: ', EEC_freq, ' Hz'
+      WRITE( Message,'(A,4G11.4,A)') 'EEC signal frequency: ', Ckt % EEC_freq, ' Hz'
       CALL Info(Caller, Message, Level=4)
 
-      EEC_max = GetInteger( SolverParams, 'EEC Steps', EEC_lim)
-      IF (.NOT. EEC_lim) EEC_max = 5 !Typically 5 correections is enough
-      WRITE( Message,'(A,I5,A)') 'Applying ', EEC_max, ' halfperiod corrections'
+      Ckt % EEC_max = GetInteger( SolverParams, 'EEC Steps', EEC_lim)
+      IF (.NOT. EEC_lim) Ckt % EEC_max = 5 !Typically 5 correections is enough
+      WRITE( Message,'(A,I5,A)') 'Applying ', Ckt % EEC_max, ' halfperiod corrections'
       CALL Info(Caller, Message, Level=4)
 
-      EEC_time_0 = 0.0
+      Ckt % EEC_time_0 = 0.0
 
       ! Reserve memory for storing current MVP solution
-      IF(ALLOCATED(Az0)) DEALLOCATE(Az0)
-      ALLOCATE(Az0(nm))
+      IF(ALLOCATED(Ckt % EEC_Az0)) DEALLOCATE(Ckt % EEC_Az0)
+      ALLOCATE(Ckt % EEC_Az0(nm))
+      Ckt % EEC_Az0 = 0.0_dp
 
       ! Store MVP solution at t=0
       AzVar => Asolver % Variable
       IF(ASSOCIATED( AzVar)) THEN
         Az => AzVar % Values
-        Az0 = Az
+        Ckt % EEC_Az0 = Az
       END IF
-
     END IF
 
-    CktPrefix = ListGetString(SolverParams,'Scalars Prefix',Found )
-    IF(.NOT. Found) CktPrefix = 'res:'
-
-    MyGen = CircuitsGeneration()
+    Ckt % OutGen = Ckt % Generation
   END IF
 
 
-  IF (EEC .AND. (EEC_cnt < EEC_max)) THEN
+  IF (Ckt % EEC .AND. (Ckt % EEC_cnt < Ckt % EEC_max)) THEN
 
     TTime = GetTime()
-    IF(TTime >= (EEC_time_0 + 0.5/EEC_freq)) THEN
-      EEC_cnt = EEC_cnt + 1
-      WRITE( Message,'(A,4G11.4)') 'Performing EEC #', EEC_cnt
+    IF(TTime >= (Ckt % EEC_time_0 + 0.5/Ckt % EEC_freq)) THEN
+      Ckt % EEC_cnt = Ckt % EEC_cnt + 1
+      WRITE( Message,'(A,4G11.4)') 'Performing EEC #', Ckt % EEC_cnt
       CALL Info(Caller, Message, Level=4)
 
-      EEC_time_0 = EEC_time_0 + 0.5/EEC_freq
+      Ckt % EEC_time_0 = Ckt % EEC_time_0 + 0.5/Ckt % EEC_freq
 
       AzVar => Asolver % Variable
 
@@ -2976,12 +2970,12 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
 
         !calculate correction
         ALLOCATE(Acorr(nm))
-        Acorr = -0.5*(Az0+Az)
+        Acorr = -0.5*(Ckt % EEC_Az0+Az)
         Az = Az+Acorr
         DEALLOCATE(Acorr)
 
         !Store corrected half-period solution
-        Az0 = Az
+        Ckt % EEC_Az0 = Az
       END IF
     END IF
   END IF

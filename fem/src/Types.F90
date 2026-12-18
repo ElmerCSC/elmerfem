@@ -1318,6 +1318,17 @@ MODULE Types
     INTEGER :: Tstep = -1
     LOGICAL :: Parallel = .FALSE.
     CHARACTER(:), ALLOCATABLE :: MultName
+
+    ! State of the CircuitsOutput solver reporting on this instance, formerly
+    ! SAVEd in it and so shared between two such solvers: EEC (steady state
+    ! forcing) settings, the half period count, its start time and the A
+    ! solution of the last half period. OutGen is the Generation it was set up
+    ! for; it is re-read when the instance is rebuilt.
+    INTEGER :: OutGen = -1
+    LOGICAL :: EEC = .FALSE.
+    INTEGER :: EEC_max = 0, EEC_cnt = 0
+    REAL(KIND=dp) :: EEC_freq = 0.0_dp, EEC_time_0 = 0.0_dp
+    REAL(KIND=dp), ALLOCATABLE :: EEC_Az0(:)
   END TYPE CircuitModel_t
 !-------------------Circuit stuff----------------------------------------------
 
