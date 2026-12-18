@@ -7431,38 +7431,11 @@ CONTAINS
 !> nodal points and then using basis functions estimated at the
 !> gaussian integration points.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementReal( Handle,Basis,Element,Found,Indexes,&
+   FUNCTION ListGetElementReal( HandleIn,Basis,Element,Found,Indexes,&
        GaussPoint,Rdim,Rtensor,DummyVals,tstep) RESULT(Rvalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t), TARGET :: Handle
-     REAL(KIND=dp), OPTIONAL :: Basis(:)
-     LOGICAL, OPTIONAL :: Found
-     TYPE(Element_t), POINTER, OPTIONAL :: Element
-     INTEGER, POINTER, OPTIONAL :: Indexes(:)
-     INTEGER, OPTIONAL :: GaussPoint
-     INTEGER, OPTIONAL :: Rdim
-     REAL(KIND=dp), POINTER, OPTIONAL :: Rtensor(:,:)
-     REAL(KIND=dp), OPTIONAL :: DummyVals(:)
-     INTEGER, OPTIONAL :: tstep
-     REAL(KIND=dp)  :: Rvalue
+     TYPE(ValueHandle_t), TARGET :: HandleIn
      TYPE(ValueHandle_t), POINTER :: H
-!------------------------------------------------------------------------------
-     ! The state that is saved to the handle is thread private
-     H => ListThreadHandle( Handle )
-     Rvalue = ListGetElementRealW( H, Basis,Element,Found,Indexes,GaussPoint,Rdim,Rtensor,DummyVals,tstep )
-
-   END FUNCTION ListGetElementReal
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> The worker of ListGetElementReal. It saves information to the handle given as an argument and
-!> is therefore called with a work handle that belongs to a single thread.
-!------------------------------------------------------------------------------
-   FUNCTION ListGetElementRealW( Handle,Basis,Element,Found,Indexes,&
-       GaussPoint,Rdim,Rtensor,DummyVals,tstep) RESULT(Rvalue)
-!------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
      REAL(KIND=dp), OPTIONAL :: Basis(:)
      LOGICAL, OPTIONAL :: Found
      TYPE(Element_t), POINTER, OPTIONAL :: Element
@@ -7487,6 +7460,9 @@ CONTAINS
      TYPE(Element_t), POINTER :: PElement
      INTEGER :: lstat
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -8137,7 +8113,9 @@ CONTAINS
        END IF
      END IF
 
-   END FUNCTION ListGetElementRealW
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementReal
 !------------------------------------------------------------------------------
 
 
@@ -8368,31 +8346,10 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Gets a real valued parameter in all the Gaussian integration points.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementRealVec( Handle,ngp,BasisVec,Element,Found ) RESULT( Rvalues )
+   FUNCTION ListGetElementRealVec( HandleIn,ngp,BasisVec,Element,Found ) RESULT( Rvalues )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t), TARGET :: Handle
-     INTEGER :: ngp
-     REAL(KIND=dp), OPTIONAL :: BasisVec(:,:)
-     LOGICAL, OPTIONAL :: Found
-     TYPE(Element_t), POINTER, OPTIONAL :: Element
-     REAL(KIND=dp), POINTER  :: Rvalues(:)
+     TYPE(ValueHandle_t), TARGET :: HandleIn
      TYPE(ValueHandle_t), POINTER :: H
-!------------------------------------------------------------------------------
-     ! The state that is saved to the handle is thread private
-     H => ListThreadHandle( Handle )
-     Rvalues => ListGetElementRealVecW( H, ngp,BasisVec,Element,Found )
-
-   END FUNCTION ListGetElementRealVec
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> The worker of ListGetElementRealVec. It saves information to the handle given as an argument and
-!> is therefore called with a work handle that belongs to a single thread.
-!------------------------------------------------------------------------------
-   FUNCTION ListGetElementRealVecW( Handle,ngp,BasisVec,Element,Found ) RESULT( Rvalues )
-!------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
      INTEGER :: ngp
      REAL(KIND=dp), OPTIONAL :: BasisVec(:,:)
      LOGICAL, OPTIONAL :: Found
@@ -8411,6 +8368,9 @@ CONTAINS
      TYPE(Element_t), POINTER :: PElement
      LOGICAL :: SizeSame
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      IF( Handle % nValuesVec < ngp ) THEN
        IF( Handle % nValuesVec > 0 ) THEN
@@ -8768,7 +8728,9 @@ CONTAINS
 
      END IF
 
-   END FUNCTION ListGetElementRealVecW
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementRealVec
 !------------------------------------------------------------------------------
 
 
@@ -8777,29 +8739,10 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Gets a logical valued parameter in elements.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementLogical( Handle, Element, Found ) RESULT(Lvalue)
+   FUNCTION ListGetElementLogical( HandleIn, Element, Found ) RESULT(Lvalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t), TARGET :: Handle
-     TYPE(Element_t), POINTER, OPTIONAL :: Element
-     LOGICAL, OPTIONAL :: Found
-     LOGICAL  :: Lvalue
+     TYPE(ValueHandle_t), TARGET :: HandleIn
      TYPE(ValueHandle_t), POINTER :: H
-!------------------------------------------------------------------------------
-     ! The state that is saved to the handle is thread private
-     H => ListThreadHandle( Handle )
-     Lvalue = ListGetElementLogicalW( H, Element,Found )
-
-   END FUNCTION ListGetElementLogical
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> The worker of ListGetElementLogical. It saves information to the handle given as an argument and
-!> is therefore called with a work handle that belongs to a single thread.
-!------------------------------------------------------------------------------
-   FUNCTION ListGetElementLogicalW( Handle, Element, Found ) RESULT(Lvalue)
-!------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      LOGICAL  :: Lvalue
@@ -8808,6 +8751,9 @@ CONTAINS
      TYPE(ValueListEntry_t), POINTER :: ptr
      INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -8859,36 +8805,19 @@ CONTAINS
      Lvalue = ptr % Lvalue
      IF( PRESENT(Found) ) Found = .TRUE.
 
-   END FUNCTION ListGetElementLogicalW
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementLogical
 !------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
 !> Gets a integer valued parameter in elements.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementInteger( Handle, Element, Found ) RESULT(Ivalue)
+   FUNCTION ListGetElementInteger( HandleIn, Element, Found ) RESULT(Ivalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t), TARGET :: Handle
-     TYPE(Element_t), POINTER, OPTIONAL :: Element
-     LOGICAL, OPTIONAL :: Found
-     INTEGER  :: Ivalue
+     TYPE(ValueHandle_t), TARGET :: HandleIn
      TYPE(ValueHandle_t), POINTER :: H
-!------------------------------------------------------------------------------
-     ! The state that is saved to the handle is thread private
-     H => ListThreadHandle( Handle )
-     Ivalue = ListGetElementIntegerW( H, Element,Found )
-
-   END FUNCTION ListGetElementInteger
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> The worker of ListGetElementInteger. It saves information to the handle given as an argument and
-!> is therefore called with a work handle that belongs to a single thread.
-!------------------------------------------------------------------------------
-   FUNCTION ListGetElementIntegerW( Handle, Element, Found ) RESULT(Ivalue)
-!------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      INTEGER  :: Ivalue
@@ -8898,6 +8827,9 @@ CONTAINS
      TYPE(ValueListEntry_t), POINTER :: ptr
      INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -8960,7 +8892,9 @@ CONTAINS
        Ivalue = ptr % IValues(1)
      END IF
 
-   END FUNCTION ListGetElementIntegerW
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementInteger
 !------------------------------------------------------------------------------
 
 
@@ -8968,29 +8902,10 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Gets a string valued parameter in elements.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementString( Handle, Element, Found ) RESULT( CValue )
+   FUNCTION ListGetElementString( HandleIn, Element, Found ) RESULT( CValue )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t), TARGET :: Handle
-     CHARACTER(LEN=MAX_NAME_LEN) :: CValue
-     TYPE(Element_t), POINTER, OPTIONAL :: Element
-     LOGICAL, OPTIONAL :: Found
+     TYPE(ValueHandle_t), TARGET :: HandleIn
      TYPE(ValueHandle_t), POINTER :: H
-!------------------------------------------------------------------------------
-     ! The state that is saved to the handle is thread private
-     H => ListThreadHandle( Handle )
-     CValue = ListGetElementStringW( H, Element,Found )
-
-   END FUNCTION ListGetElementString
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> The worker of ListGetElementString. It saves information to the handle given as an argument and
-!> is therefore called with a work handle that belongs to a single thread.
-!------------------------------------------------------------------------------
-   FUNCTION ListGetElementStringW( Handle, Element, Found ) RESULT( CValue )
-!------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
      CHARACTER(LEN=MAX_NAME_LEN) :: CValue
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
@@ -8999,6 +8914,9 @@ CONTAINS
      TYPE(ValueListEntry_t), POINTER :: ptr
      INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -9053,7 +8971,9 @@ CONTAINS
      Cvalue = TRIM( ptr % Cvalue )
      IF( PRESENT(Found) ) Found = .TRUE.
 
-   END FUNCTION ListGetElementStringW
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementString
 !------------------------------------------------------------------------------
 
 
@@ -9076,30 +8996,10 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Compares a string valued parameter in elements and return True if they are the same.
 !------------------------------------------------------------------------------
-   FUNCTION ListCompareElementString( Handle, CValue2, Element, Found ) RESULT( SameString )
+   FUNCTION ListCompareElementString( HandleIn, CValue2, Element, Found ) RESULT( SameString )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t), TARGET :: Handle
-     CHARACTER(LEN=*) :: CValue2
-     TYPE(Element_t), POINTER, OPTIONAL :: Element
-     LOGICAL, OPTIONAL :: Found
-     LOGICAL :: SameString
+     TYPE(ValueHandle_t), TARGET :: HandleIn
      TYPE(ValueHandle_t), POINTER :: H
-!------------------------------------------------------------------------------
-     ! The state that is saved to the handle is thread private
-     H => ListThreadHandle( Handle )
-     SameString = ListCompareElementStringW( H, CValue2,Element,Found )
-
-   END FUNCTION ListCompareElementString
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> The worker of ListCompareElementString. It saves information to the handle given as an argument and
-!> is therefore called with a work handle that belongs to a single thread.
-!------------------------------------------------------------------------------
-   FUNCTION ListCompareElementStringW( Handle, CValue2, Element, Found ) RESULT( SameString )
-!------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
      CHARACTER(LEN=*) :: CValue2
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
@@ -9109,6 +9009,9 @@ CONTAINS
      TYPE(Element_t), POINTER :: PElement
      INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      SameString = .FALSE.
 
@@ -9160,7 +9063,9 @@ CONTAINS
      SameString = ( ptr % Cvalue(1:LEN_TRIM(ptr % Cvalue)) == CValue2 )
      IF( PRESENT(Found) ) Found = .TRUE.
 
-   END FUNCTION ListCompareElementStringW
+     END ASSOCIATE
+
+   END FUNCTION ListCompareElementString
 !------------------------------------------------------------------------------
 
 
