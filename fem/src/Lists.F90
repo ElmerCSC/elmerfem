@@ -6409,7 +6409,6 @@ CONTAINS
      Handle % LastIdx = 0
      Handle % nWork = 0
      Handle % Work => NULL()
-     Handle % WorkVec => NULL()
 
    END SUBROUTINE ListInitHandle
 
@@ -6662,14 +6661,7 @@ CONTAINS
        END DO
        DEALLOCATE( Handle % Work )
      END IF
-     IF( ASSOCIATED( Handle % WorkVec ) ) THEN
-       DO i=1,SIZE( Handle % WorkVec )
-         CALL ListFreeWorkHandle( Handle % WorkVec(i) )
-       END DO
-       DEALLOCATE( Handle % WorkVec )
-     END IF
      Handle % Work => NULL()
-     Handle % WorkVec => NULL()
      Handle % nWork = 0
 
    END SUBROUTINE ListFreeHandleWork
@@ -6692,12 +6684,11 @@ CONTAINS
        IF( .NOT. ThreadWork ) nthr = 1
      END IF
 
-     ALLOCATE( Handle % Work(nthr), Handle % WorkVec(nthr) )
+     ALLOCATE( Handle % Work(nthr) )
      Handle % nWork = nthr
 
      DO i=1,nthr
        CALL ListNewHandleWork( Handle, Handle % Work(i) )
-       CALL ListNewHandleWork( Handle, Handle % WorkVec(i) )
      END DO
 
    END SUBROUTINE ListAllocHandleWork
@@ -6730,6 +6721,26 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
+!> Forget what the present thread has evaluated with the handle, so that the next call to
+!> a ListGetElement* routine evaluates everything again. The scalar routines and the
+!> vectorized ListGetElementRealVec share the values that they have cached for the last
+!> element. If the same handle is used for both kinds of calls on the same element,
+!> call this between them. It touches only the copy of the handle that the calling thread
+!> uses, so it may be called inside the parallel regions.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListRefreshHandle( Handle )
+     TYPE(ValueHandle_t) :: Handle
+     INTEGER :: tid
+
+     tid = ListThreadSlot( Handle )
+
+     Handle % Work(tid) % Element => NULL()
+     Handle % Work(tid) % LastIdx = 0
+
+   END SUBROUTINE ListRefreshHandle
+
+
+!------------------------------------------------------------------------------
 !> Set the copy of the handle for one thread. It starts as a copy of the initialized handle
 !> with all the state that is altered by the ListGetElement routines reset.
 !------------------------------------------------------------------------------
@@ -6742,7 +6753,6 @@ CONTAINS
 
      Slot % nWork = 0
      Slot % Work => NULL()
-     Slot % WorkVec => NULL()
 
      Slot % Element => NULL()
      Slot % Ptr => NULL()
@@ -8342,7 +8352,7 @@ CONTAINS
 !------------------------------------------------------------------------------
      ! The state that is saved to the handle is thread private
      tid = ListThreadSlot( Handle )
-     Rvalues => ListGetElementRealVecW( Handle % WorkVec(tid), ngp,BasisVec,Element,Found )
+     Rvalues => ListGetElementRealVecW( Handle % Work(tid), ngp,BasisVec,Element,Found )
 
    END FUNCTION ListGetElementRealVec
 !------------------------------------------------------------------------------

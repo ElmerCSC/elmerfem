@@ -674,10 +674,12 @@ MODULE Types
    ! A handle is initialized once, outside the parallel regions, by ListInitElementKeyword.
    ! The ListGetElement* routines cache information in the handle and are therefore not thread
    ! safe on a shared handle by themselves. For this reason the handle has a copy of itself for
-   ! each thread to work with (Work for the scalar and tensor valued routines, and WorkVec for
-   ! ListGetElementRealVec). The copies are indexed 1,2,...,nWork by the thread number plus one.
+   ! each thread to work with. The copies are indexed 1,2,...,nWork by the thread number plus one.
    ! There is a copy for each thread unless ThreadWork=.FALSE. is given in the initialization.
    ! In that case there is just one copy, and each thread should have a handle of its own.
+   ! The scalar routines and the vectorized ListGetElementRealVec share the values cached for the
+   ! last element. A handle should be used with one kind of call only, or else ListRefreshHandle
+   ! should be called when switching between the two kinds on the same element.
    !----------------------------------------------------------------------
    TYPE ValueHandle_t
      INTEGER :: ValueType = -1
@@ -728,7 +730,6 @@ MODULE Types
      INTEGER :: LastIdx = 0
      INTEGER :: nWork = 0
      TYPE(ValueHandle_t), POINTER :: Work(:) => NULL()
-     TYPE(ValueHandle_t), POINTER :: WorkVec(:) => NULL()
    END TYPE ValueHandle_t
 
 
