@@ -181,13 +181,6 @@ SUBROUTINE HeatSolver_init( Model,Solver,dt,Transient )
   CALL ListWarnUnsupportedKeyword('body force','Smart Heater Control',FatalFound=.TRUE.)
   CALL ListWarnUnsupportedKeyword('body force','Integral Heat Source',FatalFound=.TRUE.)
   CALL ListWarnUnsupportedKeyword('body force','Friction Heat',FatalFound=.TRUE.)
-  ! "Phase Change Model" itself ("Spatial 2", "Spatial 1", "Temporal") along
-  ! with "Effective Heat Capacity" and "Enthalpy Fraction" are now supported
-  ! -- see LocalMatrixVec/LocalMatrix, which Fatal-guard any other model
-  ! value themselves. The BC-level "Phase Change" latent-heat interface flux
-  ! is now supported too -- see LocalMatrixBC.
-  ! "Check Latent Heat Release" (adaptive substepping on a crossed "Phase
-  ! Change Intervals" boundary) -- see HeatSolver's own CheckLatentHeatVec.
 
   IF(.NOT. ( DG .OR. DB ) ) THEN
     CALL ListWarnUnsupportedKeyword('boundary condition','Heat Gap',Found)
@@ -221,18 +214,13 @@ SUBROUTINE HeatSolver_init( Model,Solver,dt,Transient )
     ! that HeatSolver_Init0 adds whenever Convection/Draw Velocity/Bubbles asks
     ! for one. The recovery of such a transient condensed bubble (see bx/bxprev
     ! and CondensatePTransient in HeatSolver, mirroring IncompressibleNSVec's
-    ! own bx/bxprev, and the identical logic in KESolver_Init and
-    ! SpalartAllmaras_Init) needs at least TWO solves within one timestep: the
+    ! own bx/bxprev, needs at least TWO solves within one timestep: the
     ! bubble value recovered on the first solve of a new timestep is still
     ! consistent with the previous timestep's nodal solution, not this one's.
-    ! Only relevant where the bubble is actually condensed out locally --
-    ! never gated on it if left in the global system.
     !
     ! ListAddNew, so an explicit sif setting still wins -- and one that pins
     ! "Nonlinear System Max Iterations" below 2 silently reintroduces the
-    ! one-timestep bubble lag this exists to prevent (confirmed: a scratch
-    ! case pinned to 1 iteration showed a spurious factor-of-3 transient
-    ! overshoot on a bounded [0,1] problem that vanished once left at 2).
+    ! one-timestep bubble lag this exists to prevent.
     ElementStr = ListGetString( Params,'Element', Found )
     PBubble = Found .AND. INDEX( ElementStr, 'b:' ) > 0
 
@@ -297,28 +285,6 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   INTEGER :: LocalNodes
   LOGICAL :: HaveCheckLatentHeat, FirstSubstep
 
-  ! The ValueHandle_t handles are initialized once per visit, in serial, before the
-  ! parallel regions (InitBulkHandles, InitBCHandles). They are shared by the threads:
-  ! the ListGetElement* routines keep the thread private state in the copies that the
-  ! handle has made for each thread. The VariableHandle_t handles do the same.
-  ! VecConvVelo_h: 3 components for LocalMatrixVec (Vec path).
-  ! LM_ConvVelo_h: vector valued for LocalMatrix (non-Vec path).
-  ! CondScalar_h is a SEPARATE handle from Cond_h even though both are bound to
-  ! the same "Heat Conductivity" keyword: ListGetElementReal (the nodal Rdim/
-  ! Rtensor rank probe used in LocalMatrixVec for the anisotropic case) and
-  ! ListGetElementRealVec (the batched isotropic fast path) each cache their
-  ! own result keyed only by Handle % Element -- calling both on one shared
-  ! handle for the same element makes the second call see "already cached for
-  ! this element" and return the FIRST call's (wrong-shaped) storage instead
-  ! of recomputing its own. Same class of bug as ConvField_h/PressureField_h
-  ! above, just between these two ListGetElementReal* accessors instead of two
-  ! ListGetElementVectorSolutionVec/ScalarSolutionVec ones. See
-  ! StatCurrentSolve.F90's CondScalarCoeff_h/CondCoeff_h split for precedent.
-  ! Per-thread work arrays of LocalMatrixVec, kept between elements (and
-  ! visits) so that they are not allocated and freed for every element.
-  ! LocalMatrixVec moves them into its own allocatable locals on entry
-  ! (MOVE_ALLOC is a pointer swap) and back on exit, reallocating only when
-  ! the number of integration points or element dofs changes.
   TYPE HeatVecWork_t
     REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), &
         MASS(:,:), STIFF(:,:), FORCE(:), ConvVelo(:,:), TmpVec(:), TmpVec2(:), &
@@ -327,6 +293,8 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   END TYPE HeatVecWork_t
   TYPE(HeatVecWork_t), ALLOCATABLE, SAVE :: VecWork(:)
 
+  ! The ValueHandle_t handles are initialized once per visit, in serial, before the
+  ! parallel regions (InitBulkHandles, InitBCHandles). They are shared by the threads.
   TYPE(ValueHandle_t), SAVE :: &
       Source_h, Cond_h, CondScalar_h, Cp_h, Rho_h, ConvFlag_h, &
       VecConvVelo_h(3), PerfRate_h, PerfDens_h, PerfCp_h, &
@@ -339,41 +307,10 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
       RefPressure_h, PhaseModelEq_h, PhaseModelMat_h, Enthalpy_h, &
       SpecEnthalpy_h, EnthRho_h, PhaseChangeFlag_h, PhaseVel1_h, &
       PhaseVel2_h, PhaseVel3_h, PhaseLatentHeat_h, PhaseDensity_h
-  ! PressureField_h is a SEPARATE handle from ConvField_h even though both are
-  ! bound to the same "Flow Solution" variable: ListGetElementVectorSolutionVec
-  ! and ListGetElementScalarSolutionVec each cache their own result under
-  ! Handle % Element (the last element the HANDLE was queried for), keyed only
-  ! by element identity, not by which of the two functions asked. Calling
-  ! both on one shared handle for the same element would make the second call
-  ! see "already cached for this element" and return the FIRST call's (wrong
-  ! kind of) storage instead of recomputing its own -- so velocity (vector)
-  ! and pressure (scalar) need their own handle each, even though they read
-  ! the same underlying variable.
+
   TYPE(VariableHandle_t), SAVE :: ConvField_h, TempField_h, PrevFlowField_h, &
       PressureField_h, MeshVeloField_h
-
-  ! EnthalpyPrev_h/SpecEnthalpyPrev_h are the SAME gotcha as PressureField_h
-  ! above, but for ListGetElementReal's own "same element as last time, reuse
-  ! ParValues" cache (Lists.F90, "IF (Handle % EvaluateAtIp)" branch): it is
-  ! keyed only on Handle % Element, blind to a call-to-call change in the
-  ! optional "tstep" argument. Phase Change Model "Temporal" needs BOTH the
-  ! current AND previous-timestep Enthalpy at the same node in quick
-  ! succession (tstep absent, then tstep=-1) -- on one shared handle the
-  ! second call would silently reuse the first's (current-timestep) cached
-  ! values instead of re-evaluating at tstep=-1, making the previous value
-  ! equal the current one and the secant's numerator zero. Separate handles,
-  ! each only ever called with one fixed tstep, avoid this entirely.
   TYPE(ValueHandle_t), SAVE :: EnthalpyPrev_h, SpecEnthalpyPrev_h
-
-  ! Per-element bubble history (current and previous timestep), needed to
-  ! form a consistent BDF(1) time derivative for a condensed p-bubble: see
-  ! CondensatePTransientH in MatrixAssembly.F90 and the BubbleValues/
-  ! BubblePrevValues/BubbleStride fields on Variable_t (Types.F90) -- it
-  ! lives on Solver % Variable itself, not a separate module-level type,
-  ! since a condensed bubble's value is conceptually part of this same
-  ! field's solution. Dofs=1 for a scalar temperature, so its Stride =
-  ! MAX(Mesh % MaxBDOFs, Mesh % MaxElementNodes), not nb of any one element,
-  ! so blocks stay aligned on a mesh with mixed bubble counts.
 
   INTERFACE
     SUBROUTINE HeatSolver_Boundary_Residual( Model,Edge,Mesh,Quant,Perm,Gnorm,Indicator)
@@ -612,17 +549,6 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
       END IF
     END BLOCK
 
-    ! Was serialized (or fully disabled) pending investigation of intermittent
-    ! norm mismatches (radiation_viewfactor_methods, radiation2dAA,
-    ! radiation2d_spectral -- a different one each time, only under heavy batch
-    ! CPU contention). Root cause found and fixed 2026-09-17: it was not a
-    ! genuine data race in this loop, but ListCompareElementString (Lists.F90)
-    ! still calling ListGetString internally on a cache miss -- the gfortran
-    ! <=15.2 -fopenmp bug where a CHARACTER(:), ALLOCATABLE function result's
-    ! hidden length is emitted as file-scope static storage shared across
-    ! threads (see GetStringThreadSafe's comment in DefUtils.F90 for the full
-    ! mechanism). Fixed at the source in ListCompareElementString itself, so no
-    ! serialization is needed here.
     CALL InitBCHandles()
 
     !$OMP PARALLEL &
@@ -843,10 +769,7 @@ CONTAINS
     ! are evaluated at element NODES (not Gauss points, unlike every other
     ! handle here) via a one-hot Basis trick, since the model needs a
     ! piecewise-linear nodal Enthalpy field to form its gradient the same
-    ! way Temperature's own gradient is formed. EnthRho_h is a dedicated
-    ! Density handle for that same nodal use: sharing Rho_h (already used at
-    ! Gauss-point resolution elsewhere) would hit the same handle-caching
-    ! hazard as the ConvField_h/PressureField_h split above.
+    ! way Temperature's own gradient is formed.
     CALL ListInitElementKeyword( PhaseModelEq_h,'Equation','Phase Change Model')
     CALL ListInitElementKeyword( PhaseModelMat_h,'Material','Phase Change Model')
     CALL ListInitElementKeyword( Enthalpy_h,'Material','Enthalpy')
@@ -858,13 +781,15 @@ CONTAINS
     str = GetString( Params, 'Temperature Convection Field', Found )
     IF(.NOT. Found ) str = 'Flow Solution'
     CALL ListInitElementVariable( ConvField_h, str )
+
+    ! Note the optional parameter to obtain previous flow field values. 
     CALL ListInitElementVariable( PrevFlowField_h, str, tStep=-1 )
     CALL ListInitElementVariable( PressureField_h, str )
     CALL ListInitElementVariable( TempField_h, UVariable=Solver % Variable )
 
-      ! ALE: the convective transport (and the pressure-work term) is relative
-      ! to the moving mesh, not the lab frame. "Mesh Velocity" may legitimately
-      ! not exist, in which case the subtraction is skipped.
+    ! ALE: the convective transport (and the pressure-work term) is relative
+    ! to the moving mesh, not the lab frame. "Mesh Velocity" may legitimately
+    ! not exist, in which case the subtraction is skipped.
     CALL ListInitElementVariable( MeshVeloField_h, 'Mesh Velocity' )
 
   END SUBROUTINE InitBulkHandles
@@ -888,8 +813,7 @@ CONTAINS
     ! "Infinity BC <variable>[ Offset]", e.g. "Infinity BC Temperature": a
     ! far-field Robin condition whose conductance is derived from the
     ! parent element's own conductivity and the boundary's distance from
-    ! the coordinate origin -- see AddHeatFluxBC and DiffuseConvectiveBoundary
-    ! (DiffuseConvectiveAnisotropic.F90).
+    ! the coordinate origin.
     CALL ListInitElementKeyword( Cond_h,'Material','Heat Conductivity')
     CALL ListInitElementKeyword( InfBCFlag_h,'Boundary Condition', &
         'Infinity BC '//TRIM(GetVarName(Solver % Variable)))
@@ -917,12 +841,7 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> "Check Latent Heat Release": has any node crossed a "Phase Change
 !> Intervals" boundary between this substep's start (PrevSolution) and the
-!> just-solved Temperature? Mirrors legacy HeatSolve.F90's CheckLatentHeat()
-!> function verbatim (same per-element Equation/Material keyword lookups,
-!> same interval-crossing test), just renamed to avoid clashing with the
-!> unrelated "PhaseChange"-prefixed identifiers already used elsewhere in
-!> this file (DoPhaseChange etc., a different, unrelated per-element flag in
-!> LocalMatrixVec/LocalMatrix).
+!> just-solved Temperature? 
 !------------------------------------------------------------------------------
   FUNCTION CheckLatentHeatVec() RESULT(Failure)
 !------------------------------------------------------------------------------
@@ -981,62 +900,6 @@ CONTAINS
   END FUNCTION CheckLatentHeatVec
 !------------------------------------------------------------------------------
 
-!------------------------------------------------------------------------------
-!> Diagnostic-only: dump an element's bubble-condensation submatrix to a log
-!> file when ELMER_DEBUG_CONDENSATE=1 is set in the environment. Used to
-!> compare a passing vs. a failing run's bubble matrix bit-for-bit and confirm
-!> whether the intermittent Windows InvertMatrix failure in Step_stokes_heat_vec
-!> stems from floating-point summation-order noise rather than a data race.
-!>
-!> Every call overwrites 'condensate_last_element.log' with the element index
-!> about to be condensed, so that after a run crashes (InvertMatrix aborts the
-!> process on a singular matrix) the culprit element can still be identified
-!> from disk. A second, targeted pass can then set
-!> ELMER_DEBUG_CONDENSATE_ELEMENT=<that index> to record only that one
-!> element's matrix (tiny log) and wait for a run where it succeeds.
-!>
-!> Remove once that investigation is closed out.
-!------------------------------------------------------------------------------
-  SUBROUTINE DebugDumpCondensate( Tag, Element, nd, nb, K, F )
-!------------------------------------------------------------------------------
-    CHARACTER(*), INTENT(IN) :: Tag
-    TYPE(Element_t), POINTER :: Element
-    INTEGER, INTENT(IN) :: nd, nb
-    REAL(KIND=dp), INTENT(IN) :: K(:,:), F(:)
-!------------------------------------------------------------------------------
-    INTEGER :: i, j, dbgunit, EnvLen, EnvStat, TargetElem, TargetLen, TargetStat
-    CHARACTER(LEN=8) :: EnvVal
-    CHARACTER(LEN=16) :: TargetVal
-!------------------------------------------------------------------------------
-    IF ( nb <= 0 ) RETURN
-    CALL GET_ENVIRONMENT_VARIABLE( 'ELMER_DEBUG_CONDENSATE', EnvVal, EnvLen, EnvStat )
-    IF ( EnvStat /= 0 .OR. TRIM(EnvVal) /= '1' ) RETURN
-
-    TargetElem = 0
-    CALL GET_ENVIRONMENT_VARIABLE( 'ELMER_DEBUG_CONDENSATE_ELEMENT', TargetVal, TargetLen, TargetStat )
-    IF ( TargetStat == 0 .AND. TargetLen > 0 ) READ( TargetVal, * ) TargetElem
-    IF ( TargetElem > 0 .AND. Element % ElementIndex /= TargetElem ) RETURN
-
-    !$OMP CRITICAL (DebugDumpCondensateWrite)
-    OPEN( NEWUNIT=dbgunit, FILE='condensate_last_element.log', ACCESS='SEQUENTIAL', &
-        FORM='FORMATTED', STATUS='REPLACE' )
-    WRITE(dbgunit,'(I0)') Element % ElementIndex
-    CLOSE(dbgunit)
-
-    OPEN( NEWUNIT=dbgunit, FILE='condensate_debug.log', ACCESS='SEQUENTIAL', &
-        FORM='FORMATTED', POSITION='APPEND', STATUS='UNKNOWN' )
-    WRITE(dbgunit,'(A,1X,A,1X,I0,1X,A,1X,I0,1X,A,1X,I0)') 'ELEM', TRIM(Tag), &
-        Element % ElementIndex, 'ND', nd, 'NB', nb
-    DO i = nd-nb+1, nd
-      WRITE(dbgunit,'(100ES25.16)') ( K(i,j), j=nd-nb+1,nd )
-    END DO
-    WRITE(dbgunit,'(100ES25.16)') ( F(i), i=nd-nb+1,nd )
-    FLUSH(dbgunit)
-    CLOSE(dbgunit)
-    !$OMP END CRITICAL (DebugDumpCondensateWrite)
-!------------------------------------------------------------------------------
-  END SUBROUTINE DebugDumpCondensate
-!------------------------------------------------------------------------------
 
 
   SUBROUTINE LocalNitscheBC(Element,n,BC,str)
@@ -1434,10 +1297,6 @@ CONTAINS
     ! STIFF=STIFF+(C*grad(u),v)
     IF( ConvConst .OR. ConvComp ) THEN
       IF( ConvConst ) THEN
-        ! A component with no "Convection Velocity i" keyword of its own
-        ! (e.g. only "Convection Velocity 3" given) must default to zero,
-        ! not the uninitialized contents of this element's freshly
-        ! allocated ConvVelo work array.
         ConvVelo(1:ngp,1:dim) = 0._dp
         DO i=1,dim
           ConvVelo_i => ListGetElementRealVec( ConvVelo_h(i), ngp, Basis, Element, Found )
@@ -1448,8 +1307,7 @@ CONTAINS
         VeloAtIpVec => ListGetElementVectorSolutionVec( ConvField_h, ngp, dim, Basis, Element )
       END IF
 
-      ! ALE: convection is relative to the moving mesh -- see the matching
-      ! comment by MeshVeloField_h's initialization.
+      ! ALE: convection is relative to the moving mesh
       MeshVeloAtIpVec => ListGetElementVectorSolutionVec( MeshVeloField_h, ngp, dim, Basis, Element, Found )
       IF( Found ) THEN
         VeloAtIpVec(1:ngp,1:dim) = VeloAtIpVec(1:ngp,1:dim) - MeshVeloAtIpVec(1:ngp,1:dim)
@@ -1461,8 +1319,7 @@ CONTAINS
       ! Compressibility Model, continued: the reversible pressure-work
       ! source term Force += Pcoeff*(dp/dt + u.grad p), only meaningful
       ! with computed convection (Pressure/PrevPressure come from the
-      ! coupled flow solution) -- matches DiffuseConvectiveCompose's
-      ! "Compressible" branch (DiffuseConvectiveAnisotropic.F90).
+      ! coupled flow solution)
       IF( ConvComp .AND. CompressModel /= Incompressible ) THEN
         IF( CompressModel == PerfectGas1 ) THEN
           PcoeffVec(1:ngp) = 1._dp
@@ -1511,12 +1368,7 @@ CONTAINS
       ! SUPG (equal-order) stabilization: adds tau*(rho*cp*v.grad u, rho*cp*v.grad v)
       ! to the standard Galerkin convection term above, and the matching
       ! streamline-weighted mass term below. This is the same Franca et al. tau
-      ! legacy HeatSolve's "Stabilize" uses (DiffuseConvectiveAnisotropic.F90),
-      ! less its C0 (reaction/perfusion, not supported in this Vec path) and
-      ! second-derivative-of-basis diffusion residual pieces -- both are zero
-      ! on the plain linear no-bubble element. Same simplification
-      ! IncompressibleNSVec's own equal-order stabilization makes for its dropped
-      ! viscous residual.
+      ! legacy HeatSolve's "Stabilize".
       IF( Stabilize .AND. HaveCond ) THEN
         hK = Element % hK
         mK = Element % StabilizationMK
@@ -1590,8 +1442,7 @@ CONTAINS
     ! The heat equation may have lower dimensional elements active also.
     ! For example, heat transfer through a pipe could be expressed by 1d
     ! elements. Then the multiplier should be the area of the pipe when
-    ! included in a 3D mesh. Applied to the whole local system, as in
-    ! HeatSolve.F90.
+    ! included in a 3D mesh.
     HTMultAtIp = ListGetElementReal( HTMult_h, Basis(1,1:nd), Element, Found )
     IF( Found ) THEN
       MASS  = HTMultAtIp * MASS
@@ -1605,17 +1456,11 @@ CONTAINS
     ! that history as zero. Passing it Nb switches it to the path that forms
     ! M/dt and M*xprev/dt over the FULL bubble-augmented block instead, using
     ! Solver % Variable's own recorded bubble history, and eliminates the
-    ! bubble rows/columns itself -- so, unlike the ELSE branch, no separate
-    ! CondensateP call follows here. nb == 0 whenever the bubble is left in
-    ! the global system (Solver % GlobalBubbles), so the
-    ! ".NOT. Solver % GlobalBubbles" guard is belt-and-braces, matching
-    ! KESolver.F90/Spalart-Allmaras.F90.
+    ! bubble rows/columns itself.
     IF( Transient .AND. nb > 0 .AND. .NOT. Solver % GlobalBubbles ) THEN
-      CALL DebugDumpCondensate( 'Vec', Element, nd, nb, STIFF, FORCE )
       CALL Default1stOrderTime( MASS, STIFF, FORCE, UElement=Element, Nb=nb )
     ELSE
       IF(Transient) CALL Default1stOrderTime(MASS,STIFF,FORCE,UElement=Element)
-      CALL DebugDumpCondensate( 'Vec', Element, nd, nb, STIFF, FORCE )
       CALL CondensateP( nd-nb, nb, STIFF, FORCE )
     END IF
 
@@ -1647,31 +1492,8 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
-  ! Phase Change Model: resolves which of "Spatial 2" (DiffuseConvective-
-  ! Anisotropic.F90's PhaseChange branch), "Spatial 1" (a nodal, numerically-
-  ! differentiated -- or "Effective Heat Capacity"-overridden, optionally
-  ! "Enthalpy Fraction"-weighted -- effective heat capacity; also what
-  ! Spatial 2 itself falls back to on a near-isothermal element, where its
-  ! own gradient ratio would be ill-conditioned), or "Temporal" (the same
-  ! shape as Spatial 1, but a secant slope from the actual previous-timestep
-  ! Enthalpy/Temperature instead of a small numerical perturbation -- itself
-  ! falling back to Spatial 1's formula wherever a node's temperature hasn't
-  ! moved since the last timestep) is active on this element, at Equation
-  ! level first, then Material, matching HeatSolve.F90's own two-tier
-  ! lookup, and computes this element's nodal inputs to it: either
-  ! NodalEnthalpy/NodalTemp (Spatial 2 away from a near-isothermal element,
-  ! for the caller to form a gradient ratio from) or FallbackCp (every other
-  ! case, including Spatial 2's own near-isothermal fallback -- an
-  ! interpolable per-node effective heat capacity). UseGradient tells the
-  ! caller which of the two applies. Shared between LocalMatrixVec
-  ! (PhaseChangeAddVec turns these into a TmpVec contribution) and
-  ! LocalMatrix (PhaseChangeCL turns them into a per-Gauss-point CL) since
-  ! the two are otherwise identical. PhaseMaterial needs the element's own
-  ! Material list directly, legacy-style, since ListGetDerivValue/ListGetReal
-  ! predate and bypass the ValueHandle_t system. OneHot is the one-node-at-
-  ! a-time Basis vector used to fetch a truly nodal (not element-interpolated)
-  ! value out of the ValueHandle_t machinery; sized nd (not n) since that is
-  ! what ListGetElementReal expects as a Basis argument.
+  ! Phase Change Model: resolves which model (e.g."Spatial 2", "Spatial 1")
+  ! to use for effective heat capacity.
   !------------------------------------------------------------------------------
   SUBROUTINE PhaseChangeElementSetup( Element, n, nd, tid, DoPhaseChange, UseGradient, &
       NodalTemp, NodalEnthalpy, FallbackCp )
@@ -1737,15 +1559,7 @@ CONTAINS
       END IF
 
       ! Guard against an ill-conditioned (tiny-over-tiny) gradient ratio on a
-      ! near-isothermal element (legacy's EffectiveHeatCapacity element-level
-      ! MAXVAL-MINVAL check). Legacy falls back to the Spatial 1 formula
-      ! there -- not an optional accuracy nicety: with no Initial Condition
-      ! (Temperature = 0 everywhere), every element is exactly isothermal on
-      ! the first nonlinear iteration, so this branch is what supplies the
-      ! phase change contribution through the whole domain at startup.
-      ! Matches legacy's own gap here: no "Effective Heat Capacity" override,
-      ! no "Enthalpy Fraction" weighting (legacy's own Spatial 2 case doesn't
-      ! check for either).
+      ! near-isothermal element.
       UseGradient = ( MAXVAL(NodalTemp(1:n)) - MINVAL(NodalTemp(1:n)) > AEPS )
 
       IF( UseGradient ) THEN
@@ -1788,9 +1602,8 @@ CONTAINS
           END IF
         END DO
 
-        ! Legacy falls back to the Spatial 1 formula wherever a node's
-        ! temperature hasn't moved since the last timestep (the secant below
-        ! would divide by ~zero there).
+        ! Fall back to the Spatial 1 formula wherever a node's
+        ! temperature hasn't moved since the last timestep.
         NeedSpatialOneFallback = ANY( ABS(NodalTemp(1:n)-NodalPrevTemp(1:n)) < AEPS )
       END IF
 
@@ -1810,13 +1623,7 @@ CONTAINS
         END IF
       ELSE
         ! Temporal proper: a secant slope using the actual previous-timestep
-        ! Enthalpy/Temperature (tstep=-1 threads through ListGetElementReal/
-        ! VarsToValuesOnNodes in Lists.F90 to the driving Temperature
-        ! variable's own PrevValues) instead of a small numerical
-        ! perturbation. Density is this element's current-timestep nodal
-        ! density -- matches legacy: fetched once and multiplying the
-        ! finished difference, not each term separately (legacy fetches it
-        ! before ever swapping to the previous temperature).
+        ! Enthalpy/Temperature (tstep=-1 threads through ListGetElementReal.
         DO p=1,n
           OneHot = 0._dp
           OneHot(p) = 1._dp
@@ -1848,10 +1655,7 @@ CONTAINS
   ! point-vector contribution, added into TmpVec: either Spatial 2's own
   ! CL = sqrt(|grad Enthalpy|^2/|grad Temperature|^2) latent-heat
   ! capacitance (UseGradient), or an interpolated FallbackCp (every other
-  ! case). EnthGradSq/TempGradSq accumulate |grad Enthalpy|^2 and
-  ! |grad Temperature|^2 per Gauss point (GradAccum is scratch for one
-  ! dimension's gradient component at a time). LocalMatrix's scalar
-  ! equivalent is PhaseChangeCL.
+  ! case).
   !------------------------------------------------------------------------------
   SUBROUTINE PhaseChangeAddVec( ngp, n, dim, Basis, dBasisdx, UseGradient, &
       NodalTemp, NodalEnthalpy, FallbackCp, TmpVec )
@@ -1894,8 +1698,7 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
-  ! LocalMatrix's scalar equivalent of PhaseChangeAddVec: turns
-  ! PhaseChangeElementSetup's per-element output into a single Gauss point's
+  ! Turns PhaseChangeElementSetup's per-element output into a single Gauss point's
   ! latent heat capacitance CL, to be added into that point's EffCp.
   !------------------------------------------------------------------------------
   FUNCTION PhaseChangeCL( n, dim, Basis, dBasisdx, UseGradient, NodalTemp, NodalEnthalpy, FallbackCp ) &
@@ -2016,9 +1819,7 @@ CONTAINS
     TYPE(Nodes_t) :: Nodes
     ! SUPG (equal-order) stabilization work: StreamVec(p), the streamline
     ! weighted test/trial "basis" rho*cp*(velo.grad basis_p) at this
-    ! integration point -- see the matching comment in LocalMatrixVec, whose
-    ! ConvVec/StreamVec split this mirrors. Tau is the Franca et al.
-    ! stabilization parameter.
+    ! integration point. Tau is the Franca et al. stabilization parameter.
     REAL(KIND=dp) :: StreamVec(nd), Tau, hK, mK, VNorm, CondScalar, JouleH, HTMultAtIp
     LOGICAL :: HTMultFound, DoJoule
     ! Phase Change Model: PhaseChangeElementSetup (shared with LocalMatrixVec)
@@ -2027,18 +1828,15 @@ CONTAINS
     ! those into a per-Gauss-point latent heat capacitance CL. EffCp replaces
     ! the CpAtIp*RhoAtIp product everywhere it previously appeared, so that
     ! CL (added to EffCp once, right after CpAtIp is fetched) reaches the
-    ! convection, SUPG and mass terms alike -- the scalar-path equivalent of
-    ! TmpVec's dual CT/C1 role in LocalMatrixVec.
+    ! convection, SUPG and mass terms alike.
     REAL(KIND=dp) :: EffCp, PhaseCL, NodalEnthalpy(n), NodalTemp(n), FallbackCp(n)
     LOGICAL :: DoPhaseChange, UseGradient
-    ! Handles live in parent scope as thread-indexed arrays; see ASSOCIATE below.
 !------------------------------------------------------------------------------
 
     tid = 1
     !$ tid = omp_get_thread_num() + 1
 
     ASSOCIATE( ConvVelo_h => LM_ConvVelo_h )
-
 
     IF( UseLocalMatrixCopy( Solver, Element % ElementIndex ) ) GOTO 20
 
@@ -2064,12 +1862,7 @@ CONTAINS
     HTMultFound = .FALSE.
 
     ! Phase Change Model: determined once per element, not per Gauss point --
-    ! see PhaseChangeElementSetup (shared with LocalMatrixVec) for the full
-    ! derivation. UseGradient selects Spatial 2's own per-Gauss-point
-    ! gradient-ratio formula in PhaseChangeCL below; whenever it is false
-    ! (Spatial 1 or Temporal, or Spatial 2 on a near-isothermal element),
-    ! FallbackCp (precomputed here, interpolated per Gauss point below) is
-    ! used instead.
+    ! see PhaseChangeElementSetup for the full derivation.
     DoPhaseChange = .FALSE.
     UseGradient = .FALSE.
     IF( ConvConst .OR. ConvComp .OR. Transient ) THEN
@@ -2087,8 +1880,7 @@ CONTAINS
       Weight = IP % s(t) * DetJ
 
       ! Evaluated once per element (at the 1st integration point), since
-      ! this multiplier scales the whole local system after the loop --
-      ! see the matching comment and application in LocalMatrixVec.
+      ! this multiplier scales the whole local system after the loop.
       IF( t == 1 ) THEN
         HTMultAtIp = ListGetElementReal( HTMult_h, Basis, Element, HTMultFound )
       END IF
@@ -2099,8 +1891,7 @@ CONTAINS
 
       RhoAtIp = ListGetElementReal( Rho_h, Basis, Element, Found )
 
-      ! Compressibility Model: override density -- see the matching
-      ! comment in LocalMatrixVec.
+      ! Compressibility Model: override density.
       CompressModel = Incompressible
       IF( ListCompareElementString( CompressModel_h,'perfect gas',Element,Found ) .OR. &
           ListCompareElementString( CompressModel_h,'perfect gas equation 1',Element,Found ) ) THEN
@@ -2165,12 +1956,7 @@ CONTAINS
         CpAtIp = ListGetElementReal( Cp_h, Basis, Element, Found )
 
         ! Phase Change: PhaseChangeCL turns the setup above the Gauss loop
-        ! into this point's latent heat capacitance CL -- see that function
-        ! for the derivation. Kept as its own PhaseCL (rather than folded
-        ! silently into EffCp) because the Time derivative term below
-        ! re-fetches CpAtIp/RhoAtIp independently (its own local product,
-        ! not this EffCp) -- PhaseCL is added to both separately so this
-        ! addition does not depend on, or change, that block's own density.
+        ! into this point's latent heat capacitance CL.
         PhaseCL = 0._dp
         IF( DoPhaseChange ) THEN
           PhaseCL = PhaseChangeCL( n, dim, Basis, dBasisdx, UseGradient, NodalTemp, NodalEnthalpy, FallbackCp )
@@ -2244,11 +2030,7 @@ CONTAINS
 
         ! SUPG (equal-order) stabilization: adds tau*(rho*cp*v.grad u,
         ! rho*cp*v.grad v) to the standard Galerkin convection term above, and
-        ! the matching streamline-weighted mass/load terms further below. Same
-        ! Franca et al. tau legacy HeatSolve's "Stabilize" uses
-        ! (DiffuseConvectiveAnisotropic.F90).
-        ! CondScalar mirrors that routine's own C2(1,1): the
-        ! isotropic component even when the conductivity is a full tensor.
+        ! the matching streamline-weighted mass/load terms further below.
         IF( Stabilize ) THEN
           IF( CondRank == 0 ) THEN
             CondScalar = CondAtIp
@@ -2300,10 +2082,7 @@ CONTAINS
       ! EffCp (Cp*Rho, with Rho already carrying any Compressibility Model
       ! override, plus PhaseCL) is the same quantity the convection/
       ! stabilization terms above use -- re-fetching plain Cp_h/Rho_h here
-      ! would silently drop that override for the mass matrix (and for the
-      ! "Heat Source" FORCE term below, which also relies on RhoAtIp still
-      ! holding the overridden value), diverging from LocalMatrixVec's TmpVec,
-      ! which is never un-overridden this way.
+      ! would silently drop that override for the mass matrix.
       IF( Transient ) THEN
         DO p=1,nd
           MASS(p,1:nd) = MASS(p,1:nd) + Weight * EffCp * Basis(p) * Basis(1:nd)
@@ -2333,10 +2112,8 @@ CONTAINS
         END IF
       END IF
 
-      ! Joule heating from a coupled electric/magnetic solver -- see the
-      ! matching comment in LocalMatrixVec. JouleHeat() does its own
-      ! ElementInfo call internally; DoJoule is this element's "Joule Heat"
-      ! flag, fetched once before the integration loop.
+      ! Joule heating from a coupled electric/magnetic solver.
+      ! DoJoule is this element's "Joule Heat" flag.
       IF( DoJoule ) THEN
         JouleH = JouleHeat( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), n )
         IF( JouleH /= 0._dp ) THEN
@@ -2348,25 +2125,21 @@ CONTAINS
     ! The heat equation may have lower dimensional elements active also.
     ! For example, heat transfer through a pipe could be expressed by 1d
     ! elements. Then the multiplier should be the area of the pipe when
-    ! included in a 3D mesh. Applied to the whole local system, as in
-    ! HeatSolve.F90.
+    ! included in a 3D mesh.
     IF( HTMultFound ) THEN
       MASS  = HTMultAtIp * MASS
       STIFF = HTMultAtIp * STIFF
       FORCE = HTMultAtIp * FORCE
     END IF
 
-    ! See the matching comment in LocalMatrixVec: a condensed bubble's own
-    ! value from the previous timestep is not in the global solution vector,
-    ! so Nb switches Default1stOrderTime to the path that forms the time
-    ! derivative over the full bubble-augmented block and eliminates the
-    ! bubble rows/columns itself -- no separate CondensateP call follows here.
+    ! Condensed bubble's own value from the previous timestep is not in the
+    ! global solution vector, so Nb switches Default1stOrderTime to the path
+    ! that forms the time derivative over the full bubble-augmented block
+    ! and eliminates the bubble rows/columns itself.
     IF( Transient .AND. nb > 0 .AND. .NOT. Solver % GlobalBubbles ) THEN
-      CALL DebugDumpCondensate( 'Std', Element, nd, nb, STIFF, FORCE )
       CALL Default1stOrderTime( MASS, STIFF, FORCE, UElement=Element, Nb=nb )
     ELSE
       IF(Transient) CALL Default1stOrderTime(MASS,STIFF,FORCE,UElement=Element)
-      CALL DebugDumpCondensate( 'Std', Element, nd, nb, STIFF, FORCE )
       CALL CondensateP( nd-nb, nb, STIFF, FORCE )
     END IF
 
@@ -2443,8 +2216,6 @@ CONTAINS
 
     BC => GetBC(Element)
     IF (.NOT.ASSOCIATED(BC) ) RETURN
-
-
 
     ! In parallel if we have halo the same BC element may occur several times.
     ! Fetch here the fraction of the assembly to be accounted in this occurrence.
@@ -2764,11 +2535,7 @@ CONTAINS
     IF (.NOT.ASSOCIATED(BC) ) RETURN
 
     ! The caller (LocalMatrixBC) only invokes this subroutine when it has
-    ! already established RadDiffuse == .TRUE. for this same Element, via
-    ! the thread-safe RadFlag_h handle + ListCompareElementString. Re-checking
-    ! the same condition here via the raw ListGetString(BC,'Radiation',Found)
-    ! was both redundant and, per the note above, the actual source of the
-    ! threaded non-determinism — removed rather than replaced.
+    ! already established RadDiffuse == .TRUE. for this same Element.
 
     AssFrac = BCAssemblyFraction(Element)
     IF( AssFrac < TINY( AssFrac ) ) RETURN
@@ -2789,11 +2556,6 @@ CONTAINS
     nf_imp = Element % BoundaryInfo % RadiationFactors % NumberOfImplicitFactors
     IF( nf_imp == 0 ) nf_imp = nf
 
-    ! Temperature/TempPerm are shared, host-associated pointers already set
-    ! once (serially) at the top of HeatSolver — reassigning them here again
-    ! on every call, from every thread, is a race on the shared pointer
-    ! descriptor itself (not just its target). ForceVector is a local
-    ! variable in this subroutine, so assigning it is thread-safe.
     ForceVector => Solver % Matrix % rhs
 
     Emis1 = Emiss(bindex)
@@ -2978,8 +2740,7 @@ CONTAINS
             ! coloring guarantees disjoint nodes here — RadElement can be
             ! anywhere in the mesh), and unlike DefaultUpdateEquations this
             ! manual scatter has no built-in atomic protection, so add it
-            ! explicitly. AddToMatrixElement is already atomic internally
-            ! (CRS_AddToMatrixElement uses !$OMP ATOMIC).
+            ! explicitly.
             IF( Dg ) THEN
               CALL DgRadiationIndexes(RadElement,k,ElemInds2,.TRUE.)
 
@@ -3768,15 +3529,10 @@ END SUBROUTINE HeatSolver
 
      j = ElementBCIndex( Edge )
      IF ( j > 0 ) THEN
-
-!       IF ( .NOT. ListGetLogical( Model % BCs(j) % Values, &
-!                 'Heat Flux BC', Found ) ) CYCLE
-
 !
 !       Check if dirichlet BC given:
 !       ----------------------------
         s = ListGetConstReal( Model % BCs(j) % Values,'Temperature',Dirichlet )
-
 
 !       Get various flux bc options:
 !       ----------------------------
