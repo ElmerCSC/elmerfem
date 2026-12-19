@@ -196,8 +196,8 @@ at = CPUTime()
        n = CurrentElement % TYPE % NumberOfNodes
        NodeIndexes => CurrentElement % NodeIndexes
 
-       DO i=1,Model % NumberOfBCs
-          IF ( CurrentElement % BoundaryInfo % Constraint /= Model % BCs(i) % Tag ) CYCLE
+       i = ElementBCIndex( CurrentElement )
+       IF ( i > 0 ) THEN
 
           Load(PotentialPerm(NodeIndexes)) = ListGetReal( Model % BCs(i) % Values, &
                              'Potential' , n, NodeIndexes, GotIt )
@@ -216,8 +216,7 @@ at = CPUTime()
              PotentialKnown( PotentialPerm(NodeIndexes) ) = .TRUE.
           END IF
 
-          EXIT
-        END DO
+       END IF
      END DO
 
 !------------------------------------------------------------------------------

@@ -66,6 +66,11 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
       IF( LogB ) OldCounter(1) = OldCounter(1) + 1
       IF( LogC ) OldCounter(1) = OldCounter(1) + 1
       IF( LogD ) OldCounter(1) = OldCounter(1) + 1
+
+      ! Count also the keywords that are present
+      IF( ListCheckPresent( Material,'Logical Value A' ) ) OldCounter(1) = OldCounter(1) + 1
+      IF( ListCheckPresent( Material,'Logical Value C' ) ) OldCounter(1) = OldCounter(1) + 1
+      IF( ListCheckPresent( BodyForce,'Logical Value D' ) ) OldCounter(1) = OldCounter(1) + 1
     END DO
   END DO
   OldTimes(1) = RealTime() - OldTimes(1)
@@ -78,19 +83,28 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   CALL ListInitElementKeyword( LogD_h,'Body Force','Logical Value D' )
 
   DO i=1,TimeSweeps
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t,Element,Found,LogA,LogB,LogC,LogD) &
+    !$OMP     REDUCTION(+:NewCounter)
     DO t=1,NoActive
       Element => GetActiveElement(t)
 
+      ! The element is given explicitly since the current element is not thread safe
       LogA = ListGetElementLogical( LogA_h, Element, Found )
       LogB = ListGetElementLogical( LogB_h, Element, Found )
-      LogC = ListGetElementLogical( LogC_h, Found = Found )
-      LogD = ListGetElementLogical( LogD_h )
+      LogC = ListGetElementLogical( LogC_h, Element, Found )
+      LogD = ListGetElementLogical( LogD_h, Element )
 
       IF( LogA ) NewCounter(1) = NewCounter(1) + 1
       IF( LogB ) NewCounter(1) = NewCounter(1) + 1
       IF( LogC ) NewCounter(1) = NewCounter(1) + 1
       IF( LogD ) NewCounter(1) = NewCounter(1) + 1
+
+      ! Count also the keywords that are present
+      IF( ListGetElementPresent( LogA_h, Element ) ) NewCounter(1) = NewCounter(1) + 1
+      IF( ListGetElementPresent( LogC_h, Element ) ) NewCounter(1) = NewCounter(1) + 1
+      IF( ListGetElementPresent( LogD_h, Element ) ) NewCounter(1) = NewCounter(1) + 1
     END DO
+    !$OMP END PARALLEL DO
   END DO
   NewTimes(1) = RealTime() - NewTimes(1)
 
@@ -122,16 +136,19 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   CALL ListInitElementKeyword( LogD_h,'Body Force','Integer Value D' )
 
   DO i=1,TimeSweeps
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t,Element,Found,IntA,IntB,IntC,IntD) &
+    !$OMP     REDUCTION(+:NewCounter)
     DO t=1,NoActive
       Element => GetActiveElement(t)
 
       IntA = ListGetElementInteger( LogA_h, Element, Found )
       IntB = ListGetElementInteger( LogB_h, Element, Found )
-      IntC = ListGetElementInteger( LogC_h, Found = Found )
-      IntD = ListGetElementInteger( LogD_h )
+      IntC = ListGetElementInteger( LogC_h, Element, Found )
+      IntD = ListGetElementInteger( LogD_h, Element )
 
       NewCounter(2) = NewCounter(2) + IntA + IntB + IntC + IntD
     END DO
+    !$OMP END PARALLEL DO
   END DO
   NewTimes(2) = RealTime() - NewTimes(2)
 
@@ -161,6 +178,8 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   CALL ListInitElementKeyword( StrB_h,'Material','String Value B' )
 
   DO i=1,TimeSweeps
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t,Element,Found,StrA,StrB) &
+    !$OMP     REDUCTION(+:NewCounter)
     DO t=1,NoActive
       Element => GetActiveElement(t)
 
@@ -170,12 +189,15 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
       IF( StrA == 'str target a' ) NewCounter(3) = NewCounter(3) + 1 
       IF( StrB == 'str target b' ) NewCounter(3) = NewCounter(3) + 1 
     END DO
+    !$OMP END PARALLEL DO
   END DO
   NewTimes(3) = RealTime() - NewTimes(3)
 
 
   NewTimes(4) = RealTime()   
   DO i=1,TimeSweeps
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t,Element,Found,LogA,LogB) &
+    !$OMP     REDUCTION(+:NewCounter)
     DO t=1,NoActive
       Element => GetActiveElement(t)
 
@@ -185,6 +207,7 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
       IF( LogA ) NewCounter(4) = NewCounter(4) + 1 
       IF( LogB ) NewCounter(4) = NewCounter(4) + 1 
     END DO
+    !$OMP END PARALLEL DO
   END DO
   NewTimes(4) = RealTime() - NewTimes(4) 
 

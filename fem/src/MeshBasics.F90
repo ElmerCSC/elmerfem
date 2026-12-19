@@ -470,12 +470,8 @@ CONTAINS
      n = Element % Type % NumberOfNodes
 
      DisCont = .FALSE.
-     DO bc = 1,Model % NumberOfBCs
-       IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-         DisCont = ListGetLogical( Model % BCs(bc) % Values,'Discontinuous Boundary',Found )
-         IF( DisCont ) EXIT
-       END IF
-     END DO
+     bc = ElementBCIndex( Element )
+     IF( bc > 0 ) DisCont = ListGetLogical( Model % BCs(bc) % Values,'Discontinuous Boundary',Found )
      IF(.NOT. DisCont ) CYCLE
 
      DO i=1,n
@@ -860,22 +856,13 @@ CONTAINS
 
        DisContTarget = 0
        Found = .FALSE.
-       DO bc = 1,Model % NumberOfBCs
-         IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Discontinuous BC',Found )
-           IF( Found ) EXIT
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Mortar BC',Found )
-           IF( Found ) EXIT
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Periodic BC',Found )
-           IF( Found ) EXIT
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Contact BC',Found )
-           IF( Found ) EXIT
-         END IF
-       END DO
+       bc = ElementBCIndex( Element )
+       IF( bc > 0 ) THEN
+         DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Discontinuous BC',Found )
+         IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Mortar BC',Found )
+         IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Periodic BC',Found )
+         IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Contact BC',Found )
+       END IF
        IF( .NOT. Found .OR. DisContTarget == 0 ) THEN
          CALL Fatal(Caller,'Nonzero target boundary must be given for all, if any bc!')
        END IF
@@ -6170,15 +6157,14 @@ END SUBROUTINE FindNeighbourNodes
             END IF
           END IF
        ELSE
-          DO l=1, Model % NumberOfBCs
-            IF ( Model % BCs(l) % Tag /= CurrentElement % BoundaryInfo % Constraint ) CYCLE
+          l = ElementBCIndex( CurrentElement )
+          IF ( l > 0 ) THEN
             IF( MaskIsLogical ) THEN
               Hit = ListGetLogical(Model % BCs(l) % Values,MaskName, Found )
             ELSE
               Hit = ListCheckPresent(Model % BCs(l) % Values,MaskName )
             END IF
-            EXIT
-          END DO
+          END IF
        END IF
        IF( .NOT. Hit ) CYCLE
 
@@ -7986,10 +7972,8 @@ CONTAINS
             Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
           Element => Mesh % Elements(j)
 
-          DO bc_id=1,CurrentModel % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-          END DO
-          IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+          bc_id = ElementBCIndex( Element )
+          IF ( bc_id <= 0 ) CYCLE
           IF( .NOT. ListCheckPresent( CurrentModel % BCs(bc_id) % Values, BcFlag ) ) CYCLE
 
           Left => Element % BoundaryInfo % Left
@@ -8014,10 +7998,8 @@ CONTAINS
                 Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
               Element => Mesh % Elements(j)
 
-              DO bc_id=1,CurrentModel % NumberOfBCs
-                IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-              END DO
-              IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+              bc_id = ElementBCIndex( Element )
+              IF ( bc_id <= 0 ) CYCLE
 
               IF( ListCheckPresent( CurrentModel % BCs(bc_id) % Values, BcFlag ) ) CYCLE
 

@@ -944,10 +944,7 @@ MODULE LumpingUtils
 
           IF(.NOT. ASSOCIATED(Element % BoundaryInfo)) CYCLE
           IF(Element % BoundaryInfo % Constraint == 0) CYCLE
-          DO i=1,CurrentModel % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(i) % Tag ) EXIT
-          END DO
-          IF(i /= InsideBC) CYCLE
+          IF( Element % BoundaryInfo % Constraint /= InsideBC ) CYCLE
           NodeActive(NodeIndexes) = .TRUE.
         END DO
       ELSE
@@ -1456,10 +1453,7 @@ MODULE LumpingUtils
         IF( BCMode ) THEN
           IF(.NOT. ASSOCIATED(Element % BoundaryInfo)) CYCLE
           IF(Element % BoundaryInfo % Constraint == 0) CYCLE
-          DO i=1,CurrentModel % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(i) % Tag ) EXIT
-          END DO
-          IF(i /= InsideBC) CYCLE
+          IF( Element % BoundaryInfo % Constraint /= InsideBC ) CYCLE
         ELSE
           IF(.NOT. ALL(NodeActive(NodeIndexes))) CYCLE
         END IF

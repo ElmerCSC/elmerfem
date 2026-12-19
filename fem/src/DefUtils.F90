@@ -3250,11 +3250,8 @@ CONTAINS
        RETURN
      END IF
 
-     DO bc_id=1,CurrentModel % NumberOfBCs
-       IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-     END DO
-
-     IF ( bc_id > CurrentModel % NumberOfBCs ) bc_id=0
+     ! The constraint is the index of the boundary condition, or zero if there is none.
+     bc_id = ElementBCIndex( Element )
 !------------------------------------------------------------------------------
   END FUNCTION GetBCId
 !------------------------------------------------------------------------------

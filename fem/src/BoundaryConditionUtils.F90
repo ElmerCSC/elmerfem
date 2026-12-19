@@ -3113,10 +3113,8 @@ CONTAINS
 
       Model % CurrentElement => Element
 
-      DO bc_id = 1,Model % NumberOfBCs
-        IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) EXIT
-      END DO
-      IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+      bc_id = ElementBCIndex( Element )
+      IF ( bc_id <= 0 ) CYCLE
       BC => Model % BCs(bc_id) % Values
 
       IF( .NOT. ListGetLogical( BC,&
@@ -3584,10 +3582,8 @@ CONTAINS
 
       ModeDir = 1.0_dp
       IF( BCMode ) THEN
-        DO ent_id = 1,Model % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == Model % BCs(ent_id) % Tag ) EXIT
-        END DO
-        IF( ent_id > Model % NumberOfBCs ) CYCLE
+        ent_id = ElementBCIndex( Element )
+        IF( ent_id <= 0 ) CYCLE
         HelperArray => ListGetConstRealArray( Model % BCs(ent_id) % Values,'Constraint Mode Direction',Found)
         IF(Found) ModeDir(1:ndofs) = HelperArray(1:ndofs,1)
       ELSE IF( BFMode ) THEN
@@ -4136,8 +4132,8 @@ CONTAINS
       n = Element % TYPE % NumberOfNodes
       ALLOCATE( Condition(n)  )
 
-      DO i=1,Model % NumberOfBCs
-        IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
+        i = ElementBCIndex( Element )
+        IF ( i > 0 ) THEN
           IF ( ListGetLogical( Model % BCs(i) % Values,VariableName, gotIt) ) THEN
             Found = ListGetLogical( Model % BCs(i) % Values, &
                 TRIM(VariableName) // ' Rotate',gotIt)
@@ -4164,7 +4160,6 @@ CONTAINS
             END IF
           END IF
         END IF
-      END DO
       DEALLOCATE( Condition )
     END DO
 
@@ -4402,13 +4397,11 @@ CONTAINS
       DO t=Mesh % NumberOfBulkElements + 1, Mesh % NumberOfBulkElements + &
           Mesh % NumberOfBoundaryElements
         Element => Model % Elements(t)
-        DO i=1,Model % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
-            ThisBoss = ListGetLogical( Model % BCs(i) % Values,'Normal-Tangential Priority', gotIt)
-            IF( ThisBoss ) NtBossTag(Element % NodeIndexes) = .TRUE.
-            EXIT
-          END IF
-        END DO
+        i = ElementBCIndex( Element )
+        IF ( i > 0 ) THEN
+          ThisBoss = ListGetLogical( Model % BCs(i) % Values,'Normal-Tangential Priority', gotIt)
+          IF( ThisBoss ) NtBossTag(Element % NodeIndexes) = .TRUE.
+        END IF
       END DO
       n = COUNT( NtBossTag )
       CALL Info(Caller,'Number of nodes on with normal-tangential priority is: '//I2S(n),Level=10)
@@ -4467,8 +4460,8 @@ CONTAINS
 
           ALLOCATE(Condition(n))
 
-          DO i=1,Model % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
+            i = ElementBCIndex( Element )
+            IF ( i > 0 ) THEN
               BC => Model % BCs(i) % Values
 
               IF ( ListGetLogical( BC, VariableName, gotIt) ) THEN
@@ -4564,7 +4557,6 @@ CONTAINS
                 END IF
               END IF
             END IF
-          END DO
           DEALLOCATE(Condition)
         END DO
 
@@ -4836,13 +4828,11 @@ CONTAINS
           n = Element % TYPE % NumberOfNodes
           Indexes => Element % NodeIndexes
 
-          DO i=1,Model % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
-              IF( NtMasterBC(i) ) LhsTangent( Indexes ) = .TRUE.
-              IF( NtSlaveBC(i) ) RhsTangent( Indexes ) = .TRUE.
-              EXIT
-            END IF
-          END DO
+          i = ElementBCIndex( Element )
+          IF ( i > 0 ) THEN
+            IF( NtMasterBC(i) ) LhsTangent( Indexes ) = .TRUE.
+            IF( NtSlaveBC(i) ) RhsTangent( Indexes ) = .TRUE.
+          END IF
         END DO
 
         LhsConflicts = COUNT( LhsTangent .AND. RhsTangent )

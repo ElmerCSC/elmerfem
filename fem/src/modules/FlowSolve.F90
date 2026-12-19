@@ -1838,8 +1838,8 @@ CONTAINS
      EdgeLength   = 0.0d0
      ResidualNorm = 0.0d0
 
-     DO bc=1,Model % NumberOfBCs
-        IF ( Edge % BoundaryInfo % Constraint /= Model % BCs(bc) % Tag ) CYCLE
+     bc = ElementBCIndex( Edge )
+     IF ( bc > 0 ) THEN
 
 !       IF ( .NOT. ListGetLogical( Model % BCs(bc) % Values, &
 !                 'Flow Force BC', gotIt ) ) CYCLE
@@ -2078,8 +2078,7 @@ CONTAINS
               END DO
            END IF
         END DO
-        EXIT
-     END DO
+     END IF
 
      IF ( CoordinateSystemDimension() == 3 ) EdgeLength = SQRT(EdgeLength)
      Indicator = EdgeLength * ResidualNorm

@@ -518,11 +518,10 @@ CONTAINS
             END IF
           END IF
         ELSE
-          DO l=1, Model % NumberOfBCs
-            IF ( Model % BCs(l) % Tag /= Element % BoundaryInfo % Constraint ) CYCLE
+          l = ElementBCIndex( Element )
+          IF ( l > 0 ) THEN
             Hit = ListGetLogical(Model % BCs(l) % Values, MaskName, GotIt )
-            EXIT
-          END DO
+          END IF
         END IF
         IF(.NOT. Hit ) CYCLE
       END IF ! GotMaskName
@@ -549,12 +548,11 @@ CONTAINS
           END IF
         ELSE
           IF( ASSOCIATED( Element % BoundaryInfo ) ) THEN
-            DO l=1, Model % NumberOfBCs
-              IF ( Model % BCs(l) % Tag /= Element % BoundaryInfo % Constraint ) CYCLE
+            l = ElementBCIndex( Element )
+            IF ( l > 0 ) THEN
               MaskCond(1:n) = ListGetReal(Model % BCs(l) % Values, MaskName, &
                   n, Indexes, GotIt )
-              EXIT
-            END DO
+            END IF
           END IF
         END IF
         IF( .NOT. GotIt ) CYCLE
@@ -1161,9 +1159,9 @@ CONTAINS
         IF( i <= Model % NumberOfBulkElements ) THEN
           Tag = Element % BodyId
         ELSE
-          DO bc_id=1,Model % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) EXIT
-          END DO
+          bc_id = ElementBCIndex( Element )
+          ! Elements without a boundary condition get the tag after the last boundary condition
+          IF( bc_id <= 0 ) bc_id = Model % NumberOfBCs + 1
           Tag = bc_id + BCOffset
         END IF
 

@@ -1088,10 +1088,8 @@ CONTAINS
       Element => Mesh % Elements(t)
 
       IF(.NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-      DO bc_id=1,CurrentModel % NumberOfBCs
-        IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-      END DO
-      IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+      bc_id = ElementBCIndex( Element )
+      IF ( bc_id <= 0 ) CYCLE
       BC => CurrentModel % BCs(bc_id) % Values
 
       IF(ListGetLogical(BC,'Edge Skip Mask',Found ) ) THEN
@@ -1159,10 +1157,8 @@ CONTAINS
       Element => Mesh % Elements(t)
 
       IF(.NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-      DO bc_id=1,CurrentModel % NumberOfBCs
-        IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-      END DO
-      IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+      bc_id = ElementBCIndex( Element )
+      IF ( bc_id <= 0 ) CYCLE
       BC => CurrentModel % BCs(bc_id) % Values
 
       IF(ListGetLogical(BC,'Edge Skip Mask',Found ) ) THEN
@@ -8606,13 +8602,11 @@ CONTAINS
 
              Found = .FALSE.
              IF( t > Model % NumberOfBulkElements ) THEN
-               DO bc = 1,Model % NumberOfBCs
-                 IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-                   Found = .TRUE.
-                   Entity => Model % BCs(bc) % Values
-                   EXIT
-                 END IF
-               END DO
+               bc = ElementBCIndex( Element )
+               IF ( bc > 0 ) THEN
+                 Found = .TRUE.
+                 Entity => Model % BCs(bc) % Values
+               END IF
                IF(.NOT. Found ) CYCLE
              ELSE
                IF(Element % BodyId == 0) CYCLE
@@ -8736,13 +8730,11 @@ CONTAINS
 
              Found = .FALSE.
              IF( t > Model % NumberOfBulkElements ) THEN
-               DO bc = 1,Model % NumberOfBCs
-                 IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-                   Found = .TRUE.
-                   Entity => Model % BCs(bc) % Values
-                   EXIT
-                 END IF
-               END DO
+               bc = ElementBCIndex( Element )
+               IF ( bc > 0 ) THEN
+                 Found = .TRUE.
+                 Entity => Model % BCs(bc) % Values
+               END IF
                IF(.NOT. Found ) CYCLE
              ELSE
                bf = ListGetInteger( Model % Bodies(Element % bodyid) % Values, &
@@ -8845,13 +8837,11 @@ CONTAINS
 
            Found = .FALSE.
            IF( t > Model % NumberOfBulkElements ) THEN
-             DO bc = 1,Model % NumberOfBCs
-               IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-                 Found = .TRUE.
-                 Entity => Model % BCs(bc) % Values
-                 EXIT
-               END IF
-             END DO
+             bc = ElementBCIndex( Element )
+             IF ( bc > 0 ) THEN
+               Found = .TRUE.
+               Entity => Model % BCs(bc) % Values
+             END IF
              IF(.NOT. Found ) CYCLE
            ELSE
              IF(Element % BodyId == 0) CYCLE

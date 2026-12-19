@@ -2735,9 +2735,8 @@ CONTAINS
       END IF
 
 
-      DO bc=1, Model % NumberOfBCs
-
-        IF ( Model % BCs(bc) % Tag /= Element % BoundaryInfo % Constraint ) CYCLE
+      bc = ElementBCIndex( Element )
+      IF ( bc > 0 ) THEN
 
         IF(.NOT. ListGetLogical(Model % BCs(bc) % Values,'Flux Integrate',gotIt ) .AND. &
             .NOT. ListGetLogical(Model % BCs(bc) % Values, MaskName, gotIt ) ) CYCLE
@@ -3014,7 +3013,7 @@ CONTAINS
 
         END DO
 
-      END DO
+      END IF
 
     END DO
 

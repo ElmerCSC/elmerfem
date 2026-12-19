@@ -887,10 +887,8 @@ CONTAINS
         List => CurrentModel % BodyForces(bf_id) % Values
       ELSE
         IF(.NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-        DO bc_id=1,CurrentModel % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-        END DO
-        IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+        bc_id = ElementBCIndex( Element )
+        IF ( bc_id <= 0 ) CYCLE
         List => CurrentModel % BCs(bc_id) % Values
       END IF
 
