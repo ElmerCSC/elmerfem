@@ -133,20 +133,20 @@ MODULE SSTKOmegaLocalForms
   ! BubblePrevValues (Types.F90), not a separate type; see the matching
   ! bx/bxprev comment in SSTKomegaLegacy.F90, which this mirrors.
 
-  ! Per-thread ValueHandle_t storage for LocalMatrixVec's material lookups.
-  ! NOT THREADPRIVATE -- see the matching comment on IncompressibleNS.F90's
-  ! NSHandles_t for the Windows/GCC emutls hazard that rules that out.
+  ! The ValueHandle_t's of LocalMatrixVec's material lookups. They are initialized
+  ! in serial (the element 1 pass) and then shared by the threads, as each handle
+  ! has a work space of its own for every thread (see ValueHandle_t in Types.F90).
   TYPE :: SSTHandles_t
     TYPE(ValueHandle_t) :: Visc_h, Dens_h, PrRho_h, C3Omega_h
   END TYPE SSTHandles_t
-  TYPE(SSTHandles_t), ALLOCATABLE, SAVE :: SSTHandles(:)
+  TYPE(SSTHandles_t), SAVE :: SSTHandles
 
 CONTAINS
 
 !------------------------------------------------------------------------------
 !> Assemble and glue local matrix/RHS for one bulk element. Vectorized over
-!> Gauss points, safe to call concurrently from multiple threads (each thread
-!> passes its own InitHandles and only touches SSTHandles(tid)).
+!> Gauss points, safe to call concurrently from multiple threads once the handles have
+!> been initialized (InitHandles) in serial.
 !------------------------------------------------------------------------------
   SUBROUTINE LocalMatrixVec( Element, n, nd, nb, dt, Transient, GlobalBubbles, Stabilize, InitHandles )
 !------------------------------------------------------------------------------
@@ -181,14 +181,11 @@ CONTAINS
         StreamVecK(:,:), StreamVecO(:,:), TauK(:), TauO(:), TmpVec(:), RadiusVec(:)
 
     REAL(KIND=dp) :: hK, mK, VNorm, SpecificHeatRatio, ReferencePressure
-    INTEGER :: i,j,k,p,ngp,dim,allocstat,tid,ntot
+    INTEGER :: i,j,k,p,ngp,dim,allocstat,ntot
     LOGICAL :: Stat, Found, IsAxiSymmetric
 !------------------------------------------------------------------------------
-    tid = 1
-    !$ tid = OMP_GET_THREAD_NUM() + 1
-
-    ASSOCIATE( Visc_h => SSTHandles(tid) % Visc_h, Dens_h => SSTHandles(tid) % Dens_h, &
-               PrRho_h => SSTHandles(tid) % PrRho_h, C3Omega_h => SSTHandles(tid) % C3Omega_h )
+    ASSOCIATE( Visc_h => SSTHandles % Visc_h, Dens_h => SSTHandles % Dens_h, &
+               PrRho_h => SSTHandles % PrRho_h, C3Omega_h => SSTHandles % C3Omega_h )
 
     IF( InitHandles ) THEN
       CALL ListInitElementKeyword( Visc_h,'Material','Viscosity' )
@@ -943,7 +940,7 @@ SUBROUTINE SSTKOmega( Model,Solver,dt,TransientSimulation )
   TYPE(Variable_t), POINTER :: KE
   TYPE(Element_t), POINTER :: Element
   TYPE(ValueList_t), POINTER :: BC
-  INTEGER :: i,k,n,nb,nd,Active,iter,NonlinearIter,nthr
+  INTEGER :: i,k,n,nb,nd,Active,iter,NonlinearIter
   LOGICAL :: GotIt, InitHandles, GlobalBubbles, Stabilize, UseScalarFallback, BubblesDefault
   REAL(KIND=dp) :: Norm, KVal, EVal
   CHARACTER(*), PARAMETER :: Caller = 'SSTKomega'
@@ -969,12 +966,6 @@ SUBROUTINE SSTKOmega( Model,Solver,dt,TransientSimulation )
   UseScalarFallback = ( CurrentCoordinateSystem() /= Cartesian .AND. &
       CurrentCoordinateSystem() /= AxisSymmetric ) .OR. &
       ListCheckPresentAnyMaterial( Model, 'Compressibility Model' )
-
-  IF (.NOT. ALLOCATED(SSTHandles)) THEN
-    nthr = 1
-    !$ nthr = OMP_GET_MAX_THREADS()
-    ALLOCATE(SSTHandles(nthr))
-  END IF
 
   GlobalBubbles = Solver % GlobalBubbles
   Stabilize = GetStabilizeFlag( Solver % Values, GotIt )
@@ -1028,10 +1019,8 @@ SUBROUTINE SSTKOmega( Model,Solver,dt,TransientSimulation )
       nd = GetElementNOFDOFs(Element)
       CALL LocalMatrixVec( Element, n, nd, nb, dt, TransientSimulation, GlobalBubbles, Stabilize, InitHandles )
 
-      ! Each thread resolves its own handles rather than inheriting slot 1's --
-      ! see the matching comment in IncompressibleNS.F90 on why a shallow copy
-      ! of a ValueHandle_t (whose buffers are POINTERs) across threads is unsafe.
-      InitHandles = .TRUE.
+      ! The handles were initialized above, the threads share them
+      InitHandles = .FALSE.
       !$OMP PARALLEL SHARED(Active, dt, TransientSimulation, GlobalBubbles, Stabilize) &
       !$OMP          PRIVATE(Element, i, n, nd, nb) FIRSTPRIVATE(InitHandles) DEFAULT(NONE)
       !$OMP DO

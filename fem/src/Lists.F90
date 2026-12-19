@@ -2162,7 +2162,7 @@ CONTAINS
      CHARACTER(LEN=LEN_TRIM(Name)) :: str
      INTEGER :: k
      LOGICAL :: Found
-     TYPE(ValueListEntry_t), POINTER :: ptr, prev
+     TYPE(ValueListEntry_t), POINTER :: ptr, prev, next
 !------------------------------------------------------------------------------
      Prev => NULL()
      Found = .FALSE.
@@ -2184,13 +2184,22 @@ CONTAINS
        END DO
 
        IF ( Found ) THEN
-         New % Next => ptr % Next
-         IF ( ASSOCIATED( prev ) ) THEN
-           Prev % Next => New
-         ELSE
-           List % Head => New
-         END IF
-         CALL ListDelete( Ptr )
+         ! Redefine the existing entry in place rather than replacing it by a new one.
+         ! The tables of the ValueHandle_t's keep pointers to the entries, and a handle
+         ! initialized before e.g. the keywords of a new "RUN" in the sif must not be
+         ! left pointing to freed memory. The entry is cleared to the state of a newly
+         ! allocated one, keeping its place in the list, and the caller fills it.
+         next => ptr % Next
+         IF ( ASSOCIATED(ptr % CubicCoeff) ) DEALLOCATE(ptr % CubicCoeff)
+         IF ( ASSOCIATED(ptr % Cumulative) ) DEALLOCATE(ptr % Cumulative)
+         IF ( ASSOCIATED(ptr % FValues) ) DEALLOCATE(ptr % FValues)
+         IF ( ASSOCIATED(ptr % TValues) ) DEALLOCATE(ptr % TValues)
+         IF ( ASSOCIATED(ptr % IValues) ) DEALLOCATE(ptr % IValues)
+         ! The pointers of New are null and its strings unallocated
+         ptr = New
+         ptr % Next => next
+         DEALLOCATE( New )
+         New => ptr
        ELSE
          IF ( ASSOCIATED(prev) ) THEN
            prev % next => NEW

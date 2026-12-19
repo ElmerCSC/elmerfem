@@ -129,20 +129,20 @@ MODULE KESolverLocalForms
   ! BubblePrevValues (Types.F90), not a separate type; see the matching
   ! bx/bxprev comment in KESolverLegacy.F90, which this mirrors.
 
-  ! Per-thread ValueHandle_t storage for LocalMatrixVec's material lookups.
-  ! NOT THREADPRIVATE -- see the matching comment on IncompressibleNS.F90's
-  ! NSHandles_t for the Windows/GCC emutls hazard that rules that out.
+  ! The ValueHandle_t's of LocalMatrixVec's material lookups. They are initialized
+  ! in serial (the element 1 pass) and then shared by the threads, as each handle
+  ! has a work space of its own for every thread (see ValueHandle_t in Types.F90).
   TYPE :: KEHandles_t
     TYPE(ValueHandle_t) :: Visc_h, Dens_h, SigmaK_h, SigmaE_h, Cmu_h, C1_h, C2_h, V2FCT_h
   END TYPE KEHandles_t
-  TYPE(KEHandles_t), ALLOCATABLE, SAVE :: KEHandles(:)
+  TYPE(KEHandles_t), SAVE :: KEHandles
 
 CONTAINS
 
 !------------------------------------------------------------------------------
 !> Assemble and glue local matrix/RHS for one bulk element. Vectorized over
-!> Gauss points, safe to call concurrently from multiple threads (each thread
-!> passes its own InitHandles and only touches KEHandles(tid)).
+!> Gauss points, safe to call concurrently from multiple threads once the handles have
+!> been initialized (InitHandles) in serial.
 !------------------------------------------------------------------------------
   SUBROUTINE LocalMatrixVec( Element, n, nd, nb, dt, Transient, GlobalBubbles, Stabilize, InitHandles )
 !------------------------------------------------------------------------------
@@ -176,16 +176,13 @@ CONTAINS
     CHARACTER(LEN=MAX_NAME_LEN) :: KEModelStr
     LOGICAL :: UseV2F
     REAL(KIND=dp) :: hK, mK, VNorm, SpecificHeatRatio, ReferencePressure, V2FCp
-    INTEGER :: i,j,k,p,ngp,dim,allocstat,tid,ntot
+    INTEGER :: i,j,k,p,ngp,dim,allocstat,ntot
     LOGICAL :: Stat, Found, IsAxiSymmetric
 !------------------------------------------------------------------------------
-    tid = 1
-    !$ tid = OMP_GET_THREAD_NUM() + 1
-
-    ASSOCIATE( Visc_h => KEHandles(tid) % Visc_h, Dens_h => KEHandles(tid) % Dens_h, &
-               SigmaK_h => KEHandles(tid) % SigmaK_h, SigmaE_h => KEHandles(tid) % SigmaE_h, &
-               Cmu_h => KEHandles(tid) % Cmu_h, C1_h => KEHandles(tid) % C1_h, &
-               C2_h => KEHandles(tid) % C2_h, V2FCT_h => KEHandles(tid) % V2FCT_h )
+    ASSOCIATE( Visc_h => KEHandles % Visc_h, Dens_h => KEHandles % Dens_h, &
+               SigmaK_h => KEHandles % SigmaK_h, SigmaE_h => KEHandles % SigmaE_h, &
+               Cmu_h => KEHandles % Cmu_h, C1_h => KEHandles % C1_h, &
+               C2_h => KEHandles % C2_h, V2FCT_h => KEHandles % V2FCT_h )
 
     IF( InitHandles ) THEN
       CALL ListInitElementKeyword( Visc_h,'Material','Viscosity' )
@@ -1084,7 +1081,7 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
   TYPE(ValueList_t), POINTER :: BC, Material
   INTEGER, POINTER :: FlowPerm(:), KinPerm(:)
   REAL(KIND=dp), POINTER :: FlowSolution(:)
-  INTEGER :: i,j,k,n,nb,nd,Active,iter,NonlinearIter,nthr,NSDOFs
+  INTEGER :: i,j,k,n,nb,nd,Active,iter,NonlinearIter,NSDOFs
   LOGICAL :: GotIt, InitHandles, GlobalBubbles, Stabilize, UseScalarFallback, BubblesDefault
   REAL(KIND=dp) :: Norm, KVal, EVal, KMax, EMax, Clip
   REAL(KIND=dp) :: U(32), V(32), W(32), Density(32), Viscosity(32), &
@@ -1132,12 +1129,6 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
         EXIT
       END IF
     END DO
-  END IF
-
-  IF (.NOT. ALLOCATED(KEHandles)) THEN
-    nthr = 1
-    !$ nthr = OMP_GET_MAX_THREADS()
-    ALLOCATE(KEHandles(nthr))
   END IF
 
   GlobalBubbles = Solver % GlobalBubbles
@@ -1215,10 +1206,8 @@ SUBROUTINE KESolver( Model,Solver,dt,TransientSimulation )
       CALL LocalMatrixVec( Element, n, nd, nb, dt, TransientSimulation, GlobalBubbles, Stabilize, InitHandles )
       Clip = RecordNodalMatProps( Element, n )
 
-      ! Each thread resolves its own handles rather than inheriting slot 1's --
-      ! see the matching comment in IncompressibleNS.F90 on why a shallow copy
-      ! of a ValueHandle_t (whose buffers are POINTERs) across threads is unsafe.
-      InitHandles = .TRUE.
+      ! The handles were initialized above, the threads share them
+      InitHandles = .FALSE.
       !$OMP PARALLEL SHARED(Active, dt, TransientSimulation, GlobalBubbles, Stabilize) &
       !$OMP          PRIVATE(Element, i, n, nd, nb) FIRSTPRIVATE(InitHandles) DEFAULT(NONE)
       !$OMP DO
