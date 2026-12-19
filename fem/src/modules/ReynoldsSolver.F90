@@ -87,6 +87,15 @@ SUBROUTINE ReynoldsSolver( Model,Solver,dt,TransientSimulation )
       ElemPseudoPressure(:), PseudoPressure(:)
   TYPE(Variable_t), POINTER :: SensVar, PresVar
 
+  ! Handles for the properties that are needed at the integration points only.
+  TYPE(ValueHandle_t), SAVE :: Visc_h, Adm_h, ExtPresBF_h, NVelBF_h, NVelMat_h, &
+      FsiBF_h, FsiMat_h, Dens_h, Artif_h
+
+  ! The models of each material, read once before the threaded loop.
+  LOGICAL, ALLOCATABLE :: MatDone(:)
+  INTEGER, ALLOCATABLE :: MatViscType(:), MatCompType(:)
+  REAL(KIND=dp), ALLOCATABLE :: MatRefPres(:), MatMfp0(:), MatBulk(:), MatHeat(:), MatManning(:)
+
   CHARACTER(LEN=MAX_NAME_LEN) :: ViscosityModel, CompressibilityModel, varname
   CHARACTER(*), PARAMETER :: Caller = 'ReynoldsSolver'
 
@@ -229,6 +238,16 @@ SUBROUTINE ReynoldsSolver( Model,Solver,dt,TransientSimulation )
 
   mat_idold = 0
 
+  CALL ListInitElementKeyword( Visc_h,'Material','Viscosity',UnfoundFatal=.TRUE.)
+  CALL ListInitElementKeyword( Adm_h,'Material','Flow Admittance')
+  CALL ListInitElementKeyword( ExtPresBF_h,'Body Force','External FilmPressure')
+  CALL ListInitElementKeyword( NVelBF_h,'Body Force','Normal Velocity')
+  CALL ListInitElementKeyword( NVelMat_h,'Material','Normal Velocity')
+  CALL ListInitElementKeyword( FsiBF_h,'Body Force','Fsi Velocity')
+  CALL ListInitElementKeyword( FsiMat_h,'Material','Fsi Velocity')
+  CALL ListInitElementKeyword( Dens_h,'Material','Density',UnfoundFatal=ManningModel)
+  CALL ListInitElementKeyword( Artif_h,'Material','Artificial Compressibility')
+
   CALL Info(Caller,'-------------------------------------------------',Level=5)
 
 200 DO iter = 1,NoIterations
@@ -350,155 +369,53 @@ CONTAINS
   SUBROUTINE GlobalBulkAssembly( SensitivityMode )
 
     INTEGER, OPTIONAL :: SensitivityMode
-    INTEGER :: SensMode
+    INTEGER :: SensMode, nmat
 
     SensMode = 0
     IF( PRESENT(SensitivityMode) ) SensMode = SensitivityMode
-    mat_idold = -1
 
+    ! The models of the materials are read serially as they are stored in common variables.
+    ! The threads only use the results.
+    nmat = Model % NumberOfMaterials
+    ALLOCATE( MatDone(nmat), MatViscType(nmat), MatCompType(nmat), MatRefPres(nmat), &
+        MatMfp0(nmat), MatBulk(nmat), MatHeat(nmat), MatManning(nmat) )
+    MatDone = .FALSE.
+    MatMfp0 = 0.0_dp; MatBulk = 0.0_dp; MatHeat = 0.0_dp; MatManning = 0.0_dp
 
     DO t=1,Solver % NumberOfActiveElements
-
       Element => GetActiveElement(t)
 
       IF( Element % TYPE % ElementCode > 500 ) THEN
         CALL Fatal(Caller,'This is a reduced dimensional solver for 1D and 2D only!')
       END IF
 
-      n  = GetElementNOFNodes()
-      nd = GetElementNOFDOFs()
+      mat_id = GetInteger( Model % Bodies( Element % BodyId ) % Values, 'Material')
+      IF( MatDone(mat_id) ) CYCLE
 
-      ! The bubbles are condensed as n dofs after the n nodal ones
-      IF( Bubbles .AND. nd /= n ) THEN
-        CALL Fatal(Caller,'"Bubbles" requires plain nodal elements, got '&
-            //I2S(nd)//' dofs for '//I2S(n)//' nodes')
-      END IF
-
-      CALL GetElementNodes( ElementNodes )
-      CALL GetScalarLocalSolution( ElemPressure, UVariable = PresVar)
-
-      IF( SensMode > 0 ) THEN
-        IF( TransientSimulation ) THEN
-          CALL GetScalarLocalSolution( PrevElemPressure, tstep = -1, UVariable = PresVar )
-        END IF
-      END IF
-
-      IF( GotPseudoPressure ) THEN
-        ElemPseudoPressure(1:n) = PseudoPressure( PressurePerm(Element % NodeIndexes))
-      END IF
-
-
-      body_id =  Element % Bodyid
-
-      ent_id = ListGetInteger( Model % Bodies(body_id) % Values,'Equation')
-      Equation => Model % Equations(ent_id) % Values
-
-      mat_id = GetInteger( Model % Bodies( body_id ) % Values, 'Material')
       Material => Model % Materials(mat_id) % Values
-
-      ent_id = GetInteger( Model % Bodies( body_id ) % Values, 'Body Force',GotIt)
-      IF(ent_id>0) THEN
-        BodyForce => Model % BodyForces(ent_id) % Values
-      ELSE
-        BodyForce => NULL()
-      END IF
-
-!------------------------------------------------------------------------------
-!       Get velocities
-!------------------------------------------------------------------------------
-
-      Velocity = 0.0_dp
-      UseVelocity = .FALSE.
-      GotIt = .FALSE.; GotIt2 = .FALSE.; GotIt3 = .FALSE.
-      IF( ListCheckPrefix( BodyForce,'Surface Velocity') ) THEN
-        Velocity(1,1:n) = GetReal(BodyForce,'Surface Velocity 1',GotIt)
-        Velocity(2,1:n) = GetReal(BodyForce,'Surface Velocity 2',GotIt2)
-        Velocity(3,1:n) = GetReal(BodyForce,'Surface Velocity 3',GotIt3)
-        UseVelocity = GotIt .OR. GotIt2 .OR. GotIt3
-      END IF
-      IF(.NOT. UseVelocity) THEN
-        IF( ListCheckPrefix( Material,'Surface Velocity') ) THEN
-          Velocity(1,1:n) = GetReal(Material,'Surface Velocity 1',GotIt)
-          Velocity(2,1:n) = GetReal(Material,'Surface Velocity 2',GotIt2)
-          Velocity(3,1:n) = GetReal(Material,'Surface Velocity 3',GotIt3)
-          UseVelocity = GotIt .OR. GotIt2 .OR. GotIt3
-        END IF
-      END IF
-
-      IF(.NOT. UseVelocity) THEN
-        IF( ListCheckPrefix( BodyForce,'Tangent Velocity') ) THEN
-          Velocity(1,1:n) = GetReal(BodyForce,'Tangent Velocity 1',GotIt)
-          Velocity(2,1:n) = GetReal(BodyForce,'Tangent Velocity 2',GotIt2)
-          Velocity(3,1:n) = GetReal(BodyForce,'Tangent Velocity 3',GotIt3)
-        END IF
-        IF(.NOT. (GotIt .OR. GotIt2 .OR. GotIt3)) THEN
-          IF( ListCheckPrefix( Material,'Tangent Velocity') ) THEN
-            Velocity(1,1:n) = GetReal(Material,'Tangent Velocity 1',GotIt)
-            Velocity(2,1:n) = GetReal(Material,'Tangent Velocity 2',GotIt2)
-            Velocity(3,1:n) = GetReal(Material,'Tangent Velocity 3',GotIt3)
-          END IF
-        END IF
-      END IF
-
-      NormalVelocity(1:n) = GetReal(BodyForce,'Normal Velocity',GotIt)
-      IF(.NOT. GotIt) NormalVelocity(1:n) = GetReal(Material,'Normal Velocity',GotIt)
-
-      NormalVelocity(1:n) = NormalVelocity(1:n) + &
-          FsiMult * GetReal(BodyForce,'Fsi Velocity',GotIt)
-      IF(.NOT. GotIt) NormalVelocity(1:n) = NormalVelocity(1:n) + &
-          FsiMult * GetReal(Material,'Fsi Velocity',GotIt)
-
-      IF( ManningModel ) THEN
-        ElemDensity(1:n) = GetReal( Material,'Density')
-      END IF
-
-!------------------------------------------------------------------------------
-!       Get material parameters
-!------------------------------------------------------------------------------
-
-      GapHeight(1:n) = GetReal( Material,'Gap Height')
-      IF(GotMinGap) GapHeight(1:n) = MAX(GapHeight(1:n),MinGap)
-
-      Admittance(1:n) = GetReal( Material, 'Flow Admittance', GotIt)
-      IF(ASSOCIATED(BodyForce)) THEN
-        ExtPressure(1:n) = GetReal( BodyForce, 'External FilmPressure', GotIt)
-      ELSE
-        ExtPressure(1:n) = 0.0_dp
-      END IF
-
-      Viscosity(1:n) = GetReal( Material, 'Viscosity')
-
+      mat_idold = -1
       CALL GetMaterialModels( Material, mat_id )
-
-      IF( CompressibilityType == Compressibility_Artificial ) THEN
-        ElemArtif(1:n) = GetReal( Material,'Artificial Compressibility',GotIt)
-      END IF
-
-      STIFF = 0.0_dp
-      MASS = 0.0_dp
-      FORCE = 0.0_dp
-
-      CALL LocalBulkMatrix( MASS, STIFF, FORCE, Element, n, nd, ElementNodes, SensMode )
-
-!------------------------------------------------------------------------------
-!  In time dependent simulation add mass matrix to stiff matrix
-!------------------------------------------------------------------------------
-      TimeForce  = 0.0_dp
-      IF ( TransientSimulation ) THEN
-        CALL Default1stOrderTime( MASS,STIFF,FORCE)
-      END IF
-
-!------------------------------------------------------------------------------
-!  Update global matrices from local matrices
-!------------------------------------------------------------------------------
-      IF (  Bubbles ) THEN
-        CALL Condensate( N, STIFF, FORCE, TimeForce )
-      END IF
-
-      CALL DefaultUpdateEquations( STIFF, FORCE )
-
-!------------------------------------------------------------------------------
+      MatDone(mat_id) = .TRUE.
+      MatViscType(mat_id) = ViscosityType
+      MatCompType(mat_id) = CompressibilityType
+      MatRefPres(mat_id) = ReferencePressure
+      IF( ViscosityType == Viscosity_Rarefied ) MatMfp0(mat_id) = mfp0
+      IF( CompressibilityType == Compressibility_Weak ) MatBulk(mat_id) = BulkModulus
+      IF( CompressibilityType == Compressibility_GasAdiabatic ) MatHeat(mat_id) = HeatRatio
+      IF( ManningModel ) MatManning(mat_id) = ManningCoeff
     END DO
+    mat_idold = -1
+
+    ! The element matrices are computed by the threads. The glueing to the global
+    ! matrix is done one thread at a time.
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t, Element)
+    DO t=1,Solver % NumberOfActiveElements
+      Element => GetActiveElement(t)
+      CALL BulkElement( Element, SensMode )
+    END DO
+    !$OMP END PARALLEL DO
+
+    DEALLOCATE( MatDone, MatViscType, MatCompType, MatRefPres, MatMfp0, MatBulk, MatHeat, MatManning )
 
   END SUBROUTINE GlobalBulkAssembly
 
@@ -564,28 +481,125 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalBulkMatrix(MassMatrix, StiffMatrix, ForceVector, &
-      Element, n, nd, Nodes, SensMode )
+!> The element matrix of one bulk element. This is called by the threads, so everything
+!> that is needed is read and allocated here, the names shadowing the ones of the solver.
+!> The glueing to the global matrix is done one thread at a time.
 !------------------------------------------------------------------------------
-    REAL(KIND=dp) :: MassMatrix(:,:), StiffMatrix(:,:), ForceVector(:)
-    INTEGER :: n, nd
-    TYPE(Nodes_t) :: Nodes
-    TYPE(Element_t), TARGET :: Element
+  SUBROUTINE BulkElement( Element, SensMode )
+!------------------------------------------------------------------------------
+    TYPE(Element_t), POINTER :: Element
     INTEGER :: SensMode
 !------------------------------------------------------------------------------
-    ! ElementInfo evaluates the bubbles only if Basis has room for 2*n
-    REAL(KIND=dp) :: Basis(MAX(2*n,nd)),dBasisdx(MAX(2*n,nd),3), detJ
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:)
+    REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), MASS(:,:), FORCE(:), TimeForce(:)
+    REAL(KIND=dp), ALLOCATABLE :: GapHeight(:), Velocity(:,:), ElemPressure(:), &
+        PrevElemPressure(:), ElemPseudoPressure(:)
+    REAL(KIND=dp) :: detJ
     REAL(KIND=dp) :: x,y,z,Metric(3,3),SqrtMetric,Symb(3,3,3),dSymb(3,3,3,3)
     REAL(KIND=dp) :: U, V, W, S, MS, MM, MA, L, A, B, HR, SL(3), SLR, SLL(3), F, AS
     REAL(KIND=dp) :: Normal(3), Velo(3), NormalVelo, TangentVelo(3), Damp, Pres, PrevPres, &
         TotPres, GradPres(3), AbsGradPres, dPdt, Gap, Visc, mfp, Kn, Density, DensityDer, &
         PseudoPres, ExtPres, DensityDer2, RarFac, JC, dMSdp, dMSdh, dSLLdp(3), FS, FG, &
         DivHU, DivU, GradP_Test
-    LOGICAL :: Stat, GotAC
-    INTEGER :: i,p,q,t,DIM, NBasis, CoordSys
+    REAL(KIND=dp) :: ReferencePressure, mfp0, BulkModulus, HeatRatio, ManningCoeff
+    INTEGER :: ViscosityType, CompressibilityType
+    LOGICAL :: Stat, GotAC, GotIt, GotIt2, GotIt3, UseVelocity
+    INTEGER :: i,j,p,q,t,DIM, NBasis, CoordSys, n, nd, nm, body_id, mat_id, ent_id
     TYPE(GaussIntegrationPoints_t) :: IntegStuff
+    TYPE(Nodes_t) :: ElementNodes
+    TYPE(ValueList_t), POINTER :: Material, BodyForce
+!------------------------------------------------------------------------------
+    n  = GetElementNOFNodes(Element)
+    nd = GetElementNOFDOFs(Element)
+
+    ! The bubbles are condensed as n dofs after the n nodal ones
+    IF( Bubbles .AND. nd /= n ) THEN
+      CALL Fatal(Caller,'"Bubbles" requires plain nodal elements, got '&
+          //I2S(nd)//' dofs for '//I2S(n)//' nodes')
+    END IF
+
+    ! ElementInfo evaluates the bubbles only if Basis has room for 2*n
+    nm = MAX( 2*n, nd )
+    ALLOCATE( Basis(nm), dBasisdx(nm,3), STIFF(nm,nm), MASS(nm,nm), FORCE(nm), TimeForce(nm), &
+        GapHeight(n), Velocity(3,n), ElemPressure(nm), PrevElemPressure(nm), ElemPseudoPressure(n) )
+
+    CALL GetElementNodes( ElementNodes, Element )
+    CALL GetScalarLocalSolution( ElemPressure, UElement = Element, UVariable = PresVar)
+
+    IF( SensMode > 0 ) THEN
+      IF( TransientSimulation ) THEN
+        CALL GetScalarLocalSolution( PrevElemPressure, tstep = -1, UElement = Element, UVariable = PresVar )
+      END IF
+    END IF
+
+    IF( GotPseudoPressure ) THEN
+      ElemPseudoPressure(1:n) = PseudoPressure( PressurePerm(Element % NodeIndexes))
+    END IF
+
+    body_id = Element % Bodyid
+    mat_id = GetInteger( Model % Bodies( body_id ) % Values, 'Material')
+    Material => Model % Materials(mat_id) % Values
+
+    ent_id = GetInteger( Model % Bodies( body_id ) % Values, 'Body Force',GotIt)
+    IF(ent_id>0) THEN
+      BodyForce => Model % BodyForces(ent_id) % Values
+    ELSE
+      BodyForce => NULL()
+    END IF
+
+    ViscosityType = MatViscType(mat_id)
+    CompressibilityType = MatCompType(mat_id)
+    ReferencePressure = MatRefPres(mat_id)
+    mfp0 = MatMfp0(mat_id)
+    BulkModulus = MatBulk(mat_id)
+    HeatRatio = MatHeat(mat_id)
+    ManningCoeff = MatManning(mat_id)
 
 !------------------------------------------------------------------------------
+!   Surface and tangent velocity are needed also as nodal values since their
+!   derivatives are used.
+!------------------------------------------------------------------------------
+    Velocity = 0.0_dp
+    UseVelocity = .FALSE.
+    GotIt = .FALSE.; GotIt2 = .FALSE.; GotIt3 = .FALSE.
+    IF( ListCheckPrefix( BodyForce,'Surface Velocity') ) THEN
+      Velocity(1,1:n) = GetReal(BodyForce,'Surface Velocity 1',GotIt,Element)
+      Velocity(2,1:n) = GetReal(BodyForce,'Surface Velocity 2',GotIt2,Element)
+      Velocity(3,1:n) = GetReal(BodyForce,'Surface Velocity 3',GotIt3,Element)
+      UseVelocity = GotIt .OR. GotIt2 .OR. GotIt3
+    END IF
+    IF(.NOT. UseVelocity) THEN
+      IF( ListCheckPrefix( Material,'Surface Velocity') ) THEN
+        Velocity(1,1:n) = GetReal(Material,'Surface Velocity 1',GotIt,Element)
+        Velocity(2,1:n) = GetReal(Material,'Surface Velocity 2',GotIt2,Element)
+        Velocity(3,1:n) = GetReal(Material,'Surface Velocity 3',GotIt3,Element)
+        UseVelocity = GotIt .OR. GotIt2 .OR. GotIt3
+      END IF
+    END IF
+
+    IF(.NOT. UseVelocity) THEN
+      IF( ListCheckPrefix( BodyForce,'Tangent Velocity') ) THEN
+        Velocity(1,1:n) = GetReal(BodyForce,'Tangent Velocity 1',GotIt,Element)
+        Velocity(2,1:n) = GetReal(BodyForce,'Tangent Velocity 2',GotIt2,Element)
+        Velocity(3,1:n) = GetReal(BodyForce,'Tangent Velocity 3',GotIt3,Element)
+      END IF
+      IF(.NOT. (GotIt .OR. GotIt2 .OR. GotIt3)) THEN
+        IF( ListCheckPrefix( Material,'Tangent Velocity') ) THEN
+          Velocity(1,1:n) = GetReal(Material,'Tangent Velocity 1',GotIt,Element)
+          Velocity(2,1:n) = GetReal(Material,'Tangent Velocity 2',GotIt2,Element)
+          Velocity(3,1:n) = GetReal(Material,'Tangent Velocity 3',GotIt3,Element)
+        END IF
+      END IF
+    END IF
+
+    GapHeight(1:n) = GetReal( Material,'Gap Height',UElement=Element)
+    IF(GotMinGap) GapHeight(1:n) = MAX(GapHeight(1:n),MinGap)
+
+    STIFF = 0.0_dp
+    MASS = 0.0_dp
+    FORCE = 0.0_dp
+    TimeForce = 0.0_dp
+
     DIM = CoordinateSystemDimension()
     CoordSys = CurrentCoordinateSystem()
     GotAC = .FALSE.
@@ -619,14 +633,14 @@ CONTAINS
 !------------------------------------------------------------------------------
 !      Basis function values & derivatives at the integration point
 !------------------------------------------------------------------------------
-      stat = ElementInfo( Element, Nodes, u, v, w, DetJ, &
+      stat = ElementInfo( Element, ElementNodes, u, v, w, DetJ, &
                Basis, dBasisdx, Bubbles = Bubbles)
 
       s = s * DetJ
       IF ( CoordSys /= Cartesian ) THEN
-        x = SUM( Nodes % x(1:n) * Basis(1:n) )
-        y = SUM( Nodes % y(1:n) * Basis(1:n) )
-        z = SUM( Nodes % z(1:n) * Basis(1:n) )
+        x = SUM( ElementNodes % x(1:n) * Basis(1:n) )
+        y = SUM( ElementNodes % y(1:n) * Basis(1:n) )
+        z = SUM( ElementNodes % z(1:n) * Basis(1:n) )
         CALL CoordinateSystemInfo( Metric,SqrtMetric,Symb,dSymb,X,Y,Z )
         s = s * SqrtMetric
       END IF
@@ -635,12 +649,16 @@ CONTAINS
 !      Parameters at integration point
 !------------------------------------------------------------------------------
 
-      NormalVelo = SUM( Basis(1:n) * NormalVelocity(1:n) )
+      NormalVelo = ListGetElementReal( NVelBF_h, Basis, Element, GotIt, GaussPoint = t )
+      IF( .NOT. GotIt ) NormalVelo = ListGetElementReal( NVelMat_h, Basis, Element, GotIt, GaussPoint = t )
+      NormalVelo = NormalVelo + FsiMult * ListGetElementReal( FsiBF_h, Basis, Element, GotIt, GaussPoint = t )
+      IF( .NOT. GotIt ) NormalVelo = NormalVelo + &
+          FsiMult * ListGetElementReal( FsiMat_h, Basis, Element, GotIt, GaussPoint = t )
       IF(UseVelocity) THEN
         IF( ASSOCIATED( Element % BoundaryInfo)) THEN
-          Normal = NormalVector( Element,Nodes,u,v,.TRUE. )
+          Normal = NormalVector( Element,ElementNodes,u,v,.TRUE. )
         ELSE
-          Normal = NormalVector( Element,Nodes,u,v,.FALSE. )
+          Normal = NormalVector( Element,ElementNodes,u,v,.FALSE. )
         END IF
         DO i=1,3
           Velo(i) = SUM( Basis(1:n) * Velocity(i,1:n) )
@@ -653,8 +671,8 @@ CONTAINS
         END DO
       END IF
 
-      Damp = SUM(Basis(1:n) * Admittance(1:n))
-      ExtPres = SUM(Basis(1:n) * ExtPressure(1:n))
+      Damp = ListGetElementReal( Adm_h, Basis, Element, GotIt, GaussPoint = t )
+      ExtPres = ListGetElementReal( ExtPresBF_h, Basis, Element, GotIt, GaussPoint = t )
       Pres = SUM(Basis(1:nd) * ElemPressure(1:nd))
       Gap = SUM(Basis(1:n) * GapHeight(1:n))
       TotPres = ReferencePressure + Pres
@@ -684,10 +702,10 @@ CONTAINS
       SELECT CASE (ViscosityType)
 
       CASE (Viscosity_Newtonian)
-        Visc = SUM(Basis(1:n) * Viscosity(1:n))
+        Visc = ListGetElementReal( Visc_h, Basis, Element, GotIt, GaussPoint = t )
 
       CASE (Viscosity_Rarefied)
-        Visc = SUM(Basis(1:n) * Viscosity(1:n))
+        Visc = ListGetElementReal( Visc_h, Basis, Element, GotIt, GaussPoint = t )
         mfp = mfp0 * ReferencePressure / TotPres
         Kn = mfp / ABS(Gap)
         Visc = Visc / (1+9.638_dp*Kn**1.159_dp)
@@ -732,8 +750,8 @@ CONTAINS
 
       ! Multipliers of p: Stiffness matrix
       IF( ManningModel ) THEN
-        Density = Density * SUM( Basis(1:n) * ElemDensity(1:n) )
-        DensityDer = DensityDer * SUM( Basis(1:n) * ElemDensity(1:n) )
+        Density = Density * ListGetElementReal( Dens_h, Basis, Element, GotIt, GaussPoint = t )
+        DensityDer = DensityDer * ListGetElementReal( Dens_h, Basis, Element, GotIt, GaussPoint = t )
         DO i = 1,3
           GradPres(i) = SUM( dBasisdx(1:nd,i) * ElemPressure(1:nd) )
         END DO
@@ -760,7 +778,7 @@ CONTAINS
       MA = 0.0_dp
       IF( GotAC ) THEN
         PseudoPres = SUM(Basis(1:n) * ElemPseudoPressure(1:n) )
-        MA = ( -Density / dt ) * SUM( ElemArtif(1:n) * Basis(1:n) )
+        MA = ( -Density / dt ) * ListGetElementReal( Artif_h, Basis, Element, GotIt, GaussPoint = t )
         MA = ACScale * MA
       END IF
 
@@ -843,11 +861,11 @@ CONTAINS
             END DO
           END IF
 
-          StiffMatrix(p,q) = StiffMatrix(p,q) + s * A
+          STIFF(p,q) = STIFF(p,q) + s * A
 
           IF( TransientSimulation ) THEN
             B = MM * Basis(q) * Basis(p)
-            MassMatrix(p,q)  = MassMatrix(p,q)  + s * B
+            MASS(p,q)  = MASS(p,q)  + s * B
           END IF
         END DO
 
@@ -862,16 +880,32 @@ CONTAINS
               GradP_Test = GradP_Test + Metric(i,j) * GradPres(i) * dBasisdx(p,j)
             END DO
           END DO
-          ForceVector(p) = ForceVector(p) + s * FG * GradP_Test
+          FORCE(p) = FORCE(p) + s * FG * GradP_Test
         END IF
 
-        ForceVector(p) = ForceVector(p) + s * Basis(p) * F
+        FORCE(p) = FORCE(p) + s * Basis(p) * F
 
       END DO
     END DO
 
+
 !------------------------------------------------------------------------------
-  END SUBROUTINE LocalBulkMatrix
+!   In time dependent simulation add mass matrix to stiff matrix
+!------------------------------------------------------------------------------
+    IF ( TransientSimulation ) THEN
+      CALL Default1stOrderTime( MASS, STIFF, FORCE, UElement = Element )
+    END IF
+
+    IF ( Bubbles ) THEN
+      CALL Condensate( n, STIFF, FORCE, TimeForce )
+    END IF
+
+    !$OMP CRITICAL (ReynoldsGlue)
+    CALL DefaultUpdateEquations( STIFF, FORCE, UElement = Element )
+    !$OMP END CRITICAL (ReynoldsGlue)
+
+!------------------------------------------------------------------------------
+  END SUBROUTINE BulkElement
 !------------------------------------------------------------------------------
 
 
