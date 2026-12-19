@@ -89,16 +89,18 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
 
   INTEGER :: NonlinearIter
 
-  REAL(KIND=dp), ALLOCATABLE :: Load(:,:), Work(:), &
-       SoundSpeed(:), Density(:), Damping(:), Impedance(:,:), ConvVelo(:,:)
+  ! The keywords are read with handles that are initialized in serial and shared by the threads.
+  ! The element arrays of the threaded assembly are local to each thread. The arrays STIFF and FORCE
+  ! are used only by the serial assembly of the interface conditions.
+  TYPE(ValueHandle_t), SAVE :: Sound_h, Dens_h, Damp_h, ConvVelo_h, Src_h(2)
+  TYPE(ValueHandle_t), SAVE :: Flux_h(2), Imp_h(2), PlaneWave_h
 
-  COMPLEX(KIND=dp), ALLOCATABLE :: STIFF(:,:), PREC(:,:), FORCE(:)
+  COMPLEX(KIND=dp), ALLOCATABLE :: STIFF(:,:), FORCE(:)
   COMPLEX(KIND=dp) :: ShiftCoeff
 
   REAL(KIND=dp) :: at,at0,totat,st,totst,t1
 
-  SAVE STIFF, PREC, Work, Load, FORCE, &
-       SoundSpeed, Density, Damping, Impedance, AllocationsDone, ConvVelo
+  SAVE STIFF, FORCE, AllocationsDone
 
 !-----------------------------------------------------------------------------
 ! Local variables for performing analyses with harmonic interfaces
@@ -127,21 +129,12 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
      N = Solver % Mesh % MaxElementDOFs
 
      IF ( AllocationsDone ) THEN
-        DEALLOCATE(            &
-             Impedance,        &
-             Work,             &
-             FORCE, STIFF, PREC,   &
-             SoundSpeed, Density, ConvVelo, Damping, Load, &
-             WallVelocity )
+        DEALLOCATE( FORCE, STIFF, WallVelocity )
      END IF
 
      ALLOCATE( &
-          Impedance( 2,N ),    &
-          Work( N ),           &
           FORCE( 2*N ),        &
           STIFF( 2*N,2*N ),    &
-          PREC( 2*N,2*N ),    &
-          SoundSpeed( N ), Density( N ), ConvVelo(3,N), Damping( N ), Load( 2,N ), &
           WallVelocity(3,N), STAT=istat )
 
      IF ( istat /= 0 ) THEN
@@ -282,8 +275,23 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
 
   ! Check whether the equation lives on a convection field
   !-------------------------------------------------------
-  ConvVelo = 0.0_dp
   UseConvection = ListCheckPrefixAnyMaterial( Model,'Convection Velocity')
+
+  ! Initialize the handles in serial. They are shared by the threads of the assembly.
+  !----------------------------------------------------------------------------------
+  ! No UnfoundFatal as the same handles are used for the parents of the boundary elements. 
+  ! The parent may be in a body where there is no such material property.
+  CALL ListInitElementKeyword( Sound_h,'Material','Sound Speed')
+  CALL ListInitElementKeyword( Dens_h,'Material','Density')
+  CALL ListInitElementKeyword( Damp_h,'Material','Sound Damping')
+  CALL ListInitElementKeyword( Src_h(1),'Body Force','Pressure Source 1')
+  CALL ListInitElementKeyword( Src_h(2),'Body Force','Pressure Source 2')
+  CALL ListInitElementKeyword( Flux_h(1),'Boundary Condition','Wave Flux 1')
+  CALL ListInitElementKeyword( Flux_h(2),'Boundary Condition','Wave Flux 2')
+  CALL ListInitElementKeyword( Imp_h(1),'Boundary Condition','Wave Impedance 1')
+  CALL ListInitElementKeyword( Imp_h(2),'Boundary Condition','Wave Impedance 2')
+  CALL ListInitElementKeyword( PlaneWave_h,'Boundary Condition','Plane Wave BC')
+  CALL ListInitElementKeyword( ConvVelo_h,'Material','Convection Velocity',InitVec3D=.TRUE.)
 
 
 !------------------------------------------------------------------------------
@@ -315,52 +323,16 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
 !    Do the bulk assembly:
 !    ---------------------
 
-     CALL StartAdvanceOutput('HelmholtzSolve', 'Assembly:' )
-!------------------------------------------------------------------------------
+     ! The element matrices are computed by the threads. The gluing to the global matrix
+     ! is done one thread at a time, as the glueing of complex matrices is not thread safe.
+     !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t, Element, n, nd)
      DO t=1,Solver % NumberOfActiveElements
-!------------------------------------------------------------------------------
-
-        CALL AdvanceOutput( t,Solver % NumberOFActiveElements )
-
-!------------------------------------------------------------------------------
         Element => GetActiveElement(t)
-        n  = GetElementNOFNodes()
-        nd = GetElementNOFDOFs()
-
-!       Get equation & material parameters:
-!       -----------------------------------
-        Equation => GetEquation()
-        Material => GetMaterial()
-
-        Damping(1:n)    = GetReal( Material, 'Sound Damping', Found )
-        SoundSpeed(1:n) = ListGetReal( Material, 'Sound Speed',&
-            n, Element % NodeIndexes, UnfoundFatal = .TRUE. )
-        Density(1:n) = ListGetReal( Material, 'Density', &
-            n, Element % NodeIndexes, UnfoundFatal = .TRUE.)
-
-        IF( UseConvection ) THEN
-          ConvVelo(1,1:n) = GetReal( Material, 'Convection Velocity 1', Found )
-          ConvVelo(2,1:n) = GetReal( Material, 'Convection Velocity 2', Found )
-          IF( dim == 3 ) THEN
-            ConvVelo(3,1:n) = GetReal( Material, 'Convection Velocity 3', Found )
-          END IF
-        END IF
-
-!       The source term on nodes:
-!       -------------------------
-        BodyForce => GetBodyForce()
-        Load(1,1:n) = GetReal( BodyForce, 'Pressure Source 1', Found )
-        Load(2,1:n) = GetReal( BodyForce, 'Pressure Source 2', Found )
-
-!       Get element local matrix and rhs vector:
-!       ----------------------------------------
-        CALL LocalMatrix( STIFF, PREC, FORCE, AngularFrequency, &
-           SoundSpeed, ConvVelo, Damping, Load, Bubbles, Element, n, nd )
-
-!       Update global matrix and rhs vector from local matrix & vector:
-!       ---------------------------------------------------------------
-        CALL DefaultUpdateEquations( STIFF, FORCE )
+        n  = GetElementNOFNodes(Element)
+        nd = GetElementNOFDOFs(Element)
+        CALL BulkElement( Element, n, nd )
      END DO
+     !$OMP END PARALLEL DO
 
      CALL DefaultFinishBulkAssembly()
 
@@ -368,43 +340,18 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
 ! Standard Neumann & Newton BCs:
 !---------------------------------------------------------------------------
 
+     !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t, Element, n, nd, BC)
      DO t=1, Solver % Mesh % NumberOfBoundaryElements
         Element => GetBoundaryElement(t)
-
-        BC => GetBC()
+        BC => GetBC(Element)
         IF ( ASSOCIATED( BC ) ) THEN
-          IF ( .NOT.ActiveBoundaryElement() ) CYCLE
-
-          n  = GetElementNOFNodes()
-          nd = GetElementNOFDOFs()
-
-          Load(1,1:n) = GetReal( BC, 'Wave Flux 1', Found )
-          Load(2,1:n) = GetReal( BC, 'Wave Flux 2', Found )
-          Impedance(1,1:n) = GetReal( BC, 'Wave Impedance 1', Found )
-          Impedance(2,1:n) = GetReal( BC, 'Wave Impedance 2', Found )
-
-          Density(1:n) = GetParentMatProp( 'Density', Element )
-
-          PlaneWave = GetLogical( BC,'Plane Wave BC',Found )
-          IF( PlaneWave ) THEN
-            Impedance(1,1:n) = GetParentMatProp( 'Sound Speed', Element )
-            Impedance(2,1:n) = 0.0_dp
-          END IF
-
-          IF( UseConvection ) THEN
-            ConvVelo(1,1:n) = GetParentMatProp( 'Convection Velocity 1', Element, Found )
-            ConvVelo(2,1:n) = GetParentMatProp( 'Convection Velocity 2', Element, Found )
-            IF( dim == 3 ) THEN
-              ConvVelo(3,1:n) = GetParentMatProp( 'Convection Velocity 3', Element, Found )
-            END IF
-          END IF
-
-          CALL LocalMatrixBoundary(  STIFF, FORCE, AngularFrequency, &
-              Impedance, Load, Element, n, nd, ConvVelo )
-
-          CALL DefaultUpdateEquations( STIFF, FORCE )
+          IF ( .NOT.ActiveBoundaryElement(Element) ) CYCLE
+          n  = GetElementNOFNodes(Element)
+          nd = GetElementNOFDOFs(Element)
+          CALL BCElement( Element, n, nd )
         END IF
      END DO
+     !$OMP END PARALLEL DO
 
 !-----------------------------------------------------------------------------
 ! Boundary conditions on harmonic flow or structure interfaces
@@ -478,7 +425,7 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
 !
 !    Solve the system and we are done:
 !    ---------------------------------
-     at = CPUTime() - at
+     at = RealTime() - at0   ! wall clock, so that the threading shows
      st = CPUTime()
      Norm = DefaultSolve()
 
@@ -505,27 +452,71 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrix( STIFF, PREC, FORCE, AngularFrequency, SoundSpeed, &
-       ConvVelo, Damping, Load, Bubbles, Element, n, nd )
+!> The element matrix of a bulk element. This is called by the threads, so everything that
+!> is needed is allocated here. The glueing to the global matrix is done one thread at a time.
+!------------------------------------------------------------------------------
+  SUBROUTINE BulkElement( Element, n, nd )
+!------------------------------------------------------------------------------
+    TYPE(Element_t), POINTER :: Element
+    INTEGER :: n, nd
+!------------------------------------------------------------------------------
+    COMPLEX(KIND=dp), ALLOCATABLE :: BSTIFF(:,:), BPREC(:,:), BFORCE(:)
+    INTEGER :: nm
+
+    nm = MAX( nd, 2*n )
+    ALLOCATE( BSTIFF(nm,nm), BFORCE(nm) )
+    IF( UsePrecShift ) THEN
+      ALLOCATE( BPREC(nm,nm) )
+    ELSE
+      ALLOCATE( BPREC(1,1) )
+    END IF
+
+    CALL LocalMatrix( BSTIFF, BPREC, BFORCE, Element, n, nd )
+
+    !$OMP CRITICAL (HelmholtzGlue)
+    CALL DefaultUpdateEquations( BSTIFF, BFORCE, UElement=Element )
+    !$OMP END CRITICAL (HelmholtzGlue)
+
+  END SUBROUTINE BulkElement
+
+
+!------------------------------------------------------------------------------
+!> The element matrix of a boundary element, for the threads.
+!------------------------------------------------------------------------------
+  SUBROUTINE BCElement( Element, n, nd )
+!------------------------------------------------------------------------------
+    TYPE(Element_t), POINTER :: Element
+    INTEGER :: n, nd
+!------------------------------------------------------------------------------
+    COMPLEX(KIND=dp), ALLOCATABLE :: BSTIFF(:,:), BFORCE(:)
+
+    ALLOCATE( BSTIFF(nd,nd), BFORCE(nd) )
+
+    CALL LocalMatrixBoundary( BSTIFF, BFORCE, Element, n, nd )
+
+    !$OMP CRITICAL (HelmholtzGlue)
+    CALL DefaultUpdateEquations( BSTIFF, BFORCE, UElement=Element )
+    !$OMP END CRITICAL (HelmholtzGlue)
+
+  END SUBROUTINE BCElement
+
+
+!------------------------------------------------------------------------------
+  SUBROUTINE LocalMatrix( STIFF, PREC, FORCE, Element, n, nd )
 !------------------------------------------------------------------------------
     COMPLEX(KIND=dp) :: STIFF(:,:), PREC(:,:), FORCE(:)
-    REAL(KIND=dp) ::  AngularFrequency, &
-         SoundSpeed(:), Damping(:), Load(:,:), ConvVelo(:,:)
-    LOGICAL :: Bubbles
     INTEGER :: n, nd
-    TYPE(Element_t), TARGET :: Element
+    TYPE(Element_t), POINTER :: Element
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: Basis(2*nd),dBasisdx(2*nd,3)
     REAL(KIND=dp) :: SqrtElementMetric,U,V,W,S,WaveNumber,M,D,L1,L2
-    REAL(KIND=dp) :: DiffCoef(3,3), Velo(3), Rho
+    REAL(KIND=dp) :: DiffCoef(3,3), Velo(3), Rho, SoundSpeed
     COMPLEX(KIND=dp) :: A, B, ConvCoef
-    LOGICAL :: Stat
-    INTEGER :: i,p,q,t,dim, NBasis, CoordSys
+    LOGICAL :: Stat, Found
+    INTEGER :: i,j,k,p,q,t,dim, NBasis, CoordSys
     TYPE(GaussIntegrationPoints_t) :: IntegStuff
     REAL(KIND=dp) :: X,Y,Z,Metric(3,3),SqrtMetric,Symb(3,3,3),dSymb(3,3,3,3)
-
     TYPE(Nodes_t) :: Nodes
-    SAVE Nodes
 !------------------------------------------------------------------------------
     dim = CoordinateSystemDimension()
     CoordSys = CurrentCoordinateSystem()
@@ -538,13 +529,9 @@ CONTAINS
     STIFF = 0.0_dp
     FORCE = 0.0_dp
     IF (UsePrecShift) PREC = 0.0_dp
-
     DiffCoef = 0.0_dp
 
-!------------------------------------------------------------------------------
-!   Numerical integration
-!------------------------------------------------------------------------------
-    CALL GetElementNodes( Nodes )
+    CALL GetElementNodes( Nodes, UElement=Element )
 
     IF ( Bubbles ) THEN
        IntegStuff = GaussPoints( Element, Element % TYPE % GaussPoints2 )
@@ -553,19 +540,18 @@ CONTAINS
        NBasis = nd
        IntegStuff = GaussPoints( Element )
     END IF
-!------------------------------------------------------------------------------
+
     DO t=1,IntegStuff % n
        U = IntegStuff % u(t)
        V = IntegStuff % v(t)
        W = IntegStuff % w(t)
        S = IntegStuff % s(t)
-!------------------------------------------------------------------------------
-!      Basis function values & derivatives at the integration point
-!------------------------------------------------------------------------------
+
        stat = ElementInfo( Element, Nodes, U, V, W, SqrtElementMetric, &
             Basis, dBasisdx, Bubbles=Bubbles )
 
        s = s * SqrtElementMetric
+
        IF ( CoordSys /= Cartesian ) THEN
           X = SUM( Nodes % X(1:n) * Basis(1:n) )
           Y = SUM( Nodes % Y(1:n) * Basis(1:n) )
@@ -574,19 +560,18 @@ CONTAINS
           s = s * SqrtMetric
        END IF
 
-!------------------------------------------------------------------------------
-!      The source term and the coefficient of the time derivative and
-!      diffusion terms at the integration point
-!------------------------------------------------------------------------------
-       WaveNumber = AngularFrequency / SUM( SoundSpeed(1:n) * Basis(1:n) )
+       SoundSpeed = ListGetElementReal( Sound_h, Basis, Element, Found, GaussPoint=t )
+       IF( .NOT. Found ) CALL Fatal('HelmholtzSolve','Sound Speed not found in material')
+       WaveNumber = AngularFrequency / SoundSpeed
 
-       D  =  WaveNumber * SUM( Damping(1:n) * Basis(1:n) )
+       D  =  WaveNumber * ListGetElementReal( Damp_h, Basis, Element, Found, GaussPoint=t )
        M  = -WaveNumber**2
 
-       L1 = SUM( Load(1,1:n) * Basis(1:n) )
-       L2 = SUM( Load(2,1:n) * Basis(1:n) )
+       L1 = ListGetElementReal( Src_h(1), Basis, Element, Found, GaussPoint=t )
+       L2 = ListGetElementReal( Src_h(2), Basis, Element, Found, GaussPoint=t )
 
-       Rho = SUM( Density(1:n) * Basis(1:n) )
+       Rho = ListGetElementReal( Dens_h, Basis, Element, Found, GaussPoint=t )
+       IF( .NOT. Found ) CALL Fatal('HelmholtzSolve','Density not found in material')
 
        DO i = 1,dim
          DiffCoef(i,i) = 1.0_dp
@@ -594,16 +579,8 @@ CONTAINS
 
        IF( UseConvection ) THEN
          ConvCoef = 2.0_dp * SQRT((-1.0_dp,0.0_dp)) * WaveNumber
-
-!        Scaled convection velocity
-!        --------------------------
-         Velo(1) = SUM( ConvVelo(1,1:n) * Basis(1:n) )
-         Velo(2) = SUM( ConvVelo(2,1:n) * Basis(1:n) )
-         Velo(3) = SUM( ConvVelo(3,1:n) * Basis(1:n) )
-         Velo = Velo / SUM( SoundSpeed(1:n) * Basis(1:n) )
-
-!        Diffusion and convection coefficients
-!        -------------------------------------
+         Velo = ListGetElementReal3D( ConvVelo_h, Basis, Element, Found, GaussPoint=t )
+         Velo = Velo / SoundSpeed
 
          DO i = 1,dim
            DO j = 1,dim
@@ -612,13 +589,10 @@ CONTAINS
          END DO
        END IF
 
-
-
-!      Stiffness matrix and load vector
-!      --------------------------------
        DO p=1,NBasis
           DO q=1,NBasis
              A = CMPLX( M, D,KIND=dp ) * Basis(q) * Basis(p)
+
              IF (UsePrecShift) THEN
                B = -M * ShiftCoeff * Basis(q) * Basis(p)
                PREC(p,q) = PREC(p,q) + s * B / Rho
@@ -637,7 +611,6 @@ CONTAINS
 
              A = A / Rho
              STIFF(p,q) = STIFF(p,q) + s * A
-
           END DO
 
           B = Basis(p) * CMPLX( L1,L2,KIND=dp )
@@ -645,66 +618,71 @@ CONTAINS
           FORCE(p) = FORCE(p) + s * B
        END DO
     END DO
-!------------------------------------------------------------------------------
+
     IF (UsePrecShift) THEN
       PREC = STIFF + PREC
+      !$OMP CRITICAL (HelmholtzGlue)
       IF (Bubbles) THEN
         CALL CondensateP(n, n, PREC)
-        CALL DefaultUpdatePrec(PREC(1:n,1:n))
+        CALL DefaultUpdatePrec(PREC(1:n,1:n), UElement=Element)
       ELSE
-        CALL DefaultUpdatePrec(PREC(1:NBasis,1:NBasis))
+        CALL DefaultUpdatePrec(PREC(1:NBasis,1:NBasis), UElement=Element)
       END IF
+      !$OMP END CRITICAL (HelmholtzGlue)
     END IF
 
     IF ( Bubbles ) THEN
        CALL CondensateP( n, n, STIFF, FORCE )
     END IF
+
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrix
 !------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrixBoundary( STIFF, FORCE, AngularFrequency, &
-              Impedance, Load, Element, n, nd, ConvVelo )
+  SUBROUTINE LocalMatrixBoundary( STIFF, FORCE, Element, n, nd )
 !------------------------------------------------------------------------------
     COMPLEX(KIND=dp) :: STIFF(:,:), FORCE(:)
-    REAL(KIND=dp) :: Impedance(:,:),Load(:,:)
-    REAL(KIND=dp) :: AngularFrequency, ConvVelo(:,:)
     INTEGER :: n,nd
-    TYPE(Element_t), TARGET :: Element
+    TYPE(Element_t), POINTER :: Element
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: SqrtElementMetric,U,V,W,S,Impedance1,Impedance2,L1,L2
     REAL(KIND=dp) :: Basis(nd),dBasisdx(nd,3),X,Y,Z
-    REAL(KIND=dp) :: Normal(3), Velo(3), NormVelo, TangVelo(3), Rho
+    REAL(KIND=dp) :: Normal(3), Velo(3), NormVelo, TangVelo(3), Rho, SoundSpeed
     REAL(KIND=dp) :: Metric(3,3),SqrtMetric,Symb(3,3,3),dSymb(3,3,3,3)
     COMPLEX(KIND=dp) :: A, B, Admittance
-    LOGICAL :: Stat
+    LOGICAL :: Stat, Found, PlaneWave
     INTEGER :: i,p,q,t,dim,CoordSys
     TYPE(GaussIntegrationPoints_t) :: IntegStuff
-
     TYPE(Nodes_t) :: Nodes
-    SAVE Nodes
 !------------------------------------------------------------------------------
     dim = CoordinateSystemDimension()
     CoordSys = CurrentCoordinateSystem()
 
     STIFF = 0.0d0
     FORCE = 0.0d0
-!------------------------------------------------------------------------------
-!   Numerical integration
-!------------------------------------------------------------------------------
-    CALL GetElementNodes( Nodes )
+
+    CALL GetElementNodes( Nodes, UElement=Element )
+
+    PlaneWave = ListGetElementLogical( PlaneWave_h, Element, Found )
+
+    ! The material properties are taken from the parents. The handles remember the values
+    ! of the previous element, which may have the same parent but different nodes.
+    CALL ListRefreshHandle( Dens_h )
+    CALL ListRefreshHandle( Sound_h )
+    IF( UseConvection ) THEN
+      CALL ListRefreshHandle( ConvVelo_h )
+    END IF
+
     IntegStuff = GaussPoints( Element )
-!------------------------------------------------------------------------------
+
     DO t=1,IntegStuff % n
        U = IntegStuff % u(t)
        V = IntegStuff % v(t)
        W = IntegStuff % w(t)
        S = IntegStuff % s(t)
-!------------------------------------------------------------------------------
-!      Basis function values & derivatives at the integration point
-!------------------------------------------------------------------------------
+
        stat = ElementInfo( Element, Nodes, U, V, W, SqrtElementMetric, &
               Basis, dBasisdx )
 
@@ -720,31 +698,35 @@ CONTAINS
 
        Normal = Normalvector(Element, Nodes, U, V, .TRUE.)
 
-       Impedance1 = SUM( Impedance(1,1:n) * Basis(1:n) )
-       Impedance2 = SUM( Impedance(2,1:n) * Basis(1:n) )
+       Impedance1 = ListGetElementReal( Imp_h(1), Basis, Element, Found, GaussPoint=t )
+       Impedance2 = ListGetElementReal( Imp_h(2), Basis, Element, Found, GaussPoint=t )
+       IF( PlaneWave ) THEN
+         Impedance1 = ListGetElementRealParent( Sound_h, Basis, Element, Found )
+         Impedance2 = 0.0_dp
+       END IF
+
        IF ( ABS(Impedance1) < AEPS .AND. ABS(Impedance2) < AEPS) THEN
          Admittance = CMPLX(0.0d0,0.0d0,KIND=dp)
        ELSE
          Admittance = CMPLX(0.0d0,1.0d0,KIND=dp) * AngularFrequency / CMPLX(Impedance1, Impedance2,KIND=dp)
        END IF
 
-       Rho = SUM( Density(1:n) * Basis(1:n) )
+       Rho = ListGetElementRealParent( Dens_h, Basis, Element, Found )
+       IF( .NOT. Found ) THEN
+         CALL Fatal('HelmholtzSolve','Density is needed in the material of the parent of a boundary element')
+       END IF
 
        IF( UseConvection ) THEN
-!        Scaled convection velocity
-!        --------------------------
-         Velo(1) = SUM( ConvVelo(1,1:n) * Basis(1:n) )
-         Velo(2) = SUM( ConvVelo(2,1:n) * Basis(1:n) )
-         Velo(3) = SUM( ConvVelo(3,1:n) * Basis(1:n) )
-         Velo = Velo / SUM( SoundSpeed(1:n) * Basis(1:n) )
+         SoundSpeed = ListGetElementRealParent( Sound_h, Basis, Element, Found )
+         Velo = ListGetElementReal3DParent( ConvVelo_h, Basis, Element, Found, GaussPoint=t )
+         Velo = Velo / SoundSpeed
          NormVelo = SUM( Normal(1:dim) * Velo(1:dim) )
          TangVelo = Velo - Normal * NormVelo
-      END IF
+       END IF
 
-!------------------------------------------------------------------------------
-       L1 = SUM( Load(1,1:n) * Basis(1:n) )
-       L2 = SUM( Load(2,1:n) * Basis(1:n) )
-!------------------------------------------------------------------------------
+       L1 = ListGetElementReal( Flux_h(1), Basis, Element, Found, GaussPoint=t )
+       L2 = ListGetElementReal( Flux_h(2), Basis, Element, Found, GaussPoint=t )
+
        DO p=1,nd
           DO q=1,nd
              A = Admittance * Basis(q)*Basis(p)
@@ -755,16 +737,22 @@ CONTAINS
              A = A / Rho
              STIFF(p,q) = STIFF(p,q) + s * A
           END DO
+
           B = Basis(p) * CMPLX(L1,L2,KIND=dp)
           B = B / Rho
           FORCE(p) = FORCE(p) + s * B
        END DO
-!------------------------------------------------------------------------------
     END DO
 
-    IF (UsePrecShift) CALL DefaultUpdatePrec(STIFF(1:nd,1:nd))
- !------------------------------------------------------------------------------
+    IF (UsePrecShift) THEN
+      !$OMP CRITICAL (HelmholtzGlue)
+      CALL DefaultUpdatePrec(STIFF(1:nd,1:nd), UElement=Element)
+      !$OMP END CRITICAL (HelmholtzGlue)
+    END IF
+
+!------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrixBoundary
+!------------------------------------------------------------------------------
 !------------------------------------------------------------------------------
 
 

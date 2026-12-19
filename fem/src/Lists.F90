@@ -6768,15 +6768,20 @@ CONTAINS
 !> vectorized ListGetElementRealVec share the values that they have cached for the last
 !> element. If the same handle is used for both kinds of calls on the same element,
 !> call this between them. It touches only the copy of the handle that the calling thread
-!> uses, so it may be called inside the parallel regions.
+!> uses, so it may be called inside the parallel regions. The handles of the components
+!> of a complex or a 3D keyword (HandleIm, Handle2, Handle3) are refreshed also.
 !------------------------------------------------------------------------------
-   SUBROUTINE ListRefreshHandle( Handle )
+   RECURSIVE SUBROUTINE ListRefreshHandle( Handle )
      TYPE(ValueHandle_t), TARGET :: Handle
      TYPE(ValueHandle_t), POINTER :: H
 
      H => ListThreadHandle( Handle )
      H % Element => NULL()
      H % LastIdx = 0
+
+     IF( ASSOCIATED( Handle % HandleIm ) ) CALL ListRefreshHandle( Handle % HandleIm )
+     IF( ASSOCIATED( Handle % Handle2 ) ) CALL ListRefreshHandle( Handle % Handle2 )
+     IF( ASSOCIATED( Handle % Handle3 ) ) CALL ListRefreshHandle( Handle % Handle3 )
 
    END SUBROUTINE ListRefreshHandle
 
@@ -7382,20 +7387,16 @@ CONTAINS
 !> Might not be economical if there are two keywords that toggle but usually
 !> we just fetch one keyword from the parents.
 !------------------------------------------------------------------------------
-  FUNCTION ListGetElementRealParent( Handle, Basis, Element, Found ) RESULT( RValue )
+  FUNCTION ListGetElementRealParent( Handle, Basis, Element, Found, GaussPoint ) RESULT( RValue )
 
      TYPE(ValueHandle_t) :: Handle
      TYPE(Element_t), OPTIONAL, POINTER :: Element
      REAL(KIND=dp), OPTIONAL :: Basis(:)
      LOGICAL, OPTIONAL :: Found
+     INTEGER, OPTIONAL :: GaussPoint
      REAL(KIND=dp) :: RValue
      LOGICAL :: IntFound
-     LOGICAL :: lefttest = .TRUE. ! first start with left test 1st
      TYPE(Element_t), POINTER :: Parent, PElement
-
-     SAVE lefttest
-
-     !$omp threadprivate(lefttest)
 
      ! Find the pointer to the element, if not given
      IF( PRESENT( Element ) ) THEN
@@ -7405,31 +7406,20 @@ CONTAINS
      END IF
 
      IntFound = .FALSE.
-     IF( lefttest) THEN
-       Parent => PElement % BoundaryInfo % Left
-     ELSE
-       Parent => PElement % BoundaryInfo % Right
-     END IF
+     Parent => PElement % BoundaryInfo % Left
 
      IF(ASSOCIATED(Parent)) THEN
-       RValue = ListGetElementReal( Handle, Basis, Parent, IntFound, PElement % NodeIndexes )
+       RValue = ListGetElementReal( Handle, Basis, Parent, IntFound, PElement % NodeIndexes, GaussPoint )
      ELSE
        Rvalue = 0.0_dp
      END IF
 
      ! If not found do the same thing with the other parent
      IF(.NOT. IntFound ) THEN
-       IF( lefttest) THEN
-         Parent => PElement % BoundaryInfo % Right
-       ELSE
-         Parent => PElement % BoundaryInfo % Left
-       END IF
+       Parent => PElement % BoundaryInfo % Right
        IF(ASSOCIATED(Parent)) THEN
-         RValue = ListGetElementReal( Handle, Basis, Parent, IntFound, PElement % NodeIndexes )
+         RValue = ListGetElementReal( Handle, Basis, Parent, IntFound, PElement % NodeIndexes, GaussPoint )
        END IF
-
-       ! reverse the order in which left and right parent are tested
-       IF( IntFound ) lefttest = .NOT. lefttest
      END IF
 
      IF( PRESENT( Found ) ) Found = IntFound
@@ -8242,6 +8232,43 @@ CONTAINS
    END FUNCTION ListGetElementReal3D
 
 
+!------------------------------------------------------------------------------
+!> This is just a wrapper for getting a 3D real vector for parent.
+!------------------------------------------------------------------------------
+   FUNCTION ListGetElementReal3DParent( Handle,Basis,Element,Found,GaussPoint) RESULT(RValue3D)
+!------------------------------------------------------------------------------
+     TYPE(ValueHandle_t) :: Handle
+     REAL(KIND=dp), OPTIONAL :: Basis(:)
+     LOGICAL, OPTIONAL :: Found
+     TYPE(Element_t), POINTER, OPTIONAL :: Element
+     INTEGER, OPTIONAL :: GaussPoint
+     REAL(KIND=dp)  :: RValue3D(3)
+
+     LOGICAL :: Found1, Found2
+
+     IF(.NOT. ASSOCIATED( Handle % Handle2 ) ) THEN
+       CALL Fatal('ListGetElementReal3DParent','Initialize with 3D components!')
+     END IF
+
+     IF( Handle % NotPresentAnywhere .AND. Handle % Handle2 % NotPresentAnywhere &
+         .AND.  Handle % Handle3 % NotPresentAnywhere ) THEN
+       IF(PRESENT(Found)) Found = .FALSE.
+       RValue3D = 0.0_dp
+       RETURN
+     END IF
+
+     Rvalue3D(1) = ListGetElementRealParent(Handle,Basis,Element,Found,GaussPoint)
+     IF( PRESENT( Found ) ) Found1 = Found
+
+     Rvalue3D(2) = ListGetElementRealParent(Handle % Handle2,Basis,Element,Found,GaussPoint)
+     IF( PRESENT( Found ) ) Found2 = Found
+
+     Rvalue3D(3) = ListGetElementRealParent(Handle % Handle3,Basis,Element,Found,GaussPoint)
+     IF( PRESENT( Found ) ) Found = Found1 .OR. Found2 .OR. Found
+
+   END FUNCTION ListGetElementReal3DParent
+
+   
 !------------------------------------------------------------------------------
 !> This is a wrapper to get gradient of a real valued keyword with functional dependencies.
 !------------------------------------------------------------------------------
