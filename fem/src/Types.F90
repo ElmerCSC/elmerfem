@@ -749,6 +749,15 @@ MODULE Types
      LOGICAL :: Found
      INTEGER :: Indexes(100)
      INTEGER :: n = 0
+     INTEGER :: ipN3D = 0
+     ! The fields Variable, Values, Perm, dofs, tstep and Found are set when the handle is
+     ! initialized and are only read after that. The fields Element, ActiveElement, Indexes, n,
+     ! ipValues, ipValues3D, ipN and ipN3D are the scratch space of one thread. The first thread
+     ! uses the handle itself and the thread number n > 1 uses the copy n-1 in the table Work.
+     ! See ValueHandle_t, which works the same way.
+     INTEGER :: nWork = 0
+     LOGICAL :: OwnerOnly = .FALSE.
+     TYPE(VariableHandle_t), POINTER :: Work(:) => NULL()
    END TYPE VariableHandle_t
 
 

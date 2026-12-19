@@ -300,8 +300,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   ! The ValueHandle_t handles are initialized once per visit, in serial, before the
   ! parallel regions (InitBulkHandles, InitBCHandles). They are shared by the threads:
   ! the ListGetElement* routines keep the thread private state in the copies that the
-  ! handle has made for each thread. The VariableHandle_t handles below do not do that,
-  ! and are therefore still indexed 1..nthr and accessed via ASSOCIATE(tid).
+  ! handle has made for each thread. The VariableHandle_t handles do the same.
   ! VecConvVelo_h: 3 components for LocalMatrixVec (Vec path).
   ! LM_ConvVelo_h: vector valued for LocalMatrix (non-Vec path).
   ! CondScalar_h is a SEPARATE handle from Cond_h even though both are bound to
@@ -350,8 +349,8 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   ! kind of) storage instead of recomputing its own -- so velocity (vector)
   ! and pressure (scalar) need their own handle each, even though they read
   ! the same underlying variable.
-  TYPE(VariableHandle_t), ALLOCATABLE, SAVE :: ConvField_h(:), TempField_h(:), PrevFlowField_h(:), &
-      PressureField_h(:), MeshVeloField_h(:)
+  TYPE(VariableHandle_t), SAVE :: ConvField_h, TempField_h, PrevFlowField_h, &
+      PressureField_h, MeshVeloField_h
 
   ! EnthalpyPrev_h/SpecEnthalpyPrev_h are the SAME gotcha as PressureField_h
   ! above, but for ListGetElementReal's own "same element as last time, reuse
@@ -465,16 +464,10 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   !$ nthr = omp_get_max_threads()
 
   ! Allocated once, or again only if the thread count ever changes.
-  IF( ALLOCATED( ConvField_h ) ) THEN
-    IF( SIZE( ConvField_h ) /= nthr ) THEN
-      DEALLOCATE( VecWork, ConvField_h, TempField_h, PrevFlowField_h, &
-          PressureField_h, MeshVeloField_h )
-    END IF
+  IF( ALLOCATED( VecWork ) ) THEN
+    IF( SIZE( VecWork ) /= nthr ) DEALLOCATE( VecWork )
   END IF
-  IF( .NOT. ALLOCATED( ConvField_h ) ) THEN
-    ALLOCATE( VecWork(nthr), ConvField_h(nthr), TempField_h(nthr), PrevFlowField_h(nthr), &
-        PressureField_h(nthr), MeshVeloField_h(nthr) )
-  END IF
+  IF( .NOT. ALLOCATED( VecWork ) ) ALLOCATE( VecWork(nthr) )
 
   ! Per-element bubble history for the transient condensed-bubble case:
   ! allocate once (a no-op on every later call, done via DefaultBubbleHistoryUpdate
@@ -862,20 +855,17 @@ CONTAINS
     CALL ListInitElementKeyword( EnthalpyPrev_h,'Material','Enthalpy')
     CALL ListInitElementKeyword( SpecEnthalpyPrev_h,'Material','Specific Enthalpy')
 
-    ! The variable handles still have a copy for each thread
     str = GetString( Params, 'Temperature Convection Field', Found )
     IF(.NOT. Found ) str = 'Flow Solution'
-    DO tid=1,nthr
-      CALL ListInitElementVariable( ConvField_h(tid), str )
-      CALL ListInitElementVariable( PrevFlowField_h(tid), str, tStep=-1 )
-      CALL ListInitElementVariable( PressureField_h(tid), str )
-      CALL ListInitElementVariable( TempField_h(tid), UVariable=Solver % Variable )
+    CALL ListInitElementVariable( ConvField_h, str )
+    CALL ListInitElementVariable( PrevFlowField_h, str, tStep=-1 )
+    CALL ListInitElementVariable( PressureField_h, str )
+    CALL ListInitElementVariable( TempField_h, UVariable=Solver % Variable )
 
       ! ALE: the convective transport (and the pressure-work term) is relative
       ! to the moving mesh, not the lab frame. "Mesh Velocity" may legitimately
       ! not exist, in which case the subtraction is skipped.
-      CALL ListInitElementVariable( MeshVeloField_h(tid), 'Mesh Velocity' )
-    END DO
+    CALL ListInitElementVariable( MeshVeloField_h, 'Mesh Velocity' )
 
   END SUBROUTINE InitBulkHandles
 
@@ -1220,11 +1210,7 @@ CONTAINS
     tid = 1
     !$ tid = omp_get_thread_num() + 1
 
-    ASSOCIATE( &
-        ConvVelo_h    => VecConvVelo_h, &
-        ConvField_h   => ConvField_h(tid), TempField_h => TempField_h(tid), &
-        PrevFlowField_h => PrevFlowField_h(tid), PressureField_h => PressureField_h(tid), &
-        MeshVeloField_h => MeshVeloField_h(tid) )
+    ASSOCIATE( ConvVelo_h => VecConvVelo_h )
 
 
     IF( UseLocalMatrixCopy( Solver, Element % ElementIndex ) ) GOTO 10
@@ -1704,7 +1690,6 @@ CONTAINS
     REAL(KIND=dp) :: NodalPrevTemp(n), NodalEnthalpyPrev(n), NodalRho(n), EnthFracNodal(n)
     INTEGER :: p, k
 !------------------------------------------------------------------------------
-    ASSOCIATE( TempField_h => TempField_h(tid) )
 
     DoPhaseChange = .FALSE.
     UseGradient = .FALSE.
@@ -1854,7 +1839,6 @@ CONTAINS
       IF( GotFraction ) FallbackCp(1:n) = FallbackCp(1:n) * EnthFracNodal(1:n)
     END IF
 
-    END ASSOCIATE
 !------------------------------------------------------------------------------
   END SUBROUTINE PhaseChangeElementSetup
 !------------------------------------------------------------------------------
@@ -2053,11 +2037,7 @@ CONTAINS
     tid = 1
     !$ tid = omp_get_thread_num() + 1
 
-    ASSOCIATE( &
-        ConvVelo_h    => LM_ConvVelo_h, &
-        ConvField_h   => ConvField_h(tid), TempField_h => TempField_h(tid), &
-        PrevFlowField_h => PrevFlowField_h(tid), PressureField_h => PressureField_h(tid), &
-        MeshVeloField_h => MeshVeloField_h(tid) )
+    ASSOCIATE( ConvVelo_h => LM_ConvVelo_h )
 
 
     IF( UseLocalMatrixCopy( Solver, Element % ElementIndex ) ) GOTO 20
