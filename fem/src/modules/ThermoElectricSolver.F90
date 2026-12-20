@@ -83,6 +83,7 @@ END SUBROUTINE ThermoElectricSolver_Init
 SUBROUTINE ThermoElectricSolver( Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
   USE DefUtils
+  USE ThermoElectricUtils
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -95,12 +96,14 @@ SUBROUTINE ThermoElectricSolver( Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
   TYPE(Element_t),POINTER :: Element
   REAL(KIND=dp) :: Norm
-  INTEGER :: iter,  n, nb, nd, t, istat, active
+  INTEGER :: iter,  n, nb, nd, t, istat, active, nthr
 
   LOGICAL :: Found, NewtonLinearization=.FALSE.
 
   TYPE(ValueList_t), POINTER :: Params
   TYPE(Mesh_t), POINTER :: Mesh
+
+  TYPE(ThermoElectricBoundaryWork_t), ALLOCATABLE, SAVE :: BWork(:)
 
   INTEGER :: NewtonIter,  NonlinIter
   REAL(KIND=dp):: NewtonTol, NonlinTol, RelativeChange
@@ -201,7 +204,7 @@ CONTAINS
     REAL(KIND=dp), POINTER :: A(:,:),M(:,:)
 
     REAL(KIND=dp) :: Basis(nd),dBasisdx(nd,3), DetJ, SOL(2,nd)
-    LOGICAL :: Stat,isScalar,Found
+    LOGICAL :: Stat,isScalar,Found,FoundTensor
     INTEGER :: i,j,p,q,t
     TYPE(GaussIntegrationPoints_t) :: IP
 
@@ -221,9 +224,18 @@ CONTAINS
 
     Material => GetMaterial(Element)
 
-    CALL InputTensor(Material, hcond_n, isScalar,'Heat Conductivity', Element)
-    CALL InputTensor(Material, alpha_n, isScalar,'Seebeck Coefficient', Element)
-    CALL InputTensor(Material, sigma_n, isScalar,'Electric Conductivity', Element)
+    CALL GetThermoElectricTensor(Material, hcond_n, isScalar, 'Heat Conductivity', &
+        n, Element % NodeIndexes, FoundTensor)
+    IF (.NOT. FoundTensor) CALL Warn('ThermoElectricSolver', &
+        'Heat Conductivity missing in material; using zero')
+    CALL GetThermoElectricTensor(Material, alpha_n, isScalar, 'Seebeck Coefficient', &
+        n, Element % NodeIndexes, FoundTensor)
+    IF (.NOT. FoundTensor) CALL Warn('ThermoElectricSolver', &
+        'Seebeck Coefficient missing in material; using zero')
+    CALL GetThermoElectricTensor(Material, sigma_n, isScalar, 'Electric Conductivity', &
+        n, Element % NodeIndexes, FoundTensor)
+    IF (.NOT. FoundTensor) CALL Warn('ThermoElectricSolver', &
+        'Electric Conductivity missing in material; using zero')
 
     IF( ListCheckPresent( Material,'Relative Permittivity') ) THEN
       epsil0 = GetConstReal( Model % Simulation,'Permittivity of Vacuum',Found)
@@ -231,10 +243,12 @@ CONTAINS
         CALL Fatal('ThermoElectricSolver',&
             '> Relative Permittivity < requires > Permittivity of Vacuum < !')
       END IF
-      CALL InputTensor(Material, epsil_n, isScalar,'Electric Permittivity', Element)
+      CALL GetThermoElectricTensor(Material, epsil_n, isScalar, 'Electric Permittivity', &
+          n, Element % NodeIndexes)
     ELSE
       epsil0 = 1.0_dp
-      CALL InputTensor(Material, epsil_n, isScalar,'Electric Permittivity', Element)
+      CALL GetThermoElectricTensor(Material, epsil_n, isScalar, 'Electric Permittivity', &
+          n, Element % NodeIndexes)
     END IF
 
 
@@ -453,182 +467,49 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE BoundaryAssembly()
 !------------------------------------------------------------------------------
-    INTEGER :: t,n,nd
+    INTEGER :: t, n, nd, tid, allocstat
 
-!$omp parallel do private(Element,n,nd)
+    nthr = 1
+    !$ nthr = omp_get_max_threads()
+    IF (ALLOCATED(BWork)) THEN
+      IF (SIZE(BWork) /= nthr) THEN
+        DO t = 1, SIZE(BWork)
+          CALL ResetThermoElectricBoundaryHandles(BWork(t))
+        END DO
+        DEALLOCATE(BWork)
+      ELSE IF (Solver % MeshChanged) THEN
+        DO t = 1, SIZE(BWork)
+          CALL ResetThermoElectricBoundaryHandles(BWork(t))
+        END DO
+      END IF
+    END IF
+    IF (.NOT. ALLOCATED(BWork)) THEN
+      ALLOCATE(BWork(nthr), STAT=allocstat)
+      IF (allocstat /= 0) CALL Fatal('ThermoElectricSolver', &
+          'Boundary workspace allocation failed')
+    END IF
+
+!$omp parallel shared(BWork,Transient) private(t,Element,n,nd,tid)
+    tid = 1
+    !$ tid = omp_get_thread_num() + 1
+    CALL InitThermoElectricBoundaryHandles(BWork(tid))
+
+!$omp do
     DO t=1,GetNOFBoundaryElements()
       Element => GetBoundaryElement(t)
       IF(.NOT.ActiveBoundaryElement(Element)) CYCLE
 
       n  = GetElementNOFNodes(Element)
       nd = GetElementNOFDOFs(Element)
-      CALL BoundaryLocalMatrix( Element, n, nd )
+      CALL AssembleThermoElectricBoundary(Element, n, nd, BWork(tid), &
+          TimeDerivative=Transient)
      END DO
-!$omp end parallel do
+!$omp end do
+!$omp end parallel
 !------------------------------------------------------------------------------
   END SUBROUTINE BoundaryAssembly
 !------------------------------------------------------------------------------
 
-!------------------------------------------------------------------------------
-  SUBROUTINE BoundaryLocalMatrix( Element, n, nd )
-!------------------------------------------------------------------------------
-    INTEGER :: n, nd
-    TYPE(Element_t) :: Element
-!------------------------------------------------------------------------------
-    REAL(KIND=dp), TARGET :: MASS(2*nd,2*nd), STIFF(2*nd,2*nd), FORCE(2*nd)
-    REAL(KIND=dp), POINTER :: A(:,:),M(:,:)
-
-    REAL(KIND=dp) :: Basis(nd),dBasisdx(nd,3), s, DetJ
-    LOGICAL :: Stat,Found,IsScalar,EFVFound,AnisoElecBC
-    INTEGER :: i,j,p,q,t
-    TYPE(GaussIntegrationPoints_t) :: IP
-
-    REAL(KIND=dp) :: HF_n(n), ET_n(n), HT_n(n), EF_n(n), HF, ET, HT, EF
-
-    REAL(KIND=dp) :: EFV_n(3,n), EFV(3), Normal(3), &
-        EP_n(n), EP, ETC_n(3,3,n), ETC(3,3), HTe
-
-    TYPE(ValueList_t), POINTER :: BC
-
-    TYPE(Nodes_t) :: Nodes
-!------------------------------------------------------------------------------
-
-    BC => GetBC(Element)
-    IF(.NOT.ASSOCIATED(BC)) RETURN
-
-    CALL GetElementNodes( Nodes,Element )
-
-    HF_n = GetReal(BC, 'Heat Flux', Found, Element)
-    ET_n = GetReal(BC, 'External Temperature', Found, Element)
-    HT_n = GetReal(BC, 'Heat Transfer Coefficient', Found, Element)
-
-    EF_n = GetReal(BC, 'Electric Flux', Found, Element)
-
-    ! Anisotropic current density vector, projected onto the boundary normal
-    ! ------------------------------------------------------------------------
-    CALL GetRealVector(BC, EFV_n, 'Electric Flux Vector', EFVFound, Element)
-
-    ! Anisotropic Robin BC: surface conductance tensor + external potential
-    ! ------------------------------------------------------------------------
-    EP_n = GetReal(BC, 'External Potential', Found, Element)
-    AnisoElecBC = ListCheckPresent(BC, 'Electric Transfer Coefficient')
-    IF( AnisoElecBC ) THEN
-      CALL InputTensor(BC, ETC_n, IsScalar, 'Electric Transfer Coefficient', Element)
-    ELSE
-      ETC_n = 0.0_dp
-    END IF
-
-    MASS  = 0.0_dp
-    STIFF = 0.0_dp
-    FORCE = 0.0_dp
-
-    !Numerical integration:
-    !----------------------
-    IP = GaussPoints( Element )
-    DO t=1,IP % n
-      stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
-       IP % W(t), detJ, Basis, dBasisdx )
-
-      s = IP % s(t) * DetJ
-
-      HF = SUM(HF_n*Basis(1:n)) ! heat flux
-      ET = SUM(ET_n*Basis(1:n)) ! external temperature
-      HT = SUM(HT_n*Basis(1:n)) ! heat transfer coefficient
-
-      EF = SUM(EF_n*Basis(1:n)) ! electric flux
-      EP = SUM(EP_n*Basis(1:n)) ! external potential
-
-      HTe = 0.0_dp
-      IF( EFVFound .OR. AnisoElecBC ) THEN
-        Normal = NormalVector( Element, Nodes, IP % U(t), IP % V(t), .TRUE. )
-      END IF
-
-      IF( EFVFound ) THEN
-        DO i=1,3
-          EFV(i) = SUM(EFV_n(i,1:n)*Basis(1:n))
-        END DO
-        EF = EF + SUM(EFV*Normal) ! current density vector dotted with the normal
-      END IF
-
-      IF( AnisoElecBC ) THEN
-        DO i=1,3
-          DO j=1,3
-            ETC(i,j) = SUM(ETC_n(i,j,:)*Basis(1:n))
-          END DO
-        END DO
-        HTe = SUM(Normal*MATMUL(ETC,Normal)) ! normal-normal component of the conductance tensor
-      END IF
-
-      DO p=1,nd
-        i=2*(p-1)
-        DO q=1,nd
-          j=2*(q-1)
-          A => STIFF(i+1:i+2,j+1:j+2)
-          A(1,1) = A(1,1) + s*HT*Basis(q)*Basis(p)
-          A(2,2) = A(2,2) + s*HTe*Basis(q)*Basis(p)
-        END DO
-        FORCE(i+1) = FORCE(i+1) + s*(HF+HT*ET)*Basis(p)
-        FORCE(i+2) = FORCE(i+2) + s*(EF+HTe*EP)*Basis(p)
-      END DO
-    END DO
-
-    IF(Transient) THEN
-      CALL Default1stOrderTime(MASS,STIFF,FORCE,UElement=Element)
-    END IF
-    CALL DefaultUpdateEquations( STIFF, FORCE,UElement=Element )
-!------------------------------------------------------------------------------
-  END SUBROUTINE BoundaryLocalMatrix
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-   SUBROUTINE InputTensor( Material, Tensor, IsScalar, Name, Element )
-!------------------------------------------------------------------------------
-      TYPE(ValueList_t), POINTER :: Material
-      REAL(KIND=dp) :: Tensor(:,:,:)
-      LOGICAL :: IsScalar
-      CHARACTER(LEN=*) :: Name
-      TYPE(Element_t) :: Element
-!------------------------------------------------------------------------------
-      INTEGER :: i,j,n
-      LOGICAL ::  stat
-
-      REAL(KIND=dp), POINTER :: Hwrk(:,:,:)
-!------------------------------------------------------------------------------
-      NULLIFY(Hwrk)
-      Tensor = 0.0_dp
-      IsScalar = .TRUE.
-
-      n = Element % TYPE % NumberOfNodes
-      CALL ListGetRealArray( Material, Name, Hwrk, n, &
-              Element % NodeIndexes, stat )
-      IF ( .NOT. stat ) RETURN
-
-      IsScalar = SIZE(HWrk,1) == 1 .AND. SIZE(HWrk,2) == 1
-      IF ( IsScalar ) THEN
-        DO i=1,SIZE(Tensor,1)
-          Tensor(i,i,1:n) = Hwrk(1,1,1:n)
-        END DO
-      ELSE
-        IF ( SIZE(Hwrk,1) == 1 ) THEN
-           DO i=1,MIN(3,SIZE(HWrk,2) )
-              Tensor( i,i,1:n ) = Hwrk( 1,i,1:n )
-           END DO
-        ELSE IF ( SIZE(Hwrk,2) == 1 ) THEN
-           DO i=1,MIN(3,SIZE(Hwrk,1))
-              Tensor( i,i,1:n ) = Hwrk( i,1,1:n )
-           END DO
-        ELSE
-          DO i=1,MIN(3,SIZE(Hwrk,1))
-             DO j=1,MIN(3,SIZE(Hwrk,2))
-                Tensor( i,j,1:n ) = Hwrk( i,j,1:n )
-             END DO
-          END DO
-        END IF
-      END IF
-!------------------------------------------------------------------------------
-   END SUBROUTINE InputTensor
-!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
 END SUBROUTINE ThermoElectricSolver

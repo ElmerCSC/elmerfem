@@ -1,0 +1,53 @@
+! Electric-flux and Robin-cooling boundary conditions in 1D.
+! With Electric Flux = 1 at x = 1 and Potential = 0 at x = 0, V = x.
+! The steady temperature solves -T'' = 1, T(0) = 0, T'(1) = -h T(1):
+! T(x) = -x^2/2 + A x, A = (1 + h/2)/(1 + h) = 6/11 for h = 10.
+! Reference norm is the nodal RMS of T and V: 0.41694902.
+Check Keywords "Warn"
+Header
+  Mesh DB "." "line"
+End
+Simulation
+  Coordinate System = Cartesian 1D
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Output Intervals = 1
+  Max Output Level = 5
+End
+Body 1
+  Equation = 1
+  Material = 1
+End
+Material 1
+  Thermal Conductivity = Real 1.0
+  Heat Capacity = Real 1.0
+  Density = Real 1.0
+  Normal Electric Conductivity = Real 1.0
+End
+Equation 1
+  Active Solvers(1) = 1
+End
+Boundary Condition 1
+  Target Boundaries = 1
+  Potential = Real 0.0
+  Temperature = Real 0.0
+End
+Boundary Condition 2
+  Target Boundaries = 2
+  Electric Flux = Real 1.0
+  Heat Transfer Coefficient = Real 10.0
+  External Temperature = Real 0.0
+End
+Solver 1
+  Equation = Electrothermal
+  Variable = POT[Temperature:1 Potential:1]
+  Procedure = "SuperconductingThermoElectricSolver" "SuperconductingThermoElectricSolver"
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPACK
+  Nonlinear System Max Iterations = 20
+  Nonlinear System Convergence Tolerance = 1.0e-10
+  Exec Solver = Always
+End
+
+Solver 1 :: Reference Norm = Real 0.41694902
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-5

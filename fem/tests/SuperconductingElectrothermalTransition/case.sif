@@ -1,0 +1,63 @@
+! Superconducting transition test for the electrothermal solver.
+! Exercises a spatially resolved normal fraction with Dirichlet boundaries.
+! The diffuse transition model is described in the module header
+! (Kerman et al. 2009; Nguyen et al. 2025).
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "line"
+End
+
+Simulation
+  Coordinate System = Cartesian 1D
+  Simulation Type = Steady
+  Output Intervals(1) = 1
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Thermal Conductivity = Real 1.0
+  Heat Capacity = Real 1.0
+  Density = Real 1.0
+  Normal Electric Conductivity = Real 1.0
+  Superconducting Electric Conductivity = Real 10.0
+  Critical Temperature = Real 1.0
+  Transition Width = Real 0.05
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  Potential = Real 0.0
+  Temperature = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries = 2
+  Potential = Real 1.0
+  Temperature = Real 0.0
+End
+
+Solver 1
+  Equation = Electrothermal
+  Variable = POT[Temperature:1 Potential:1]
+  Procedure = "SuperconductingThermoElectricSolver" "SuperconductingThermoElectricSolver"
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPACK
+  Nonlinear System Max Iterations = 100
+  Nonlinear System Convergence Tolerance = 1.0e-10
+  Nonlinear System Relaxation Factor = 0.5
+  Exec Solver = Always
+End
+
+Solver 1 :: Reference Norm = Real 0.66070251
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-5
