@@ -20,7 +20,7 @@
       <Solver>
          <Parameter Widget="Edit" >
             <Name > Procedure </Name>
-            <DefaultValue> "SSTKOmega" "SSTKOmega" </DefaultValue>
+            <DefaultValue> "SSTKomega" "SSTKOmega" </DefaultValue>
          </Parameter>
 
          <Parameter Widget="Edit"  Enabled="False" Visible="True">
