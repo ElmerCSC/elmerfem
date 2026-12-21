@@ -198,7 +198,7 @@ CONTAINS
     DO i=1,ParEnv % PEs
        IF ( Parenv % mype == i-1 .OR. .NOT. ParEnv % Active(i) ) CYCLE
        proc = i-1
-       CALL MPI_BSEND( myBB, 6, MPI_DOUBLE_PRECISION, proc, &
+       CALL ElmerBsend( myBB, 6, MPI_DOUBLE_PRECISION, proc, &
             1099, ELMER_COMM_WORLD, ierr )
     END DO
     DO i=1,COUNT(ParEnv % Active)-1
@@ -213,7 +213,7 @@ CONTAINS
        DO i=1,ParEnv % PEs
           IF ( Parenv % mype == i-1 .OR. .NOT. ParEnv % Active(i) ) CYCLE
           proc = i-1
-          CALL MPI_BSEND( n, 1, MPI_INTEGER, proc, &
+          CALL ElmerBsend( n, 1, MPI_INTEGER, proc, &
                1101, ELMER_COMM_WORLD, ierr )
        END DO
     ELSE
@@ -270,16 +270,16 @@ CONTAINS
           END IF
           ! send count...
           ! -------------
-          CALL MPI_BSEND( npart, 1, MPI_INTEGER, proc, &
+          CALL ElmerBsend( npart, 1, MPI_INTEGER, proc, &
                1101, ELMER_COMM_WORLD, ierr )
           IF ( npart==0 ) CYCLE
           ! ...and points
           ! -------------
-          CALL MPI_BSEND( xpart, npart, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( xpart, npart, MPI_DOUBLE_PRECISION, proc, &
                1102, ELMER_COMM_WORLD, ierr )
-          CALL MPI_BSEND( ypart, npart, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( ypart, npart, MPI_DOUBLE_PRECISION, proc, &
                1103, ELMER_COMM_WORLD, ierr )
-          CALL MPI_BSEND( zpart, npart, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( zpart, npart, MPI_DOUBLE_PRECISION, proc, &
                1104, ELMER_COMM_WORLD, ierr )
 
           DEALLOCATE(xpart,ypart,zpart)
@@ -319,7 +319,7 @@ CONTAINS
        n = ProcRecv(i) % n
 
        IF ( n==0 ) THEN
-          CALL MPI_BSEND( n, 1, MPI_INTEGER, proc, &
+          CALL ElmerBsend( n, 1, MPI_INTEGER, proc, &
                2101, ELMER_COMM_WORLD, ierr )
           CYCLE
        END IF
@@ -408,7 +408,7 @@ CONTAINS
 
        nfound = COUNT(FoundNodes)
 
-       CALL MPI_BSEND( nfound, 1, MPI_INTEGER, proc, &
+       CALL ElmerBsend( nfound, 1, MPI_INTEGER, proc, &
             2101, ELMER_COMM_WORLD, ierr )
 
        unfound = n - nfound
@@ -475,14 +475,14 @@ CONTAINS
           SendLocalDistance = WorkReal
           DEALLOCATE(WorkReal)
 
-          CALL MPI_BSEND( SendLocalDistance, nfound, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( SendLocalDistance, nfound, MPI_DOUBLE_PRECISION, proc, &
                2100, ELMER_COMM_WORLD, ierr )
 
-          CALL MPI_BSEND( vperm, nfound, MPI_INTEGER, proc, &
+          CALL ElmerBsend( vperm, nfound, MPI_INTEGER, proc, &
                2102, ELMER_COMM_WORLD, ierr )
 
           DO j=1,nvars
-            CALL MPI_BSEND( vstore(:,j), nfound, MPI_DOUBLE_PRECISION, proc, &
+            CALL ElmerBsend( vstore(:,j), nfound, MPI_DOUBLE_PRECISION, proc, &
                        2103+j, ELMER_COMM_WORLD, ierr )
           END DO
 
@@ -1448,7 +1448,7 @@ CONTAINS
     PartNoSuppNodes(1) = NoSuppNodes
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
-      CALL MPI_BSEND( NoSuppNodes, 1, MPI_INTEGER, proc, &
+      CALL ElmerBsend( NoSuppNodes, 1, MPI_INTEGER, proc, &
         3998, ELMER_COMM_WORLD,ierr )
       CALL MPI_RECV( PartNoSuppNodes(i+1) , 1, MPI_INTEGER, proc, &
         3998, ELMER_COMM_WORLD, status, ierr )
@@ -1481,7 +1481,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( GDOFs, NoSuppNodes, MPI_INTEGER, proc, &
+        CALL ElmerBsend( GDOFs, NoSuppNodes, MPI_INTEGER, proc, &
           3999, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighbouring proc has supp nodes
@@ -1534,7 +1534,7 @@ CONTAINS
     PartNoSuppNodes(1) = NoSuppNodes
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
-      CALL MPI_BSEND( NoSuppNodes, 1, MPI_INTEGER, proc, &
+      CALL ElmerBsend( NoSuppNodes, 1, MPI_INTEGER, proc, &
         4000, ELMER_COMM_WORLD,ierr )
       CALL MPI_RECV( PartNoSuppNodes(i+1) , 1, MPI_INTEGER, proc, &
         4000, ELMER_COMM_WORLD, status, ierr )
@@ -1676,7 +1676,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( SuppNodeMask, NoSuppNodes*MaskCount, MPI_LOGICAL, proc, &
+        CALL ElmerBsend( SuppNodeMask, NoSuppNodes*MaskCount, MPI_LOGICAL, proc, &
           4001, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighbouring proc has supp nodes
@@ -1695,7 +1695,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( SuppNodePMask, NoSuppNodes*PMaskCount, MPI_LOGICAL, proc, &
+        CALL ElmerBsend( SuppNodePMask, NoSuppNodes*PMaskCount, MPI_LOGICAL, proc, &
           4011, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighbouring proc has supp nodes
@@ -1713,7 +1713,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( InterpedValue, MaskCount, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( InterpedValue, MaskCount, MPI_DOUBLE_PRECISION, proc, &
           4002, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighbouring prco has supp nodes
@@ -1730,7 +1730,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( InterpedPValue, PMaskCount, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( InterpedPValue, PMaskCount, MPI_DOUBLE_PRECISION, proc, &
           4012, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighbouring prco has supp nodes
@@ -1748,7 +1748,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( SuppNodeWeights, NoSuppNodes, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( SuppNodeWeights, NoSuppNodes, MPI_DOUBLE_PRECISION, proc, &
           4003, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighbouring prco has supp nodes

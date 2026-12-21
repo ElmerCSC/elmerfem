@@ -17,7 +17,7 @@ ENDIF()
 SET(prefix "${CMAKE_INSTALL_PREFIX}")
 
 SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
-  NavierStokesCylindrical.F90 Lists.F90
+  NavierStokesCylindrical.F90 Lists.F90 ElmerBsend.F90
   DiffuseConvectiveAnisotropic.F90 LoadMod.F90
   DiffuseConvectiveGeneralAnisotropic.F90 PElementMaps.F90
   PElementBase.F90 ElementBasis.F90 ElementGeometry.F90 ElemInfo.F90 ElementDescription.F90 Integration.F90 ListMatrixArray.F90

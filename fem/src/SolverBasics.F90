@@ -10245,9 +10245,8 @@ END SUBROUTINE DerivateExportedVariables
        !PRINT *,'TimeError'//I2S(ParEnv % Mype)//':',VisitedTimes, SUM(ABS(x-tovals))/SUM(ABS(x))
 
        tovals = x
-       CALL CheckBuffer( 2*n+n*MPI_BSEND_OVERHEAD )
 
-       CALL MPI_BSEND( tovals, n, MPI_DOUBLE_PRECISION, &
+       CALL ElmerBsend( tovals, n, MPI_DOUBLE_PRECISION, &
            toproc, 2005, MPI_COMM_WORLD, ierr )
 
        CALL MPI_RECV( fromvals, n, MPI_DOUBLE_PRECISION, &

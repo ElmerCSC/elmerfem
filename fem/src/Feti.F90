@@ -124,17 +124,17 @@ CONTAINS
        IF (zcnt==n) n=0
      END IF
 
-     CALL MPI_BSEND( n, 1, MPI_INTEGER, &
+     CALL ElmerBsend( n, 1, MPI_INTEGER, &
           proc, tag, ELMER_COMM_WORLD, ierr )
 
      IF (n>0) THEN
        IF (PRESENT(buf)) THEN
-         CALL MPI_BSEND( buf, n, MPI_DOUBLE_PRECISION, &
+         CALL ElmerBsend( buf, n, MPI_DOUBLE_PRECISION, &
             proc, tag+1, ELMER_COMM_WORLD, ierr )
        END IF
 
        IF (PRESENT(ifg)) THEN
-         CALL MPI_BSEND( ifg, n, MPI_INTEGER, &
+         CALL ElmerBsend( ifg, n, MPI_INTEGER, &
            proc, tag+2, ELMER_COMM_WORLD, ierr )
        END IF
      END IF
@@ -1007,7 +1007,7 @@ CONTAINS
         ! First get the size of the ker(A_i)'s from the neighbours:
         ! =========================================================
         do i=1,nneigh
-          call mpi_bsend(nz,1,i_type,gpnum(i),400,comm,ierr)
+          CALL ElmerBsend(nz,1,i_type,gpnum(i),400,comm,ierr)
         end do
 
         allocate(l_nz(0:nneigh))
@@ -1114,16 +1114,16 @@ CONTAINS
 
         do i=1,grpsize
          if (ranks(i,1)/=me) &
-            call mpi_bsend(nz,1,i_type,ranks(i,1),401,comm,ierr)
+            CALL ElmerBsend(nz,1,i_type,ranks(i,1),401,comm,ierr)
         end do
 
         if (me/=mactive) then
 
           ! send local G'G to 'mactive' task:
           ! ----------------------------------
-          call mpi_bsend(nneigh,1,i_type,mactive,402,comm,ierr)
-          call mpi_bsend(gpnum,nneigh,i_type,mactive,403,comm,ierr)
-          call mpi_bsend(l_gtg,l_n**2,d_type,mactive,404,comm,ierr)
+          CALL ElmerBsend(nneigh,1,i_type,mactive,402,comm,ierr)
+          CALL ElmerBsend(gpnum,nneigh,i_type,mactive,403,comm,ierr)
+          CALL ElmerBsend(l_gtg,l_n**2,d_type,mactive,404,comm,ierr)
           deallocate(l_gtg)
 
         else ! me==mactive
@@ -1237,7 +1237,7 @@ CONTAINS
         do i=2,subsize
           j=ranks(mygroup,i)
           if (g_nz(j)>0) &
-            call mpi_bsend(g_x(g_i(j):g_i(j+1)-1), &
+            CALL ElmerBsend(g_x(g_i(j):g_i(j+1)-1), &
                  g_nz(j),d_type,j,406,comm,ierr)
         end do
 
@@ -1248,7 +1248,7 @@ CONTAINS
         ! send r.h.s.:
         ! ------------
          if (nz>0) &
-           call mpi_bsend(b,nz,d_type,mactive,405,comm,ierr)
+           CALL ElmerBsend(b,nz,d_type,mactive,405,comm,ierr)
 
         ! receive result:
         ! --------------
@@ -2387,13 +2387,13 @@ END SUBROUTINE FetiProject
     DO i=1,ParEnv % PEs
       IF(.NOT. ParEnv % ISneighbour(i)) CYCLE
         proc=i-1
-      CALL MPI_BSEND( cnt(proc), 1, MPI_INTEGER, proc, &
+      CALL ElmerBsend( cnt(proc), 1, MPI_INTEGER, proc, &
                 800, ELMER_COMM_WORLD, ierr )
       IF(cnt(proc)>0) THEN
-        CALL MPI_BSEND( gbuf(:,proc), cnt(proc), MPI_INTEGER, proc, &
+        CALL ElmerBsend( gbuf(:,proc), cnt(proc), MPI_INTEGER, proc, &
                   801, ELMER_COMM_WORLD, ierr )
 
-        CALL MPI_BSEND( ibuf(:,proc), cnt(proc), MPI_INTEGER, proc, &
+        CALL ElmerBsend( ibuf(:,proc), cnt(proc), MPI_INTEGER, proc, &
                   802, ELMER_COMM_WORLD, ierr )
       END IF
     END DO

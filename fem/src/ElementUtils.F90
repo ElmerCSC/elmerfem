@@ -344,6 +344,7 @@ CONTAINS
          IF(ASSOCIATED(s % GlueTable % Cols)) DEALLOCATE(s % GlueTable % Cols)
          IF(ASSOCIATED(s % GlueTable % Inds)) DEALLOCATE(s % GlueTable % Inds)
          IF(ASSOCIATED(s % GlueTable % RowOwner)) DEALLOCATE(s % GlueTable % RowOwner)
+         IF(ASSOCIATED(s % GlueTable % IfPos)) DEALLOCATE(s % GlueTable % IfPos)
          DEALLOCATE(s % GlueTable)
        END IF
        DEALLOCATE(s)

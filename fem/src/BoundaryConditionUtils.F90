@@ -3822,7 +3822,6 @@ CONTAINS
      ALLOCATE( s_e(n, nn ), r_e(n) )
      ALLOCATE( d_e(n, nn ), g_e(n) )
 
-     CALL CheckBuffer( nn*3*n )
 
      ii = 0
      DO i=1, A % NumberOfRows
@@ -3844,10 +3843,10 @@ CONTAINS
      DO i=1, nn
        j = fneigh(i)
 
-       CALL MPI_BSEND( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
        IF( ii(i) > 0 ) THEN
-         CALL MPI_BSEND( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
-         CALL MPI_BSEND( d_e(1:ii(i),i),ii(i),MPI_DOUBLE_PRECISION,j-1,112,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( d_e(1:ii(i),i),ii(i),MPI_DOUBLE_PRECISION,j-1,112,ELMER_COMM_WORLD,ierr )
        END IF
      END DO
 
@@ -4203,10 +4202,10 @@ CONTAINS
 
       DO i=1,ParEnv % PEs
         IF ( ParEnv % Active(i) .AND. ParEnv % IsNeighbour(i) ) THEN
-           CALL MPI_BSEND( n_count(i), 1, MPI_INTEGER, i-1, &
+           CALL ElmerBsend( n_count(i), 1, MPI_INTEGER, i-1, &
                 800, ELMER_COMM_WORLD, ierr )
            IF ( n_count(i)>0 ) &
-             CALL MPI_BSEND( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
+             CALL ElmerBsend( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
                  801, ELMER_COMM_WORLD, ierr )
         END IF
       END DO
@@ -4734,12 +4733,12 @@ CONTAINS
 
         DO i=1,ParEnv % PEs
           IF ( ParEnv % Active(i) .AND. ParEnv % IsNeighbour(i) ) THEN
-            CALL MPI_BSEND( n_count(i), 1, MPI_INTEGER, i-1, &
+            CALL ElmerBsend( n_count(i), 1, MPI_INTEGER, i-1, &
                 900, ELMER_COMM_WORLD, ierr )
             IF ( n_count(i)>0 ) THEN
-              CALL MPI_BSEND( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
+              CALL ElmerBsend( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
                   901, ELMER_COMM_WORLD, ierr )
-              CALL MPI_BSEND( n_index(i) % normals, 3*n_count(i), MPI_DOUBLE_PRECISION, &
+              CALL ElmerBsend( n_index(i) % normals, 3*n_count(i), MPI_DOUBLE_PRECISION, &
                     i-1,  902, ELMER_COMM_WORLD, ierr )
             END IF
           END IF
