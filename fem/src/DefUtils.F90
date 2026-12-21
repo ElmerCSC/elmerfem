@@ -6436,6 +6436,13 @@ CONTAINS
      LOGICAL :: CheckRight, AugmentedEigenSystem
      LOGICAL :: GradVersion
 
+     ! Constraints of DOFs which are not in the local system but lie on a mesh
+     ! entity shared with other partitions (see CommunicateOrphanDirichletBCs):
+     INTEGER, ALLOCATABLE :: OrphanPerm(:), OrphanComp(:)
+     REAL(KIND=dp), ALLOCATABLE :: OrphanVal(:)
+     INTEGER :: NoOrphans
+     LOGICAL :: CollectOrphans
+
      CHARACTER(:), ALLOCATABLE :: Name
 
      SAVE gInd, lInd, STIFF, Work
@@ -6511,6 +6518,21 @@ CONTAINS
 
      Offset = 0
      IF(PRESENT(UOffset)) Offset=UOffset
+
+     ! In parallel, keep track of the constraints which cannot be set locally
+     ! since the DOF is not in the local system, so that the partitions which
+     ! do have it can set them. This matters when the system is assembled over
+     ! a subset of elements only (e.g. a matrix created in BcMode).
+     NoOrphans = 0
+     CollectOrphans = ( ParEnv % PEs > 1 ) .AND. ( .NOT. Solver % Mesh % SingleMesh )
+     IF (CollectOrphans) THEN
+       DirichletComm = ListGetLogical( CurrentModel % Simulation, 'Dirichlet Comm', Found)
+       IF (Found) CollectOrphans = DirichletComm
+     END IF
+     IF (CollectOrphans) CollectOrphans = ASSOCIATED(Solver % Mesh % ParallelInfo % GInterface)
+     IF (CollectOrphans) THEN
+       ALLOCATE(OrphanPerm(64), OrphanComp(64), OrphanVal(64))
+     END IF
 
      n = Solver % Mesh % MaxElementDOFs
      IF ( .NOT. ALLOCATED( gInd ) ) THEN
@@ -6672,7 +6694,10 @@ CONTAINS
              DO j=1,n
                k = (j-1) * NDOFs + m
                l = x % Perm(gInd(k))
-               IF (l <= 0) CYCLE
+               IF (l <= 0) THEN
+                 CALL AddOrphan(gInd(k), DOF, Work(j))
+                 CYCLE
+               END IF
 
                l = x % DOFs * (l-1) + DOF
 
@@ -7077,7 +7102,10 @@ CONTAINS
                        k = n_start + j
                      END IF
                      nb = x % Perm(gInd(k))
-                     IF ( nb <= 0 ) CYCLE
+                     IF ( nb <= 0 ) THEN
+                       CALL AddOrphan(gInd(k), DOF, Work(i0+j))
+                       CYCLE
+                     END IF
                      nb = Offset + x % DOFs*(nb-1) + DOF
 
                      A % ConstrainedDOF(nb) = .TRUE.
@@ -7107,7 +7135,10 @@ CONTAINS
                    n = GetElementDOFs(GInd,Face)
                    DO j=1,Face % BDOFs
                      nb = x % Perm(GInd(n-Face % BDOFs+j)) ! The last entries should be face-DOF indices
-                     IF ( nb <= 0 ) CYCLE
+                     IF ( nb <= 0 ) THEN
+                       CALL AddOrphan(GInd(n-Face % BDOFs+j), DOF, Work(EDOFs+j))
+                       CYCLE
+                     END IF
                      nb = Offset + x % DOFs*(nb-1) + DOF
 
                      A % ConstrainedDOF(nb) = .TRUE.
@@ -7313,7 +7344,14 @@ CONTAINS
      END IF
 
 
-     
+
+     ! Pass on the constraints of DOFs outside the local system to the partitions
+     ! that have them. Done before releasing any constraints.
+     IF (CollectOrphans) THEN
+       CALL CommunicateOrphanDirichletBCs( Solver % Mesh, A, x % Perm, x % DOFs, Offset, &
+           NoOrphans, OrphanPerm, OrphanComp, OrphanVal )
+     END IF
+
      IF( ReleaseAny) THEN
        IF( InfoActive(20) ) THEN
          k = COUNT( A % ConstrainedDOF )
@@ -7352,6 +7390,55 @@ CONTAINS
 
 
      CALL Info('DefUtils::DefaultDirichletBCs','Dirichlet boundary conditions set', Level=12)
+
+  CONTAINS
+
+!------------------------------------------------------------------------------
+!> Record a constraint of a DOF (given by its Perm index) that is not in the
+!> local system. Only DOFs on mesh entities shared with other partitions are
+!> kept; CommunicateOrphanDirichletBCs filters them.
+!------------------------------------------------------------------------------
+     SUBROUTINE AddOrphan( q, Comp, Val )
+       INTEGER :: q, Comp
+       REAL(KIND=dp) :: Val
+
+       INTEGER, ALLOCATABLE :: itmp(:)
+       REAL(KIND=dp), ALLOCATABLE :: rtmp(:)
+       INTEGER :: Kind, Ind, Sub, sz
+
+       IF (.NOT. CollectOrphans) RETURN
+
+       CALL PermIndexToMeshEntity(Solver % Mesh, SIZE(x % Perm), q, Kind, Ind, Sub)
+       SELECT CASE (Kind)
+       CASE (1)
+         IF (.NOT. Solver % Mesh % ParallelInfo % GInterface(Ind)) RETURN
+       CASE (2)
+         IF (.NOT. ASSOCIATED(Solver % Mesh % ParallelInfo % EdgeInterface)) RETURN
+         IF (.NOT. Solver % Mesh % ParallelInfo % EdgeInterface(Ind)) RETURN
+       CASE (3)
+         IF (.NOT. ASSOCIATED(Solver % Mesh % ParallelInfo % FaceInterface)) RETURN
+         IF (.NOT. Solver % Mesh % ParallelInfo % FaceInterface(Ind)) RETURN
+       CASE DEFAULT
+         RETURN
+       END SELECT
+
+       sz = SIZE(OrphanPerm)
+       IF (NoOrphans >= sz) THEN
+         ALLOCATE(itmp(2*sz))
+         itmp(1:sz) = OrphanPerm
+         CALL MOVE_ALLOC(itmp, OrphanPerm)
+         ALLOCATE(itmp(2*sz))
+         itmp(1:sz) = OrphanComp
+         CALL MOVE_ALLOC(itmp, OrphanComp)
+         ALLOCATE(rtmp(2*sz))
+         rtmp(1:sz) = OrphanVal
+         CALL MOVE_ALLOC(rtmp, OrphanVal)
+       END IF
+       NoOrphans = NoOrphans + 1
+       OrphanPerm(NoOrphans) = q
+       OrphanComp(NoOrphans) = Comp
+       OrphanVal(NoOrphans) = Val
+     END SUBROUTINE AddOrphan
 !------------------------------------------------------------------------------
   END SUBROUTINE DefaultDirichletBCs
 !------------------------------------------------------------------------------

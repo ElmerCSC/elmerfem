@@ -616,14 +616,14 @@ CONTAINS
     REAL(KIND=dp) :: TestVec(3), TrialVec(3)
 !    COMPLEX(KIND=dp) :: STIFF(nd,nd,3), FORCE(nd,3)
     COMPLEX(KIND=dp), ALLOCATABLE, SAVE :: STIFF(:,:,:), FORCE(:,:)
-    COMPLEX(KIND=dp) :: muInvAtIp, muinv, Cond, SurfImp, TemGrad(3), L(3), B
+    COMPLEX(KIND=dp) :: muInvAtIp, muinv, Cond, SurfImp, TemGrad(3), L(3), B, epsr
     LOGICAL :: Stat,Found,RobinBC,NT,GoodConductor,Absorb,GotPort,GotSome
     INTEGER :: i,j,k,m,p,q,t,allocstat
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(ValueList_t), POINTER :: BC
     TYPE(Nodes_t), SAVE :: Nodes
     TYPE(Element_t), POINTER :: Parent
-    TYPE(ValueHandle_t), SAVE :: ElRobin_h, MagLoad_h, Absorb_h, TemRe_h, TemIm_h, MuCoeff_h
+    TYPE(ValueHandle_t), SAVE :: ElRobin_h, MagLoad_h, Absorb_h, TemRe_h, TemIm_h, MuCoeff_h, EpsCoeff_h
     TYPE(ValueHandle_t), SAVE :: GoodConductor_h, RelNu_h, CondCoeff_h
 
     SAVE GotPort
@@ -639,6 +639,7 @@ CONTAINS
       CALL ListInitElementKeyword( TemRe_h,'Boundary Condition','TEM Potential')
       CALL ListInitElementKeyword( TemIm_h,'Boundary Condition','TEM Potential Im')
       CALL ListInitElementKeyword( MuCoeff_h,'Material','Relative Reluctivity',InitIm=.TRUE.)
+      CALL ListInitElementKeyword( EpsCoeff_h,'Material','Relative Permittivity',InitIm=.TRUE.)
       CALL ListInitElementKeyword( CondCoeff_h,'Boundary Condition','Layer Electric Conductivity',InitIm=.TRUE.)
       CALL ListInitElementKeyword( RelNu_h,'Boundary Condition','Layer Relative Reluctivity',InitIm=.TRUE.)
 
@@ -688,6 +689,8 @@ CONTAINS
               IP % W(t), detJ, Basis, dBasisdx )
       Weight = IP % s(t) * DetJ
 
+      ! Without a parent element the reluctivity of vacuum is used.
+      Found = .FALSE.
       IF( ASSOCIATED( Parent ) ) THEN
         muinvAtIp = ListGetElementComplex( MuCoeff_h, Basis, Parent, Found, GaussPoint = t )
       END IF
@@ -699,8 +702,16 @@ CONTAINS
 
       L = 0.0_dp
       GotSome = .TRUE.  ! by default we get some bc, if not this will be set False
+      ! As in the assembly below, B is the Robin coefficient such that muinvAtIp*B/(i*omega)
+      ! is the admittance of the boundary.
       IF( ListGetElementLogical( Absorb_h, Element, Found ) ) THEN
-        B = CMPLX(0.0_dp, rob0, KIND=dp )
+        ! The wave admittance sqrt(eps/mu) of the material next to the boundary:
+        epsr = 1.0_dp
+        IF( ASSOCIATED( Parent ) ) THEN
+          epsr = ListGetElementComplex( EpsCoeff_h, Basis, Parent, Found, GaussPoint = t )
+          IF( .NOT. Found ) epsr = 1.0_dp
+        END IF
+        B = CMPLX(0.0_dp, rob0, KIND=dp ) * SQRT( epsr * mu0inv / muinvAtIp )
       ELSE IF (GoodConductor) THEN
         Cond = ListGetElementComplex(CondCoeff_h, Basis, Element, Found, GaussPoint = t)
         muinv = ListGetElementComplex(RelNu_h, Basis, Element, Found, GaussPoint = t)
@@ -710,12 +721,12 @@ CONTAINS
           muinv = mu0inv
         END IF
         SurfImp = CMPLX(1.0_dp, -1.0_dp, KIND=dp) * SQRT(omega/(2.0_dp * Cond * muinv))
-        B = 1.0_dp/SurfImp
+        B = im * (omega/muinvAtIp) / SurfImp
       ELSE IF(GotPort) THEN
         IF(PrecUse) THEN
-          CALL ElectricPortModel(3,Solver,Element,GotPort,B,Basis=Basis,dBasisdx=dBasisdx)
+          CALL ElectricPortModel(3,Solver,Element,GotPort,B,Basis=Basis,dBasisdx=dBasisdx,muinv=muinvAtIp)
         ELSE
-          CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis=Basis,dBasisdx=dBasisdx)
+          CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis=Basis,dBasisdx=dBasisdx,muinv=muinvAtIp)
         END IF
       ELSE
         IF( .NOT. PrecUse ) THEN

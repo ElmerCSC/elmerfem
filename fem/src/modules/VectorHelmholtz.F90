@@ -154,7 +154,7 @@ SUBROUTINE VectorHelmholtzSolver_Init0(Model,Solver,dt,Transient)
 
 
   ! These use one flag to call library features to compute automatically
-  ! S parameters.
+  ! S-parameters.
   IF( ListGetLogical( SolverParams,'Calculate S Matrix',Found ) ) THEN
     CALL Info('VectorHelmholtz_init','Using Constraint Modes functionality for S Matrix')
     CALL ListAddNewLogical( SolverParams,'Constraint Modes Analysis',.TRUE.)
@@ -1286,7 +1286,7 @@ CONTAINS
           muinv = mur * mu0inv
 
           L = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
-          CALL ElectricPortModel(3, Solver, Face, GotPort, B, L, Basis, dBasisdx, WBasis, Et, Etil)
+          CALL ElectricPortModel(3, Solver, Face, GotPort, B, L, Basis, dBasisdx, WBasis, Et, Etil, muinv)
 
           Nrm = Nrm + muinv * SUM(Et * Etil) * weight
           DO i=np+1,nd
@@ -1629,7 +1629,7 @@ CONTAINS
         SurfImp = CMPLX(1.0_dp, -1.0_dp, KIND=dp) * SQRT(omega/(2.0_dp * Cond * muinv))
         B = im * (omega/muinv) / SurfImp
       ELSE IF(GotPort) THEN
-        CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis,dBasisdx,WBasis)
+        CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,muinv=muinv)
 
         !IF(t==1 .AND. MODULO(Element % ElementIndex,20) == 1) &
         !    PRINT *,'B11:',Element % ElementIndex,B,SUM(L),Element % BoundaryInfo % Constraint
