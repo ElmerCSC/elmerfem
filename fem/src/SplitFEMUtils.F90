@@ -539,10 +539,8 @@ CONTAINS
         Element => Mesh % Elements(k+i)
         NodeIndexes => Element % NodeIndexes      
 
-        DO bc_id=1,CurrentModel % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-        END DO
-        IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE     
+        bc_id = ElementBCIndex( Element )
+        IF ( bc_id <= 0 ) CYCLE     
 
         BC => CurrentModel % BCs(bc_id) % Values        
         IF(ListGetLogical(BC,'SplitFem Forbidden Boundary',Found ) ) THEN

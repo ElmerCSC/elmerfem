@@ -2624,7 +2624,9 @@ CONTAINS
     REAL(KIND=dp) :: func, coeff, Normal(3), Flow(3), Grad(3), flux
     REAL(KIND=DP), POINTER :: Pwrk(:,:,:) => Null()
     INTEGER, POINTER :: ParentIndexes(:), PermIndexes(:)
-    REAL(KIND=dp) :: LocalVectorSolution(3,35), LocalVeloSolution(3,35)
+    ! The first dimension must hold all the dofs of the variable, e.g. 4 for the "flow solution" in 3D.
+    REAL(KIND=dp) :: LocalVectorSolution(MAX(4,Var % Dofs),MAX(35,Mesh % MaxElementDOFs)), &
+        LocalVeloSolution(4,MAX(35,Mesh % MaxElementDOFs))
 
     LOGICAL :: Stat, Permutated
     INTEGER :: i,j,k,p,q,DIM,bc,NoDofs,pn,hits,istat
@@ -2655,6 +2657,13 @@ CONTAINS
     DO i=1,3
       EnergyTensor(i,i,:) = 1.0d0
     END DO
+
+    ! A vector given by its components, e.g. "velocity 1", "velocity 2" and "velocity 3".
+    ! The number of components is a property of the variable, not of the visited element.
+    IF( ComponentVar .AND. NoDofs == 1 .AND. OperName == 'convective flux' ) THEN
+      IF( ASSOCIATED( Var2 ) ) NoDofs = 2
+      IF( ASSOCIATED( Var3 ) ) NoDofs = 3
+    END IF
 
     SELECT CASE(OperName)
 
@@ -2696,7 +2705,7 @@ CONTAINS
       BCVal => GetBC()
       IF (.NOT. ASSOCIATED(BCVal) ) CYCLE
 
-      IF (NoDOFs > 1) THEN
+      IF( NoDofs > 1 .AND. .NOT. ComponentVar ) THEN
         CALL GetVectorLocalSolution(LocalVectorSolution, &
             UElement=Element, USolver=Var % Solver, UVariable=Var)
       ELSE
@@ -2706,14 +2715,12 @@ CONTAINS
           IF( ASSOCIATED( Var2 ) ) THEN
             CALL GetScalarLocalSolution(LocalVectorSolution(2,:), &
                 UElement=Element, USolver=Var % Solver, UVariable=Var2)
-            NoDofs = 2
           ELSE
             LocalVectorSolution(2,:) = 0.0_dp
           END IF
           IF( ASSOCIATED( Var3 ) ) THEN
             CALL GetScalarLocalSolution(LocalVectorSolution(3,:), &
                 UElement=Element, USolver=Var % Solver, UVariable=Var3)
-            NoDofs = 3
           ELSE
             LocalVectorSolution(3,:) = 0.0_dp
           END IF
@@ -2735,9 +2742,8 @@ CONTAINS
       END IF
 
 
-      DO bc=1, Model % NumberOfBCs
-
-        IF ( Model % BCs(bc) % Tag /= Element % BoundaryInfo % Constraint ) CYCLE
+      bc = ElementBCIndex( Element )
+      IF ( bc > 0 ) THEN
 
         IF(.NOT. ListGetLogical(Model % BCs(bc) % Values,'Flux Integrate',gotIt ) .AND. &
             .NOT. ListGetLogical(Model % BCs(bc) % Values, MaskName, gotIt ) ) CYCLE
@@ -3014,7 +3020,7 @@ CONTAINS
 
         END DO
 
-      END DO
+      END IF
 
     END DO
 

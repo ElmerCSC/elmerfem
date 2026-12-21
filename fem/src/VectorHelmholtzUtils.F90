@@ -51,6 +51,56 @@
 
 
 !------------------------------------------------------------------------------
+!> Returns the unit vector that defines the orientation of a lumped (rectangular) port.
+!> The port is excited along this vector and the port length is its extent along it.
+!> The vector is given with the vector valued keyword "Port Normal(3)". It does not need
+!> to be normalized. If "Port Normal" is not given the integer keyword "Port Direction = i"
+!> (default 3) is used and then Normal(|i|) = sign(i). 
+!------------------------------------------------------------------------------
+  SUBROUTINE GetPortNormal( BC, Normal, UserDefined )
+!------------------------------------------------------------------------------
+    TYPE(ValueList_t), POINTER :: BC
+    REAL(KIND=dp), INTENT(OUT) :: Normal(3)
+    LOGICAL, INTENT(OUT) :: UserDefined !< "Port Normal" was given
+!------------------------------------------------------------------------------
+    REAL(KIND=dp), POINTER :: NormalArray(:,:)
+    REAL(KIND=dp) :: nrm
+    INTEGER :: PortDir
+    LOGICAL :: Found
+    CHARACTER(*), PARAMETER :: Caller = 'GetPortNormal'
+!------------------------------------------------------------------------------
+    Normal = 0.0_dp
+
+    NormalArray => ListGetConstRealArray( BC,'Port Normal',UserDefined )
+    IF( UserDefined ) THEN
+      IF( SIZE(NormalArray) /= 3 ) THEN
+        CALL Fatal(Caller,'"Port Normal" should have exactly three components!')
+      END IF
+      Normal = PACK( NormalArray, .TRUE. )
+
+      nrm = SQRT( SUM( Normal**2 ) )
+      IF( nrm <= TINY(nrm) ) THEN
+        CALL Fatal(Caller,'"Port Normal" cannot be a zero vector!')
+      END IF
+      Normal = Normal / nrm
+
+      IF( ListCheckPresent( BC,'Port Direction') ) THEN
+        CALL Warn(Caller,'Both "Port Normal" and "Port Direction" given, using "Port Normal"')
+      END IF
+    ELSE
+      PortDir = ListGetInteger( BC,'Port Direction',Found )
+      IF(.NOT. Found) PortDir = 3
+      IF( ABS(PortDir) < 1 .OR. ABS(PortDir) > 3 ) THEN
+        CALL Fatal(Caller,'"Port Direction" should be +-1, +-2 or +-3, not: '//I2S(PortDir))
+      END IF
+      Normal(ABS(PortDir)) = SIGN( 1.0_dp, REAL(PortDir,dp) )
+    END IF
+!------------------------------------------------------------------------------
+  END SUBROUTINE GetPortNormal
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> This routine computes geometric quantities for lumped port making the setting
 !> of BCs a little easier.
 !------------------------------------------------------------------------------
@@ -63,12 +113,14 @@
     TYPE(Nodes_t) :: ElementNodes
     TYPE(Element_t), POINTER :: Element
     TYPE(GaussIntegrationPoints_t) :: IP
-    INTEGER ::i,j,k,n,t,t0,bc_id,ierr,PortDir,PortIndex,PortTypeInd
+    INTEGER ::i,j,k,n,t,t0,bc_id,ierr,PortIndex,PortTypeInd
     INTEGER, POINTER :: Indexes(:)
     REAL(KIND=dp) :: s,detJ,Width,Area,Length,RadInner, RadOuter,CenterArray(3,1),Scale
+    REAL(KIND=dp) :: PortNormal(3), NormalArray(3,1), proj
+    LOGICAL :: NormalGiven
     REAL(KIND=dp), ALLOCATABLE :: Basis(:), LumpVec(:)
 #ifdef ELMER_BROKEN_MPI_IN_PLACE
-    REAL(KIND=dp) :: buffer(7)
+    REAL(KIND=dp) :: buffer(9)
 #endif
     TYPE(ValueList_t), POINTER :: BC, BC0
     CHARACTER(:), ALLOCATABLE :: PortType
@@ -120,12 +172,21 @@
       CALL ListAddInteger( BC,'Port Type Index',PortTypeInd)
 
       IF(.NOT. ALLOCATED(Basis) ) THEN
-        ALLOCATE(Basis(n), ElementNodes % x(n), ElementNodes % y(n), ElementNodes % z(n), LumpVec(7) )
+        ALLOCATE(Basis(n), ElementNodes % x(n), ElementNodes % y(n), ElementNodes % z(n), LumpVec(9) )
       END IF
+
+      ! The extent of the port along the port normal is needed in rectangular ports.
+      PortNormal = 0.0_dp
+      PortNormal(3) = 1.0_dp
+      NormalGiven = .TRUE.
+      IF( PortTypeInd == 1 .OR. PortTypeInd == 3 ) CALL GetPortNormal( BC, PortNormal, NormalGiven )
 
       LumpVec(1:3) = HUGE(s)
       LumpVec(4:6) = -HUGE(s)
       LumpVec(7) = 0.0_dp
+      ! Range of the coordinates projected on the port normal
+      LumpVec(8) = HUGE(s)
+      LumpVec(9) = -HUGE(s)
 
 
       DO t=1, Mesh % NumberOfBoundaryElements
@@ -151,6 +212,13 @@
         LumpVec(5) = MAX(LumpVec(5),MAXVAL(ElementNodes % y(1:n)))
         LumpVec(6) = MAX(LumpVec(6),MAXVAL(ElementNodes % z(1:n)))
 
+        DO j=1,n
+          proj = PortNormal(1) * ElementNodes % x(j) + PortNormal(2) * ElementNodes % y(j) &
+              + PortNormal(3) * ElementNodes % z(j)
+          LumpVec(8) = MIN(LumpVec(8),proj)
+          LumpVec(9) = MAX(LumpVec(9),proj)
+        END DO
+
         ! Integrate over the area.
         IP = GaussPoints( Element, PReferenceElement = .FALSE.)
         DO j=1,IP % n
@@ -164,7 +232,7 @@
       IF( ParEnv % PEs > 1 ) THEN
         ! The three reductions take disjoint slices, so one copy serves them all.
 #ifdef ELMER_BROKEN_MPI_IN_PLACE
-        buffer = LumpVec(1:7)
+        buffer = LumpVec(1:9)
         CALL MPI_ALLREDUCE( buffer(1:3), LumpVec(1:3), 3, &
 #else
         CALL MPI_ALLREDUCE( MPI_IN_PLACE, LumpVec(1:3), 3, &
@@ -182,6 +250,18 @@
         CALL MPI_ALLREDUCE( MPI_IN_PLACE, LumpVec(7:7), 1, &
 #endif
             MPI_DOUBLE_PRECISION, MPI_SUM, ELMER_COMM_WORLD, ierr )
+#ifdef ELMER_BROKEN_MPI_IN_PLACE
+        CALL MPI_ALLREDUCE( buffer(8:8), LumpVec(8:8), 1, &
+#else
+        CALL MPI_ALLREDUCE( MPI_IN_PLACE, LumpVec(8:8), 1, &
+#endif
+            MPI_DOUBLE_PRECISION, MPI_MIN, ELMER_COMM_WORLD, ierr )
+#ifdef ELMER_BROKEN_MPI_IN_PLACE
+        CALL MPI_ALLREDUCE( buffer(9:9), LumpVec(9:9), 1, &
+#else
+        CALL MPI_ALLREDUCE( MPI_IN_PLACE, LumpVec(9:9), 1, &
+#endif
+            MPI_DOUBLE_PRECISION, MPI_MAX, ELMER_COMM_WORLD, ierr )
       END IF
 
       ! Area is used in all port models.
@@ -190,10 +270,11 @@
       SELECT CASE(PortTypeInd)
       CASE(1,3)
         ! The mode "3" is just for postprocessing, it is not used to set the values.
-        PortDir = ABS( ListGetInteger( BC,'Port Direction',Found) )
-        IF(.NOT. Found) PortDir = 3
-
-        Length = LumpVec(3+PortDir) - LumpVec(PortDir)
+        ! The port length is the extent of the port along the port normal (an axis of
+        ! the coordinate system if "Port Direction" is used). The width is the area divided
+        ! by the length which is exact for a planar rectangular port that has one of its
+        ! sides along the port normal.
+        Length = LumpVec(9) - LumpVec(8)
         IF(Length > EPSILON(Length) ) THEN
           Width = Area / Length
           Scale = Width / Length
@@ -201,8 +282,15 @@
 
           CALL ListAddConstReal( BC,'Port Length',Length)
           CALL ListAddConstReal( BC,'Port Scale',Scale)
+
+          ! If only "Port Direction" is given set the corresponding "Port Normal" so that the
+          ! excitation can be defined using the vector alone.
+          IF(.NOT. NormalGiven ) THEN
+            NormalArray(1:3,1) = PortNormal
+            CALL ListAddConstRealArray( BC,'Port Normal',3,1,NormalArray)
+          END IF
           IF(InfoActive(8)) THEN
-            PRINT *,'Setting rectangular port parameters:',Length,Scale
+            PRINT *,'Setting rectangular port parameters:',Length,Scale,' normal ',PortNormal
           END IF
         ELSE
           CALL Info(Caller,'Could not define port parameters with zero length!',Level=4)
@@ -266,8 +354,10 @@
      INTEGER :: EigenInd, PortDirection, PortTypeIndex, p, n, nd, m, i, ndofs, np
      INTEGER, ALLOCATABLE :: DofInds(:)
      COMPLEX(KIND=dp) :: PortZ, PortBeta
-     REAL(KIND=dp) :: Omega, PortLength, PortScale, PortCenter(3), mu0inv, eps0, rob0, &
-         epsr, mur
+     REAL(KIND=dp) :: Omega, PortLength, PortScale, PortCenter(3), PortNormal(3), PortNormalNorm, &
+         mu0inv, eps0, rob0, epsr, mur
+     REAL(KIND=dp), POINTER :: NormalArray(:,:)
+     TYPE(ValueList_t), POINTER :: BC
      LOGICAL :: PortPassive !, ThinSheet, GoodConductor, Absorb, EigenSource, EigenWave
      TYPE(ValueHandle_t), SAVE :: EigenInd_h, PortTypeIndex_h, PortZ_h, PortLength_h, PortScale_h, &
          PortDirection_h, PortCenter_h, PortBeta_h, PortPassive_h, MuCoeff_h, EpsCoeff_h
@@ -278,7 +368,7 @@
 
 
      SAVE Omega, mu0inv, PortTypeIndex, EigenInd, Re_Eigenf, Im_Eigenf, UseV, EigenSolver, EigenVar, &
-         PortBeta, PortZ, PortScale, PortDirection, PortLength, PortCenter, PortPassive, &
+         PortBeta, PortZ, PortScale, PortDirection, PortNormal, PortLength, PortCenter, PortPassive, &
          DofInds, ParentBasis, m,  n, nd, ndofs, np, eps0, rob0, Parent, PotVar, ModeProjection
 
 
@@ -355,7 +445,29 @@
 
 
        IF( PortTypeIndex == 1 ) THEN       ! rectangular
-         PortDirection = ListGetElementInteger( PortDirection_h, Element )
+         ! The direction of the excitation is the unit vector "Port Normal". This is set by
+         ! DefinePortParameters, or it may be given by the user. If it is not available the
+         ! integer valued "Port Direction = i" is used such that PortNormal(|i|) = sign(i).
+         Found = .FALSE.
+         IF( ASSOCIATED( Element % BoundaryInfo ) ) THEN
+           i = Element % BoundaryInfo % Constraint
+           IF( i >= 1 .AND. i <= CurrentModel % NumberOfBCs ) THEN
+             BC => CurrentModel % BCs(i) % Values
+             NormalArray => ListGetConstRealArray( BC,'Port Normal',Found )
+           END IF
+         END IF
+         IF( Found ) THEN
+           Found = ( SIZE(NormalArray) == 3 )
+           IF( Found ) PortNormal = PACK( NormalArray, .TRUE. )
+         END IF
+         PortNormalNorm = SQRT( SUM( PortNormal**2 ) )
+         IF( Found .AND. PortNormalNorm > TINY(PortNormalNorm) ) THEN
+           PortNormal = PortNormal / PortNormalNorm
+         ELSE
+           PortDirection = ListGetElementInteger( PortDirection_h, Element )
+           PortNormal = 0.0_dp
+           PortNormal(ABS(PortDirection)) = SIGN( 1.0_dp, REAL(PortDirection,dp) )
+         END IF
          PortLength = ListGetElementReal( PortLength_h, Element = Element )
        ELSE IF( PortTypeIndex == 2 ) THEN  ! coaxial
          PortCenter = ListGetElementReal( PortCenter_h, Element = Element )
@@ -401,7 +513,7 @@
            B = im * ( omega / mu0inv ) / (PortScale * PortZ )
          END IF
          IF(PRESENT(L)) THEN
-           L(ABS(PortDirection)) = SIGN(1,PortDirection) / ( PortLength * SQRT(PortScale) )
+           L(1:3) = PortNormal(1:3) / ( PortLength * SQRT(PortScale) )
          END IF
        ELSE IF( PortTypeIndex == 3 ) THEN
          B = im * PortBeta

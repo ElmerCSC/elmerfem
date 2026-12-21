@@ -85,13 +85,16 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   CALL ListInitElementKeyword( D_h,'Boundary Condition','String Value D' )
 
   DO i=1,TimeSweeps
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t,Element,Found,ValL,ValI,ValR,StrL) &
+    !$OMP     REDUCTION(+:NewCounter)
     DO t=1,NoActive
       Element => GetBoundaryElement(t)
-      IF( .NOT. ActiveBoundaryElement()) CYCLE
+      IF( .NOT. ActiveBoundaryElement(Element)) CYCLE
      
+      ! The element is given explicitly since the current element is not thread safe
       ValL = ListGetElementLogical( A_h, Element, Found )
       ValI = ListGetElementInteger( B_h, Element, Found )
-      ValR = ListGetElementReal( C_h, Found = Found )
+      ValR = ListGetElementReal( C_h, Element = Element, Found = Found )
       StrL = ListCompareElementString( D_h, 'string target d',Element, Found )
       
       IF( ValL ) NewCounter(1) = NewCounter(1) + 1
@@ -99,6 +102,7 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
       NewCounter(3) = NewCounter(3) + ValR
       IF( StrL ) NewCounter(4) = NewCounter(4) + 1
     END DO
+    !$OMP END PARALLEL DO
   END DO
   NewTime = RealTime() - NewTime
 

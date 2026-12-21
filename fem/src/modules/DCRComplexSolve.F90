@@ -828,8 +828,8 @@ END SUBROUTINE DCRComplexSolver
      ResidualNorm = 0.0d0
      Gnorm = 0.0d0
 
-     DO j=1,Model % NumberOfBCs
-        IF ( Edge % BoundaryInfo % Constraint /= Model % BCs(j) % Tag ) CYCLE
+     j = ElementBCIndex( Edge )
+     IF ( j > 0 ) THEN
 !
 !       ...given parameters:
 !       --------------------
@@ -986,9 +986,8 @@ END SUBROUTINE DCRComplexSolver
 
         END DO
 
-        EXIT
 
-     END DO
+     END IF
 
      IF ( CoordinateSystemDimension() == 3 ) THEN
         EdgeLength = SQRT(EdgeLength)

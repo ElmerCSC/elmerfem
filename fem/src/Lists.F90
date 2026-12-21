@@ -48,6 +48,7 @@ MODULE Lists
 
    USE GeneralUtils
    USE IpFieldInterface
+!$ USE omp_lib, ONLY: omp_get_thread_num, omp_get_max_threads
 
    IMPLICIT NONE
    ! Not re-exported: the external procedure itself USEs modules that would
@@ -300,8 +301,8 @@ CONTAINS
   !> times its coefficient, into F(1:n): the same as evaluating GetMatcReal
   !> node by node, in one batch.  Nodes where some parameter is undefined
   !> (HUGE) are left untouched.
-  SUBROUTINE MatcNodalBatch( Handle, ptr, n, NodeIndexes, F )
-    TYPE(ValueHandle_t) :: Handle
+  SUBROUTINE MatcNodalBatch( E, ptr, n, NodeIndexes, F )
+    TYPE(ValueHandleEntry_t) :: E
     TYPE(ValueListEntry_t), POINTER :: ptr
     INTEGER :: n, NodeIndexes(:)
     REAL(KIND=dp) :: F(:)
@@ -312,7 +313,7 @@ CONTAINS
     nb = 0
     jb = -1
     DO i=1,n
-      CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, NodeIndexes(i), T, j )
+      CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, NodeIndexes(i), T, j )
       IF( ANY( T(1:j)==HUGE(1.0_dp) ) ) CYCLE
       IF( jb < 0 ) jb = j
       IF( j /= jb ) THEN
@@ -856,6 +857,28 @@ CONTAINS
 
 
 !---------------------------------------------------------------------------
+!> Index of the boundary condition of a boundary element, or zero if there is none.
+!> The index is saved to the constraint of the element. Some boundary elements, such as
+!> the ones created for discontinuous boundaries, have a constraint that is the target
+!> number of a mortar, periodic or contact boundary. It need not be the index of any
+!> boundary condition, and then the result is also zero.
+!---------------------------------------------------------------------------
+   FUNCTION ElementBCIndex( Element ) RESULT( bc )
+!---------------------------------------------------------------------------
+     TYPE(Element_t) :: Element
+     INTEGER :: bc
+
+     bc = 0
+     IF( .NOT. ASSOCIATED( Element % BoundaryInfo ) ) RETURN
+
+     bc = Element % BoundaryInfo % Constraint
+     IF( bc < 1 .OR. bc > CurrentModel % NumberOfBCs ) bc = 0
+!---------------------------------------------------------------------------
+   END FUNCTION ElementBCIndex
+!---------------------------------------------------------------------------
+
+
+!---------------------------------------------------------------------------
    FUNCTION RadiationCheck(Element) RESULT(L)
 !---------------------------------------------------------------------------
      LOGICAL :: L, Found
@@ -871,8 +894,8 @@ CONTAINS
      IF (.NOT. ASSOCIATED(Element % BoundaryInfo) ) RETURN
      IF (.NOT. ASSOCIATED(CurrentModel % BCs) ) RETURN
 
-     t = Element % BoundaryInfo % Constraint
-     IF(t<=0 .OR. t>SIZE(CurrentModel % BCs)) RETURN
+     t = ElementBCIndex( Element )
+     IF(t<=0) RETURN
 
      BC => CurrentModel % BCs(t) % Values
 
@@ -952,7 +975,7 @@ CONTAINS
      CHARACTER(:), ALLOCATABLE :: PrevEquation
 
      LOGICAL :: Flag,Found,PrevFlag
-     INTEGER :: k,cons_id,prev_cons_id = -1
+     INTEGER :: cons_id,prev_cons_id = -1
 
      SAVE Prev_cons_id, PrevEquation, PrevFlag
      !$OMP THREADPRIVATE(Prev_cons_id, PrevEquation, PrevFlag)
@@ -960,7 +983,7 @@ CONTAINS
      Flag = .FALSE.
      IF(.NOT. ASSOCIATED(Element % BoundaryInfo)) RETURN
 
-     cons_id = Element % BoundaryInfo % Constraint
+     cons_id = ElementBCIndex( Element )
      IF( cons_id == prev_cons_id) THEN
        IF (Equation == PrevEquation) THEN
          Flag = PrevFlag
@@ -971,12 +994,9 @@ CONTAINS
      prev_cons_id = cons_id
      PrevEquation = Equation
 
-     DO k=1,Model % NumberOfBCs
-       IF ( Element % BoundaryInfo % Constraint == Model % BCs(k) % Tag ) THEN
-         Flag = ListGetLogical( Model % BCs(k) % Values,Equation,Found)
-         EXIT
-       END IF
-     END DO
+     IF( cons_id > 0 ) THEN
+       Flag = ListGetLogical( Model % BCs(cons_id) % Values,Equation,Found)
+     END IF
 
      PrevFlag = Flag
 
@@ -2142,7 +2162,7 @@ CONTAINS
      CHARACTER(LEN=LEN_TRIM(Name)) :: str
      INTEGER :: k
      LOGICAL :: Found
-     TYPE(ValueListEntry_t), POINTER :: ptr, prev
+     TYPE(ValueListEntry_t), POINTER :: ptr, prev, next
 !------------------------------------------------------------------------------
      Prev => NULL()
      Found = .FALSE.
@@ -2164,13 +2184,22 @@ CONTAINS
        END DO
 
        IF ( Found ) THEN
-         New % Next => ptr % Next
-         IF ( ASSOCIATED( prev ) ) THEN
-           Prev % Next => New
-         ELSE
-           List % Head => New
-         END IF
-         CALL ListDelete( Ptr )
+         ! Redefine the existing entry in place rather than replacing it by a new one.
+         ! The tables of the ValueHandle_t's keep pointers to the entries, and a handle
+         ! initialized before e.g. the keywords of a new "RUN" in the sif must not be
+         ! left pointing to freed memory. The entry is cleared to the state of a newly
+         ! allocated one, keeping its place in the list, and the caller fills it.
+         next => ptr % Next
+         IF ( ASSOCIATED(ptr % CubicCoeff) ) DEALLOCATE(ptr % CubicCoeff)
+         IF ( ASSOCIATED(ptr % Cumulative) ) DEALLOCATE(ptr % Cumulative)
+         IF ( ASSOCIATED(ptr % FValues) ) DEALLOCATE(ptr % FValues)
+         IF ( ASSOCIATED(ptr % TValues) ) DEALLOCATE(ptr % TValues)
+         IF ( ASSOCIATED(ptr % IValues) ) DEALLOCATE(ptr % IValues)
+         ! The pointers of New are null and its strings unallocated
+         ptr = New
+         ptr % Next => next
+         DEALLOCATE( New )
+         New => ptr
        ELSE
          IF ( ASSOCIATED(prev) ) THEN
            prev % next => NEW
@@ -2437,6 +2466,8 @@ CONTAINS
 #endif
 #ifdef DEVEL_LISTUSAGE
      IF( ASSOCIATED( ptr ) ) THEN
+       ! Several threads may find the same keyword, e.g. when initializing handles
+       !$OMP ATOMIC WRITE
        ptr % Counter = 1
      END IF
 #endif
@@ -3457,6 +3488,8 @@ CONTAINS
 #endif
 #ifdef DEVEL_LISTUSAGE
      IF( ASSOCIATED( ptr ) ) THEN
+       ! Several threads may find the same keyword, e.g. when initializing handles
+       !$OMP ATOMIC WRITE
        ptr % Counter = 1
      END IF
 #endif
@@ -6355,9 +6388,7 @@ CONTAINS
 
      Handle % ValueType = -1
      Handle % SectionType = -1
-     Handle % ListId = -9999
      Handle % Element => NULL()
-     Handle % List => NULL()
      Handle % Ptr  => NULL()
      Handle % Nodes => NULL()
      Handle % Indexes => NULL()
@@ -6368,7 +6399,6 @@ CONTAINS
      Handle % ParNo = 0
      Handle % DefIValue = 0
      Handle % DefRValue = 0.0_dp
-     Handle % Rdim = 0
      Handle % RTensor => NULL()
      Handle % RTensorValues => NULL()
      Handle % DefLValue = .FALSE.
@@ -6376,20 +6406,419 @@ CONTAINS
      Handle % AllocationsDone = .FALSE.
      Handle % ConstantEverywhere = .FALSE.
      Handle % GlobalEverywhere = .FALSE.
-     Handle % GlobalInList = .FALSE.
      Handle % EvaluateAtIP = .FALSE.
-     Handle % SomeVarAtIp = .FALSE.
      Handle % SomewhereEvaluateAtIP = .FALSE.
      Handle % NotPresentAnywhere = .FALSE.
      Handle % UnfoundFatal = .FALSE.
      Handle % GotMinv = .FALSE.
      Handle % GotMaxv = .FALSE.
-     Handle % VarCount = 0
      Handle % HandleIm => NULL()
      Handle % Handle2 => NULL()
      Handle % Handle3 => NULL()
+     Handle % nEntry = 0
+     Handle % Entry => NULL()
+     Handle % BodyMap => NULL()
+     Handle % BCMap => NULL()
+     Handle % LastIdx = 0
+     Handle % nWork = 0
+     Handle % Work => NULL()
 
    END SUBROUTINE ListInitHandle
+
+
+!------------------------------------------------------------------------------
+!> Release the table of the lists of a handle.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListFreeHandleTable( Handle )
+     TYPE(ValueHandle_t) :: Handle
+     INTEGER :: i
+
+     IF( ASSOCIATED( Handle % Entry ) ) THEN
+       DO i=1,SIZE( Handle % Entry )
+         IF( ASSOCIATED( Handle % Entry(i) % VarTable ) ) DEALLOCATE( Handle % Entry(i) % VarTable )
+       END DO
+       DEALLOCATE( Handle % Entry )
+     END IF
+     IF( ASSOCIATED( Handle % BodyMap ) ) DEALLOCATE( Handle % BodyMap )
+     IF( ASSOCIATED( Handle % BCMap ) ) DEALLOCATE( Handle % BCMap )
+     Handle % Entry => NULL()
+     Handle % BodyMap => NULL()
+     Handle % BCMap => NULL()
+     Handle % nEntry = 0
+     Handle % LastIdx = 0
+
+   END SUBROUTINE ListFreeHandleTable
+
+
+!------------------------------------------------------------------------------
+!> Create the table of the lists of the section of the handle. For each list the table
+!> has the keyword, and what is needed in evaluating the keyword for elements of that list.
+!> The dependencies of the keyword on variables are resolved here, so the variables have to
+!> exist when the handle is initialized. The table is not changed after this, and therefore
+!> it may be used by all threads simultaneously. This also means that the lists must not
+!> be changed with ListAdd etc. while the handle is in use.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListBuildHandleTable( Handle )
+     TYPE(ValueHandle_t) :: Handle
+
+     TYPE(Model_t), POINTER :: Model
+     TYPE(ValueList_t), POINTER :: List
+     TYPE(ValueListEntry_t), POINTER :: ptr
+     TYPE(ValueHandleEntry_t), POINTER :: E
+     LOGICAL :: Found, GotIt, SomeAtIp, SomeAtNodes, AllGlobal
+     INTEGER :: i, n, id, nBodies, nBCs
+     CHARACTER(:), ALLOCATABLE :: BodyKeyword
+
+     Model => CurrentModel
+     nBodies = Model % NumberOfBodies
+     nBCs = Model % NumberOfBCs
+
+     SELECT CASE ( Handle % SectionType )
+     CASE( SECTION_TYPE_BODY )
+       n = nBodies
+     CASE( SECTION_TYPE_MATERIAL )
+       n = Model % NumberOfMaterials
+     CASE( SECTION_TYPE_BF )
+       n = Model % NumberOfBodyForces
+     CASE( SECTION_TYPE_IC )
+       n = Model % NumberOfICs
+     CASE( SECTION_TYPE_EQUATION )
+       n = Model % NumberOfEquations
+     CASE( SECTION_TYPE_COMPONENT )
+       n = Model % NumberOfComponents
+     CASE( SECTION_TYPE_BC )
+       n = nBCs
+     CASE DEFAULT
+       CALL Fatal('ListBuildHandleTable','Unknown section: '//I2S(Handle % SectionType))
+     END SELECT
+
+     ALLOCATE( Handle % Entry(n) )
+     Handle % nEntry = n
+
+     DO i=1,n
+       SELECT CASE ( Handle % SectionType )
+       CASE( SECTION_TYPE_BODY )
+         List => Model % Bodies(i) % Values
+       CASE( SECTION_TYPE_MATERIAL )
+         List => Model % Materials(i) % Values
+       CASE( SECTION_TYPE_BF )
+         List => Model % BodyForces(i) % Values
+       CASE( SECTION_TYPE_IC )
+         List => Model % ICs(i) % Values
+       CASE( SECTION_TYPE_EQUATION )
+         List => Model % Equations(i) % Values
+       CASE( SECTION_TYPE_COMPONENT )
+         List => Model % Components(i) % Values
+       CASE( SECTION_TYPE_BC )
+         List => Model % BCs(i) % Values
+       END SELECT
+
+       E => Handle % Entry(i)
+       E % List => List
+
+       ptr => ListFind( List, Handle % Name, Found )
+       IF( .NOT. Found ) CYCLE
+       E % Ptr => ptr
+
+       ! The lists of the keyword that are real valued, or tensor valued, need the following
+       E % Rdim = ptr % Fdim
+       E % EvaluateAtIp = Handle % EvaluateAtIp
+
+       ! It does not make sense to evaluate global variables at IP
+       IF( Handle % SomewhereEvaluateAtIp ) THEN
+         ! Check whether the keyword should be evaluated at integration point directly
+         ! Only these dependency type may depend on position
+         IF( ptr % TYPE == LIST_TYPE_VARIABLE_SCALAR .OR. &
+             ptr % TYPE == LIST_TYPE_VARIABLE_SCALAR_STR .OR.  &
+             ptr % TYPE == LIST_TYPE_CONSTANT_SCALAR_PROC ) THEN
+           E % EvaluateAtIp = ListGetLogical( List, TRIM( Handle % Name )//' At IP',GotIt )
+         ELSE
+           E % EvaluateAtIp = .FALSE.
+         END IF
+       END IF
+
+       IF( ptr % DepNameLen > 0 ) THEN
+         ALLOCATE( E % VarTable(MAX_FNC) )
+         CALL ListParseStrToVars( ptr % DependName, ptr % DepNameLen, &
+             Handle % Name, E % VarCount, E % VarTable, &
+             SomeAtIp, SomeAtNodes, AllGlobal, Handle % IntVarCount, List )
+
+         E % GlobalInList = ( AllGlobal .AND. .NOT. C_ASSOCIATED(ptr % PROCEDURE) )
+
+         ! If some input parameter is given at integration point
+         ! we don't have any option other than evaluate things on IPs
+         IF( SomeAtIP ) E % EvaluateAtIp = .TRUE.
+         E % SomeVarAtIp = SomeAtIP
+
+         ! If all variables are global ones we don't need to evaluate things on IPs
+         IF( AllGlobal ) E % EvaluateAtIp = .FALSE.
+       ELSE
+         ALLOCATE( E % VarTable(1) )
+         E % GlobalInList = ( .NOT. C_ASSOCIATED(ptr % PROCEDURE) )
+       END IF
+
+       ! The tensors that depend on variables are interpolated from the values in the nodes,
+       ! even when the variables are global. A constant tensor is the same for the whole list.
+       IF( ptr % TYPE == LIST_TYPE_VARIABLE_TENSOR .OR. ptr % TYPE == LIST_TYPE_VARIABLE_TENSOR_STR ) THEN
+         E % GlobalInList = .FALSE.
+       END IF
+     END DO
+
+     ! The list of a body, for the sections that are given for the bodies.
+     IF( Handle % SectionType /= SECTION_TYPE_BC ) THEN
+       ALLOCATE( Handle % BodyMap(nBodies) )
+       Handle % BodyMap = 0
+       DO i=1,nBodies
+         SELECT CASE ( Handle % SectionType )
+         CASE( SECTION_TYPE_BODY )
+           id = i
+         CASE( SECTION_TYPE_MATERIAL )
+           id = ListGetInteger( Model % Bodies(i) % Values,'Material',Found )
+         CASE( SECTION_TYPE_BF )
+           id = ListGetInteger( Model % Bodies(i) % Values,'Body Force',Found )
+         CASE( SECTION_TYPE_IC )
+           id = ListGetInteger( Model % Bodies(i) % Values,'Initial Condition',Found )
+         CASE( SECTION_TYPE_EQUATION )
+           id = ListGetInteger( Model % Bodies(i) % Values,'Equation',Found )
+         CASE( SECTION_TYPE_COMPONENT )
+           id = ListGetInteger( Model % Bodies(i) % Values,'Component',Found )
+         END SELECT
+         IF( id >= 1 .AND. id <= n ) Handle % BodyMap(i) = id
+       END DO
+     END IF
+
+     ! The user may give the material also in the boundary condition. 
+     IF( Handle % SectionType == SECTION_TYPE_MATERIAL ) THEN
+       ALLOCATE( Handle % BCMap(nBCs) )
+       Handle % BCMap = 0
+       DO i=1,nBCs
+         id = ListGetInteger( Model % BCs(i) % Values,'Material',Found )
+         IF( id >= 1 .AND. id <= n ) Handle % BCMap(i) = id
+       END DO
+     END IF
+
+   END SUBROUTINE ListBuildHandleTable
+
+
+!------------------------------------------------------------------------------
+!> The index of the list in the table of the handle for an element. Zero is returned if there
+!> is no list. This is just a function of the element, and of the unchanging table of the handle.
+!------------------------------------------------------------------------------
+   FUNCTION ListEntryIndex( Handle, Element ) RESULT( idx )
+     TYPE(ValueHandle_t) :: Handle
+     TYPE(Element_t) :: Element
+     INTEGER :: idx
+
+     INTEGER :: bc
+
+     idx = 0
+
+     IF( ASSOCIATED( Element % BoundaryInfo ) ) THEN
+       ! The constraint is the index of the boundary condition, zero if there is none,
+       ! or some other number (see ElementBCIndex).
+       bc = Element % BoundaryInfo % Constraint
+       IF( bc == 0 ) RETURN
+
+       SELECT CASE( Handle % SectionType )
+       CASE( SECTION_TYPE_BC )
+         IF( bc > 0 .AND. bc <= Handle % nEntry ) idx = bc
+
+       CASE( SECTION_TYPE_MATERIAL )
+         ! The user may give the material both in BC section and in Body Id section
+         IF( bc > 0 .AND. bc <= SIZE( Handle % BCMap ) ) idx = Handle % BCMap( bc )
+         IF( idx == 0 .AND. Element % BodyId > 0 ) idx = Handle % BodyMap( Element % BodyId )
+
+       CASE DEFAULT
+         IF( Element % BodyId > 0 ) idx = Handle % BodyMap( Element % BodyId )
+       END SELECT
+
+     ELSE
+       IF( Element % BodyId <= 0 ) RETURN
+       IF( Handle % SectionType == SECTION_TYPE_BC ) THEN
+         ! This is how it has always been for bulk elements
+         IF( Element % BodyId <= Handle % nEntry ) idx = Element % BodyId
+       ELSE
+         idx = Handle % BodyMap( Element % BodyId )
+       END IF
+     END IF
+
+   END FUNCTION ListEntryIndex
+
+
+!------------------------------------------------------------------------------
+!> Release the memory that a copy of a handle for one thread has allocated itself.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListFreeWorkHandle( Slot )
+     TYPE(ValueHandle_t) :: Slot
+
+     IF( ASSOCIATED( Slot % Values ) ) DEALLOCATE( Slot % Values )
+     IF( ASSOCIATED( Slot % ParValues ) ) DEALLOCATE( Slot % ParValues )
+     IF( ASSOCIATED( Slot % ParUsed ) ) DEALLOCATE( Slot % ParUsed )
+     IF( ASSOCIATED( Slot % Rtensor ) ) DEALLOCATE( Slot % Rtensor )
+     IF( ASSOCIATED( Slot % RtensorValues ) ) DEALLOCATE( Slot % RtensorValues )
+     IF( ASSOCIATED( Slot % ValuesVec ) ) DEALLOCATE( Slot % ValuesVec )
+
+     ! The slot may be the handle itself and used again
+     Slot % Values => NULL()
+     Slot % ParValues => NULL()
+     Slot % ParUsed => NULL()
+     Slot % Rtensor => NULL()
+     Slot % RtensorValues => NULL()
+     Slot % ValuesVec => NULL()
+     Slot % nValuesVec = 0
+     Slot % Element => NULL()
+     Slot % Nodes => NULL()
+     Slot % Indexes => NULL()
+     Slot % ParNo = 0
+     Slot % LastIdx = 0
+     Slot % AllocationsDone = .FALSE.
+
+   END SUBROUTINE ListFreeWorkHandle
+
+
+!------------------------------------------------------------------------------
+!> Release the copies of a handle for the threads.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListFreeHandleWork( Handle )
+     TYPE(ValueHandle_t) :: Handle
+     INTEGER :: i
+
+     ! The handle itself is the work space when there is just one thread
+     CALL ListFreeWorkHandle( Handle )
+
+     IF( ASSOCIATED( Handle % Work ) ) THEN
+       DO i=1,SIZE( Handle % Work )
+         CALL ListFreeWorkHandle( Handle % Work(i) )
+       END DO
+       DEALLOCATE( Handle % Work )
+     END IF
+     Handle % Work => NULL()
+     Handle % nWork = 0
+
+   END SUBROUTINE ListFreeHandleWork
+
+
+!------------------------------------------------------------------------------
+!> Create a copy of the handle for each thread. This must be done after the handle has been
+!> initialized, and outside the parallel regions. The number of threads is the maximum number of
+!> threads that OpenMP gives, or one if there is no threading. Without ThreadWork there is just
+!> one copy that is used by all the threads: each thread should then have a handle of its own.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListAllocHandleWork( Handle, ThreadWork )
+     TYPE(ValueHandle_t) :: Handle
+     LOGICAL, OPTIONAL :: ThreadWork
+     INTEGER :: i, nthr
+
+     nthr = 1
+     !$ nthr = omp_get_max_threads()
+
+     Handle % OwnerOnly = .FALSE.
+     IF( PRESENT( ThreadWork ) ) THEN
+       IF( .NOT. ThreadWork ) THEN
+         nthr = 1
+         Handle % OwnerOnly = .TRUE.
+       END IF
+     END IF
+     Handle % nWork = nthr
+
+     ! The first thread works with the handle itself, the others have a copy each.
+     ! There are no copies if there is just one thread.
+     IF( nthr == 1 ) RETURN
+
+     ALLOCATE( Handle % Work(nthr-1) )
+     DO i=1,nthr-1
+       CALL ListNewHandleWork( Handle, Handle % Work(i) )
+     END DO
+
+   END SUBROUTINE ListAllocHandleWork
+
+
+!------------------------------------------------------------------------------
+!> The handle that the present thread works with. The first thread uses the handle itself,
+!> and the thread number n > 1 uses the copy n-1 in the table Work.
+!------------------------------------------------------------------------------
+   FUNCTION ListThreadHandle( Handle ) RESULT( H )
+     TYPE(ValueHandle_t), TARGET :: Handle
+     TYPE(ValueHandle_t), POINTER :: H
+     INTEGER :: tid
+
+     tid = 1
+     !$ tid = omp_get_thread_num() + 1
+
+     IF( tid == 1 .OR. Handle % OwnerOnly ) THEN
+       ! Each thread has a handle of its own if OwnerOnly
+       H => Handle
+       IF( Handle % nWork == 0 ) THEN
+         CALL Fatal('ListGetElement','Handle has not been initialized: '//TRIM(Handle % Name))
+       END IF
+     ELSE IF( tid > Handle % nWork ) THEN
+       CALL Fatal('ListThreadHandle','Handle was initialized for '//I2S(Handle % nWork)//&
+           ' threads but it is used by thread '//I2S(tid)//'. The number of threads has &
+           &changed since the handle was initialized!')
+     ELSE
+       H => Handle % Work(tid-1)
+     END IF
+
+   END FUNCTION ListThreadHandle
+
+
+!------------------------------------------------------------------------------
+!> Forget what the present thread has evaluated with the handle, so that the next call to
+!> a ListGetElement* routine evaluates everything again. The scalar routines and the
+!> vectorized ListGetElementRealVec share the values that they have cached for the last
+!> element. If the same handle is used for both kinds of calls on the same element,
+!> call this between them. It touches only the copy of the handle that the calling thread
+!> uses, so it may be called inside the parallel regions.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListRefreshHandle( Handle )
+     TYPE(ValueHandle_t), TARGET :: Handle
+     TYPE(ValueHandle_t), POINTER :: H
+
+     H => ListThreadHandle( Handle )
+     H % Element => NULL()
+     H % LastIdx = 0
+
+   END SUBROUTINE ListRefreshHandle
+
+
+!------------------------------------------------------------------------------
+!> Set the copy of the handle for one thread. It starts as a copy of the initialized handle
+!> with all the state that is altered by the ListGetElement routines reset.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListNewHandleWork( Master, Slot )
+     TYPE(ValueHandle_t) :: Master, Slot
+     INTEGER :: n1, n2, n3
+
+     ! The allocatable components are copied, the pointers are shared
+     Slot = Master
+
+     Slot % nWork = 0
+     Slot % Work => NULL()
+
+     Slot % Element => NULL()
+     Slot % Ptr => NULL()
+     Slot % LastIdx = 0
+     Slot % Nodes => NULL()
+     Slot % Indexes => NULL()
+     Slot % nValuesVec = 0
+     Slot % ValuesVec => NULL()
+     Slot % Values => NULL()
+     Slot % ParValues => NULL()
+     Slot % ParUsed => NULL()
+     Slot % ParNo = 0
+     Slot % Rtensor => NULL()
+     Slot % AllocationsDone = .FALSE.
+
+     Slot % RtensorValues => NULL()
+     IF( ASSOCIATED( Master % RtensorValues ) ) THEN
+       n1 = SIZE( Master % RtensorValues, 1 )
+       n2 = SIZE( Master % RtensorValues, 2 )
+       n3 = SIZE( Master % RtensorValues, 3 )
+       ALLOCATE( Slot % RtensorValues(n1,n2,n3) )
+       Slot % RtensorValues = 0.0_dp
+     END IF
+
+   END SUBROUTINE ListNewHandleWork
 
 
 !------------------------------------------------------------------------------
@@ -6398,7 +6827,7 @@ CONTAINS
 !------------------------------------------------------------------------------
    RECURSIVE SUBROUTINE ListInitElementKeyword( Handle,Section,Name,minv,maxv,&
        DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,&
-       FoundSomewhere,InitIm,InitVec3D,DummyCount)
+       FoundSomewhere,InitIm,InitVec3D,DummyCount,ThreadWork)
 !------------------------------------------------------------------------------
      TYPE(ValueHandle_t) :: Handle
      CHARACTER(LEN=*)  :: Section,Name
@@ -6412,6 +6841,10 @@ CONTAINS
      LOGICAL, OPTIONAL :: InitIm
      LOGICAL, OPTIONAL :: InitVec3D
      INTEGER, OPTIONAL :: DummyCount
+     !> By default the handle gets work space for each thread so that it is safe to share it between
+     !> the threads. With ThreadWork=.FALSE. there is no work space and each thread should have
+     !> a handle of its own. 
+     LOGICAL, OPTIONAL :: ThreadWork
      !------------------------------------------------------------------------------
      TYPE(ValueList_t), POINTER :: List
      TYPE(ValueListEntry_t), POINTER :: ptr
@@ -6440,12 +6873,14 @@ CONTAINS
         END IF
          CALL Info('ListInitElementKeyword','Treating real part of keyword',Level=15)
          CALL ListInitElementKeyword( Handle,Section,Name,minv,maxv,&
-             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,InitVec3D=InitVec3D)
+             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,InitVec3D=InitVec3D,&
+             ThreadWork=ThreadWork)
          IF( PRESENT( FoundSomewhere) ) FoundSomewhere1 = FoundSomewhere
 
          CALL Info('ListInitElementKeyword','Treating imaginary part of keyword',Level=15)
          CALL ListInitElementKeyword( Handle % HandleIm,Section,TRIM(Name)//' im',minv,maxv,&
-             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,InitVec3D=InitVec3D)
+             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,InitVec3D=InitVec3D,&
+             ThreadWork=ThreadWork)
          IF( PRESENT( FoundSomewhere ) ) FoundSomewhere =  FoundSomewhere .OR. FoundSomewhere1
          RETURN
        END IF
@@ -6463,13 +6898,13 @@ CONTAINS
          END IF
 
          CALL ListInitElementKeyword( Handle,Section,TRIM(Name)//' 1',minv,maxv,&
-             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere)
+             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,ThreadWork=ThreadWork)
          IF( PRESENT( FoundSomewhere) ) FoundSomewhere1 = FoundSomewhere
          CALL ListInitElementKeyword( Handle % Handle2,Section,TRIM(Name)//' 2',minv,maxv,&
-             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere)
+             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,ThreadWork=ThreadWork)
          IF( PRESENT( FoundSomewhere) ) FoundSomewhere2 = FoundSomewhere
          CALL ListInitElementKeyword( Handle % Handle3,Section,TRIM(Name)//' 3',minv,maxv,&
-             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere)
+             DefRValue,DefIValue,DefLValue,UnfoundFatal,EvaluateAtIp,FoundSomewhere,ThreadWork=ThreadWork)
          IF( PRESENT( FoundSomewhere ) ) FoundSomewhere = FoundSomewhere .OR. &
              FoundSomewhere1 .OR. FoundSomewhere2
          RETURN
@@ -6510,18 +6945,18 @@ CONTAINS
      END SELECT
 
 
+     ! The thread private work space and the table refer to the previous keyword, if any
+     CALL ListFreeHandleWork( Handle )
+     CALL ListFreeHandleTable( Handle )
+
      ! Initialize the handle entries because it may be that the list structure was altered,
      ! or the same handle is used for different keyword.
      Handle % ConstantEverywhere = .TRUE.
-     Handle % GlobalInList = .FALSE.
      Handle % NotPresentAnywhere = .TRUE.
      Handle % SomewhereEvaluateAtIP = .FALSE.
      Handle % GlobalEverywhere = .TRUE.
-     Handle % SomeVarAtIp = .FALSE.
      Handle % Name = TRIM(Name)
-     Handle % ListId = -9999
      Handle % EvaluateAtIp = .FALSE.
-     Handle % List => NULL()
      Handle % Element => NULL()
      Handle % Unfoundfatal = .FALSE.
      IF (.NOT. ASSOCIATED( Handle % Ptr ) ) THEN
@@ -6767,137 +7202,18 @@ CONTAINS
        END IF
      END IF
 
+     ! The table of the lists is needed unless the value is the same everywhere (or nowhere)
+     IF( .NOT. Handle % NotPresentAnywhere .AND. .NOT. Handle % ConstantEverywhere ) THEN
+       CALL ListBuildHandleTable( Handle )
+     END IF
+
+     ! Make the handle safe for OpenMP threads (or not, if requested). 
+     CALL ListAllocHandleWork( Handle, ThreadWork )
+
    END SUBROUTINE ListInitElementKeyword
 !------------------------------------------------------------------------------
 
 
-
-!------------------------------------------------------------------------------
-!> Given a pointer to the element and the correct handle for the keyword find
-!> the list where the keyword valued should be found in.
-!------------------------------------------------------------------------------
-   FUNCTION ElementHandleList( Element, Handle, ListSame, ListFound ) RESULT( List )
-
-     TYPE(Element_t), POINTER :: Element
-     TYPE(ValueHandle_t) :: Handle
-     TYPE(ValueList_t), POINTER :: List
-     LOGICAL :: ListSame, ListFound, ThisBC
-!------------------------------------------------------------------------------
-     INTEGER :: ListId, id
-
-     List => NULL()
-
-     ListSame = .FALSE.
-     ListFound = .FALSE.
-
-     ! We are looking for the same element as previous time
-     IF( ASSOCIATED( Element, Handle % Element ) ) THEN
-       ListSame = .TRUE.
-       List => Handle % List
-       RETURN
-     END IF
-
-     ! Ok, not the same element, get the index that determines the list
-     ThisBC = ASSOCIATED( Element % BoundaryInfo )
-     IF( ThisBC ) THEN
-       ! Different constraints can have the same body_id so we cannot use that as an indicator.
-       ListId = -Element % BoundaryInfo % Constraint
-     ELSE
-       ListId = Element % BodyId
-     END IF
-
-     ! We are looking at the same list as previous time
-     IF( Handle % ListId == ListId ) THEN
-       ListSame = .TRUE.
-       List => Handle % List
-       RETURN
-     ELSE
-       Handle % ListId = ListId
-       IF( ListId == 0 ) RETURN
-     END IF
-
-     IF(ThisBC) THEN
-       IF( ANY([SECTION_TYPE_BC, SECTION_TYPE_MATERIAL] == Handle % SectionType ) ) THEN
-         ListId = -ListId
-       ELSE
-         ListId = Element % BodyId
-         IF(ListId == 0) RETURN
-       END IF
-     END IF
-
-     ! Ok, we cannot use previous list, lets find the new list
-     SELECT CASE ( Handle % SectionType )
-
-     CASE( SECTION_TYPE_BODY )
-       List => CurrentModel % Bodies(ListId) % Values
-       ListFound = .TRUE.
-
-     CASE( SECTION_TYPE_BF )
-       id = ListGetInteger( CurrentModel % Bodies(ListId) % Values, &
-           'Body Force', ListFound )
-       IF( ListFound ) List => CurrentModel % BodyForces(id) % Values
-
-     CASE( SECTION_TYPE_IC )
-       id = ListGetInteger( CurrentModel % Bodies(ListId) % Values, &
-           'Initial Condition', ListFound )
-       IF(ListFound) List => CurrentModel % ICs(id) % Values
-
-     CASE( SECTION_TYPE_MATERIAL )
-       IF( ThisBC ) THEN
-         ! The user may give the material both in BC section and in Body Id section
-         id = 0
-         IF(ListId >= 1 .AND. ListId <= CurrentModel % NumberOfBCs ) THEN
-           id = ListGetInteger( CurrentModel % BCs(ListId) % Values, &
-               'Material', ListFound )
-         END IF
-         IF(id == 0 .AND. Element % BodyId > 0) THEN
-           id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values, &
-               'Material', ListFound )
-         END IF
-       ELSE
-         id = ListGetInteger( CurrentModel % Bodies(ListId) % Values, &
-             'Material', ListFound )
-       END IF
-       IF(ListFound) List => CurrentModel % Materials(id) % Values
-
-     CASE( SECTION_TYPE_COMPONENT )
-       id = ListGetInteger( CurrentModel % Bodies(ListId) % Values, &
-           'Component', ListFound )
-       IF(ListFound) List => CurrentModel % Components(id) % Values
-
-     CASE( SECTION_TYPE_EQUATION )
-       id = ListGetInteger( CurrentModel % Bodies(ListId) % Values, &
-           'Equation', ListFound )
-       IF(ListFound) List => CurrentModel % Equations(id) % Values
-
-     CASE( SECTION_TYPE_BC )
-       IF( ListId <= 0 .OR. ListId > CurrentModel % NumberOfBCs ) RETURN
-       IF( CurrentModel % BCs(ListId) % Tag == ListId ) THEN
-         List => CurrentModel % BCs(ListId) % Values
-         ListFound = .TRUE.
-       END IF
-
-     CASE( -1 )
-       CALL Fatal('ElementHandleList','Handle not initialized!')
-
-     CASE DEFAULT
-       CALL Fatal('ElementHandleList','Unknown section type!')
-
-     END SELECT
-
-     IF( ListFound ) THEN
-       ! We still have chance that this is the same list
-       IF( ASSOCIATED( List, Handle % List ) ) THEN
-         ListSame = .TRUE.
-       ELSE
-         Handle % List => List
-       END IF
-     ELSE
-       Handle % List => NULL()
-     END IF
-
-   END FUNCTION ElementHandleList
-!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
 !> Given an index related to the related to the correct section returns the correct
@@ -7128,10 +7444,11 @@ CONTAINS
 !> nodal points and then using basis functions estimated at the
 !> gaussian integration points.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementReal( Handle,Basis,Element,Found,Indexes,&
+   FUNCTION ListGetElementReal( HandleIn,Basis,Element,Found,Indexes,&
        GaussPoint,Rdim,Rtensor,DummyVals,tstep) RESULT(Rvalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
      REAL(KIND=dp), OPTIONAL :: Basis(:)
      LOGICAL, OPTIONAL :: Found
      TYPE(Element_t), POINTER, OPTIONAL :: Element
@@ -7143,19 +7460,22 @@ CONTAINS
      INTEGER, OPTIONAL :: tstep
      REAL(KIND=dp)  :: Rvalue
 !------------------------------------------------------------------------------
-     TYPE(ValueList_t), POINTER :: List
      TYPE(Variable_t), POINTER :: Variable, CVar, TVar
      TYPE(ValueListEntry_t), POINTER :: ptr
+     TYPE(ValueHandleEntry_t), POINTER :: E
+     INTEGER :: idx
      INTEGER, POINTER :: NodeIndexes(:)
      REAL(KIND=dp) :: T(MAX_FNC),x,y,z
      REAL(KIND=dp), POINTER :: F(:)
      REAL(KIND=dp), POINTER :: ParF(:,:)
-     INTEGER :: i,j,j0,k,j2,k2,k1,l,l0,l1,lsize,ni,bodyid,id,n,m
-     LOGICAL :: AllGlobal, SomeAtIp, SomeAtNodes, ListSame, ListFound, GotIt, IntFound, &
-         ElementSame
+     INTEGER :: i, j, j0, k, j2, k2, k1, l, l0, l1, lsize, ni, n, m
+     LOGICAL :: ElementSame
      TYPE(Element_t), POINTER :: PElement
      INTEGER :: lstat
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -7186,50 +7506,54 @@ CONTAINS
      ElementSame = .FALSE.
 
 
-     ! We know by initialization the list entry type that the keyword has
-     ! Find the correct list to look the keyword in.
-     ! Bulk and boundary elements are treated separately.
-     List => ElementHandleList( PElement, Handle, ListSame, ListFound )
+     ! Find the list of the element and the keyword in it. These are found from the table
+     ! of the handle, and nothing is saved to the handle. 
+     idx = ListEntryIndex( Handle, PElement )
 
-     ! If the provided list is the same as last time, also the keyword will
-     ! be sitting at the same place, otherwise find it in the new list
-     IF( ListSame ) THEN
-       IF( PRESENT( Found ) ) Found = Handle % Found
-       IF( .NOT. Handle % Found ) RETURN
+     IF( idx == 0 ) THEN
+       IF( Handle % UnfoundFatal ) THEN
+         CALL Fatal('ListGetElementReal','Could not find list for required keyword: '//TRIM(Handle % Name))
+       END IF
+       Rvalue = Handle % DefRValue
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
+     END IF
 
-       IF( Handle % GlobalInList ) THEN
-         IF( Handle % Rdim == 0 ) THEN
+     E => Handle % Entry(idx)
+     ptr => E % Ptr
+
+     IF( .NOT. ASSOCIATED( ptr ) ) THEN
+       IF(PRESENT(Found)) Found = .FALSE.
+       IF( Handle % UnfoundFatal ) THEN
+         CALL Fatal('ListGetElementReal','Could not find required keyword in list: '//TRIM(Handle % Name))
+       END IF
+       RETURN
+     END IF
+     IF(PRESENT(Found)) Found = .TRUE.
+
+     ! If we are in the same list as in the previous call by this thread, then the values that
+     ! are the same for the whole list are already in the work space.
+     IF( idx == Handle % LastIdx ) THEN
+       IF( E % GlobalInList ) THEN
+         IF( E % Rdim == 0 ) THEN
            Rvalue = Handle % Values(1)
            RETURN
          ELSE
            ! These have been checked already so they should exist
-           Rdim = Handle % Rdim
+           Rdim = E % Rdim
            Rtensor => Handle % Rtensor
            RETURN
          END IF
        ELSE
-         ptr => Handle % ptr % head
          IF (PRESENT(Rdim) .AND. PRESENT(Rtensor)) THEN
-           Rdim = Handle % Rdim
+           Rdim = E % Rdim
            Rtensor => Handle % Rtensor
          END IF
        END IF
-     ELSE IF( ListFound ) THEN
+     ELSE
+       Handle % LastIdx = idx
 
-       ptr => ListFind(List,Handle % Name,IntFound )
-       IF(PRESENT(Found)) Found = IntFound
-       Handle % Found = IntFound
-       IF(.NOT. IntFound ) THEN
-         IF( Handle % UnfoundFatal ) THEN
-           CALL Fatal('ListGetElementReal','Could not find required keyword in list: '//TRIM(Handle % Name))
-         END IF
-         RETURN
-       END IF
-
-       Handle % Ptr % Head => ptr
-       Handle % Rdim = ptr % Fdim
-
-       IF( ptr % Fdim > 0 ) THEN
+       IF( E % Rdim > 0 ) THEN
          n = SIZE(ptr % FValues,1)
          m = SIZE(ptr % FValues,2)
          IF ( ASSOCIATED( Handle % Rtensor) ) THEN
@@ -7242,56 +7566,12 @@ CONTAINS
          END IF
 
          IF( PRESENT( Rdim ) .AND. PRESENT( Rtensor ) ) THEN
-           Rdim = Handle % Rdim
+           Rdim = E % Rdim
            Rtensor => Handle % Rtensor
          ELSE
            CALL Fatal('ListGetElementReal','For tensors Rdim and Rtensor should be present!')
          END IF
        END IF
-
-       ! It does not make sense to evaluate global variables at IP
-       IF( Handle % SomewhereEvaluateAtIp ) THEN
-         ! Check whether the keyword should be evaluated at integration point directly
-         ! Only these dependency type may depend on position
-         IF( ptr % TYPE == LIST_TYPE_VARIABLE_SCALAR .OR. &
-             ptr % TYPE == LIST_TYPE_VARIABLE_SCALAR_STR .OR.  &
-             ptr % TYPE == LIST_TYPE_CONSTANT_SCALAR_PROC ) THEN
-           Handle % EvaluateAtIP = ListGetLogical( List, TRIM( Handle % Name )//' At IP',GotIt )
-         ELSE
-           Handle % EvaluateAtIp = .FALSE.
-         END IF
-       END IF
-
-       IF( Ptr % DepNameLen > 0 ) THEN
-         CALL ListParseStrToVars( Ptr % DependName, Ptr % DepNameLen, &
-             Handle % Name, Handle % VarCount, Handle % VarTable, &
-             SomeAtIp, SomeAtNodes, AllGlobal, Handle % IntVarCount, List )
-
-         Handle % GlobalInList = ( AllGlobal .AND. .NOT. C_ASSOCIATED(ptr % PROCEDURE) )
-
-         ! If some input parameter is given at integration point
-         ! we don't have any option other than evaluate things on IPs
-         IF( SomeAtIP ) Handle % EvaluateAtIp = .TRUE.
-         Handle % SomeVarAtIp = SomeAtIp
-
-         ! If all variables are global ondes we don't need to evaluate things on IPs
-         IF( AllGlobal ) Handle % EvaluateAtIp = .FALSE.
-
-       ELSE
-         Handle % GlobalInList = ( .NOT. C_ASSOCIATED(ptr % PROCEDURE) )
-       END IF
-     ELSE
-       IF( Handle % UnfoundFatal ) THEN
-         CALL Fatal('ListGetElementReal','Could not find list for required keyword: '//TRIM(Handle % Name))
-       END IF
-       Rvalue = Handle % DefRValue
-
-       !Handle % Values(1) = RValue
-       IF( PRESENT(Found) ) THEN
-         Found = .FALSE.
-         Handle % Found = .FALSE.
-       END IF
-       RETURN
      END IF
 
      ! This is a later addition by which we add internal variables to be dummy arguments in the
@@ -7310,7 +7590,7 @@ CONTAINS
          CALL Fatal('ListGetElementReal','We are expecting '&
              //I2S(Handle % IntVarCount)//' internal variables: '//TRIM(Handle % Name))
        END IF
-       !Handle % VarTable(1:Handle % IntVarCount) % ParamValue = DummyVals
+       !E % VarTable(1:Handle % IntVarCount) % ParamValue = DummyVals
      END IF
 
 
@@ -7318,11 +7598,11 @@ CONTAINS
      ! or first at nodes and then using basis functions at IP.
      ! The latter is the default.
      !------------------------------------------------------------------
-     IF( Handle % EvaluateAtIp ) THEN
+     IF( E % EvaluateAtIp ) THEN
 
 
-       IF( Handle % VarCount == Handle % IntVarCount ) THEN
-         Handle % ParNo = Handle % VarCount
+       IF( E % VarCount == Handle % IntVarCount ) THEN
+         Handle % ParNo = E % VarCount
 
        ELSE IF( ASSOCIATED( PElement, Handle % Element ) ) THEN
          ! If we get back to the same element than last time use the data already
@@ -7376,14 +7656,14 @@ CONTAINS
              Handle % ParUsed = .FALSE.
            END IF
 
-           CALL VarsToValuesOnNodesWhich( Handle % VarCount, Handle % VarTable, &
+           CALL VarsToValuesOnNodesWhich( E % VarCount, E % VarTable, &
                Handle % ParUsed, j)
            j0 = Handle % IntVarCount+1
 
            DO i=1,ni
              k = NodeIndexes(i)
 
-             CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, &
+             CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
                  k, T, j, Handle % IntVarCount, tstep )
 
              Handle % ParNo = j
@@ -7391,7 +7671,7 @@ CONTAINS
 
              ! If the dependency table includes just global values (such as time)
              ! the values will be the same for all element entries.
-             IF( Handle % GlobalInList ) EXIT
+             IF( E % GlobalInList ) EXIT
            END DO
          END IF
          ParF => Handle % ParValues
@@ -7406,15 +7686,15 @@ CONTAINS
            T(1:Handle % IntVarCount) = DummyVals
          END IF
          j0 = Handle % IntVarCount+1
-         DO j=j0,Handle % VarCount
+         DO j=j0,E % VarCount
            IF( Handle % ParUsed(j) ) THEN
              T(j) = SUM( Basis(1:ni) *  Handle % ParValues(j,1:ni) )
            END IF
          END DO
 
          ! This one only deals with the variables on IPs, nodal ones are fetched separately
-         IF( Handle % SomeVarAtIp ) THEN
-           CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, &
+         IF( E % SomeVarAtIp ) THEN
+           CALL VarsToValuesOnIps( E % VarCount, E % VarTable, T, j, &
                GaussPoint, Basis, Handle % IntVarCount, tstep, Handle % Element )
          END IF
 
@@ -7447,8 +7727,8 @@ CONTAINS
          END DO
 
          ! This one only deals with the variables on IPs, nodal ones have been fecthed already
-         IF( Handle % SomeVarAtIp ) THEN
-           CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, GaussPoint, Basis, &
+         IF( E % SomeVarAtIp ) THEN
+           CALL VarsToValuesOnIps( E % VarCount, E % VarTable, T, j, GaussPoint, Basis, &
                Handle % IntVarCount, tstep, Handle % Element )
          END IF
 
@@ -7501,8 +7781,8 @@ CONTAINS
          END DO
 
          ! This one only deals with the variables on IPs, nodal ones are fetched separately
-         IF( Handle % SomeVarAtIp ) THEN
-           CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, GaussPoint, Basis, &
+         IF( E % SomeVarAtIp ) THEN
+           CALL VarsToValuesOnIps( E % VarCount, E % VarTable, T, j, GaussPoint, Basis, &
               Handle % IntVarCount, tstep, Handle % Element )
          END IF
 
@@ -7530,9 +7810,6 @@ CONTAINS
          END IF
 
        CASE( LIST_TYPE_VARIABLE_TENSOR_STR )
-
-         Handle % GlobalInList = .FALSE.
-
          IF( Handle % IntVarCount > 0 ) THEN
            T(1:Handle % IntVarCount) = DummyVals
          END IF
@@ -7544,8 +7821,8 @@ CONTAINS
          END DO
 
          ! This one only deals with the variables on IPs, nodal ones are fetched separately
-         IF( Handle % SomeVarAtIp ) THEN
-           CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, GaussPoint, Basis, &
+         IF( E % SomeVarAtIp ) THEN
+           CALL VarsToValuesOnIps( E % VarCount, E % VarTable, T, j, GaussPoint, Basis, &
                Handle % IntVarCount, tstep, Handle % Element )
          END IF
 
@@ -7586,7 +7863,7 @@ CONTAINS
            ni = CurrentModel % Mesh % MaxElementNodes
            ALLOCATE( Handle % Values(ni) )
            Handle % Values = 0.0_dp
-           IF( Handle % SomewhereEvaluateAtIp .OR. Handle % EvaluateAtIp ) THEN
+           IF( Handle % SomewhereEvaluateAtIp .OR. E % EvaluateAtIp ) THEN
              ALLOCATE( Handle % ParValues(MAX_FNC,ni), Handle % ParUsed(MAX_FNC) )
              Handle % ParValues = 0.0_dp
              Handle % ParUsed = .FALSE.
@@ -7622,7 +7899,7 @@ CONTAINS
            DO i=1,ni
              k = NodeIndexes(i)
 
-             CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, &
+             CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
                  k, T, j )
 
              IF ( C_ASSOCIATED(ptr % PROCEDURE) ) THEN
@@ -7640,7 +7917,7 @@ CONTAINS
 
                ! If the dependency table includes just global values (such as time)
                ! the values will be the same for all element entries.
-               IF( Handle % GlobalInList ) EXIT
+               IF( E % GlobalInList ) EXIT
 
              END IF
            END DO
@@ -7658,12 +7935,12 @@ CONTAINS
 
          CASE( LIST_TYPE_VARIABLE_SCALAR_STR )
 
-           IF ( .NOT. ptr % LuaFun .AND. .NOT. Handle % GlobalInList .AND. ni > 1 ) THEN
-             CALL MatcNodalBatch( Handle, ptr, ni, NodeIndexes, F )
+           IF ( .NOT. ptr % LuaFun .AND. .NOT. E % GlobalInList .AND. ni > 1 ) THEN
+             CALL MatcNodalBatch( E, ptr, ni, NodeIndexes, F )
            ELSE
            DO i=1,ni
              k = NodeIndexes(i)
-             CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, &
+             CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
                  k, T, j )
              IF ( .NOT. ptr % LuaFun ) THEN
                IF ( .NOT. ANY( T(1:j)==HUGE(1.0_dp) ) ) THEN
@@ -7673,7 +7950,7 @@ CONTAINS
                CALL ElmerEvalLua(LuaState, ptr, T, F(i), j )
              END IF
 
-             IF( Handle % GlobalInList ) EXIT
+             IF( E % GlobalInList ) EXIT
            END DO
            END IF
 
@@ -7719,9 +7996,6 @@ CONTAINS
 
 
          CASE( LIST_TYPE_VARIABLE_TENSOR )
-
-           Handle % GlobalInList = .FALSE.
-
            !CALL ListPushActiveName(Handle % name)
 
            IF( PRESENT( Indexes ) ) THEN
@@ -7738,7 +8012,7 @@ CONTAINS
            DO i=1,ni
              k = NodeIndexes(i)
 
-             CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, &
+             CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
                  k, T, j )
 
              IF ( C_ASSOCIATED(ptr % PROCEDURE) ) THEN
@@ -7760,15 +8034,12 @@ CONTAINS
              END IF
 
              ! If all variables are global the Rtensor will be constant
-             IF( Handle % GlobalInList ) EXIT
+             IF( E % GlobalInList ) EXIT
 
              Handle % RtensorValues(1:n,1:m,i) = Handle % Rtensor(1:n,1:m)
            END DO
 
          CASE( LIST_TYPE_VARIABLE_TENSOR_STR )
-
-           Handle % GlobalInList = .FALSE.
-
            !CALL ListPushActiveName(Handle % name)
 
            IF( PRESENT( Indexes ) ) THEN
@@ -7785,7 +8056,7 @@ CONTAINS
            DO i=1,ni
              k = NodeIndexes(i)
 
-             CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, &
+             CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
                  k, T, j )
 
              IF ( .NOT. ptr % LuaFun ) THEN
@@ -7801,7 +8072,7 @@ CONTAINS
                Handle % Rtensor = ptr % Coeff * Handle % Rtensor
              END IF
 
-             IF( Handle % GlobalInList ) EXIT
+             IF( E % GlobalInList ) EXIT
 
              Handle % RtensorValues(1:n,1:m,i) = Handle % Rtensor(1:n,1:m)
            END DO
@@ -7810,8 +8081,8 @@ CONTAINS
        END IF
 
 
-       IF( Handle % Rdim == 0 ) THEN
-         IF( Handle % GlobalInList ) THEN
+       IF( E % Rdim == 0 ) THEN
+         IF( E % GlobalInList ) THEN
            RValue = F(1)
          ELSE
            IF(.NOT. PRESENT(Basis)) THEN
@@ -7822,9 +8093,9 @@ CONTAINS
          END IF
        ELSE
          Rtensor => Handle % Rtensor
-         Rdim = Handle % Rdim
+         Rdim = E % Rdim
 
-         IF( .NOT. Handle % GlobalInList ) THEN
+         IF( .NOT. E % GlobalInList ) THEN
            IF(.NOT. PRESENT(Basis)) THEN
              CALL Fatal('ListGetElementReal','Parameter > Basis < is required (3) for: '//TRIM(Handle % Name))
            ELSE
@@ -7854,6 +8125,8 @@ CONTAINS
          CALL Fatal( 'ListGetElementReal', Message )
        END IF
      END IF
+
+     END ASSOCIATE
 
    END FUNCTION ListGetElementReal
 !------------------------------------------------------------------------------
@@ -8086,9 +8359,10 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Gets a real valued parameter in all the Gaussian integration points.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementRealVec( Handle,ngp,BasisVec,Element,Found ) RESULT( Rvalues )
+   FUNCTION ListGetElementRealVec( HandleIn,ngp,BasisVec,Element,Found ) RESULT( Rvalues )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
      INTEGER :: ngp
      REAL(KIND=dp), OPTIONAL :: BasisVec(:,:)
      LOGICAL, OPTIONAL :: Found
@@ -8097,16 +8371,19 @@ CONTAINS
 !------------------------------------------------------------------------------
      TYPE(Variable_t), POINTER :: Variable, CVar, TVar
      TYPE(ValueListEntry_t), POINTER :: ptr
+     TYPE(ValueHandleEntry_t), POINTER :: E
+     INTEGER :: idx
      INTEGER, POINTER :: NodeIndexes(:)
      REAL(KIND=dp) :: T(MAX_FNC),x,y,z, RValue
      REAL(KIND=dp), POINTER :: F(:)
      REAL(KIND=dp), POINTER :: ParF(:,:)
-     INTEGER :: i,j,k,k1,l,l0,l1,lsize,n,bodyid,id,node,gp
+     INTEGER :: i, j, k, k1, l, l0, l1, lsize, n, node, gp
      TYPE(Element_t), POINTER :: PElement
-     TYPE(ValueList_t), POINTER :: List
-     LOGICAL :: AllGlobal, SomeAtIp, SomeAtNodes, ListSame, ListFound, &
-         GotIt, IntFound, SizeSame
+     LOGICAL :: SizeSame
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      IF( Handle % nValuesVec < ngp ) THEN
        IF( Handle % nValuesVec > 0 ) THEN
@@ -8120,17 +8397,9 @@ CONTAINS
        ELSE
          Handle % ValuesVec = Handle % DefRValue
        END IF
-       ! If size is increased we need to ensure that even constants will be rechecked.
-       Handle % ListId = -9999
-       ! Resetting ListId alone does NOT force that recheck. ElementHandleList
-       ! short-circuits on the ELEMENT pointer before it ever looks at ListId, so
-       ! re-evaluating the SAME element at a larger point count comes back with
-       ! ListSame true and ListFound false -- neither branch below recomputes,
-       ! the buffer that was just filled with the default is returned as the
-       ! answer, and it stays wrong for every smaller count after it, since those
-       ! take the ListSame .AND. SizeSame fast path. Silently: Found is .FALSE.,
-       ! but the callers that hand this vector straight to an integrand do not
-       ! ask. Forgetting the element as well as the list forces the full lookup.
+       ! If size is increased we need to ensure that even constants will be evaluated again,
+       ! also for the same element: forget the list and the element.
+       Handle % LastIdx = 0
        Handle % Element => NULL()
        SizeSame = .FALSE.
      ELSE
@@ -8159,96 +8428,51 @@ CONTAINS
        PElement => CurrentModel % CurrentElement
      END IF
 
-     ! We know by initialization the list entry type that the keyword has
-     ! Find the correct list to look the keyword in.
-     ! Bulk and boundary elements are treated separately.
-     List => ElementHandleList( PElement, Handle, ListSame, ListFound )
+     ! Find the list of the element and the keyword in it. These are found from the table
+     ! of the handle, and nothing is saved to the handle. 
+     idx = ListEntryIndex( Handle, PElement )
 
-     ! If the provided list is the same as last time, also the keyword will
-     ! be sitting at the same place, otherwise find it in the new list
-     IF( ListSame .AND. SizeSame ) THEN
-       IF( PRESENT( Found ) ) Found = Handle % Found
-       IF( .NOT. Handle % Found ) RETURN
-       IF( Handle % GlobalInList ) THEN
-         RETURN
-       ELSE
-         ptr => Handle % ptr % head
-       END IF
-     ELSE IF( ListFound ) THEN
-
-       ptr => ListFind(List,Handle % Name,IntFound)
-       IF(PRESENT(Found)) Found = IntFound
-       Handle % Found = IntFound
-
-       IF(.NOT. IntFound ) THEN
-         IF( Handle % UnfoundFatal ) THEN
-           CALL Fatal('ListGetElementRealVec','Could not find required keyword in list: '//TRIM(Handle % Name))
-         END IF
-         Handle % ValuesVec = Handle % DefRValue
-         RETURN
-       END IF
-
-       Handle % Ptr % Head => ptr
-
-       ! It does not make sense to evaluate global variables at IP
-       IF( Handle % SomewhereEvaluateAtIp ) THEN
-         ! Check whether the keyword should be evaluated at integration point directly
-         ! Only these dependency type may depend on position
-         IF( ptr % TYPE == LIST_TYPE_VARIABLE_SCALAR .OR. &
-             ptr % TYPE == LIST_TYPE_VARIABLE_SCALAR_STR .OR.  &
-             ptr % TYPE == LIST_TYPE_CONSTANT_SCALAR_PROC ) THEN
-         ! Check whether the keyword should be evaluated at integration point directly
-           Handle % EvaluateAtIp = ListGetLogical( List, TRIM( Handle % Name )//' At IP',GotIt )
-         ELSE
-           Handle % EvaluateAtIp = .FALSE.
-         END IF
-       END IF
-
-
-       IF( ptr % DepNameLen > 0 ) THEN
-         CALL ListParseStrToVars( Ptr % DependName, Ptr % DepNameLen, &
-             Handle % Name, Handle % VarCount, Handle % VarTable, &
-             SomeAtIp, SomeAtNodes, AllGlobal, 0, List )
-         IF( SomeAtIp ) Handle % EvaluateAtIp = .TRUE.
-         Handle % GlobalInList = ( AllGlobal .AND. .NOT. C_ASSOCIATED(ptr % PROCEDURE) )
-         IF( AllGlobal ) Handle % EvaluateAtIp = .FALSE.
-         Handle % SomeVarAtIp = SomeAtIp
-       ELSE
-         Handle % GlobalInList = ( .NOT. C_ASSOCIATED(ptr % PROCEDURE) )
-       END IF
-
-       IF( Handle % IntVarCount > 0 ) THEN
-         CALL Fatal('ListGetElementRealVec','Not yet implemented for dummy variables!')
-       END IF
-
-     ELSE
+     IF( idx == 0 ) THEN
        IF( Handle % UnfoundFatal ) THEN
          CALL Fatal('ListGetElementRealVec','Could not find list for required keyword: '//TRIM(Handle % Name))
        END IF
-       IF( .NOT. Handle % AllocationsDone ) THEN
-         n = CurrentModel % Mesh % MaxElementNodes
-         ALLOCATE( Handle % Values(n) )
-         Handle % Values = 0.0_dp
-         IF( Handle % SomewhereEvaluateAtIp .OR. Handle % EvaluateAtIp ) THEN
-           ALLOCATE( Handle % ParValues(MAX_FNC,n), Handle % ParUsed(MAX_FNC) )
-           Handle % ParValues = 0.0_dp
-           Handle % ParUsed = .FALSE.
-         END IF
-         Handle % AllocationsDone = .TRUE.
+       Handle % ValuesVec = Handle % DefRValue
+       ! The buffer is not valid for any list now
+       Handle % LastIdx = 0
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
+     END IF
+
+     E => Handle % Entry(idx)
+     ptr => E % Ptr
+
+     IF( .NOT. ASSOCIATED( ptr ) ) THEN
+       IF(PRESENT(Found)) Found = .FALSE.
+       IF( Handle % UnfoundFatal ) THEN
+         CALL Fatal('ListGetElementRealVec','Could not find required keyword in list: '//TRIM(Handle % Name))
        END IF
        Handle % ValuesVec = Handle % DefRValue
-       IF( PRESENT(Found) ) THEN
-         Found = .FALSE.
-         Handle % Found = .FALSE.
-       END IF
+       ! The buffer is not valid for any list now
+       Handle % LastIdx = 0
        RETURN
+     END IF
+     IF(PRESENT(Found)) Found = .TRUE.
+
+     IF( idx == Handle % LastIdx .AND. SizeSame ) THEN
+       ! The same list as in the previous call by this thread, the values are already there
+       IF( E % GlobalInList ) RETURN
+     ELSE
+       Handle % LastIdx = idx
+       IF( Handle % IntVarCount > 0 ) THEN
+         CALL Fatal('ListGetElementRealVec','Not yet implemented for dummy variables!')
+       END IF
      END IF
 
      ! Either evaluate parameter directly at IP,
      ! or first at nodes and then using basis functions at IP.
      ! The later is the default.
      !------------------------------------------------------------------
-     IF( Handle % EvaluateAtIp ) THEN
+     IF( E % EvaluateAtIp ) THEN
 
        IF(.NOT. PRESENT(BasisVec)) THEN
          CALL Fatal('ListGetElementRealVec','Parameter > Basis < is required (4) for: '//TRIM(Handle % Name))
@@ -8281,9 +8505,9 @@ CONTAINS
 
          DO i=1,n
            node = NodeIndexes(i)
-           CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, node, T, j )
+           CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, node, T, j )
 
-           IF( Handle % GlobalInList ) THEN
+           IF( E % GlobalInList ) THEN
              CALL Warn('ListGetElementRealVec','Constant expression need not be evaluated at IPs!')
            END IF
 
@@ -8336,8 +8560,8 @@ CONTAINS
                DO j=1,Handle % ParNo
                  T(j) = SUM( BasisVec(gp,1:n) *  Handle % ParValues(j,1:n) )
                END DO
-               IF( Handle % SomeVarAtIp ) THEN
-                 CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, gp, BasisVec(gp,1:n), &
+               IF( E % SomeVarAtIp ) THEN
+                 CALL VarsToValuesOnIps( E % VarCount, E % VarTable, T, j, gp, BasisVec(gp,1:n), &
                      CurrElement=Handle % Element )
                END IF
                Tb(1:Handle % ParNo,gp) = T(1:Handle % ParNo)
@@ -8351,8 +8575,8 @@ CONTAINS
            END DO
 
            ! This one only deals with the variables on IPs, nodal ones have been fecthed already
-           IF( Handle % SomeVarAtIp ) THEN
-             CALL VarsToValuesOnIps( Handle % VarCount, Handle % VarTable, T, j, gp, BasisVec(gp,1:n), &
+           IF( E % SomeVarAtIp ) THEN
+             CALL VarsToValuesOnIps( E % VarCount, E % VarTable, T, j, gp, BasisVec(gp,1:n), &
                  CurrElement=Handle % Element )
            END IF
 
@@ -8398,7 +8622,7 @@ CONTAINS
          n = CurrentModel % Mesh % MaxElementNodes
          ALLOCATE( Handle % Values(n) )
          Handle % Values = 0.0_dp
-         IF( Handle % SomewhereEvaluateAtIp .OR. Handle % EvaluateAtIp ) THEN
+         IF( Handle % SomewhereEvaluateAtIp .OR. E % EvaluateAtIp ) THEN
            ALLOCATE( Handle % ParValues(MAX_FNC,n) )
            Handle % ParValues = 0.0_dp
          END IF
@@ -8428,7 +8652,7 @@ CONTAINS
 
          DO i=1,n
            node = NodeIndexes(i)
-           CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, node, T, j )
+           CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, node, T, j )
 
            IF ( C_ASSOCIATED(ptr % PROCEDURE) ) THEN
              F(i) = ptr % Coeff * &
@@ -8445,11 +8669,11 @@ CONTAINS
 
              ! If the dependency table includes just global values (such as time)
              ! the values will be the same for all element entries.
-             IF( Handle % GlobalInList ) EXIT
+             IF( E % GlobalInList ) EXIT
            END IF
          END DO
 
-         IF( Handle % GlobalInList ) THEN
+         IF( E % GlobalInList ) THEN
            Handle % ValuesVec = F(1)
          ELSE
            Handle % ValuesVec(1:ngp) = MATMUL( BasisVec(1:ngp,1:n), F(1:n) )
@@ -8464,13 +8688,13 @@ CONTAINS
 
        CASE( LIST_TYPE_VARIABLE_SCALAR_STR )
 
-         IF ( .NOT. ptr % LuaFun .AND. .NOT. Handle % GlobalInList .AND. n > 1 ) THEN
-           CALL MatcNodalBatch( Handle, ptr, n, NodeIndexes, F )
+         IF ( .NOT. ptr % LuaFun .AND. .NOT. E % GlobalInList .AND. n > 1 ) THEN
+           CALL MatcNodalBatch( E, ptr, n, NodeIndexes, F )
          ELSE
          DO i=1,n
            k = NodeIndexes(i)
 
-           CALL VarsToValuesOnNodes( Handle % VarCount, Handle % VarTable, k, T, j )
+           CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, k, T, j )
 
            IF ( .NOT. ptr % LuaFun ) THEN
              IF ( .NOT. ANY( T(1:j)==HUGE(1.0_dp) ) ) THEN
@@ -8480,11 +8704,11 @@ CONTAINS
              call ElmerEvalLuaS(LuaState, ptr, T, F(i), j)
              F(i) = ptr % coeff * F(i)
            END IF
-           IF( Handle % GlobalInList ) EXIT
+           IF( E % GlobalInList ) EXIT
          END DO
          END IF
 
-         IF( Handle % GlobalInList ) THEN
+         IF( E % GlobalInList ) THEN
            Handle % ValuesVec = F(1)
          ELSE
            Handle % ValuesVec(1:ngp) = MATMUL( BasisVec(1:ngp,1:n), F(1:n) )
@@ -8517,6 +8741,8 @@ CONTAINS
 
      END IF
 
+     END ASSOCIATE
+
    END FUNCTION ListGetElementRealVec
 !------------------------------------------------------------------------------
 
@@ -8526,18 +8752,21 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Gets a logical valued parameter in elements.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementLogical( Handle, Element, Found ) RESULT(Lvalue)
+   FUNCTION ListGetElementLogical( HandleIn, Element, Found ) RESULT(Lvalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      LOGICAL  :: Lvalue
 !------------------------------------------------------------------------------
-     TYPE(ValueList_t), POINTER :: List
      TYPE(Element_t), POINTER :: PElement
-     LOGICAL :: ListSame, ListFound, LFound
-     INTEGER :: id, BodyId
+     TYPE(ValueListEntry_t), POINTER :: ptr
+     INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -8560,47 +8789,111 @@ CONTAINS
        PElement => CurrentModel % CurrentElement
      END IF
 
-     ! We know by initialization the list entry type that the keyword has
-     ! Find the correct list to look the keyword in.
-     ! Bulk and boundary elements are treated separately.
-     List => ElementHandleList( PElement, Handle, ListSame, ListFound )
+     ! Find the list of the element and the keyword in it from the table of the handle.
+     idx = ListEntryIndex( Handle, PElement )
 
-     IF( ListSame ) THEN
-       IF( PRESENT( Found ) ) Found = Handle % Found
-       LValue = Handle % LValue
-     ELSE IF( ListFound ) THEN
-       LValue = ListGetLogical( List, Handle % Name, LFound, UnfoundFatal = Handle % UnfoundFatal )
-       Handle % LValue = LValue
-       Handle % Found = LFound
-       IF(PRESENT(Found)) Found = .TRUE.
-     ELSE
+     IF( idx == 0 ) THEN
        IF( Handle % UnfoundFatal ) THEN
          CALL Fatal('ListGetElementLogical','Could not find list for required keyword: '//TRIM(Handle % Name))
        END IF
        Lvalue = Handle % DefLValue
-       Handle % Found = .FALSE.
        IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
      END IF
+
+     ptr => Handle % Entry(idx) % Ptr
+
+     IF( .NOT. ASSOCIATED( ptr ) ) THEN
+       IF( Handle % UnfoundFatal ) THEN
+         CALL Fatal('ListGetLogical', 'Failed to find logical: '//TRIM(Handle % Name))
+       END IF
+       Lvalue = .FALSE.
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
+     END IF
+
+     IF( ptr % TYPE /= LIST_TYPE_LOGICAL ) THEN
+       CALL Fatal('ListGetLogical','Invalid list type for: '//TRIM(Handle % Name))
+     END IF
+     Lvalue = ptr % Lvalue
+     IF( PRESENT(Found) ) Found = .TRUE.
+
+     END ASSOCIATE
 
    END FUNCTION ListGetElementLogical
 !------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
+!> Tells whether the keyword of the handle is present in the list of the element,
+!> in the section that the handle was initialized for. The value or the type of the
+!> keyword is not looked at, and it is not an error if the keyword is missing even if
+!> the handle was initialized with UnfoundFatal. This is the handle version of
+!> ListCheckPresent, and it is as thread safe as the other ListGetElement* routines.
+!------------------------------------------------------------------------------
+   FUNCTION ListGetElementPresent( HandleIn, Element ) RESULT( HasKeyword )
+!------------------------------------------------------------------------------
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
+     TYPE(Element_t), POINTER, OPTIONAL :: Element
+     LOGICAL  :: HasKeyword
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: PElement
+     INTEGER :: idx
+!------------------------------------------------------------------------------
+     ! Also checks that the handle has been initialized
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
+
+     HasKeyword = .FALSE.
+
+     ! If the keyword is not present anywhere then it is not present in the element either
+     IF( Handle % NotPresentAnywhere ) RETURN
+
+     ! If the keyword is known to be everywhere there is no need to look at the element
+     IF( Handle % ConstantEverywhere ) THEN
+       HasKeyword = .TRUE.
+       RETURN
+     END IF
+
+     ! Find the pointer to the element, if not given
+     IF( PRESENT( Element ) ) THEN
+       PElement => Element
+     ELSE
+       PElement => CurrentModel % CurrentElement
+     END IF
+
+     ! Find the list of the element and the keyword in it from the table of the handle.
+     idx = ListEntryIndex( Handle, PElement )
+     IF( idx == 0 ) RETURN
+
+     HasKeyword = ASSOCIATED( Handle % Entry(idx) % Ptr )
+
+     END ASSOCIATE
+
+   END FUNCTION ListGetElementPresent
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> Gets a integer valued parameter in elements.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementInteger( Handle, Element, Found ) RESULT(Ivalue)
+   FUNCTION ListGetElementInteger( HandleIn, Element, Found ) RESULT(Ivalue)
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      INTEGER  :: Ivalue
 !------------------------------------------------------------------------------
      TYPE(ValueList_t), POINTER :: List
      TYPE(Element_t), POINTER :: PElement
-     LOGICAL :: ListSame, ListFound
-     INTEGER :: id, BodyId
+     TYPE(ValueListEntry_t), POINTER :: ptr
+     INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -8623,30 +8916,47 @@ CONTAINS
        PElement => CurrentModel % CurrentElement
      END IF
 
-     ! We know by initialization the list entry type that the keyword has
-     ! Find the correct list to look the keyword in.
-     ! Bulk and boundary elements are treated separately.
-     List => ElementHandleList( PElement, Handle, ListSame, ListFound )
+     ! Find the list of the element and the keyword in it from the table of the handle.
+     idx = ListEntryIndex( Handle, PElement )
 
-     IF( ListSame ) THEN
-       IF( PRESENT( Found ) ) Found = Handle % Found
-       IValue = Handle % IValue
-     ELSE IF( ListFound ) THEN
-       IValue = ListGetInteger( List, Handle % Name, Found, UnfoundFatal = Handle % UnfoundFatal )
-       Handle % IValue = IValue
-       IF(PRESENT(Found)) Handle % Found = Found
-     ELSE
+     IF( idx == 0 ) THEN
        IF( Handle % UnfoundFatal ) THEN
          CALL Fatal('ListGetElementInteger','Could not find list for required keyword: '//TRIM(Handle % Name))
        END IF
        Ivalue = Handle % DefIValue
-       Handle % IValue = IValue
-       IF( PRESENT(Found) ) THEN
-         Found = .FALSE.
-         Handle % Found = .FALSE.
-       END IF
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
      END IF
 
+     ptr => Handle % Entry(idx) % Ptr
+
+     IF( .NOT. ASSOCIATED( ptr ) ) THEN
+       IF( Handle % UnfoundFatal ) THEN
+         CALL Fatal('ListGetInteger', 'Failed to find integer: '//TRIM(Handle % Name))
+       END IF
+       Ivalue = 0
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
+     END IF
+
+     IF( PRESENT(Found) ) Found = .TRUE.
+
+     IF( ptr % TYPE /= LIST_TYPE_INTEGER ) THEN
+       CALL Fatal('ListGetInteger','Invalid list type for: '//TRIM(Handle % Name))
+     END IF
+
+     IF ( C_ASSOCIATED(ptr % PROCEDURE) ) THEN
+       ! The function is evaluated by the general routine, this is not typical
+       Ivalue = ListGetInteger( Handle % Entry(idx) % List, Handle % Name )
+     ELSE
+       IF ( .NOT. ASSOCIATED(ptr % IValues) ) THEN
+         CALL Fatal( 'ListGetInteger', 'Value type for property ['//TRIM(Handle % Name)//&
+             '] not used consistently.')
+       END IF
+       Ivalue = ptr % IValues(1)
+     END IF
+
+     END ASSOCIATE
 
    END FUNCTION ListGetElementInteger
 !------------------------------------------------------------------------------
@@ -8656,18 +8966,21 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Gets a string valued parameter in elements.
 !------------------------------------------------------------------------------
-   FUNCTION ListGetElementString( Handle, Element, Found ) RESULT( CValue )
+   FUNCTION ListGetElementString( HandleIn, Element, Found ) RESULT( CValue )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
      CHARACTER(LEN=MAX_NAME_LEN) :: CValue
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
 !------------------------------------------------------------------------------
-     TYPE(ValueList_t), POINTER :: List
      TYPE(Element_t), POINTER :: PElement
-     LOGICAL :: ListSame, ListFound
-     INTEGER :: id, BodyId
+     TYPE(ValueListEntry_t), POINTER :: ptr
+     INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      ! If value is not present anywhere then return False
      IF( Handle % NotPresentAnywhere ) THEN
@@ -8690,45 +9003,39 @@ CONTAINS
        PElement => CurrentModel % CurrentElement
      END IF
 
-     ! We know by initialization the list entry type that the keyword has
-     ! Find the correct list to look the keyword in.
-     ! Bulk and boundary elements are treated separately.
-     List => ElementHandleList( PElement, Handle, ListSame, ListFound )
+     ! Find the list of the element and the keyword in it from the table of the handle.
+     idx = ListEntryIndex( Handle, PElement )
 
-     IF( ListSame ) THEN
-       IF( PRESENT( Found ) ) Found = Handle % Found
-       CValue = Handle % CValue(1:Handle % CValueLen)
-     ELSE IF( ListFound ) THEN
-       ! The CRITICAL is for gfortran, not for the value list. ListGetString
-       ! returns an ALLOCATABLE deferred-length CHARACTER and gfortran keeps the
-       ! hidden length of such a result in static, thread shared storage, so two
-       ! threads assigning from it hand each other zero-length strings. CValue
-       ! here is of fixed length, so this is the only such temporary involved and
-       ! bracketing the assignment covers its whole lifetime. Lists cannot USE
-       ! DefUtils, hence not GetStringThreadSafe. Must stay UNNAMED, see the notes
-       ! in GaussPointsAdapt and UseLocalMatrixStorage.
-       !
-       ! NOTE this does not make the routine thread safe by itself: the writes to
-       ! Handle below, and those to Handle % ListId / % List in ElementHandleList,
-       ! mean the Handle must be per-thread storage in the caller.
-       !$OMP CRITICAL
-       CValue = ListGetString( List, Handle % Name, Found, &
-           UnfoundFatal = Handle % UnfoundFatal )
-       !$OMP END CRITICAL
-       Handle % CValue = TRIM(CValue)
-       Handle % CValueLen = len_trim(CValue)
-       IF(PRESENT(Found)) Handle % Found = Found
-     ELSE
+     IF( idx == 0 ) THEN
        IF( Handle % UnfoundFatal ) THEN
          CALL Fatal('ListGetElementString','Could not find list for required keyword: '//TRIM(Handle % Name))
        END IF
        Cvalue = ' '
-       Handle % CValueLen = 0
-       IF( PRESENT(Found) ) THEN
-         Found = .FALSE.
-         Handle % Found = .FALSE.
-       END IF
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
      END IF
+
+     ptr => Handle % Entry(idx) % Ptr
+
+     IF( .NOT. ASSOCIATED( ptr ) ) THEN
+       IF( Handle % UnfoundFatal ) THEN
+         CALL Fatal('ListGetString','Failed to find string: '//TRIM(Handle % Name))
+       END IF
+       Cvalue = ' '
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
+     END IF
+
+     IF( ptr % TYPE /= LIST_TYPE_STRING ) THEN
+       CALL Fatal('ListGetString','Invalid list type: '//TRIM(Handle % Name))
+     END IF
+
+     ! The string is read directly from the keyword. The result of ListGetString would be
+     ! an allocatable string of deferred length, which gfortran does not handle well with threads.
+     Cvalue = TRIM( ptr % Cvalue )
+     IF( PRESENT(Found) ) Found = .TRUE.
+
+     END ASSOCIATE
 
    END FUNCTION ListGetElementString
 !------------------------------------------------------------------------------
@@ -8753,20 +9060,22 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Compares a string valued parameter in elements and return True if they are the same.
 !------------------------------------------------------------------------------
-   FUNCTION ListCompareElementString( Handle, CValue2, Element, Found ) RESULT( SameString )
+   FUNCTION ListCompareElementString( HandleIn, CValue2, Element, Found ) RESULT( SameString )
 !------------------------------------------------------------------------------
-     TYPE(ValueHandle_t) :: Handle
+     TYPE(ValueHandle_t), TARGET :: HandleIn
+     TYPE(ValueHandle_t), POINTER :: H
      CHARACTER(LEN=*) :: CValue2
      TYPE(Element_t), POINTER, OPTIONAL :: Element
      LOGICAL, OPTIONAL :: Found
      LOGICAL :: SameString
 !------------------------------------------------------------------------------
-     TYPE(ValueList_t), POINTER :: List
      TYPE(ValueListEntry_t), POINTER :: ptr
      TYPE(Element_t), POINTER :: PElement
-     LOGICAL :: ListSame, ListFound, IntFound
-     INTEGER :: id, BodyId
+     INTEGER :: idx
 !------------------------------------------------------------------------------
+     ! The state that is saved to the handle is thread private
+     H => ListThreadHandle( HandleIn )
+     ASSOCIATE( Handle => H )
 
      SameString = .FALSE.
 
@@ -8790,51 +9099,35 @@ CONTAINS
        PElement => CurrentModel % CurrentElement
      END IF
 
-     ListSame = .FALSE.
-     ListFound = .FALSE.
+     ! Find the list of the element and the keyword in it from the table of the handle.
+     idx = ListEntryIndex( Handle, PElement )
 
-     ! We know by initialization the list entry type that the keyword has
-     ! Find the correct list to look the keyword in.
-     ! Bulk and boundary elements are treated separately.
-     List => ElementHandleList( PElement, Handle, ListSame, ListFound )
+     IF( idx == 0 ) THEN
+       IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
+     END IF
 
-     IF( ListSame ) THEN
-       IF( PRESENT( Found ) ) Found = Handle % Found
-       IF( Handle % Found ) THEN
-         SameString = ( Handle % CValue(1:Handle % CValueLen) == CValue2 )
-       END IF
-     ELSE IF( ListFound ) THEN
-       ! Deliberately NOT routed through ListGetString here: gfortran 15.2
-       ! miscompiles a CHARACTER(:), ALLOCATABLE function result under
-       ! -fopenmp when it is consumed by an intermediate (non-elemental)
-       ! wrapper function like this one, rather than used directly at the
-       ! call site -- confirmed with a minimal, 100%-reproducible standalone
-       ! repro (many OpenMP threads issuing this exact two-level call shape
-       ! concurrently intermittently get back a garbled/empty string even
-       ! though the underlying list entry is never mutated during assembly).
-       ! Reading the ValueListEntry_t's own CHARACTER(:), ALLOCATABLE
-       ! component directly -- no intervening function-result hand-off --
-       ! reproducibly does NOT trigger it. See ListCompareElementString's
-       ! DiffuseGray/HeatSolve.F90 threading investigation for the repro.
-       ptr => ListFind( List, Handle % Name, IntFound )
-       Handle % Found = IntFound
-       IF( IntFound ) THEN
-         IF( ptr % Type /= LIST_TYPE_STRING ) THEN
-           CALL Fatal('ListCompareElementString','Invalid list type: '//TRIM(Handle % Name))
-         END IF
-         Handle % CValueLen = LEN_TRIM(ptr % Cvalue)
-         Handle % CValue = ptr % Cvalue(1:Handle % CValueLen )
-         SameString = (Handle % CValue(1:Handle % CValueLen) == CValue2 )
-       ELSE IF( Handle % UnfoundFatal ) THEN
+     ! The string is read directly from the keyword and not by using ListGetString.
+     ! The result of that is an allocatable string of deferred length, and gfortran 15.2
+     ! miscompiles it in the call chain under -fopenmp (garbled or empty string).
+     ptr => Handle % Entry(idx) % Ptr
+
+     IF( .NOT. ASSOCIATED( ptr ) ) THEN
+       IF( Handle % UnfoundFatal ) THEN
          CALL Fatal('ListCompareElementString','Failed to find string: '//TRIM(Handle % Name))
        END IF
-       IF(PRESENT(Found)) Found = IntFound
-     ELSE
-       Handle % Cvalue = ' '
-       Handle % CValueLen = 0
-       Handle % Found = .FALSE.
        IF( PRESENT(Found) ) Found = .FALSE.
+       RETURN
      END IF
+
+     IF( ptr % Type /= LIST_TYPE_STRING ) THEN
+       CALL Fatal('ListCompareElementString','Invalid list type: '//TRIM(Handle % Name))
+     END IF
+
+     SameString = ( ptr % Cvalue(1:LEN_TRIM(ptr % Cvalue)) == CValue2 )
+     IF( PRESENT(Found) ) Found = .TRUE.
+
+     END ASSOCIATE
 
    END FUNCTION ListCompareElementString
 !------------------------------------------------------------------------------
