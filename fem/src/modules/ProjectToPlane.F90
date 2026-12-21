@@ -1290,7 +1290,6 @@ CONTAINS
     !
     ! send intersections to owners of the points:
     ! -------------------------------------------
-    CALL CheckBuffer(104857600)
     peNodes  = PlaneNodes / ParEnv % PEs
     peNodesn = peNodes+(PlaneNodes-Parenv % Pes*peNodes)
 
@@ -1321,13 +1320,13 @@ CONTAINS
            END DO
         END DO
       END IF
-      CALL MPI_BSEND( cm_int, peNodes, MPI_INTEGER, pe, &
+      CALL ElmerBsend( cm_int, peNodes, MPI_INTEGER, pe, &
                 100, ELMER_COMM_WORLD, ierr )
       IF (totcount>0 ) THEN
-        CALL MPI_BSEND( cm_values, Dofs*totcount, &
+        CALL ElmerBsend( cm_values, Dofs*totcount, &
            MPI_DOUBLE_PRECISION, pe, 101, ELMER_COMM_WORLD, ierr )
 
-        CALL MPI_BSEND( cm_extent, totcount, &
+        CALL ElmerBsend( cm_extent, totcount, &
            MPI_DOUBLE_PRECISION, pe, 102, ELMER_COMM_WORLD, ierr )
         DEALLOCATE( cm_values, cm_extent)
       END IF
@@ -1617,7 +1616,7 @@ CONTAINS
       j = myStart
       k = j+myNodes-1
       DO l=1,Dofs
-        CALL MPI_BSEND( ValueTable2D(l) % Values(j:k), myNodes, &
+        CALL ElmerBsend( ValueTable2D(l) % Values(j:k), myNodes, &
             MPI_DOUBLE_PRECISION, 0, 104, ELMER_COMM_WORLD, ierr )
       END DO
       Mesh2d % OutputActive = .FALSE.

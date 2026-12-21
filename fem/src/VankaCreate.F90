@@ -61,7 +61,13 @@
       A % Values => A % ILUValues
 
       Parallel = ParEnv % Pes > 1
-      IF ( Parallel ) Parallel = Parallel .AND. .NOT. A % ParallelInfo % NothingShared
+      ! In a parallel solve A is the inside part of the splitted matrix, which
+      ! has no ParallelInfo of its own (and is never made for a system that
+      ! shares nothing).
+      IF ( Parallel ) THEN
+        IF ( ASSOCIATED( A % ParallelInfo ) ) &
+            Parallel = .NOT. A % ParallelInfo % NothingShared
+      END IF
 
       IF (.NOT. Parallel ) THEN
         IF( ASSOCIATED( A % ILUCols ) ) THEN
@@ -193,21 +199,19 @@
        END DO
 
        totcnt = SUM(cnt)
-       CALL CheckBuffer( ParEnv % PEs*(1+MPI_BSEND_OVERHEAD) + 4*totcnt + &
-                  3*COUNT(cnt/=0)*MPI_BSEND_OVERHEAD)
 
        DO i=0,ParEnv % PEs-1
          IF ( ParEnv % IsNeighbour(i+1) ) THEN
-           CALL MPI_BSEND( cnt(i), 1, MPI_INTEGER, &
+           CALL ElmerBsend( cnt(i), 1, MPI_INTEGER, &
                i, 7001, ELMER_COMM_WORLD, ierr )
            IF ( cnt(i)>0 ) THEN
-             CALL MPI_BSEND( Buf(i) % grow, cnt(i), MPI_INTEGER, &
+             CALL ElmerBsend( Buf(i) % grow, cnt(i), MPI_INTEGER, &
                  i, 7002, ELMER_COMM_WORLD, ierr )
 
-             CALL MPI_BSEND( Buf(i) % gcol, cnt(i), MPI_INTEGER, &
+             CALL ElmerBsend( Buf(i) % gcol, cnt(i), MPI_INTEGER, &
                  i, 7003, ELMER_COMM_WORLD, ierr )
 
-             CALL MPI_BSEND( Buf(i) % gval, cnt(i), MPI_DOUBLE_PRECISION, &
+             CALL ElmerBsend( Buf(i) % gval, cnt(i), MPI_DOUBLE_PRECISION, &
                  i, 7004, ELMER_COMM_WORLD, ierr )
            END IF
          END IF
@@ -286,6 +290,13 @@
        A % Values => TotValues
      END IF
 
+
+     ! In parallel the filled factors of modes > 0 are cut back to the pattern
+     ! of A. Mode 1 survives that, the larger blocks of modes 2 and up do not.
+     IF( Parallel .AND. VankaMode >= 2 ) THEN
+       CALL Warn('VankaCreate','Vanka mode '//I2S(VankaMode)//&
+           ' loses most of its fill in parallel and may not converge, consider mode 0 or 1!')
+     END IF
 
      SELECT CASE(VankaMode)
 
@@ -612,12 +623,26 @@
        IF(ASSOCIATED(A % ILUCols)) DEALLOCATE(A % ILUCols)
        IF(ASSOCIATED(A % ILURows)) DEALLOCATE(A % ILURows)
 
-       A % ILUValues => B % Values
-       A % ILUCols => B % Cols
-       A % ILURows => B % Rows
+       IF( Parallel ) THEN
+         ! The parallel glue and VankaPrec read ILUValues in the pattern of A
+         ! (the splitted matrices have no room for fill), so keep only the
+         ! entries of B that fall into it.
+         ALLOCATE( A % ILUValues(SIZE(A % Values)) )
+         A % ILUValues = 0.0_dp
+         DO i=1,B % NumberOfRows
+           DO j=B % Rows(i),B % Rows(i+1)-1
+             k = CRS_Search( Rows(i+1)-Rows(i), Cols(Rows(i):Rows(i+1)-1), B % Cols(j) )
+             IF( k > 0 ) A % ILUValues(Rows(i)+k-1) = B % Values(j)
+           END DO
+         END DO
+       ELSE
+         A % ILUValues => B % Values
+         A % ILUCols => B % Cols
+         A % ILURows => B % Rows
 
-       ! Nullify these so that they won't be destroyed
-       NULLIFY( B % Values, B % Cols, B % Rows)
+         ! Nullify these so that they won't be destroyed
+         NULLIFY( B % Values, B % Cols, B % Rows)
+       END IF
        CALL FreeMatrix( B )
      END IF
 
@@ -924,20 +949,18 @@
        END DO
 
        totcnt = SUM(cnt)
-       CALL CheckBuffer( ParEnv % PEs*(1+MPI_BSEND_OVERHEAD) + 4*totcnt + &
-                  3*COUNT(cnt/=0)*MPI_BSEND_OVERHEAD)
 
        DO i=0,ParEnv % PEs-1
          IF ( ParEnv % IsNeighbour(i+1) ) THEN
-           CALL MPI_BSEND( cnt(i), 1, MPI_INTEGER, i, 7001, ELMER_COMM_WORLD, ierr )
+           CALL ElmerBsend( cnt(i), 1, MPI_INTEGER, i, 7001, ELMER_COMM_WORLD, ierr )
            IF ( cnt(i)>0 ) THEN
-             CALL MPI_BSEND( Buf(i) % grow, cnt(i), MPI_INTEGER, &
+             CALL ElmerBsend( Buf(i) % grow, cnt(i), MPI_INTEGER, &
                  i, 7002, ELMER_COMM_WORLD, ierr )
 
-             CALL MPI_BSEND( Buf(i) % gcol, cnt(i), MPI_INTEGER, &
+             CALL ElmerBsend( Buf(i) % gcol, cnt(i), MPI_INTEGER, &
                  i, 7003, ELMER_COMM_WORLD, ierr )
 
-             CALL MPI_BSEND( Buf(i) % gval, cnt(i), MPI_DOUBLE_PRECISION, &
+             CALL ElmerBsend( Buf(i) % gval, cnt(i), MPI_DOUBLE_PRECISION, &
                  i, 7004, ELMER_COMM_WORLD, ierr )
            END IF
          END IF

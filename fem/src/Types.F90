@@ -462,7 +462,23 @@ MODULE Types
   TYPE GlueTableT
      INTEGER, DIMENSION(:), POINTER :: Rows=>NULL(), &
                 Cols=>NULL(), Inds=>NULL(), RowOwner=>NULL()
+     ! Position of each interface entry in its IfMatrix/NbsIfMatrix block
+     ! (0 = not present), located once on the first glue.
+     INTEGER, DIMENSION(:), POINTER :: IfPos=>NULL()
   END TYPE GlueTableT
+
+  ! Where the interface block values received from one neighbour go in
+  ! GlueFinalize, together with the structure they were computed for.
+  TYPE GlueRecvCacheT
+     LOGICAL :: Valid = .FALSE.
+     INTEGER, ALLOCATABLE :: Rows(:), Cols(:), GRows(:)
+     ! >0: position in IfMatrix, <0: minus position in InsideMatrix,
+     ! 0: skipped, GLUE_NOT_FOUND: inside entry that does not exist
+     INTEGER, ALLOCATABLE :: Pos(:)
+     ! Rows that could not be placed at all
+     LOGICAL, ALLOCATABLE :: RowMissing(:)
+  END TYPE GlueRecvCacheT
+  INTEGER, PARAMETER :: GLUE_NOT_FOUND = -HUGE(1)
 
 
   TYPE VecIndicesT
@@ -537,6 +553,9 @@ MODULE Types
      INTEGER, ALLOCATABLE :: MVRequests(:)
      INTEGER, ALLOCATABLE :: MVSendRequests(:)
      TYPE(MVPackT), ALLOCATABLE :: MVPack(:)
+     TYPE(GlueRecvCacheT), ALLOCATABLE :: GlueRecv(:)
+     ! Interface block structure already sent to the neighbours
+     LOGICAL :: IfStructSent = .FALSE.
   END TYPE SplittedMatrixT
 
 

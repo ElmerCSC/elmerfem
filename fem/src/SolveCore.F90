@@ -2091,7 +2091,7 @@ CONTAINS
 
         INTEGER, ALLOCATABLE :: rRows(:),rSize(:),cBuf(:)
         REAL(KIND=dp), ALLOCATABLE :: vBuf(:)
-        INTEGER :: status(MPI_STATUS_SIZE),ierr,i,j,k,l,lrow,you,rcnt,proc,totcnt,totnnz
+        INTEGER :: status(MPI_STATUS_SIZE),ierr,i,j,k,l,lrow,you,rcnt,proc
 
         TYPE SendStuff_t
           INTEGER, ALLOCATABLE :: Size(:), Rows(:)
@@ -2224,34 +2224,23 @@ CONTAINS
             END DO
           END DO
 
-          ! Ensure the MPI buffered-send pool is large enough for this loop's
-          ! traffic: call CheckBuffer, similarily to RocSolver
-          totcnt = SUM(AC % SendTo)
-          totnnz = 0
-          DO i=1,ParEnV % PEs
-            IF(i-1==me .OR. .NOT. ParEnv % IsNeighbour(i)) CYCLE
-            IF(AC % SendTo(i)>0) totnnz = totnnz + SUM(SendStuff(i) % Size)
-          END DO
-          CALL CheckBuffer( ParEnv % PEs*(1+MPI_BSEND_OVERHEAD) + 2*totcnt + 3*totnnz + &
-                     (3*COUNT(AC % SendTo/=0) + 2*totcnt)*MPI_BSEND_OVERHEAD )
-
           DO i=1,ParEnV % PEs
             IF(i-1==me .OR. .NOT. ParEnv % IsNeighbour(i)) CYCLE
 
-            CALL MPI_BSEND(AC % SendTo(i),1,MPI_INTEGER,i-1,1200,ELMER_COMM_WORLD, ierr)
+            CALL ElmerBsend(AC % SendTo(i),1,MPI_INTEGER,i-1,1200,ELMER_COMM_WORLD, ierr)
             IF(AC % SendTo(i)==0) CYCLE
 
-            CALL MPI_BSEND(AC % APerm(SendStuff(i) % Rows),AC % SendTo(i),MPI_INTEGER,i-1, &
+            CALL ElmerBsend(AC % APerm(SendStuff(i) % Rows),AC % SendTo(i),MPI_INTEGER,i-1, &
                           1201,ELMER_COMM_WORLD,ierr )
 
-            CALL MPI_BSEND( SendStuff(i) % Size,AC % SendTo(i),MPI_INTEGER,i-1, &
+            CALL ElmerBsend( SendStuff(i) % Size,AC % SendTo(i),MPI_INTEGER,i-1, &
                           1202,ELMER_COMM_WORLD,ierr )
             DO j=1,AC % SendTo(i)
               k = SendStuff(i) % Rows(j)
-              CALL MPI_BSEND(AC % APerm(A % Cols(A % Rows(k):A % Rows(k+1)-1)),SendStuff(i) % Size(j), &
+              CALL ElmerBsend(AC % APerm(A % Cols(A % Rows(k):A % Rows(k+1)-1)),SendStuff(i) % Size(j), &
                          MPI_INTEGER,i-1, 1203,ELMER_COMM_WORLD, ierr )
 
-              CALL MPI_BSEND(A % Values(A % Rows(k):A % Rows(k+1)-1),SendStuff(i) % Size(j), &
+              CALL ElmerBsend(A % Values(A % Rows(k):A % Rows(k+1)-1),SendStuff(i) % Size(j), &
                       MPI_DOUBLE_PRECISION,i-1,1204,ELMER_COMM_WORLD, ierr )
             END DO
           END DO
@@ -2360,23 +2349,12 @@ CONTAINS
                 Bm % Values(AC % LocalMap(j)) = Bm % Values(AC % LocalMap(j)) + A % Values(j)
           END DO
 
-          totnnz = 0
-          k = 0
-          DO i=1,ParEnv % PEs
-            nsend = SIZE(AC % SendIdx(i) % Ind)
-            IF(nsend>0) THEN
-              totnnz = totnnz + nsend
-              k = k+1
-            END IF
-          END DO
-          CALL CheckBuffer( 2*totnnz + (1+k)*MPI_BSEND_OVERHEAD )
-
           DO i=1,ParEnv % PEs
             nsend = SIZE(AC % SendIdx(i) % Ind)
             IF( nsend==0 ) CYCLE
             ALLOCATE(sbuf(nsend))
             sbuf = A % Values(AC % SendIdx(i) % Ind)
-            CALL MPI_BSEND(sbuf,nsend,MPI_DOUBLE_PRECISION,i-1,1210, &
+            CALL ElmerBsend(sbuf,nsend,MPI_DOUBLE_PRECISION,i-1,1210, &
                 ELMER_COMM_WORLD,ierr)
             DEALLOCATE(sbuf)
           END DO
@@ -2784,21 +2762,20 @@ CONTAINS
             buf_size = buf_size + A % Rows(i+1) - A % Rows(i)
           END IF
         END DO
-        CALL CheckBuffer(ParEnv % PEs*(4+4*MPI_BSEND_OVERHEAD) + 4*buf_size)
 
         ! Send data to neighbours
         ! -----------------------
         DO proc=0,procs-1
           IF(proc==me .OR. .NOT. ParEnv % IsNeighbour(proc+1)) CYCLE
 
-          CALL MPI_BSEND(SendTo(proc),1,xmpi_int,proc,1200,xmpi_comm,ierr)
+          CALL ElmerBsend(SendTo(proc),1,xmpi_int,proc,1200,xmpi_comm,ierr)
           IF(Sendto(proc)==0) CYCLE
 
           ibuf = aPerm(SendStuff(proc) % Rows)
-          CALL MPI_BSEND(ibuf,SendTo(proc),xmpi_int,proc,1201,xmpi_comm,ierr)
+          CALL ElmerBsend(ibuf,SendTo(proc),xmpi_int,proc,1201,xmpi_comm,ierr)
 
           ibuf = SendStuff(proc) % Size
-          CALL MPI_BSEND(ibuf,SendTo(proc),xmpi_int,proc,1202,xmpi_comm,ierr)
+          CALL ElmerBsend(ibuf,SendTo(proc),xmpi_int,proc,1202,xmpi_comm,ierr)
 
           DO j=1,SendTo(proc)
             k = SendStuff(proc) % Rows(j)
@@ -2806,9 +2783,9 @@ CONTAINS
             dBuf = A % Values(A % Rows(k):A % Rows(k+1)-1)
             iBuf = aPerm(A % Cols(A % Rows(k):A % Rows(k+1)-1))
             CALL SortF(l, ibuf, dbuf)
-            CALL MPI_BSEND(dBuf,l,xmpi_dbl,proc,1203,xmpi_comm,ierr)
+            CALL ElmerBsend(dBuf,l,xmpi_dbl,proc,1203,xmpi_comm,ierr)
             IF (Rmatrix % Format == MATRIX_LIST ) THEN
-              CALL MPI_BSEND(iBuf,l,xmpi_int,proc,1204,xmpi_comm,ierr)
+              CALL ElmerBsend(iBuf,l,xmpi_int,proc,1204,xmpi_comm,ierr)
             END IF
           END DO
         END DO

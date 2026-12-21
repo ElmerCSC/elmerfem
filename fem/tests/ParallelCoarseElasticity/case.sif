@@ -1,7 +1,8 @@
 ! Deflated coarse correction of the parallel block Jacobi preconditioner
 ! for a clamped plane strain beam. The elasticity solver makes the rigid
 ! body modes (here one rotation per partition, besides the translations)
-! part of the coarse space by default.
+! part of the coarse space by default. The coarse matrix is factored by
+! MUMPS on two of the four ranks (densely on all if Elmer lacks MUMPS).
 
 Header
   Mesh DB "." "beam"
@@ -46,6 +47,7 @@ Solver 1
   Linear System Convergence Tolerance = 1.0e-8
   Linear System Preconditioning = ILU0
   Linear System Coarse Correction = Deflated
+  Linear System Coarse Solver Partitions = Integer 2
   Nonlinear System Consistent Norm = True
 End
 

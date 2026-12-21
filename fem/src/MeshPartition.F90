@@ -1217,7 +1217,6 @@ CONTAINS
 
     tot_send = tot_send * 2 !(send and receive?)
     PRINT *,ParEnv % MyPE,' tot send: ',tot_send
-    CALL CheckBuffer(tot_send)
 
     CALL MPI_Waitall(NNeighParts*4, stats, MPI_STATUSES_IGNORE, ierr)
     stats = MPI_REQUEST_NULL
@@ -2650,8 +2649,6 @@ CONTAINS
     RecPack(1:n) % bcpos = 0
 
 
-    CALL CheckBuffer( nl + ni*4 + nr*8 + (NoPartitions-1)* ( 4*2 + &
-         2*MPI_BSEND_OVERHEAD ) )
 
 
     ! Should we communicate element owner index
@@ -2668,11 +2665,11 @@ CONTAINS
     ALLOCATE( Requests(NoPartitions) )
     DO i=1,NoPartitions
       IF( i-1 == ParEnv % Mype ) CYCLE
-      CALL MPI_BSEND( SentPack(i) % icount, 1, MPI_INTEGER, i-1, &
+      CALL ElmerBsend( SentPack(i) % icount, 1, MPI_INTEGER, i-1, &
            1000, ELMER_COMM_WORLD, ierr )
-      CALL MPI_BSEND( SentPack(i) % rcount, 1, MPI_INTEGER, i-1, &
+      CALL ElmerBsend( SentPack(i) % rcount, 1, MPI_INTEGER, i-1, &
            1001, ELMER_COMM_WORLD, ierr )
-      CALL MPI_BSEND( SentPack(i) % lcount, 1, MPI_INTEGER, i-1, &
+      CALL ElmerBsend( SentPack(i) % lcount, 1, MPI_INTEGER, i-1, &
            1002, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -2729,11 +2726,11 @@ CONTAINS
     DO i=1,NoPartitions
       IF( i-1 == ParEnv % Mype ) CYCLE
       IF( SentPack(i) % icount > 5 ) THEN
-        CALL MPI_BSEND( SentPack(i) % idata, SentPack(i) % icount, MPI_INTEGER, i-1, &
+        CALL ElmerBsend( SentPack(i) % idata, SentPack(i) % icount, MPI_INTEGER, i-1, &
              1003, ELMER_COMM_WORLD, ierr )
-        CALL MPI_BSEND( SentPack(i) % rdata, SentPack(i) % rcount, MPI_DOUBLE_PRECISION, i-1, &
+        CALL ElmerBsend( SentPack(i) % rdata, SentPack(i) % rcount, MPI_DOUBLE_PRECISION, i-1, &
              1004, ELMER_COMM_WORLD, ierr )
-        CALL MPI_BSEND( SentPack(i) % ldata, SentPack(i) % lcount, MPI_LOGICAL, i-1, &
+        CALL ElmerBsend( SentPack(i) % ldata, SentPack(i) % lcount, MPI_LOGICAL, i-1, &
              1005, ELMER_COMM_WORLD, ierr )
       END IF
     END DO

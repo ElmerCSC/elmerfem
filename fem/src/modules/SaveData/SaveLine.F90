@@ -806,7 +806,7 @@ CONTAINS
                   1000, ELMER_COMM_WORLD, status, ierr )
             END DO
           ELSE
-            CALL MPI_BSEND( NoData, 1, MPI_INTEGER, SavePart, &
+            CALL ElmerBsend( NoData, 1, MPI_INTEGER, SavePart, &
                 1000, ELMER_COMM_WORLD, ierr )
           END IF
           CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
@@ -860,11 +860,11 @@ CONTAINS
             tmpLabelData(1:j,1:NoLabels) = LabelData(1:j,1:NoLabels)
             tmpResultData(1:j,1:NoResults) = ResultData(1:j,1:NoResults)
 
-            CALL MPI_BSEND( tmpPosData, j, MPI_DOUBLE_PRECISION, SavePart, &
+            CALL ElmerBsend( tmpPosData, j, MPI_DOUBLE_PRECISION, SavePart, &
                 1001, ELMER_COMM_WORLD, ierr )
-            CALL MPI_BSEND( tmpLabelData, j*NoLabels, MPI_INTEGER, SavePart, &
+            CALL ElmerBsend( tmpLabelData, j*NoLabels, MPI_INTEGER, SavePart, &
                 1002, ELMER_COMM_WORLD, ierr )
-            CALL MPI_BSEND( tmpResultData, j*NoResults, MPI_DOUBLE_PRECISION, SavePart, &
+            CALL ElmerBsend( tmpResultData, j*NoResults, MPI_DOUBLE_PRECISION, SavePart, &
                 1003, ELMER_COMM_WORLD, ierr )
             DEALLOCATE(tmpPosData, tmpLabelData, tmpResultData,STAT=istat)
             IF( istat /= 0 ) THEN

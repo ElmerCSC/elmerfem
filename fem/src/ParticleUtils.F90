@@ -1267,7 +1267,7 @@ RETURN
     END DO
 
     DO i=1,NoPartitions
-      CALL MPI_BSEND( ExcInfo(i) % n, 1, MPI_INTEGER, Neigh(i), &
+      CALL ElmerBsend( ExcInfo(i) % n, 1, MPI_INTEGER, Neigh(i), &
           1000, ELMER_COMM_WORLD, ierr )
     END DO
     CALL MPI_WaitAll( NoPartitions, Requests, MPI_STATUSES_IGNORE, ierr )
@@ -1372,7 +1372,6 @@ RETURN
 
 
     n = 2*(n + 2*ncomp + MPI_BSEND_OVERHEAD*2*NoPartitions)
-    CALL CheckBuffer(n)
 
     CALL Info(Caller,'Size of data buffer: ' &
         //I2S(n),Level=12)
@@ -1384,7 +1383,7 @@ RETURN
       n = ExcInfo(j) % n
       IF ( n<=0 ) CYCLE
 
-      CALL MPI_BSEND( ExcInfo(j) % Gindex, n, MPI_INTEGER, Neigh(j), &
+      CALL ElmerBsend( ExcInfo(j) % Gindex, n, MPI_INTEGER, Neigh(j), &
           1001, ELMER_COMM_WORLD, ierr )
 
       ALLOCATE(Buf(dim*n*ncomp))
@@ -1443,7 +1442,7 @@ RETURN
         Var => Var % Next
       END DO
 
-      CALL MPI_BSEND( Buf, m, MPI_DOUBLE_PRECISION, &
+      CALL ElmerBsend( Buf, m, MPI_DOUBLE_PRECISION, &
           Neigh(j), 1002, ELMER_COMM_WORLD, ierr )
 
       DEALLOCATE(Buf)
@@ -1466,7 +1465,7 @@ RETURN
             BufInt(m) = Particles % Partition(ExcInfo(j) % Particles(l))
          END DO
         END IF
-        CALL MPI_BSEND( BufInt, m, MPI_INTEGER, Neigh(j), 1003, ELMER_COMM_WORLD, ierr )
+        CALL ElmerBsend( BufInt, m, MPI_INTEGER, Neigh(j), 1003, ELMER_COMM_WORLD, ierr )
 
         DEALLOCATE(BufInt)
       END IF
@@ -1812,7 +1811,7 @@ RETURN
     !--------------------------
     DO i=1,NoPartitions
       IF( i-1 == ParEnv % MyPe ) CYCLE
-      CALL MPI_BSEND( SentParts(i), 1, MPI_INTEGER, i-1, &
+      CALL ElmerBsend( SentParts(i), 1, MPI_INTEGER, i-1, &
           1000, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -1837,7 +1836,6 @@ RETURN
         //I2S(nReceived),Level=12)
 
     n = 2*(dofs*n + MPI_BSEND_OVERHEAD*2*NoPartitions)
-    CALL CheckBuffer(n)
 
     CALL Info('ParticleAdvectParallel','Buffer size for sending and receiving: ' &
         //I2S(n),Level=14)
@@ -1879,10 +1877,10 @@ RETURN
         END IF
       END DO
 
-      CALL MPI_BSEND( SentInt, m, MPI_INTEGER, j-1, &
+      CALL ElmerBsend( SentInt, m, MPI_INTEGER, j-1, &
           1001, ELMER_COMM_WORLD, ierr )
 
-      CALL MPI_BSEND( SentReal, dofs*m, MPI_DOUBLE_PRECISION, j-1, &
+      CALL ElmerBsend( SentReal, dofs*m, MPI_DOUBLE_PRECISION, j-1, &
           1002, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -5167,7 +5165,7 @@ RETURN
     END DO
 
     DO i=1,NoPartitions
-      CALL MPI_BSEND( Info(i) % n, 1, MPI_INTEGER, Neigh(i), &
+      CALL ElmerBsend( Info(i) % n, 1, MPI_INTEGER, Neigh(i), &
           2000, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -5202,7 +5200,6 @@ RETURN
       n = n + Info(i) % n
     END DO
     n = 2*(n+2*(2*n*dim+n) + MPI_BSEND_OVERHEAD*2*NoPartitions)
-    CALL CheckBuffer(n)
 
     ! Send particles:
     ! ---------------
@@ -5210,7 +5207,7 @@ RETURN
       n = Info(j) % n
       IF ( n<=0 ) CYCLE
 
-      CALL MPI_BSEND( Info(j) % Gindex, n, MPI_INTEGER, &
+      CALL ElmerBsend( Info(j) % Gindex, n, MPI_INTEGER, &
           Neigh(j), 2001, ELMER_COMM_WORLD, ierr )
 
       ALLOCATE(Buf(2*n*dim+n))
@@ -5233,7 +5230,7 @@ RETURN
           END DO
         END DO
       END IF
-      CALL MPI_BSEND( Buf, m, MPI_DOUBLE_PRECISION, &
+      CALL ElmerBsend( Buf, m, MPI_DOUBLE_PRECISION, &
           Neigh(j), 2002, ELMER_COMM_WORLD, ierr )
       DEALLOCATE(Buf)
     END DO

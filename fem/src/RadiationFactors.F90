@@ -4083,8 +4083,8 @@
 
            DO i=0,ParEnv % PEs-1
              IF (i==ParEnv % myPE .OR. .NOT.ActiveTasks(i) ) CYCLE
-             CALL MPI_BSEND(SendInfo,n,MPI_INTEGER,i,12006,ELMER_COMM_WORLD,ierr)
-             CALL MPI_BSEND(x,n,MPI_DOUBLE_PRECISION,i,12007,ELMER_COMM_WORLD,ierr)
+             CALL ElmerBsend(SendInfo,n,MPI_INTEGER,i,12006,ELMER_COMM_WORLD,ierr)
+             CALL ElmerBsend(x,n,MPI_DOUBLE_PRECISION,i,12007,ELMER_COMM_WORLD,ierr)
            END DO
          ELSE
            ALLOCATE(RecvInfo(n), y(n))

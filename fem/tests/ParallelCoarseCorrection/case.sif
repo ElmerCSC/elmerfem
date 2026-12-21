@@ -2,7 +2,9 @@
 ! preconditioners of the parallel Krylov solvers. The same Poisson problem
 ! is solved with each, and every solver should give the same solution:
 !  1) deflated coarse correction, CG + ILU0
-!  2) additive coarse correction, CG + incomplete Cholesky
+!  2) additive coarse correction, CG + incomplete Cholesky, the coarse
+!     matrix factored densely on every rank (the others use MUMPS when
+!     Elmer has it)
 !  3) deflated coarse correction with two block Jacobi steps, CG + ILU0
 !  4) restricted Schwarz + deflated, GCR + ILU0, no symmetry assumed
 !    (the coarse part from a stored Z^T A of the nonsymmetric matrix)
@@ -64,6 +66,7 @@ Solver 2
   Linear System Preconditioning = ILU0
   Linear System Symmetric ILU = True
   Linear System Coarse Correction = Additive
+  Linear System Coarse Solver = String dense
   Nonlinear System Consistent Norm = True
 End
 

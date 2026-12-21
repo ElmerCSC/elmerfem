@@ -1480,9 +1480,7 @@ CONTAINS
        Send_Ind(n_NodeInd+1:n_NodeInd+n) = cPerm(Element % NodeIndexes)
        n_NodeInd = n_NodeInd + n
      END DO
-     CALL CheckBuffer(ParEnv % PEs*(4*RadiationSurfaces+n_NodeInd+8*n_Coord+MPI_BSEND_OVERHEAD))
    ELSE
-     CALL CheckBuffer(1024+MPI_BSEND_OVERHEAD) ! just something
    END IF
 
    ! Distribute the extracted information
@@ -1490,12 +1488,12 @@ CONTAINS
    DO i=0,nprocs-1
      IF (i==ParEnv % myPE) CYCLE
 
-     CALL MPI_BSEND( RadiationSurfaces,1,MPI_INTEGER,i,12000,ELMER_COMM_WORLD,ierr )
+     CALL ElmerBsend( RadiationSurfaces,1,MPI_INTEGER,i,12000,ELMER_COMM_WORLD,ierr )
      IF ( RadiationSurfaces>0 ) THEN
-       CALL MPI_BSEND( Send_Info,4*RadiationSurfaces,MPI_INTEGER,i,12001,ELMER_COMM_WORLD,ierr )
-       CALL MPI_BSEND( Send_Ind, n_NodeInd,MPI_INTEGER,i,12002,ELMER_COMM_WORLD,ierr )
-       CALL MPI_BSEND( Send_Nbr,n_Coord,MPI_INTEGER,i,12003,ELMER_COMM_WORLD,ierr )
-       CALL MPI_BSEND( Send_Coord,3*n_Coord,MPI_DOUBLE_PRECISION,i,12004,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Info,4*RadiationSurfaces,MPI_INTEGER,i,12001,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Ind, n_NodeInd,MPI_INTEGER,i,12002,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Nbr,n_Coord,MPI_INTEGER,i,12003,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Coord,3*n_Coord,MPI_DOUBLE_PRECISION,i,12004,ELMER_COMM_WORLD,ierr )
      END IF
    END DO
 
@@ -1989,9 +1987,7 @@ CONTAINS
      END IF
 
      IF( CommI >= 0) THEN
-       CALL CheckBuffer( nn*6*n )
      ELSE
-       CALL CheckBuffer( nn*3*n )
      END IF
 
      ii = 0
@@ -2021,13 +2017,13 @@ CONTAINS
      DO i=1, nn
        j = fneigh(i)
        ! Sent size data
-       CALL MPI_BSEND( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
        IF( ii(i) > 0 ) THEN
          ! Sent the global index
-         CALL MPI_BSEND( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
          IF( CommI >= 0 ) THEN
            ! Sent the value of the integer tag, if requested
-           CALL MPI_BSEND( s_i(1:ii(i),i),ii(i),MPI_INTEGER,j-1,112,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( s_i(1:ii(i),i),ii(i),MPI_INTEGER,j-1,112,ELMER_COMM_WORLD,ierr )
          END IF
        END IF
      END DO
@@ -6225,7 +6221,6 @@ END SUBROUTINE FindNeighbourNodes
       n = COUNT(Perm > 0 .AND. Mesh % ParallelInfo % GInterface)
       ALLOCATE( s_e(n, nn ), r_e(n) )
 
-      CALL CheckBuffer( nn*3*n )
 
       ii = 0
       DO i=1, Mesh % NumberOfNodes
@@ -6245,9 +6240,9 @@ END SUBROUTINE FindNeighbourNodes
 
       DO i=1, nn
         j = fneigh(i)
-        CALL MPI_BSEND( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
+        CALL ElmerBsend( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
         IF( ii(i) > 0 ) THEN
-          CALL MPI_BSEND( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
+          CALL ElmerBsend( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
         END IF
       END DO
 
@@ -7705,11 +7700,11 @@ CONTAINS
        DO i=1,ParEnv % PEs
          IF(.NOT. isNeighbour(i)) CYCLE
 
-         CALL MPI_BSEND( cnt(i),1,MPI_INTEGER,i-1,1310,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( cnt(i),1,MPI_INTEGER,i-1,1310,ELMER_COMM_WORLD,ierr )
          IF(cnt(i)>0) THEN
-           CALL MPI_BSEND( buf(i) % gdof,cnt(i),MPI_INTEGER,i-1,1311,ELMER_COMM_WORLD,ierr )
-           CALL MPI_BSEND( buf(i) % ival,cnt(i),MPI_INTEGER,i-1,1312,ELMER_COMM_WORLD,ierr )
-           CALL MPI_BSEND( buf(i) % dval,cnt(i),MPI_DOUBLE_PRECISION,i-1,1313,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf(i) % gdof,cnt(i),MPI_INTEGER,i-1,1311,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf(i) % ival,cnt(i),MPI_INTEGER,i-1,1312,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf(i) % dval,cnt(i),MPI_DOUBLE_PRECISION,i-1,1313,ELMER_COMM_WORLD,ierr )
          END IF
        END DO
      END SUBROUTINE SendInterface
