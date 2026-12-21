@@ -972,8 +972,18 @@ CONTAINS
 
       IF(AmsANY) THEN
         BLOCK
-          COMPLEX(KIND=dp) :: am, aw, ac, atot(3,3)
+          COMPLEX(KIND=dp) :: am, aw, ac, atot(3,3), cm, cc
           INTEGER :: idim, jdim
+
+          ! Scale the AMS matrices like the damped preconditioner matrix PREC:
+          ! the mass term gets (1-PDC) and, unless the damping is mass-proportional,
+          ! the curl, grad-div and conductivity terms get (1+PDC).
+          cm = 1.0_dp
+          cc = 1.0_dp
+          IF (HasPrecDampCoeff .AND. .NOT. CurlCurlPrec) THEN
+            cm = 1.0_dp - PrecDampCoeff
+            IF (.NOT. MassProportional) cc = 1.0_dp + PrecDampCoeff
+          END IF
 
           aw = 0.0_dp
           ac = 0.0_dp
@@ -983,14 +993,10 @@ CONTAINS
           DO p = 1,n
             DO q = 1,n
               IF(.NOT. LowFrequencyModel ) THEN
-                aw = -Omega**2 * Eps * Basis(q) * Basis(p)
-
-                IF (HasPrecDampCoeff .AND. MassProportional ) THEN
-                  aw = aw * (1 - PrecDampCoeff)
-                END IF
+                aw = -Omega**2 * Eps * Basis(q) * Basis(p) * cm
               END IF
               IF(ConductorBody) THEN
-                ac = -im * Omega * Cond * Basis(p) * Basis(q)
+                ac = -im * Omega * Cond * Basis(p) * Basis(q) * cc
               END IF
               
               IF( ASSOCIATED( AmsMat ) ) THEN
@@ -1009,19 +1015,11 @@ CONTAINS
                   atot(3,3) = dBasisdx(q,1) * dBasisdx(p,1) + dBasisdx(q,2) * dBasisdx(p,2)
 
                   ! Multiply after creating the curl-curl because of so many terms...
-                  atot = weight * muinv * atot
-
-                  IF (HasPrecDampCoeff .AND. .NOT. MassProportional) THEN
-                    atot = atot * (1.0 + PrecDampCoeff)
-                  END IF
+                  atot = weight * muinv * cc * atot
                 ELSE
                   ! grad-div operator
-                  am = muinv * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                  am = muinv * cc * SUM(dBasisdx(p,:)*dBasisdx(q,:))
                   atot = 0.0_dp
-
-                  IF(HasPrecDampCoeff .AND. .NOT. MassProportional) THEN
-                    am = am * (1.0 + PrecDampCoeff)
-                  END IF
                 END IF
 
                 IF( AmsMonolithic ) THEN
@@ -1040,11 +1038,12 @@ CONTAINS
               END IF
 
               IF( ASSOCIATED( AmsScalMat ) ) THEN
-                am = -omega**2 * eps  * SUM(dBasisdx(p,:)*dBasisdx(q,:))
-                ac = -im * Omega * Cond * SUM(dBasisdx(p,:)*dBasisdx(q,:))
-                IF(HasPrecDampCoeff .AND. .NOT. MassProportional) THEN
-                  am = am * (1.0 + PrecDampCoeff)
-                END IF
+                am = 0.0_dp
+                ac = 0.0_dp
+                IF(.NOT. LowFrequencyModel ) &
+                    am = -omega**2 * eps * cm * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                IF(ConductorBody) &
+                    ac = -im * Omega * Cond * cc * SUM(dBasisdx(p,:)*dBasisdx(q,:))
                 AmsSTIFF2(p,q) = AmsSTIFF2(p,q) + weight * ( am + ac )
               END IF
             END DO
@@ -1665,7 +1664,12 @@ CONTAINS
 
       IF(AmsAny) THEN
         BLOCK
-          COMPLEX(KIND=dp) :: ar, atot
+          COMPLEX(KIND=dp) :: ar, atot, cc
+
+          ! The boundary terms enter PREC scaled by (1+PDC) unless the damping
+          ! is mass-proportional or the curl-curl preconditioner is used.
+          cc = 1.0_dp
+          IF (PrecMatrix .AND. .NOT. (MassProportional .OR. CurlCurlPrec)) cc = 1.0_dp + PrecDampCoeff
 
           IF( AmsCurlCurlForm ) THEN
             Normal = Normalvector(Element, Nodes, IP % U(t), IP % V(t), .TRUE.)
@@ -1673,7 +1677,7 @@ CONTAINS
             
           DO p = 1,n
             DO q = 1,n
-              ar = -muinv * B * Basis(q) * Basis(p)
+              ar = -muinv * B * cc * Basis(q) * Basis(p)
               atot = ar * weight
 
               IF( ASSOCIATED( AmsMat ) ) THEN
@@ -1689,7 +1693,7 @@ CONTAINS
                         TrialVec(i) = Basis(q)
                         TrialVec = CrossProduct(TrialVec, Normal)
                         AmsSTIFF(dim*(p-1)+j, dim*(q-1)+i) = AmsSTIFF(dim*(p-1)+j, dim*(q-1)+i)  &
-                            - muinv * B * SUM(TestVec(:) * TrialVec(:)) * Weight
+                            - muinv * B * cc * SUM(TestVec(:) * TrialVec(:)) * Weight
                       END DO
                     END DO
                   ELSE
@@ -1703,7 +1707,7 @@ CONTAINS
               END IF
 
               IF(ASSOCIATED(AmsScalMat)) THEN
-                AmsSTIFF2(p,q) = AmsSTIFF2(p,q) - weight * muinv * B * SUM( dBasisdx(p,:) * dBasisdx(q,:) )
+                AmsSTIFF2(p,q) = AmsSTIFF2(p,q) - weight * muinv * B * cc * SUM( dBasisdx(p,:) * dBasisdx(q,:) )
               END IF
 
             END DO
