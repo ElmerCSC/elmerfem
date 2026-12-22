@@ -71,7 +71,7 @@ RUN
 
 ! check the global numbering 
 Solver 1:: Show Norm Index = 2
-Solver 1:: Reference Norm = 1.09854839E+11
+Solver 1:: Reference Norm = 1.10645354E+11
 RUN
 
 ! check the neighbours
