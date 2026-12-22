@@ -25,11 +25,17 @@
 ! *
 ! *  Solves
 ! *    div(sigma(T) grad V) = 0
-! *    rho c_p dT/dt - div(k grad T) = sigma(T) |grad V|^2 + Q - h_v (T - T_bath)
+! *    rho c_p dT/dt - div(k grad T) = sigma(T) |grad V|^2 + Q
+! *        - h_v (T - T_bath) - beta (T^4 - T_bath^4)
 ! *  with a smooth normal fraction
 ! *    f_n(T) = 1/2 (1 + tanh((T - T_c) / w)).
-! *  The normal and superconducting conductivities are combined as
-! *    sigma(T) = sigma_n f_n + sigma_s (1 - f_n).
+! *  Conductivity is interpolated as
+! *    sigma(T) = sigma_n f_n + sigma_s (1 - f_n)              (Conductivity)
+! *  or as linear resistivity, harmonic conductivity,
+! *    sigma(T) = [(1 - f_n) / sigma_s + f_n / sigma_n]^(-1)  (Resistivity).
+! *  The Resistivity law places the 50-percent Joule midpoint at T_c for
+! *  high conductivity contrast; the Conductivity default is retained for
+! *  existing input files.
 ! *
 ! *  The system is solved as a strongly coupled two-field problem
 ! *  (Temperature, Potential) with a Newton tangent including the Joule
@@ -37,12 +43,19 @@
 ! *
 ! *  The diffuse normal-fraction transition regularizes the moving-front
 ! *  hotspot model of superconducting nanowires, for example Kerman et al.,
-! *  Phys. Rev. B 79, 100509 (2009), arXiv:0812.0290.
+! *  Phys. Rev. B 79, 100509 (2009), arXiv:0812.0290. The sharp-interface
+! *  steady hotspot theory is in Skocpol et al., J. Low Temp. Phys. 16, 145
+! *  (1974), and thermal bistability and propagation criteria are reviewed by
+! *  Gurevich and Mints, Rev. Mod. Phys. 59, 941 (1987). The model has no
+! *  current-dependent critical temperature, two-temperature electron-phonon
+! *  split, or kinetic-inductance circuit coupling.
 ! *
 ! *  Material properties are evaluated at the current nodal solution, but
-! *  their temperature derivatives are not included in the Newton tangent.
-! *  Constant scalar material properties give the full Newton convergence
-! *  of this version.
+! *  only the transition conductivity derivative is included in the Newton
+! *  tangent. Constant scalar material properties give the full Newton
+! *  convergence of this version. Substrate Thermal Conductance is volumetric
+! *  (the areal film-substrate conductance divided by film thickness) and
+! *  Substrate Radiation Coefficient is its quartic phonon-radiation analogue.
 ! *
 ! *****************************************************************************/
 
@@ -71,6 +84,7 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
 !------------------------------------------------------------------------------
   USE DefUtils
   USE ThermoElectricUtils
+  USE, INTRINSIC :: ieee_arithmetic, ONLY : ieee_is_nan
   IMPLICIT NONE
 !------------------------------------------------------------------------------
   TYPE(Solver_t) :: Solver
@@ -82,34 +96,52 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
   TYPE(Mesh_t), POINTER :: Mesh
   TYPE(ValueList_t), POINTER :: Params
   LOGICAL :: Found, Converged, Diverged, NonCartesian, VecAsm, InitHandles, &
-      HasTransition, HasSubstrate, HasHeatSource, HasVolumetricSource, &
-      HasBoundaryLoad, HasThermalCond, HasHeatCond, HasNormalCond, HasElectricCond
+      HasTransition, HasSubstrate, HasRadiation, HasHeatSource, HasVolumetricSource, &
+      HasBoundaryLoad, HasThermalCond, HasHeatCond, HasNormalCond, HasElectricCond, &
+      NodalOnly, UseResistivity
   INTEGER :: iter, NonlinIter, n, nd, t, active, col, nColours, nthr, allocstat, tid
   INTEGER :: TimeOrder
   REAL(KIND=dp) :: Norm, NonlinTol, RelativeChange
+  CHARACTER(LEN=64) :: Interp, InterpIn
   CHARACTER(*), PARAMETER :: Caller = 'SuperconductingThermoElectricSolver'
 
   TYPE :: ElectrothermalWork_t
     REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), Sol(:,:)
     REAL(KIND=dp), ALLOCATABLE :: B(:), dB(:,:), gB(:)
     REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), STIFF(:,:), FORCE(:), Zero(:)
+    INTEGER, ALLOCATABLE :: DofIndexes(:)
+    INTEGER :: ngp = 0, nd = 0
+    TYPE(ElementType_t), POINTER :: IPType => NULL()
+    TYPE(GaussIntegrationPoints_t) :: IP
+    REAL(KIND=dp), POINTER :: IPu(:) => NULL(), IPv(:) => NULL(), &
+        IPw(:) => NULL(), IPs(:) => NULL()
   END TYPE ElectrothermalWork_t
   TYPE(ElectrothermalWork_t), ALLOCATABLE, TARGET, SAVE :: Work(:)
   TYPE(ThermoElectricBoundaryWork_t), ALLOCATABLE, SAVE :: BWork(:)
 
   TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: &
       TK_h(:), TK_ALT_h(:), CP_h(:), RHO_h(:), SIG_N_h(:), SIG_ALT_h(:), &
-      SIG_S_h(:), TC_h(:), W_h(:), HV_h(:), TB_h(:), HS_h(:), VOLHS_h(:)
+      SIG_S_h(:), TC_h(:), W_h(:), HV_h(:), TB_h(:), HS_h(:), VOLHS_h(:), RAD_h(:)
 !------------------------------------------------------------------------------
 
   Mesh => Solver % Mesh
   Params => GetSolverParams()
   NonCartesian = ( CurrentCoordinateSystem() /= Cartesian )
+  NodalOnly = .FALSE.
+  IF (ALLOCATED(Solver % Def_Dofs)) THEN
+    NodalOnly = ALL(Solver % Def_Dofs(:,:,1) == 1) .AND. &
+        .NOT. ANY(Solver % Def_Dofs(:,:,2:) >= 0)
+  END IF
   HasTransition = ListCheckPresentAnyMaterial(Model, 'Critical Temperature') .OR. &
       ListCheckPresentAnyMaterial(Model, 'Superconducting Electric Conductivity') .OR. &
       ListCheckPresentAnyMaterial(Model, 'Transition Width')
+  HasRadiation = ListCheckPresentAnyMaterial(Model, 'Substrate Radiation Coefficient')
   HasSubstrate = ListCheckPresentAnyMaterial(Model, 'Substrate Thermal Conductance') .OR. &
-      ListCheckPresentAnyMaterial(Model, 'Bath Temperature')
+      ListCheckPresentAnyMaterial(Model, 'Bath Temperature') .OR. HasRadiation
+  IF (ListCheckPresentAnyMaterial(Model, 'Bath Temperature') .AND. &
+      .NOT. ListCheckPresentAnyMaterial(Model, 'Substrate Thermal Conductance') .AND. &
+      .NOT. HasRadiation) CALL Warn(Caller, &
+          'Bath Temperature given without Substrate Thermal Conductance')
   HasHeatSource = ListCheckPresentAnyBodyForce(Model, 'Heat Source')
   HasVolumetricSource = ListCheckPresentAnyBodyForce(Model, 'Volumetric Heat Source')
   HasThermalCond = ListCheckPresentAnyMaterial(Model, 'Thermal Conductivity')
@@ -117,6 +149,19 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
   HasNormalCond = ListCheckPresentAnyMaterial(Model, 'Normal Electric Conductivity')
   HasElectricCond = ListCheckPresentAnyMaterial(Model, 'Electric Conductivity')
   HasBoundaryLoad = HasThermoElectricBoundaryLoad( Model )
+  UseResistivity = .FALSE.
+  InterpIn = ListGetString( Params, 'Conductivity Interpolation', Found )
+  IF (Found) THEN
+    n = StringToLowerCase( Interp, InterpIn )
+    SELECT CASE (TRIM(Interp))
+    CASE ('conductivity', 'linear conductivity')
+      UseResistivity = .FALSE.
+    CASE ('resistivity', 'harmonic', 'linear resistivity')
+      UseResistivity = .TRUE.
+    CASE DEFAULT
+      CALL Fatal(Caller, 'Unknown Conductivity Interpolation: '//TRIM(InterpIn))
+    END SELECT
+  END IF
   IF ( Solver % Variable % DOFs /= 2 ) CALL Fatal(Caller, &
       'Variable must have two degrees of freedom: Temperature and Potential')
   IF ( Solver % DG ) CALL Fatal(Caller, &
@@ -130,13 +175,13 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
     IF (SIZE(TK_h) /= nthr) THEN
       CALL ResetHandleArrays()
       DEALLOCATE(TK_h, TK_ALT_h, CP_h, RHO_h, SIG_N_h, SIG_ALT_h, SIG_S_h, &
-          TC_h, W_h, HV_h, TB_h, HS_h, VOLHS_h, Work, BWork)
+          TC_h, W_h, HV_h, TB_h, HS_h, VOLHS_h, RAD_h, Work, BWork)
     END IF
   END IF
   IF (.NOT. ALLOCATED(TK_h)) THEN
     ALLOCATE(TK_h(nthr), TK_ALT_h(nthr), CP_h(nthr), RHO_h(nthr), &
         SIG_N_h(nthr), SIG_ALT_h(nthr), SIG_S_h(nthr), TC_h(nthr), W_h(nthr), &
-        HV_h(nthr), TB_h(nthr), HS_h(nthr), VOLHS_h(nthr), &
+        HV_h(nthr), TB_h(nthr), HS_h(nthr), VOLHS_h(nthr), RAD_h(nthr), &
         Work(nthr), BWork(nthr), STAT=allocstat)
     IF (allocstat /= 0) CALL Fatal(Caller, 'Handler allocation failed')
   END IF
@@ -163,9 +208,10 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
     !$OMP   NonCartesian, Work, TK_h, TK_ALT_h, CP_h, RHO_h, SIG_N_h, SIG_ALT_h, &
     !$OMP   SIG_S_h, TC_h, W_h, HV_h, TB_h, HS_h, VOLHS_h, HasTransition, &
     !$OMP   HasSubstrate, HasHeatSource, HasVolumetricSource, HasThermalCond, &
-    !$OMP   HasHeatCond, HasNormalCond, HasElectricCond) &
+    !$OMP   HasHeatCond, HasNormalCond, HasElectricCond, NodalOnly, &
+    !$OMP   HasRadiation, UseResistivity, RAD_h) &
     !$OMP PRIVATE(t, Element, n, nd, col, InitHandles) DEFAULT(NONE)
-    ! Reinitialize each iteration so time-dependent MATC properties refresh.
+    ! Reinitialize once per iteration for handles that change between iterations.
     InitHandles = .TRUE.
     DO col = 1, nColours
       !$OMP SINGLE
@@ -215,7 +261,7 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
 
     Norm = DefaultSolve()
     RelativeChange = Solver % Variable % NonlinChange
-    IF (RelativeChange /= RelativeChange) CALL Fatal(Caller, &
+    IF (ieee_is_nan(RelativeChange)) CALL Fatal(Caller, &
         'Nonlinear convergence measure is NaN')
     IF (Solver % Variable % NonlinConverged == 2) THEN
       Diverged = .TRUE.
@@ -249,28 +295,33 @@ CONTAINS
     TYPE(ElectrothermalWork_t), POINTER :: WS
     TYPE(Nodes_t) :: Nodes
     TYPE(GaussIntegrationPoints_t) :: IP
-    INTEGER, TARGET :: DofIndexes(n)
+    INTEGER, POINTER :: DofPtr(:)
     REAL(KIND=dp), POINTER :: TkPtr(:), CpPtr(:), RhoPtr(:), SigNPtr(:), SigSPtr(:), &
-         TcPtr(:), WidthPtr(:), HVPtr(:), TBPtr(:), SrcPtr(:)
+         TcPtr(:), WidthPtr(:), HVPtr(:), TBPtr(:), SrcPtr(:), RadPtr(:)
     REAL(KIND=dp) :: weight, x, y, zcoord, temp, gradV(3), gradv_dot, &
          k, rho_cp, h, htb, qsrc, sig_n, sig_s, sigma, sigma_prime, fn, z, wv, &
-         th, bp, bq, gp, gpq
-    LOGICAL :: Stat, Found, FoundTk, FoundCp, FoundRho, FoundSigN, FoundSigS, &
-         FoundTc, FoundW, FoundHv, FoundTb, FoundHs, MassSource
+         th, denom, rad, tb, tb4, bp, bq, gp, gpq
+    LOGICAL :: Stat, FoundTk, FoundCp, FoundRho, FoundSigN, FoundSigS, &
+         FoundTc, FoundW, FoundHv, FoundTb, FoundHs, FoundRad, MassSource
     INTEGER :: tid, t, p, q, i, j, ngp, allocstat, nd
 !------------------------------------------------------------------------------
 
-    nd = GetElementNOFDOFs(Element, Solver)
-    IF (nd /= n) CALL Fatal(Caller, 'Only nodal Lagrange elements are supported')
-    nd = GetElementDOFs(DofIndexes, Element, Solver)
+    IF (NodalOnly) THEN
+      nd = n
+    ELSE
+      nd = GetElementNOFDOFs(Element, Solver)
+      IF (nd /= n) CALL Fatal(Caller, 'Only nodal Lagrange elements are supported')
+    END IF
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    WS => Work(tid)
 
     ASSOCIATE( &
         TK_h => TK_h(tid), TK_ALT_h => TK_ALT_h(tid), CP_h => CP_h(tid), &
         RHO_h => RHO_h(tid), SIG_N_h => SIG_N_h(tid), SIG_ALT_h => SIG_ALT_h(tid), &
         SIG_S_h => SIG_S_h(tid), TC_h => TC_h(tid), W_h => W_h(tid), &
-        HV_h => HV_h(tid), TB_h => TB_h(tid), HS_h => HS_h(tid), VOLHS_h => VOLHS_h(tid) )
+        HV_h => HV_h(tid), TB_h => TB_h(tid), HS_h => HS_h(tid), VOLHS_h => VOLHS_h(tid), &
+        RAD_h => RAD_h(tid) )
 
     IF (InitHandles) THEN
       CALL ListInitElementKeyword( TK_h, 'Material', 'Thermal Conductivity' )
@@ -286,43 +337,72 @@ CONTAINS
       CALL ListInitElementKeyword( TB_h, 'Material', 'Bath Temperature' )
       CALL ListInitElementKeyword( HS_h, 'Body Force', 'Heat Source' )
       CALL ListInitElementKeyword( VOLHS_h, 'Body Force', 'Volumetric Heat Source' )
+      CALL ListInitElementKeyword( RAD_h, 'Material', 'Substrate Radiation Coefficient' )
       InitHandles = .FALSE.
     END IF
 
     CALL GetElementNodesVec( Nodes, UElement=Element )
-    IP = GaussPoints( Element )
-    ngp = IP % n
-    WS => Work(tid)
-
-    IF (.NOT. ALLOCATED(WS % MASS)) THEN
-      ALLOCATE(WS % Basis(ngp,nd), WS % dBasisdx(ngp,nd,3), WS % DetJVec(ngp), &
-          WS % Sol(2,nd), WS % B(nd), WS % dB(nd,3), WS % gB(nd), &
-          WS % MASS(2*nd,2*nd), WS % STIFF(2*nd,2*nd), &
-          WS % FORCE(2*nd), WS % Zero(ngp), STAT=allocstat)
-    ELSE IF (SIZE(WS % Basis,1) /= ngp .OR. SIZE(WS % Basis,2) /= nd .OR. &
-             SIZE(WS % dBasisdx,1) /= ngp .OR. SIZE(WS % dBasisdx,2) /= nd .OR. &
-             SIZE(WS % DetJVec) /= ngp .OR. SIZE(WS % Sol,1) /= 2 .OR. &
-             SIZE(WS % Sol,2) /= nd .OR. SIZE(WS % MASS,1) /= 2*nd .OR. &
-             SIZE(WS % STIFF,1) /= 2*nd .OR. SIZE(WS % FORCE) /= 2*nd .OR. &
-             SIZE(WS % ZERO) /= ngp .OR. SIZE(WS % B) /= nd .OR. &
-             SIZE(WS % dB,1) /= nd .OR. SIZE(WS % gB) /= nd) THEN
-      DEALLOCATE(WS % Basis, WS % dBasisdx, WS % DetJVec, WS % Sol, &
-          WS % B, WS % dB, WS % gB, WS % MASS, WS % STIFF, WS % FORCE, WS % Zero)
-      ALLOCATE(WS % Basis(ngp,nd), WS % dBasisdx(ngp,nd,3), WS % DetJVec(ngp), &
-          WS % Sol(2,nd), WS % B(nd), WS % dB(nd,3), WS % gB(nd), &
-          WS % MASS(2*nd,2*nd), WS % STIFF(2*nd,2*nd), &
-          WS % FORCE(2*nd), WS % Zero(ngp), STAT=allocstat)
+    IF (ASSOCIATED(Element % PDefs)) THEN
+      IP = GaussPoints( Element )
+    ELSE IF (ASSOCIATED(WS % IPType, Element % Type)) THEN
+      IP = WS % IP
+    ELSE IF (.NOT. ASSOCIATED(WS % IPType)) THEN
+      IP = GaussPoints( Element )
+      ngp = IP % n
+      IF (ASSOCIATED(WS % IPu)) THEN
+        IF (SIZE(WS % IPu) /= ngp) DEALLOCATE(WS % IPu, WS % IPv, WS % IPw, WS % IPs)
+      END IF
+      IF (.NOT. ASSOCIATED(WS % IPu)) THEN
+        ALLOCATE(WS % IPu(ngp), WS % IPv(ngp), WS % IPw(ngp), WS % IPs(ngp), STAT=allocstat)
+        IF (allocstat /= 0) CALL Fatal(Caller, 'Gauss rule storage allocation failed')
+      END IF
+      WS % IPu(1:ngp) = IP % u(1:ngp)
+      WS % IPv(1:ngp) = IP % v(1:ngp)
+      WS % IPw(1:ngp) = IP % w(1:ngp)
+      WS % IPs(1:ngp) = IP % s(1:ngp)
+      WS % IP % N = ngp
+      WS % IP % u => WS % IPu
+      WS % IP % v => WS % IPv
+      WS % IP % w => WS % IPw
+      WS % IP % s => WS % IPs
+      WS % IPType => Element % Type
+      IP = WS % IP
     ELSE
-      allocstat = 0
+      IP = GaussPoints( Element )
     END IF
-    IF (allocstat /= 0) CALL Fatal(Caller, 'Local storage allocation failed')
-    WS % Zero = 0.0_dp
+    ngp = IP % n
+
+    IF (.NOT. ALLOCATED(WS % MASS) .OR. WS % ngp /= ngp .OR. WS % nd /= nd) THEN
+      IF (ALLOCATED(WS % MASS)) THEN
+        DEALLOCATE(WS % Basis, WS % dBasisdx, WS % DetJVec, WS % Sol, &
+            WS % B, WS % dB, WS % gB, WS % MASS, WS % STIFF, WS % FORCE, WS % Zero, &
+            WS % DofIndexes)
+      END IF
+      ALLOCATE(WS % Basis(ngp,nd), WS % dBasisdx(ngp,nd,3), WS % DetJVec(ngp), &
+          WS % Sol(2,nd), WS % B(nd), WS % dB(nd,3), WS % gB(nd), &
+          WS % MASS(2*nd,2*nd), WS % STIFF(2*nd,2*nd), &
+          WS % FORCE(2*nd), WS % Zero(ngp), WS % DofIndexes(nd), STAT=allocstat)
+      IF (allocstat /= 0) CALL Fatal(Caller, 'Local storage allocation failed')
+      WS % Zero = 0.0_dp
+      WS % ngp = ngp
+      WS % nd = nd
+    END IF
 
     stat = ElementInfoVec( Element, Nodes, ngp, IP % U, IP % V, IP % W, &
         WS % DetJVec, nd, WS % Basis, WS % dBasisdx )
-    IF (.NOT. stat) RETURN
+    IF (.NOT. stat) THEN
+      CALL Warn(Caller, 'Element integration failed for element '// &
+          I2S(Element % ElementIndex))
+      RETURN
+    END IF
+    IF (Mesh % MaxNDOFs == 1) THEN
+      DofPtr => Element % NodeIndexes
+    ELSE
+      nd = GetElementDOFs(WS % DofIndexes, Element, Solver)
+      DofPtr => WS % DofIndexes
+    END IF
     CALL GetVectorLocalSolution( WS % Sol, UElement=Element, &
-        DofIndexes=DofIndexes, NDofs=nd )
+        DofIndexes=DofPtr, NDofs=nd )
 
     FoundTk = .FALSE.
     IF (HasThermalCond) THEN
@@ -372,19 +452,27 @@ CONTAINS
       TBPtr => ListGetElementRealVec( TB_h, ngp, WS % Basis, Element, FoundTb )
       IF (.NOT. FoundHv) HVPtr => WS % Zero
       IF (.NOT. FoundTb) TBPtr => WS % Zero
-      IF (FoundTb .AND. .NOT. FoundHv) CALL Warn(Caller, &
-          'Bath Temperature given without Substrate Thermal Conductance')
+      FoundRad = .FALSE.
+      RadPtr => WS % Zero
+      IF (HasRadiation) THEN
+        RadPtr => ListGetElementRealVec( RAD_h, ngp, WS % Basis, Element, FoundRad )
+        IF (.NOT. FoundRad) RadPtr => WS % Zero
+      END IF
       IF (.NOT. FoundTb) THEN
         DO t = 1, ngp
           IF (HVPtr(t) > 0.0_dp) CALL Fatal(Caller, &
               'Bath Temperature required with positive Substrate Thermal Conductance')
+          IF (RadPtr(t) > 0.0_dp) CALL Fatal(Caller, &
+              'Bath Temperature required with positive Substrate Radiation Coefficient')
         END DO
       END IF
     ELSE
       FoundHv = .FALSE.
       FoundTb = .FALSE.
+      FoundRad = .FALSE.
       HVPtr => WS % Zero
       TBPtr => WS % Zero
+      RadPtr => WS % Zero
     END IF
 
     MassSource = .FALSE.
@@ -403,6 +491,8 @@ CONTAINS
           'Thermal Conductivity must be positive')
       IF (HVPtr(t) < 0.0_dp) CALL Fatal(Caller, &
           'Substrate Thermal Conductance must be non-negative')
+      IF (RadPtr(t) < 0.0_dp) CALL Fatal(Caller, &
+          'Substrate Radiation Coefficient must be non-negative')
       IF (CpPtr(t) <= 0.0_dp) CALL Fatal(Caller, &
           'Heat Capacity must be positive')
       IF (RhoPtr(t) <= 0.0_dp) CALL Fatal(Caller, &
@@ -455,7 +545,10 @@ CONTAINS
       k = TkPtr(t)
       rho_cp = RhoPtr(t) * CpPtr(t)
       h = HVPtr(t)
-      htb = h * TBPtr(t)
+      tb = TBPtr(t)
+      htb = h * tb
+      tb4 = tb**4
+      rad = RadPtr(t)
       qsrc = SrcPtr(t)
       IF (MassSource) qsrc = qsrc * RhoPtr(t)
 
@@ -468,9 +561,18 @@ CONTAINS
         z = (temp - TcPtr(t)) / wv
         th = TANH(z)
         fn = 0.5_dp * (1.0_dp + th)
-        sigma = sig_n * fn + sig_s * (1.0_dp - fn)
-        IF (ABS(z) < 40.0_dp) THEN
-          sigma_prime = (sig_n - sig_s) * 0.5_dp / wv * (1.0_dp - th**2)
+        IF (UseResistivity) THEN
+          denom = (1.0_dp - fn) / sig_s + fn / sig_n
+          sigma = 1.0_dp / denom
+          IF (ABS(z) < 40.0_dp) THEN
+            sigma_prime = -(1.0_dp/sig_n - 1.0_dp/sig_s) / (denom*denom) * &
+                0.5_dp / wv * (1.0_dp - th**2)
+          END IF
+        ELSE
+          sigma = sig_n * fn + sig_s * (1.0_dp - fn)
+          IF (ABS(z) < 40.0_dp) THEN
+            sigma_prime = (sig_n - sig_s) * 0.5_dp / wv * (1.0_dp - th**2)
+          END IF
         END IF
       END IF
 
@@ -484,8 +586,11 @@ CONTAINS
           bq = WS % B(q)
           gpq = WS % dB(q,1) * WS % dB(p,1) + WS % dB(q,2) * WS % dB(p,2) + &
               WS % dB(q,3) * WS % dB(p,3)
+          ! Use |T|^3 T for the quartic term so the radiation loss and tangent
+          ! stay monotone when a trial iterate is negative. For T >= 0 it is T^4.
           WS % STIFF(i+1,j+1) = WS % STIFF(i+1,j+1) + weight * ( &
-              k * gpq + h * bq * bp - sigma_prime * gradv_dot * bq * bp )
+              k * gpq + h * bq * bp - sigma_prime * gradv_dot * bq * bp + &
+              4.0_dp * rad * ABS(temp)**3 * bq * bp )
           IF (TransientSimulation) WS % MASS(i+1,j+1) = WS % MASS(i+1,j+1) + &
               weight * rho_cp * bq * bp
           WS % STIFF(i+1,j+2) = WS % STIFF(i+1,j+2) - weight * 2.0_dp * sigma * &
@@ -495,7 +600,8 @@ CONTAINS
         END DO
 
         WS % FORCE(i+1) = WS % FORCE(i+1) + weight * ( &
-            -sigma_prime * temp * gradv_dot - sigma * gradv_dot + htb + qsrc) * bp
+            -sigma_prime * temp * gradv_dot - sigma * gradv_dot + htb + qsrc + &
+            3.0_dp * rad * ABS(temp)**3 * temp + rad * tb4) * bp
         WS % FORCE(i+2) = WS % FORCE(i+2) + weight * sigma_prime * temp * gp
       END DO
     END DO
@@ -527,10 +633,16 @@ CONTAINS
       CALL ResetThermoElectricHandle(TB_h(k))
       CALL ResetThermoElectricHandle(HS_h(k))
       CALL ResetThermoElectricHandle(VOLHS_h(k))
+      CALL ResetThermoElectricHandle(RAD_h(k))
     END DO
     DO k = 1, SIZE(BWork)
       CALL ResetThermoElectricBoundaryHandles(BWork(k))
     END DO
+    IF (ALLOCATED(Work)) THEN
+      DO k = 1, SIZE(Work)
+        NULLIFY(Work(k) % IPType)
+      END DO
+    END IF
 !------------------------------------------------------------------------------
   END SUBROUTINE ResetHandleArrays
 

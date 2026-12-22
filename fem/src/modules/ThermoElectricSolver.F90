@@ -123,6 +123,13 @@ SUBROUTINE ThermoElectricSolver( Model,Solver,dt,Transient)
   Mesh => Solver % Mesh
   Stabilize = GetStabilizeFlag(Params)
 
+  IF (.NOT. ListCheckPresentAnyMaterial(Model, 'Heat Conductivity')) &
+      CALL Warn('ThermoElectricSolver', &
+          'Heat Conductivity missing in material; using zero')
+  IF (.NOT. ListCheckPresentAnyMaterial(Model, 'Electric Conductivity')) &
+      CALL Warn('ThermoElectricSolver', &
+          'Electric Conductivity missing in material; using zero')
+
   IF( .NOT. BubbleHistoryAllocated .AND. Transient .AND. Mesh % MaxBDOFs > 0 ) THEN
     bxStride = 2*Mesh % MaxBDOFs
     ! Includes NumberOfBoundaryElements: a boundary element promoted to this
@@ -178,17 +185,25 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE BulkAssembly()
 !------------------------------------------------------------------------------
-    INTEGER :: t,n,nd,nb
+    INTEGER :: t,n,nd,nb,col,nColours,active
 
-!$omp parallel do private(Element,n,nd,nb)
-    DO t=1,GetNOFActive()
-      Element => GetActiveElement(t)
-      n  = GetElementNOFNodes(Element)
-      nb = GetElementNOFBDOFs(Element)
-      nd = GetElementNOFDOFs(Element) + nb
-      CALL LocalMatrix( Element, n, nd, nb )
-     END DO
-!$omp end parallel do
+    nColours = GetNOFColours(Solver)
+!$omp parallel shared(Solver,nColours,active) private(t,Element,n,nd,nb,col) default(none)
+    DO col=1,nColours
+      !$omp single
+      active = GetNOFActive(Solver)
+      !$omp end single
+      !$omp do
+      DO t=1,active
+        Element => GetActiveElement(t)
+        n  = GetElementNOFNodes(Element)
+        nb = GetElementNOFBDOFs(Element)
+        nd = GetElementNOFDOFs(Element) + nb
+        CALL LocalMatrix( Element, n, nd, nb )
+      END DO
+      !$omp end do
+    END DO
+!$omp end parallel
 !------------------------------------------------------------------------------
   END SUBROUTINE BulkAssembly
 !------------------------------------------------------------------------------
@@ -204,7 +219,7 @@ CONTAINS
     REAL(KIND=dp), POINTER :: A(:,:),M(:,:)
 
     REAL(KIND=dp) :: Basis(nd),dBasisdx(nd,3), DetJ, SOL(2,nd)
-    LOGICAL :: Stat,isScalar,Found,FoundTensor
+    LOGICAL :: Stat,isScalar,Found
     INTEGER :: i,j,p,q,t
     TYPE(GaussIntegrationPoints_t) :: IP
 
@@ -225,17 +240,11 @@ CONTAINS
     Material => GetMaterial(Element)
 
     CALL GetThermoElectricTensor(Material, hcond_n, isScalar, 'Heat Conductivity', &
-        n, Element % NodeIndexes, FoundTensor)
-    IF (.NOT. FoundTensor) CALL Warn('ThermoElectricSolver', &
-        'Heat Conductivity missing in material; using zero')
+        n, Element % NodeIndexes)
     CALL GetThermoElectricTensor(Material, alpha_n, isScalar, 'Seebeck Coefficient', &
-        n, Element % NodeIndexes, FoundTensor)
-    IF (.NOT. FoundTensor) CALL Warn('ThermoElectricSolver', &
-        'Seebeck Coefficient missing in material; using zero')
+        n, Element % NodeIndexes)
     CALL GetThermoElectricTensor(Material, sigma_n, isScalar, 'Electric Conductivity', &
-        n, Element % NodeIndexes, FoundTensor)
-    IF (.NOT. FoundTensor) CALL Warn('ThermoElectricSolver', &
-        'Electric Conductivity missing in material; using zero')
+        n, Element % NodeIndexes)
 
     IF( ListCheckPresent( Material,'Relative Permittivity') ) THEN
       epsil0 = GetConstReal( Model % Simulation,'Permittivity of Vacuum',Found)
@@ -467,8 +476,9 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE BoundaryAssembly()
 !------------------------------------------------------------------------------
-    INTEGER :: t, n, nd, tid, allocstat
+    INTEGER :: t, n, nd, tid, allocstat, col, nColours, active
 
+    nColours = GetNOFBoundaryColours(Solver)
     nthr = 1
     !$ nthr = omp_get_max_threads()
     IF (ALLOCATED(BWork)) THEN
@@ -489,22 +499,27 @@ CONTAINS
           'Boundary workspace allocation failed')
     END IF
 
-!$omp parallel shared(BWork,Transient) private(t,Element,n,nd,tid)
+!$omp parallel shared(Solver,BWork,Transient,nColours,active) private(t,Element,n,nd,tid,col) default(none)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
     CALL InitThermoElectricBoundaryHandles(BWork(tid))
 
-!$omp do
-    DO t=1,GetNOFBoundaryElements()
-      Element => GetBoundaryElement(t)
-      IF(.NOT.ActiveBoundaryElement(Element)) CYCLE
+    DO col=1,nColours
+      !$omp single
+      active = GetNOFBoundaryActive(Solver)
+      !$omp end single
+      !$omp do
+      DO t=1,active
+        Element => GetBoundaryElement(t)
+        IF(.NOT.ActiveBoundaryElement(Element)) CYCLE
 
-      n  = GetElementNOFNodes(Element)
-      nd = GetElementNOFDOFs(Element)
-      CALL AssembleThermoElectricBoundary(Element, n, nd, BWork(tid), &
-          TimeDerivative=Transient)
-     END DO
-!$omp end do
+        n  = GetElementNOFNodes(Element)
+        nd = GetElementNOFDOFs(Element)
+        CALL AssembleThermoElectricBoundary(Element, n, nd, BWork(tid), &
+            TimeDerivative=Transient)
+      END DO
+      !$omp end do
+    END DO
 !$omp end parallel
 !------------------------------------------------------------------------------
   END SUBROUTINE BoundaryAssembly

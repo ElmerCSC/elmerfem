@@ -1,7 +1,7 @@
 ! Superconducting transition test for the electrothermal solver.
 ! Exercises a spatially resolved normal fraction with Dirichlet boundaries.
-! The diffuse transition model is described in the module header
-! (Kerman et al. 2009; Nguyen et al. 2025).
+! The diffuse transition model regularizes the moving-front hotspot model of
+! Kerman et al. (2009); see the module header for the model description.
 Check Keywords "Warn"
 
 Header
