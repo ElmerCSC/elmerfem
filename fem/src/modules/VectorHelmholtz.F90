@@ -1707,6 +1707,7 @@ CONTAINS
               END IF
 
               IF(ASSOCIATED(AmsScalMat)) THEN
+                ! On a boundary element dBasisdx is the surface gradient, i.e. already tangential.
                 AmsSTIFF2(p,q) = AmsSTIFF2(p,q) - weight * muinv * B * cc * SUM( dBasisdx(p,:) * dBasisdx(q,:) )
               END IF
 
