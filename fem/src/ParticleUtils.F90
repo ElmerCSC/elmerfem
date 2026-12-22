@@ -314,7 +314,7 @@ CONTAINS
   !------------------------------------------------------------------
   SUBROUTINE AddParticleCoord(Particles,No,Coord)
     TYPE(Particle_t), POINTER :: Particles
-    INTEGER :: No, DerOrder
+    INTEGER :: No
     REAL(KIND=dp) :: Coord(3)
     INTEGER :: dim
     dim = Particles % dim
@@ -326,7 +326,7 @@ CONTAINS
   !-------------------------------------------------------------------
   SUBROUTINE AddParticleVelo(Particles,No,Coord)
     TYPE(Particle_t), POINTER :: Particles
-    INTEGER :: No, DerOrder
+    INTEGER :: No
     REAL(KIND=dp) :: Coord(3)
     INTEGER :: dim
     dim = Particles % dim
@@ -338,7 +338,7 @@ CONTAINS
   !-------------------------------------------------------------------
    SUBROUTINE AddParticleForce(Particles,No,Force)
     TYPE(Particle_t), POINTER :: Particles
-    INTEGER :: No, DerOrder
+    INTEGER :: No
     REAL(KIND=dp) :: Force(3)
     INTEGER :: dim
     dim = Particles % dim
@@ -656,7 +656,7 @@ CONTAINS
     AllocParticles = NoParticles
     IF( PrevNoParticles > 0 ) THEN
       ! In parallel have a small buffer so that we are not next step here again!
-      IF( ParEnv % PEs > 0 ) THEN
+      IF( ParEnv % PEs > 1 ) THEN
         AllocParticles = 1.02d0 * AllocParticles
       END IF
     END IF
@@ -772,6 +772,22 @@ CONTAINS
       IF( Particles % NeighbourTable ) DEALLOCATE(Closest)
       IF ( ASSOCIATED(NodeIndex) ) DEALLOCATE(NodeIndex)
       IF ( ASSOCIATED(Partition) ) DEALLOCATE(Partition)
+      IF( ASSOCIATED( Group ) ) DEALLOCATE( Group )
+    ELSE
+      ! No particles to be copied but the old (empty) storage may still exist
+      IF( ASSOCIATED( Coordinate ) ) DEALLOCATE( Coordinate )
+      IF( ASSOCIATED( Velocity ) ) DEALLOCATE( Velocity )
+      IF( ASSOCIATED( Force ) ) DEALLOCATE( Force )
+      IF( ASSOCIATED( PrevCoordinate ) ) DEALLOCATE( PrevCoordinate )
+      IF( ASSOCIATED( Status ) ) DEALLOCATE( Status )
+      IF( ASSOCIATED( FaceIndex ) ) DEALLOCATE( FaceIndex )
+      IF( ASSOCIATED( ElementIndex ) ) DEALLOCATE( ElementIndex )
+      IF( ASSOCIATED( PrevVelocity ) ) DEALLOCATE( PrevVelocity )
+      IF( Particles % NeighbourTable ) THEN
+        IF( ASSOCIATED( Closest ) ) DEALLOCATE( Closest )
+      END IF
+      IF( ASSOCIATED( NodeIndex ) ) DEALLOCATE( NodeIndex )
+      IF( ASSOCIATED( Partition ) ) DEALLOCATE( Partition )
       IF( ASSOCIATED( Group ) ) DEALLOCATE( Group )
     END IF
 
@@ -920,14 +936,11 @@ CONTAINS
     TYPE(Particle_t), POINTER :: Particles
     INTEGER :: NoParticles, No, DeletedParticles, dim, CumDeleted = 0, LimDeleted
     TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Element_t), POINTER :: BoundaryElement
-    REAL(KIND=dp) :: Dist, Coord(3), Normal(3), SqrtElementMetric
     REAL(KIND=dp), POINTER :: Basis(:)
-    TYPE(Nodes_t) :: BoundaryNodes
     INTEGER :: n
-    LOGICAL :: Stat, Visited = .FALSE.
+    LOGICAL :: Visited = .FALSE.
 
-    SAVE Visited, CumDeleted, BoundaryNodes, Basis
+    SAVE Visited, CumDeleted, Basis
 
 RETURN
 
@@ -1024,7 +1037,7 @@ RETURN
     IF ( ASSOCIATED(Particles % Partition) ) &
         DEALLOCATE( Particles % Partition )
 
-    IF ( Particles % NumberOfGroups > 0 ) &
+    IF ( ASSOCIATED( Particles % Group ) ) &
         DEALLOCATE( Particles % Group )
 
     IF( ASSOCIATED( Particles % Coordinate ) ) &
@@ -1042,6 +1055,22 @@ RETURN
     IF( ASSOCIATED( Particles % UVW ) ) &
         DEALLOCATE( Particles % UVW )
 
+    IF( ASSOCIATED( Particles % ClosestNode ) ) &
+        DEALLOCATE( Particles % ClosestNode )
+
+    IF( ASSOCIATED( Particles % ClosestParticle ) ) &
+        DEALLOCATE( Particles % ClosestParticle )
+
+    IF( ASSOCIATED( Particles % NoClosestParticle ) ) &
+        DEALLOCATE( Particles % NoClosestParticle )
+
+    IF( ASSOCIATED( Particles % CumClosestParticle ) ) &
+        DEALLOCATE( Particles % CumClosestParticle )
+
+    IF( ASSOCIATED( Particles % InternalElements ) ) &
+        DEALLOCATE( Particles % InternalElements )
+
+    Particles % NeighbourTable = .FALSE.
     Particles % NumberOfParticles = 0
     Particles % MaxNumberOfParticles = 0
 
@@ -1059,9 +1088,9 @@ RETURN
     INTEGER, POINTER :: Status(:)
     INTEGER :: i,j,NoParticles,ReleaseCount=0,ReleaseSet
     REAL(KIND=dp) :: ReleaseFraction
-    LOGICAL :: Found,Visited = .FALSE.
+    LOGICAL :: Found
 
-    SAVE Visited, ReleaseCount
+    SAVE ReleaseCount
 
     ! Check whether all particles have already been released
     !-------------------------------------------------------
@@ -1671,7 +1700,7 @@ RETURN
     FUNCTION SearchElement( N, IArray, Item ) RESULT(Indx)
       IMPLICIT NONE
 
-      INTEGER :: Item, Indx, i
+      INTEGER :: Item, Indx
       INTEGER :: N
       TYPE(Element_t) :: Iarray(:)
 
@@ -2107,7 +2136,7 @@ RETURN
     REAL(KIND=dp) :: CharSpeed
 
     REAL(KIND=dp) :: Velo(3),Speed,SumSpeed,MaxSpeed
-    INTEGER :: i,j,Cnt,NoParticles,dim,ParallelParticles
+    INTEGER :: i, Cnt, NoParticles, dim, ParallelParticles
     REAL(KIND=dp), POINTER :: Velocity(:,:)
     INTEGER, POINTER :: Status(:)
     TYPE(ValueList_t), POINTER :: Params
@@ -2178,7 +2207,6 @@ RETURN
   FUNCTION CharacteristicElementSize( Particles, No ) RESULT ( ElementSize )
 
     TYPE(Particle_t), POINTER :: Particles
-    REAL(KIND=dp) :: CharTime
     INTEGER, OPTIONAL :: No
 
     REAL(KIND=dp) :: ElementSize, u, v, w, DetJ, h0, h
@@ -2458,7 +2486,7 @@ RETURN
     CHARACTER(:), ALLOCATABLE :: InitMethod
     INTEGER :: i,j,k,l,n,vdofs,nonodes, InitStatus, TotParticles, No
     INTEGER, POINTER :: MaskPerm(:), InvPerm(:), NodeIndexes(:)
-    LOGICAL :: Found, GotIt, GotMask, RequirePositivity, GotWeight
+    LOGICAL :: GotIt, GotMask, RequirePositivity, GotWeight
     REAL(KIND=dp), POINTER :: InitialValues(:,:)
     REAL(KIND=dp) :: mass,boltz,temp,coeff,eps,frac,meanval
     REAL(KIND=dp) :: MinCoord(3), MaxCoord(3), Diam, DetJ, MinDetJ, MaxDetJ, &
@@ -2469,7 +2497,6 @@ RETURN
     LOGICAL :: CheckForSize, Parallel, SaveParticleOrigin, AdvectorMode
     LOGICAL, POINTER :: DoneParticle(:)
     CHARACTER(:), ALLOCATABLE :: VariableName
-    CHARACTER(LEN=MAX_NAME_LEN) :: AdvName
 
     CHARACTER(*), PARAMETER :: Caller = 'InitializeParticles'
 
@@ -3209,8 +3236,8 @@ RETURN
         DoneParticle = .FALSE.
         i =  0
         DO WHILE(.TRUE.)
-          ind = NINT( NewParticles * EvenRandom() + 0.5 )
-          IF( .NOT. DoneParticle(i) ) THEN
+          ind = NINT( nmax * EvenRandom() + 0.5 )
+          IF( .NOT. DoneParticle(ind) ) THEN
             DoneParticle(ind) = .TRUE.
             i = i + 1
             IF( i == NewParticles ) EXIT
@@ -3221,8 +3248,8 @@ RETURN
         DoneParticle = .TRUE.
         i = nmax
         DO WHILE(.TRUE.)
-          ind = NINT( NewParticles * EvenRandom() + 0.5 )
-          IF( DoneParticle(i) ) THEN
+          ind = NINT( nmax * EvenRandom() + 0.5 )
+          IF( DoneParticle(ind) ) THEN
             DoneParticle(ind) = .FALSE.
             i = i - 1
             IF( i == NewParticles ) EXIT
@@ -3511,13 +3538,10 @@ RETURN
     REAL(KIND=dp) :: Rinit(3), Rfin(3), MinLambda
     TYPE(Element_t), POINTER :: FaceElement
 
-    TYPE(Element_t), POINTER :: FaceElement2
     TYPE(Element_t), POINTER   :: BoundaryElement
     TYPE(Nodes_t), SAVE :: BoundaryNodes
-    REAL(KIND=dp) :: Lambda(6), PosEps, NegEps, Dist
-    INTEGER :: ElemDim, NoFaces, FaceIndex(6), i,j,n
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Success, AtBoundary, AtFace, Visited = .FALSE.
+    REAL(KIND=dp) :: Lambda(6), PosEps, NegEps
+    INTEGER :: ElemDim, NoFaces, FaceIndex(6), i, j
 
 
     PosEps = 1.0d-10
@@ -3602,13 +3626,11 @@ RETURN
     REAL(KIND=dp) :: Rinit(3), Rfin(3), MinLambda
     TYPE(Element_t), POINTER :: FaceElement
 
-    TYPE(Element_t), POINTER :: FaceElement2
     TYPE(Element_t), POINTER   :: BoundaryElement
     TYPE(Nodes_t), SAVE :: BoundaryNodes
-    REAL(KIND=dp) :: Lambda, PosEps, NegEps, Dist
-    INTEGER :: ElemDim, NoFaces, i,j,n
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Success, AtBoundary, AtFace, Visited = .FALSE.
+    REAL(KIND=dp) :: Lambda, PosEps, NegEps
+    INTEGER :: ElemDim, NoFaces, i, j
+    LOGICAL :: Success
 
 
     PosEps = 1.0d-10
@@ -3673,8 +3695,7 @@ RETURN
     TYPE(Nodes_t), SAVE :: Nodes
     REAL(KIND=dp) :: Lambda, Eps, Lambdas(6)
     INTEGER :: ElemDim, NoFaces, i,j,n,Hits
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Success, AtBoundary, AtFace, Visited = .FALSE., Outside
+    LOGICAL :: Success, Outside
     REAL(KIND=dp) :: minx,maxx,dx,mindist,dist
 
 
@@ -3789,12 +3810,9 @@ RETURN
     REAL(KIND=dp) :: GlobalCoords(3)
     REAL(KIND=dp), OPTIONAL :: LocalCoords(3)
 
-    TYPE(ValueList_t), POINTER :: Params
     TYPE(Mesh_t), POINTER :: Mesh
-    LOGICAL :: Hit, Stat
-    INTEGER :: i,j,k,n
+    INTEGER :: i, j, n
     TYPE(Nodes_t), SAVE :: ElementNodes
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Element_t), POINTER :: Element
     TYPE(Quadrant_t), POINTER, SAVE :: RootQuadrant =>NULL(), LeafQuadrant
     REAL(kind=dp) :: BoundingBox(6), eps2, eps1, uvw(3)
@@ -3900,19 +3918,15 @@ RETURN
     TYPE(Mesh_t), POINTER :: Mesh
     REAL(KIND=dp) :: Rtmp(3), Normal(3), MinLambda, eps, UnitVector(3), ds2, &
        LocalCoord(3),Velo0(3)
-    LOGICAL :: Hit, DoInit, Stat, StopAtFace, AtWall, Visited = .FALSE.,&
-        Debug,UseCenter,GotBC,GotBC2,ParticleBounce, Robust, Inside
-    INTEGER :: i,j,k,n,dim,FaceIndex,MaxTrials,bc_id,cons_id,ElementIndex0,ParticleStatus0, &
-        DebugNo, DebugPart
+    LOGICAL :: DoInit, Stat, StopAtFace, Visited = .FALSE., Debug, UseCenter, GotBC, GotBC2, &
+        ParticleBounce, Robust, Inside
+    INTEGER :: i, n, dim, MaxTrials, bc_id, cons_id, ElementIndex0, ParticleStatus0, DebugNo, DebugPart
     INTEGER :: Problems(3), PrevNo
     TYPE(Nodes_t), SAVE :: ElementNodes
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Element_t), POINTER :: Element, FaceElement, LeftElement, RightElement, &
         NextElement, PrevElement
 
-    INTEGER, POINTER :: Neighbours(:)
-    INTEGER :: NextPartition, Counter = 0
-    LOGICAL, POINTER :: FaceInterface(:)
+    INTEGER :: Counter = 0
 
     SAVE :: Mesh, StopAtFace, Debug, MaxTrials, Counter, PrevNo, Eps, Robust, Problems, &
         DebugNo, DebugPart, dim
@@ -3970,6 +3984,7 @@ RETURN
     END IF
 
     NULLIFY( PrevElement )
+    NULLIFY( NextElement )
 
     ParticleStatus = PARTICLE_LOST
     StopFaceIndex = 0
@@ -3979,6 +3994,9 @@ RETURN
 
 
     DO i=1,MaxTrials
+
+      ! Make sure that a stale pointer from the previous trial is never used
+      NULLIFY( NextElement )
 
       ! Use the previous element center if the true path is of no importance
       !---------------------------------------------------------------------
@@ -4103,6 +4121,7 @@ RETURN
 
               IF( dim == 2 ) THEN
                 ! Corner node of face triangle
+                r0 = 0.0_dp
                 r0(1) = ElementNodes % x(1)
                 r0(2) = ElementNodes % y(1)
 
@@ -4132,6 +4151,7 @@ RETURN
 
               ELSE
                 ! Corner node of face triangle
+                r0 = 0.0_dp
                 r0(1) = ElementNodes % x(1)
                 r0(2) = ElementNodes % y(1)
                 r0(3) = ElementNodes % z(1)
@@ -4234,6 +4254,8 @@ RETURN
       ! continue the search to new elements
       IF( .NOT. ASSOCIATED( NextElement ) ) THEN
         CALL Warn('LocateParticleInMeshMarch','Element not associated!')
+        ParticleStatus = PARTICLE_LOST
+        EXIT
       END IF
 
       IF( ASSOCIATED( NextElement, Element ) ) THEN
@@ -4300,8 +4322,6 @@ RETURN
     ELSE
       ElementIndex = Element % ElementIndex
     END IF
-
-100 CONTINUE
 
     ! This is just for debugging
     IF( No < PrevNo .AND. Problems(3) > 0 ) THEN
@@ -4528,7 +4548,7 @@ RETURN
     REAL(KIND=dp) :: GlobalCoord(:), SqrtElementMetric, LocalDistance
     REAL(KIND=dp) :: Basis(:)
     REAL(KIND=dp), OPTIONAL :: dBasisdx(:,:)
-    LOGICAL :: Stat, Debug
+    LOGICAL :: Stat
     INTEGER :: Misses(2) = 0
     CHARACTER(*), PARAMETER :: Caller = 'ParticleElementInfo'
 
@@ -4603,11 +4623,10 @@ RETURN
     TYPE(Valuelist_t), POINTER :: Params
     INTEGER, POINTER :: LocalPerm(:)
     REAL(KIND=dp), POINTER :: LocalVelo(:,:)
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER :: Dofs
     REAL(KIND=dp) :: SumBasis
-    INTEGER :: i,j,k,n,npos,ind,dim
+    INTEGER :: i, j, k, n, npos, dim
     LOGICAL :: GotIt, InterfaceNodes
     LOGICAL :: Visited
 
@@ -4728,7 +4747,7 @@ RETURN
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, POINTER :: LocalPerm(:)
     REAL(KIND=dp), POINTER :: LocalField(:)
-    INTEGER :: i,j,n,dim
+    INTEGER :: i, n, dim
     LOGICAL :: Visited
 
 
@@ -4788,13 +4807,11 @@ RETURN
     REAL(KIND=dp), OPTIONAL :: AreaFraction
     LOGICAL :: Intersect
 
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Mesh_t), POINTER :: Mesh
-    REAL(KIND=dp) :: Dist, Normal(3), SumBasis
-    TYPE(ValueList_t), POINTER :: Material, Material2, BC
+    REAL(KIND=dp) :: Dist, Normal(3)
     TYPE(Element_t), POINTER :: BoundaryElement, Left, Right
     TYPE(Nodes_t) :: BoundaryNodes
-    INTEGER :: i,j,k,n,imax,body_id,body_id2,mat_id,mat_id2,dim,ind
+    INTEGER :: i, j, n, imax, body_id, body_id2, mat_id, mat_id2, dim
     LOGICAL :: Visited
 
 
@@ -4917,7 +4934,7 @@ RETURN
     REAL(KIND=dp), POINTER :: ElemProperty(:)
     REAL(KIND=dp) :: Property2
     TYPE(ValueList_t), POINTER :: Material, Material2
-    INTEGER :: i,j,k,n,mat_id,mat_id2
+    INTEGER :: n, mat_id, mat_id2
     LOGICAL :: Visited
 
 
@@ -4984,11 +5001,9 @@ RETURN
 
     INTEGER :: ElementIndex, dim
     REAL(KIND=dp) :: Coord(3), dist, mindist
-    TYPE(ValueList_t), POINTER :: Params
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER :: i,j,k,n,node
     TYPE(Nodes_t), SAVE :: ElementNodes
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Element_t), POINTER :: Element
     INTEGER :: NoNodes, NoParticles, MaxClosest
 
@@ -5097,7 +5112,7 @@ RETURN
     TYPE(ParallelInfo_t), POINTER :: PI
 
     LOGICAL, ALLOCATABLE :: IsNeighbour(:)
-    INTEGER, POINTER :: Neighbours(:), Closest(:)
+    INTEGER, POINTER :: Neighbours(:)
 
     TYPE ExchgInfo_t
       INTEGER :: n=0
@@ -5500,13 +5515,13 @@ RETURN
     INTEGER, OPTIONAL :: RKStepInput
 
     REAL(KIND=dp) :: dtime
-    TYPE(Variable_t), POINTER :: Var, TimeVar, DistVar, DtVar
-    LOGICAL :: GotVar, GotTimeVar, GotDistVar, MovingMesh
+    TYPE(Variable_t), POINTER :: TimeVar, DistVar, DtVar
+    LOGICAL :: GotTimeVar, GotDistVar, MovingMesh
     REAL(KIND=dp) :: ds, dCoord(3),Coord(3),Velo(3),Speed0,Speed
     INTEGER :: dim, Status, TimeOrder, No, NoMoving
     TYPE(ValueList_t), POINTER :: Params
     INTEGER :: NoParticles, RKStep
-    LOGICAL :: Found, Visited = .FALSE.,RK2,HaveSpeed0
+    LOGICAL :: Visited = .FALSE., RK2, HaveSpeed0
 
     REAL(KIND=dp) :: mass, drag
     REAL(KIND=dp), POINTER :: massv(:), dragv(:)
@@ -5688,12 +5703,12 @@ RETURN
 
     TYPE(Variable_t), POINTER :: TimeIntegVar, DistIntegVar, DtVar, &
         PartTimeVar, MeshDtVar
-    LOGICAL :: GotVar, RK2
+    LOGICAL :: RK2
     REAL(KIND=dp) :: ds,dtime,Coord(3),PrevCoord(3),LocalCoord(3),Velo(3),u,v,w,&
         Source,PrevSource,detJ,RKCoeff,GradSource(3),MeshDt, dtRat, DummyVals(1)
     INTEGER :: dim, Status, RKStep
     TYPE(ValueList_t), POINTER :: Params
-    INTEGER :: NoParticles, No, n, NoVar, i, j, bf_id
+    INTEGER :: NoParticles, No, n, j, bf_id
     LOGICAL :: Found, Stat, Visited = .FALSE., UseDummy
     TYPE(Nodes_t) :: Nodes
     REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:)
@@ -5703,7 +5718,6 @@ RETURN
     TYPE(Mesh_t), POINTER :: Mesh
     LOGICAL :: TimeInteg = .FALSE., DistInteg = .FALSE., UseGradSource = .FALSE., TimeDepFields = .FALSE.
     TYPE(ValueHandle_t), SAVE :: TimeSource_h, DistSource_h
-    CHARACTER(:), ALLOCATABLE :: VariableName
     CHARACTER(*), PARAMETER :: Caller = 'ParticlePathIntegral'
 
 
@@ -5970,19 +5984,17 @@ RETURN
 
     TYPE(Particle_t), POINTER :: Particles
 
-    TYPE(Solver_t), POINTER :: Solver
-    REAL(KIND=dp) :: Coord, Rad
+    REAL(KIND=dp) :: Coord
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(ValueList_t), POINTER :: Params
     REAL(KIND=dP) :: MinCoord(3), MaxCoord(3), EpsCoord
-    INTEGER :: i,j,k,dim, ierr, PeriodicDir(3),NoPeriodic
-    LOGICAL :: Mapped,Reflect,Found,SaveCount,Visited = .FALSE.
-    INTEGER :: Operations, No, NoParticles, Status, NoCount(6), NoStep
+    INTEGER :: i, j, k, dim, PeriodicDir(3), NoPeriodic
+    LOGICAL :: Mapped, Found, SaveCount, Visited = .FALSE.
+    INTEGER :: No, NoParticles, Status, NoCount(6), NoStep
     INTEGER, POINTER :: TmpInteger(:)
     CHARACTER(:), ALLOCATABLE :: Filename
 
-    SAVE Visited, Reflect, PeriodicDir, NoPeriodic, MinCoord, MaxCoord, dim, &
-        SaveCount, NoCount, Filename, NoStep
+    SAVE Visited, PeriodicDir, NoPeriodic, MinCoord, MaxCoord, dim, SaveCount, NoCount, Filename, NoStep
 
     IF( .NOT. Visited ) THEN
       Visited = .TRUE.
@@ -6076,12 +6088,11 @@ RETURN
 
     TYPE(Particle_t), POINTER :: Particles
 
-    TYPE(Solver_t), POINTER :: Solver
-    REAL(KIND=dp) :: Coord, Velo, Rad, Spring
+    REAL(KIND=dp) :: Coord, Rad, Spring
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(ValueList_t), POINTER :: Params
     REAL(KIND=dP) :: MinCoord(3), MaxCoord(3), eta
-    INTEGER :: i,j,k,dim, ierr,ContactDir(3)
+    INTEGER :: i, j, k, dim, ContactDir(3)
     LOGICAL :: Mapped,Found,CollisionBC,ContactBC,Visited = .FALSE.
     INTEGER :: No, NoParticles, Status, NoContact
     INTEGER, POINTER :: TmpInteger(:)
@@ -6205,16 +6216,14 @@ RETURN
     REAL(KIND=dp) :: dtout
 
     INTEGER :: No, Status
-    REAL(KIND=dp) :: dt,dt0,tfin,tprev,dsgoal,hgoal,dtmax,dtmin,dtup,dtlow, &
-        CharSpeed, CharTime, dtave, dtmax2, dtmin2
-    LOGICAL :: GotIt,TfinIs,NStepIs,DsGoalIs,HgoalIs,HgoalIsUniso,DtIs
-    INTEGER :: nstep, TimeStep, PrevTimeStep = -1, nset
+    REAL(KIND=dp) :: dt, dt0, tfin, tprev, dsgoal, hgoal, dtmax, dtmin, CharSpeed, CharTime, dtave, &
+        dtmax2, dtmin2
+    LOGICAL :: GotIt, TfinIs, DsGoalIs, HgoalIs, HgoalIsUniso, DtIs
+    INTEGER :: nstep, nset
     TYPE(ValueList_t), POINTER :: Params
     TYPE(Variable_t), POINTER :: TimeVar, DtVar
 
-    SAVE dt0,dsgoal,hgoal,dtmax,dtmin,DtIs,Nstep,&
-        tprev,Tfin,TfinIs,DsGoalIs,HgoalIs,HgoalIsUniso,PrevTimeStep, &
-        DtVar,TimeVar
+    SAVE dt0, dsgoal, hgoal, dtmax, dtmin, DtIs, Nstep, tprev, Tfin, TfinIs, DsGoalIs, HgoalIs, HgoalIsUniso, DtVar, TimeVar
 
 
     CALL Info('GetParticleTimestep','Setting timesteps for particles!',Level=20)
@@ -6413,10 +6422,9 @@ RETURN
     LOGICAL, OPTIONAL :: Output
     LOGICAL, OPTIONAL :: Secondary
 !------------------------------------------------------------------------------
-    TYPE(Variable_t), POINTER :: Variables, Var
+    TYPE(Variable_t), POINTER :: Var
     REAL(KIND=dp), POINTER :: Values(:)
     INTEGER :: Dofs2
-    LOGICAL :: stat
     INTEGER :: NoParticles
     TYPE(Mesh_t),POINTER :: Mesh
     TYPE(Solver_t),POINTER :: Solver
@@ -6592,7 +6600,7 @@ RETURN
 !------------------------------------------------------------------------------
       TYPE(Variable_t), POINTER :: Var
       REAL(KIND=dp), POINTER :: Values(:)
-      INTEGER :: i,j,k,OldSize
+      INTEGER :: i, k, OldSize
 !------------------------------------------------------------------------------
 
       oldsize = prevsize
@@ -6653,9 +6661,9 @@ RETURN
 
     TYPE(Variable_t), POINTER :: TimeVar
     TYPE(ValueList_t), POINTER :: Params
-    CHARACTER(LEN=MAX_NAME_LEN) :: FilePrefix, FileName
+    CHARACTER(LEN=MAX_NAME_LEN) :: FilePrefix
     LOGICAL :: Found, NumberFilesByParticles, NumberFilesBySteps, ParticleMode
-    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:), Dist(:)
+    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:)
     REAL(KIND=dp) :: time
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, POINTER :: Status(:)
@@ -7108,16 +7116,14 @@ RETURN
     TYPE(ValueList_t), POINTER :: Params
     CHARACTER(:), ALLOCATABLE :: FilePrefix, FileNameGmsh, FileNameOut
     LOGICAL :: Found
-    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:), Dist(:)
+    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:)
     REAL(KIND=dp), POINTER :: CoordInit(:,:)
     REAL(KIND=dp) :: time
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, POINTER :: Status(:)
-    INTEGER :: i,j,k, dim, NoParticles, nStep
+    INTEGER :: i, k, dim, NoParticles, nStep
     INTEGER :: VisitedTimes = 0
     INTEGER, POINTER :: TimeSteps(:)
-    LOGICAL :: GotTimeVar, GotDistVar
-    TYPE(Variable_t), POINTER :: PartTimeVar, PartDistVar
 
     SAVE :: VisitedTimes, Params, FilePrefix, TimeVar, FileNameGmsh, CoordInit
 
@@ -7222,22 +7228,20 @@ RETURN
 
     TYPE(ValueList_t),POINTER :: Params
     INTEGER, SAVE :: nTime = 0
-    LOGICAL :: GotIt, Parallel, FixedMeshend,SinglePrec
+    LOGICAL :: GotIt, Parallel, SinglePrec
 
     CHARACTER(:), ALLOCATABLE :: FilePrefix, BaseFile, OutputDirectory
     CHARACTER(MAX_NAME_LEN) :: VtuFile, PvtuFile
     TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Variable_t), POINTER :: Var
-    INTEGER :: i, j, k, Partitions, Part, ExtCount, FileindexOffSet, &
-        Status, MinSaveStatus, MaxSaveStatus, PrecBits, PrecSize, IntSize, &
-        iTime, SaveGroup
+    INTEGER :: i, Partitions, Part, ExtCount, FileindexOffSet, MinSaveStatus, MaxSaveStatus, &
+        PrecBits, PrecSize, IntSize, iTime, SaveGroup
     REAL(KIND=dp) :: SaveNodeFraction, LocalVal(3)
-    LOGICAL :: BinaryOutput,AsciiOutput,Found,Visited = .FALSE.,SaveFields
+    LOGICAL :: BinaryOutput, AsciiOutput, Found, SaveFields
     REAL(KIND=dp) :: DoubleWrk
     REAL :: SingleWrk
 
     TYPE(Solver_t), POINTER :: pSolver
-    INTEGER :: NumberOfNodes, ParallelNodes, Dim
+    INTEGER :: NumberOfNodes, Dim
 
     SAVE :: MinSaveStatus, MaxSaveStatus, FilePrefix
 
@@ -7293,7 +7297,8 @@ RETURN
 
     Partitions = ParEnv % PEs
     Part = ParEnv % MyPE
-    Parallel = (Partitions > 1) .OR. GetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = GetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = Parallel .OR. (Partitions > 1)
 
     Dim = Particles % dim
 
@@ -7358,8 +7363,8 @@ RETURN
     SUBROUTINE WriteVtuFile( VtuFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtuFile
       INTEGER, PARAMETER :: VtuUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution
-      INTEGER :: i,j,k,dofs,Rank,cumn,n,vari,sdofs,IsVector,Offset,PartDim
+      TYPE(Variable_t), POINTER :: Solution
+      INTEGER :: i, j, k, dofs, n, vari, sdofs, IsVector, Offset, PartDim
 
       CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
           FieldName2, BaseString
@@ -7375,7 +7380,7 @@ RETURN
       REAL(KIND=dp), POINTER :: Values(:),Values2(:),&
           Values3(:),VecValues(:,:),Basis(:)
       INTEGER, POINTER :: Ivalues(:)
-      REAL(KIND=dp) :: x,y,z,u,v,w,DetJ,val
+      REAL(KIND=dp) :: u, v, w, DetJ, val
       TYPE(Nodes_t) :: Nodes
       TYPE(Element_t), POINTER :: Element
       TYPE(Variable_t), POINTER :: ParticleVar
@@ -7965,12 +7970,10 @@ RETURN
     SUBROUTINE WritePvtuFile( VtuFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtuFile
       INTEGER, PARAMETER :: VtuUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution
-      INTEGER :: i,j,k,dofs,Rank,cumn,n,vari,sdofs
-      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
-          FieldName2
+      TYPE(Variable_t), POINTER :: Solution
+      INTEGER :: i, dofs, vari, sdofs
+      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName
       LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, ThisOnly
-      REAL(KIND=dp), POINTER :: ScalarValues(:), VectorValues(:,:)
 
 
       OPEN( UNIT=VtuUnit, FILE=VtuFile, STATUS='UNKNOWN' )
@@ -8075,10 +8078,10 @@ RETURN
         sdofs = dofs
         IF( AsciiOutput ) THEN
           WRITE( VtuUnit,'(A,I1,A)') '      <PDataArray type="Float'//I2S(PrecBits)//'" Name="&
-              '//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="ascii"/>'
+              &'//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="ascii"/>'
         ELSE
           WRITE( VtuUnit,'(A,I1,A)') '      <PDataArray type="Float'//I2S(PrecBits)//'" Name="&
-              '//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="appended"/>'
+              &'//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="appended"/>'
         END  IF
       END DO
 
@@ -8139,19 +8142,16 @@ RETURN
 
     TYPE(ValueList_t),POINTER :: Params
     INTEGER, SAVE :: nTime = 0
-    LOGICAL :: GotIt, Parallel, FixedMeshend
+    LOGICAL :: GotIt, Parallel
 
     CHARACTER(MAX_NAME_LEN), SAVE :: FilePrefix
     CHARACTER(MAX_NAME_LEN) :: VtiFile, PvtiFile
     TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Variable_t), POINTER :: Var
-    INTEGER :: i, j, k, Partitions, Part, ExtCount, FileindexOffSet, iTime
+    INTEGER :: Partitions, Part, ExtCount, FileindexOffSet, iTime
     CHARACTER(:), ALLOCATABLE :: Dir
-    REAL(KIND=dp) :: SaveNodeFraction
-    LOGICAL :: Found,BinaryOutput,AsciiOutput,SinglePrec,NoFileIndex, &
-        Visited = .FALSE.
+    LOGICAL :: BinaryOutput, AsciiOutput, SinglePrec, NoFileIndex
 
-    INTEGER :: NumberOfNodes, ParallelNodes, Dim
+    INTEGER :: NumberOfNodes, Dim
 
 
     Params => ListGetSolverParams()
@@ -8179,7 +8179,8 @@ RETURN
 
     Partitions = ParEnv % PEs
     Part = ParEnv % MyPE
-    Parallel = (Partitions > 1) .OR. ListGetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = ListGetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = Parallel .OR. (Partitions > 1)
 
     Dim = Particles % dim
 
@@ -8224,19 +8225,18 @@ RETURN
     SUBROUTINE WriteVtiFile( VtiFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtiFile
       INTEGER, PARAMETER :: VtiUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution, Solution2
-      INTEGER :: i,j,k,l,dofs,Rank,cumn,n,vari,sdofs,ind,IsVector,IsAppend,GridPoints,Offset
+      TYPE(Variable_t), POINTER :: Solution, Solution2
+      INTEGER :: i, j, k, l, dofs, n, vari, sdofs, ind, IsVector, GridPoints, Offset
       CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
           FieldName2, BaseString
       CHARACTER(LEN=1024) :: OutStr
       CHARACTER :: lf
-      LOGICAL :: ScalarsExist, VectorsExist, Found, ParticleMode, ComponentVector, &
-          ComplementExists, ThisOnly, Stat, WriteData, WriteXML
+      LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, ComplementExists, ThisOnly, &
+          Stat, WriteData, WriteXML
       INTEGER, POINTER :: Perm(:), Perm2(:), Indexes(:)
       INTEGER, ALLOCATABLE :: ElemInd(:),ElemInd2(:)
-      REAL(KIND=dp), POINTER :: ScalarValues(:), VectorValues(:,:),Values(:),Values2(:),&
-          Values3(:),Basis(:)
-      REAL(KIND=dp) :: x,y,z,u,v,w,DetJ,val
+      REAL(KIND=dp), POINTER :: Values(:), Values2(:), Values3(:), Basis(:)
+      REAL(KIND=dp) :: u, v, w, DetJ, val
       REAL :: fvalue
       TYPE(Nodes_t) :: Nodes
       TYPE(Element_t), POINTER :: Element
@@ -8593,12 +8593,10 @@ RETURN
     SUBROUTINE WritePvtiFile( VtiFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtiFile
       INTEGER, PARAMETER :: VtiUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution
-      INTEGER :: i,j,k,dofs,Rank,cumn,n,vari,sdofs
-      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
-          FieldName2
+      TYPE(Variable_t), POINTER :: Solution
+      INTEGER :: i, dofs, vari, sdofs
+      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName
       LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, ThisOnly
-      REAL(KIND=dp), POINTER :: ScalarValues(:), VectorValues(:,:)
 
 
       OPEN( UNIT=VtiUnit, FILE=VtiFile, STATUS='UNKNOWN' )
@@ -8728,12 +8726,11 @@ RETURN
     LOGICAL :: TransientSimulation
 
     TYPE(Particle_t), POINTER :: Particles
-    LOGICAL :: Visited = .FALSE.
     TYPE(ValueList_t), POINTER :: Params
     CHARACTER(LEN=MAX_NAME_LEN) :: FileFormat
     LOGICAL :: VtuFormat, TableFormat, GmshFormat, AnyFormat, Found
 
-    SAVE :: TableFormat, VtuFormat, Visited
+    SAVE TableFormat, VtuFormat
 
 
     Particles => GlobalParticles
