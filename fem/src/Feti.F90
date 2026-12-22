@@ -66,7 +66,6 @@ MODULE FetiSolve
   TYPE toReceive_t
     INTEGER :: n
     INTEGER, ALLOCATABLE :: perm(:)
-    REAL(KIND=dp), ALLOCATABLE :: buf(:)
   END TYPE toReceive_t
 
   ! The connectivity matrix 'B':
@@ -77,7 +76,6 @@ MODULE FetiSolve
   ! R in the relevant FETI literature:
   ! ------------------------------------------------------------
   INTEGER, PRIVATE, SAVE :: nz
-  INTEGER, PRIVATE, PARAMETER :: maxnz=20
   REAL(KIND=dp), ALLOCATABLE, SAVE, PRIVATE ::z(:,:)
 
   ! Neighbour identification, local and global numbering of
@@ -97,83 +95,62 @@ MODULE FetiSolve
 
   LOGICAL, ALLOCATABLE, PRIVATE, SAVE :: DirichletDOFs(:)
 
-integer,allocatable::snd(:),asize(:),bsize(:),cnt(:),gbuf(:,:),ibuf(:,:)
-integer::ierr,me,abeg,bbeg
-integer::status(MPI_STATUS_SIZE)
-
 #include "huti_fdefs.h"
 
 CONTAINS
 
-  !> Send given buffer to given neighbour, either 'tags' in 'ifg'
-  !> (when initializing) or the interface values in 'buf':
-  ! ------------------------------------------------------------
+  !> Send the global DOF tags in 'ifg' to the given neighbour, preceded by
+  !> their count. Only used when initializing: after that both ends know
+  !> the counts and the exchanges send values only, see FetiSendReceive.
+  ! ----------------------------------------------------------------------
 !------------------------------------------------------------------------------
-  SUBROUTINE FetiSend(proc, nin, buf, ifg, tag)
+  SUBROUTINE FetiSend(proc, n, ifg, tag)
 !------------------------------------------------------------------------------
-     INTEGER :: tag
-     INTEGER, OPTIONAL :: ifg(:)
-     INTEGER :: proc, nin
-     REAL(KIND=dp), OPTIONAL :: buf(:)
+     INTEGER :: proc, n, tag
+     INTEGER :: ifg(:)
 !------------------------------------------------------------------------------
-     INTEGER :: ierr, zcnt, n
+     INTEGER :: ierr
 !------------------------------------------------------------------------------
-     n = nin
-     IF (PRESENT(buf).AND.n>0) THEN
-       zcnt=COUNT(buf(1:n)==0)
-       IF (zcnt==n) n=0
-     END IF
-
      CALL ElmerBsend( n, 1, MPI_INTEGER, &
           proc, tag, ELMER_COMM_WORLD, ierr )
 
-     IF (n>0) THEN
-       IF (PRESENT(buf)) THEN
-         CALL ElmerBsend( buf, n, MPI_DOUBLE_PRECISION, &
-            proc, tag+1, ELMER_COMM_WORLD, ierr )
-       END IF
-
-       IF (PRESENT(ifg)) THEN
-         CALL ElmerBsend( ifg, n, MPI_INTEGER, &
+     IF (n>0) CALL ElmerBsend( ifg, n, MPI_INTEGER, &
            proc, tag+2, ELMER_COMM_WORLD, ierr )
-       END IF
-     END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE FetiSend
 !------------------------------------------------------------------------------
 
 
-  !> Receive given buffer from a neighbour, either 'tags' to 'ifg'
-  !> (when initializing) or the interface values to 'buf', the id
-  !> of the sender returned in 'proc':
+  !> Receive the global DOF tags from neighbour 'proc' to 'ifg', and their
+  !> count to 'n'.
+  !>
+  !> The sender is named rather than taken as MPI_ANY_SOURCE. The same
+  !> tags are reused from one exchange to the next, and with any source
+  !> a neighbour that had already moved on could have its next message
+  !> matched in place of another neighbour's current one. Messages from
+  !> one sender with one tag arrive in the order sent, so naming the
+  !> sender keeps the rounds apart; that took a global barrier before.
+  !> It also fixes the order of the sums over the neighbours, making
+  !> the results reproducible from run to run.
   ! ---------------------------------------------------------------
 !------------------------------------------------------------------------------
-   SUBROUTINE FetiRecv(proc, n, buf, ifg, tag)
+   SUBROUTINE FetiRecv(proc, n, ifg, tag)
 !------------------------------------------------------------------------------
-     INTEGER, OPTIONAL, ALLOCATABLE :: ifg(:)
+     INTEGER, ALLOCATABLE :: ifg(:)
      INTEGER :: proc, n, tag
-     REAL(KIND=dp), OPTIONAL :: buf(:)
 !------------------------------------------------------------------------------
-     INTEGER :: status(MPI_STATUS_SIZE)=0, ierr=0
+     INTEGER :: status(MPI_STATUS_SIZE), ierr
 !------------------------------------------------------------------------------
-     CALL MPI_RECV( n, 1, MPI_INTEGER, MPI_ANY_SOURCE, &
+     CALL MPI_RECV( n, 1, MPI_INTEGER, proc, &
            tag, ELMER_COMM_WORLD, status, ierr )
-     proc = status(MPI_SOURCE)
 
      IF (n>0) THEN
-       IF (PRESENT(buf)) THEN
-         CALL MPI_RECV( buf, n, MPI_DOUBLE_PRECISION, proc, &
-             tag+1, ELMER_COMM_WORLD, status, ierr )
+       IF ( ALLOCATED(ifg) ) THEN
+         IF (SIZE(ifg)<n) DEALLOCATE(ifg)
        END IF
-
-       IF (PRESENT(ifg)) THEN
-         IF ( ALLOCATED(ifg) ) THEN
-           IF (SIZE(ifg)<n) DEALLOCATE(ifg)
-         END IF
-         IF ( .NOT. ALLOCATED(ifg)) ALLOCATE(ifg(n))
-         CALL MPI_RECV( ifg, n, MPI_INTEGER, proc, &
-             tag+2, ELMER_COMM_WORLD, status, ierr )
-       END IF
+       IF ( .NOT. ALLOCATED(ifg)) ALLOCATE(ifg(n))
+       CALL MPI_RECV( ifg, n, MPI_INTEGER, proc, &
+           tag+2, ELMER_COMM_WORLD, status, ierr )
      END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE FetiRecv
@@ -205,6 +182,24 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
+   ! Does local DOF i take part in the interface compatibility conditions?
+   ! Dirichlet DOFs are left out, except under total FETI, see the comment
+   ! in FetiSendRecvLC.
+   ! ------------------------------------------------------------------------
+!------------------------------------------------------------------------------
+   LOGICAL FUNCTION FetiIfDof(ig,i)
+!------------------------------------------------------------------------------
+     LOGICAL :: ig(:)
+     INTEGER :: i
+!------------------------------------------------------------------------------
+     FetiIfDof = .FALSE.
+     IF (.NOT.ig(i)) RETURN
+     FetiIfDof = TotalFeti .OR. .NOT.DirichletDOFs(i)
+!------------------------------------------------------------------------------
+   END FUNCTION FetiIfDof
+!------------------------------------------------------------------------------
+
+
    ! Upper bound for the number of Lagrange coefficients.
    !
    ! One is created for each pair in which an owned interface DOF participates,
@@ -233,8 +228,7 @@ CONTAINS
      nb => A % ParallelInfo % NeighbourList
 
      DO i=1,n
-       IF (.NOT.ig(i)) CYCLE
-       IF (.NOT.(TotalFeti.OR..NOT.DirichletDOFs(i))) CYCLE
+       IF (.NOT.FetiIfDof(ig,i)) CYCLE
        IF (nb(i) % Neighbours(1) /= ParEnv % myPE) CYCLE
        m = m + SIZE(nb(i) % Neighbours)-1
      END DO
@@ -262,7 +256,7 @@ CONTAINS
 !------------------------------------------------------------------------------
       DO i=1,nneigh
         proc = gpnum(i)
-        CALL FetiSend(proc, toSend(i) % n, ifg=toSend(i) % ifg, tag=tag)
+        CALL FetiSend(proc, toSend(i) % n, toSend(i) % ifg, tag)
       END DO
 
       ! Receive interface parts and store indices
@@ -273,7 +267,8 @@ CONTAINS
       igorder(gorder)=[(i,i=1,sndLC)]
 
       DO i=1,nneigh
-        CALL FetiRecv(proc, n, ifg=ifg, tag=tag)
+        proc = gpnum(i)
+        CALL FetiRecv(proc, n, ifg, tag)
 
         lproc=lpnum(proc)
         toReceive(lproc) % n = n
@@ -284,7 +279,9 @@ CONTAINS
         DO j=1,n
           k=SearchIAItem(sndLC,gdofs,ifg(j),gorder)
           IF ( k<=0 ) THEN
-            PRINT*,'should not happen: ', parenv % mype, proc, ifg(j)
+            WRITE(Message,'(A,I0,A,I0)') 'Interface tag ',ifg(j), &
+                ' from partition ',proc,' has no local match'
+            CALL Warn('FetiSendReceiveInit',Message)
             CYCLE
           END IF
 
@@ -323,23 +320,32 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
-  !> The neighbour send/receive communication, after initializations.
-  ! ----------------------------------------------------------------
+  !> The neighbour send/receive communication, after initializations: the
+  !> values received are summed to Fsum at the positions found by
+  !> FetiSendReceiveInit.
+  !>
+  !> Both ends know the sizes from the initialization, so only the values
+  !> go over, one message per neighbour where there used to be a count and
+  !> then the values. An empty one is neither sent nor received. (The count
+  !> used to be sent as zero also when all the values were zero, skipping
+  !> them; that saves nothing worth a message of its own.)
+  ! ------------------------------------------------------------------------
 !------------------------------------------------------------------------------
    SUBROUTINE FetiSendReceive(toSend, toReceive, tag, Fsum)
 !------------------------------------------------------------------------------
-      REAL(KIND=dp), OPTIONAL :: Fsum(:)
+      REAL(KIND=dp) :: Fsum(:)
       INTEGER :: tag
       TYPE(toSend_t) :: toSend(:)
       TYPE(toReceive_t) :: toReceive(:)
 !------------------------------------------------------------------------------
-      INTEGER :: i,j,k,l,n,m,proc, lproc
-      LOGICAL :: Found
+      INTEGER :: i,j,l,n,proc,lproc,ierr
+      INTEGER :: status(MPI_STATUS_SIZE)
       REAL(KIND=dp), ALLOCATABLE :: buf(:)
 !------------------------------------------------------------------------------
       DO i=1,nneigh
-        proc = gpnum(i)
-        CALL FetiSend(proc, toSend(i) % n, toSend(i) % buf, tag=tag)
+        IF (toSend(i) % n <= 0) CYCLE
+        CALL ElmerBsend( toSend(i) % buf, toSend(i) % n, MPI_DOUBLE_PRECISION, &
+            gpnum(i), tag+1, ELMER_COMM_WORLD, ierr )
       END DO
 
       ! Receive interface parts and sum values
@@ -351,25 +357,16 @@ CONTAINS
       ALLOCATE(buf(n))
 
       DO i=1,nneigh
-        CALL FetiRecv(proc, n, buf, tag=tag)
-        lproc=lpnum(proc)
-
-        IF (.NOT.PRESENT(Fsum)) THEN
-          IF(.NOT.ALLOCATED(toReceive(lproc) % buf)) THEN
-            ALLOCATE(toReceive(lproc) % buf(Bmat % NumberOfRows))
-          END IF
-          toReceive(lproc) % buf=0._dp
-        END IF
+        proc = gpnum(i)
+        lproc = lpnum(proc)
+        n = toReceive(lproc) % n
+        IF (n <= 0) CYCLE
+        CALL MPI_RECV( buf, n, MPI_DOUBLE_PRECISION, proc, &
+            tag+1, ELMER_COMM_WORLD, status, ierr )
 
         DO j=1,n
           l=toReceive(lproc) % perm(j)
-          IF (l>0) THEN
-            IF (PRESENT(Fsum)) THEN
-              Fsum(l)=Fsum(l)+buf(j)
-            ELSE
-              toReceive(lproc) % buf(l)=buf(j)
-            END IF
-          END IF
+          IF (l>0) Fsum(l)=Fsum(l)+buf(j)
         END DO
       END DO
 !------------------------------------------------------------------------------
@@ -389,9 +386,8 @@ CONTAINS
     TYPE(Matrix_t) :: A
     REAL(KIND=dp) :: f(:),b(:)
 !------------------------------------------------------------------------------
-    INTEGER :: i,j,k,l,p,q,m,n,sz,nrows,proc,lproc
-    INTEGER :: sndLC, ownLC
-    LOGICAL :: Found
+    INTEGER :: i,j,k,l,m,sz,nrows,proc,lproc
+    INTEGER :: sndLC
     INTEGER, POINTER :: gtags(:)
     LOGICAL, POINTER :: ig(:)
     TYPE(NeighbourList_t), POINTER :: nb(:)
@@ -439,7 +435,7 @@ CONTAINS
         ! local systems as ordinary unknowns, and their copies in neighbouring
         ! partitions have to be tied together like any other interface DOF.
         ! See the identical test in FetiSendRecvIf.
-        IF (ig(i).AND.(TotalFeti.OR..NOT.DirichletDOFs(i))) THEN
+        IF (FetiIfDof(ig,i)) THEN
           ninterface=ninterface+1
           lint(ninterface)=i
           sz = SIZE(nb(i) % Neighbours)
@@ -519,9 +515,10 @@ CONTAINS
         val = Bmat % Values(j) * b(i)
         IF ( Bmat % Cols(j) == ParEnv % MyPE ) THEN
           F(m) = F(m) + val
-        ELSE IF ( l<=SIZE(lint)) THEN
-          ! fill send buffer position of LC for DOF l (or m):
-          ! -------------------------------------------------
+        ELSE
+          ! fill send buffer position of LC for DOF l (a Dirichlet
+          ! row, l<0, only ever couples to this partition):
+          ! -------------------------------------------------------
           lproc = lpnum(Bmat % Cols(j))
           k = toSend(lproc) % perm(l)
           toSend(lproc) % buf(k) = toSend(lproc) % buf(k)+val
@@ -568,7 +565,7 @@ CONTAINS
     INTEGER, POINTER  :: p(:)
     LOGICAL :: Found,FoundUpper,FoundLower
     LOGICAL, ALLOCATABLE :: Done(:)
-    REAL(KIND=dp) :: val,scale
+    REAL(KIND=dp) :: scale
     REAL(KIND=dp), ALLOCATABLE :: Vals(:)
     TYPE(ValueList_t), POINTER :: BC
     TYPE(Element_t), POINTER :: Element
@@ -696,20 +693,27 @@ CONTAINS
     integer,optional :: l_i(0:)
     real(kind=dp),optional :: g(:,:)
 !------------------------------------------------------------------------------
-    INTEGER :: i,j,k,l,m,p,q,n,sz,nrows,proc,lproc,totnLC=0
+    INTEGER :: i,j,k,l,m,q,r,sz,nrows,proc,lproc
+    INTEGER, SAVE :: totnLC=0
     TYPE(NeighbourList_t), POINTER :: nb(:)
-    LOGICAL :: Found
     INTEGER, POINTER :: gtags(:)
     LOGICAL, POINTER :: ig(:)
     INTEGER, ALLOCATABLE :: gdofs(:), ldofs(:), procs(:)
 
     REAL(KIND=dp) :: val
-    REAL(KIND=dp), POINTER :: Fn(:)
 
     TYPE(toSend_t), ALLOCATABLE, SAVE :: toSend(:)
     INTEGER, SAVE :: ninterface
     INTEGER, ALLOCATABLE, SAVE :: lint(:)
-    TYPE(toReceive_t), ALLOCATABLE, TARGET, SAVE :: toReceive(:)
+    TYPE(toReceive_t), ALLOCATABLE, SAVE :: toReceive(:)
+
+    ! RecvVal(r) is the value received for L.C. row r, from partition procs(r),
+    ! of the DOF the row belongs to. Every row has a single sender, so one
+    ! vector holds what all the neighbours send. SrcRow(k) is, for an entry k
+    ! of B coupling to another partition, the row whose received value that
+    ! entry multiplies, and 0 for an entry of our own.
+    REAL(KIND=dp), ALLOCATABLE, SAVE :: RecvVal(:)
+    INTEGER, ALLOCATABLE, SAVE :: SrcRow(:)
 !------------------------------------------------------------------------------
 
     nrows = A % NumberOfRows
@@ -722,9 +726,8 @@ CONTAINS
       IF ( ALLOCATED(toSend) )THEN
         DO i=1,SIZE(toSend)
           DEALLOCATE(toSend(i) % buf, toSend(i) % ifg, toReceive(i) % perm)
-          IF (ALLOCATED(toReceive(i) % buf)) DEALLOCATE(toReceive(i) % buf)
         END DO
-        DEALLOCATE(toSend,toReceive,lint)
+        DEALLOCATE(toSend,toReceive,lint,RecvVal,SrcRow)
       END IF
       ALLOCATE(toSend(nneigh),toReceive(nneigh))
 
@@ -740,7 +743,7 @@ CONTAINS
         ! Under total FETI the Dirichlet DOFs are not eliminated from the local
         ! matrices, so they need the interface compatibility conditions too.
         ! See the longer comment at the identical test in FetiSendReceiveInit.
-        IF (ig(i) .AND.(TotalFeti.OR..NOT.DirichletDOFs(i))) THEN
+        IF (FetiIfDof(ig,i)) THEN
           ninterface=ninterface+1
           lint(ninterface)=i
 
@@ -801,12 +804,6 @@ CONTAINS
             END DO
             proc = nb(l) % Neighbours(j+1)
             CALL SetMatrixElement(Bmat,nLC,proc,-j*val)
-
-!           proc = nb(l) % Neighbours(1)
-!           CALL SetMatrixElement(Bmat,nLC,proc,1._dp)
-!           proc = nb(l) % Neighbours(j+1)
-!           CALL SetMatrixElement(Bmat,nLC,proc,-1._dp)
-
           END DO
         ELSE
           lproc = lpnum(proc)
@@ -830,6 +827,31 @@ CONTAINS
       ! --------------------------
       CALL List_ToCRSMatrix(Bmat)
 
+      ! Where each off partition entry of B takes its value from. The rows of
+      ! an owned DOF shared by sz partitions are consecutive, q+1..q+sz-1, and
+      ! row q+j-1 is the one tied to Neighbours(j), so that is where the value
+      ! from Neighbours(j) is received.
+      ! -----------------------------------------------------------------------
+      ALLOCATE(RecvVal(nLC), SrcRow(SIZE(Bmat % Cols)))
+      SrcRow = 0
+      q = 0
+      DO i=1,ninterface
+        l = lint(i)
+        IF (nb(l) % Neighbours(1) /= ParEnv % myPE) CYCLE
+        sz = SIZE(nb(l) % Neighbours)
+        DO r=q+1,q+sz-1
+          DO k=Bmat % Rows(r),Bmat % Rows(r+1)-1
+            proc = Bmat % Cols(k)
+            IF (proc == ParEnv % myPE) CYCLE
+            DO j=2,sz
+              IF (nb(l) % Neighbours(j) == proc) THEN
+                SrcRow(k) = q+j-1; EXIT
+              END IF
+            END DO
+          END DO
+        END DO
+        q = q+sz-1
+      END DO
 
       DEALLOCATE(gdofs,ldofs,procs)
       InitializeIf = .FALSE.
@@ -840,6 +862,14 @@ CONTAINS
     END IF
 !------------------------------------------------------------------------------
 
+
+    ! The G=BR assembly for the coarse problem instead of f=Bb, see below:
+    ! ---------------------------------------------------------------------
+    IF (PRESENT(g)) THEN
+      CALL AssembleG(g, l_i)
+      nLC = totnLC
+      RETURN
+    END IF
 
     ! Extract send & receive dof values:
     ! ----------------------------------
@@ -857,7 +887,8 @@ CONTAINS
 
     ! Send & reiceive interface parts to neighbours
     ! ---------------------------------------------
-    CALL FetiSendReceive(toSend, toReceive, tag=210)
+    RecvVal = 0._dp
+    CALL FetiSendReceive(toSend, toReceive, tag=210, Fsum=RecvVal)
 
     F = 0._dp
 
@@ -873,53 +904,131 @@ CONTAINS
 
       DO j=Bmat % Rows(i), Bmat % Rows(i+1)-1
         IF (Bmat % Cols(j)==ParEnv % myPE) THEN
-          if (present(g)) then
-            ! store the B_me*R_me for G'G assembly,
-            ! if requested:
-            ! --------------------------------------
-            if ( l_i(0)>0 ) &
-              g(i,l_i(0))=g(i,l_i(0))+Bmat%values(j)*b(m)
-          end if
           F(i) = F(i) + Bmat % Values(j)*b(m); EXIT
         END IF
       END DO
     END DO
 
 
-    ! Neighbours contribution to f=Bb (this surely
-    ! could be simplified....):
-    ! ---------------------------------------------
-    DO lproc=1,nneigh
-      Fn => toReceive(lproc) % buf
-      nLC=0
+    ! Neighbours contribution to f=Bb. Added after the local one, and within
+    ! a row in the column (partition) order, as it always was.
+    ! ------------------------------------------------------------------------
+    DO i=1,Bmat % NumberOfRows
+      DO k=Bmat % Rows(i), Bmat % Rows(i+1)-1
+        r = SrcRow(k)
+        IF (r==0) CYCLE
+        val = Bmat % Values(k)*RecvVal(r)
+        F(i) = F(i) + val
+      END DO
+    END DO
+    nLC = totnLC
+
+CONTAINS
+
+!------------------------------------------------------------------------------
+!> Assemble the local rows of G=BR, one column per kernel vector, ours and the
+!> neighbours'. Columns l_i(0)..l_i(1)-1 are ours and l_i(p)..l_i(p+1)-1 those
+!> of neighbour p.
+!>
+!> This is f=Bb above with every kernel vector at once in place of b. It used
+!> to be done exactly so, one kernel vector per round and as many rounds as the
+!> largest kernel anywhere, each a full neighbour exchange. Here the neighbours
+!> send the kernel values of the shared DOFs in a single message each.
+!------------------------------------------------------------------------------
+  SUBROUTINE AssembleG(g, l_i)
+!------------------------------------------------------------------------------
+    REAL(KIND=dp) :: g(:,:)
+    INTEGER :: l_i(0:)
+!------------------------------------------------------------------------------
+    INTEGER :: i,j,k,l,m,r,c,nzn,maxnzn,lp,cnt,ierr
+    INTEGER :: status(MPI_STATUS_SIZE)
+    TYPE(toSend_t), ALLOCATABLE :: blk(:)
+    REAL(KIND=dp), ALLOCATABLE :: rbuf(:), RecvBlk(:,:)
+!------------------------------------------------------------------------------
+    ! Our kernel at the DOFs each neighbour owns, nz values per DOF in the
+    ! order of the value exchange:
+    ! ----------------------------------------------------------------------
+    ALLOCATE(blk(nneigh))
+    DO lp=1,nneigh
+      ALLOCATE(blk(lp) % buf(MAX(1,toSend(lp) % n*nz)))
+      blk(lp) % n = 0
+    END DO
+    IF (nz > 0) THEN
       DO i=1,ninterface
         l = lint(i)
         proc = nb(l) % Neighbours(1)
-        IF (proc == ParEnv % myPE ) THEN
-          q=nLC
-          sz=SIZE(nb(l) % Neighbours)
-          DO j=1,sz-1
-            nLC = nLC+1
-            IF (Fn(nLC)==0) CYCLE
-            DO m=1,sz-1
-              DO k=Bmat % Rows(q+m),Bmat % Rows(q+m+1)-1
-                IF (Bmat % Cols(k)==gpnum(lproc)) THEN
-                  if(present(g)) then
-                    ! store the B_lproc*R_lproc for G'G assembly,
-                    ! if requested:
-                    ! --------------------------------------------
-                    if ( l_i(lproc)>0 ) &
-                      g(q+m,l_i(lproc))=g(q+m,l_i(lproc))+Bmat%values(k)*Fn(nLC)
-                  end if
-                  F(q+m) = F(q+m) + Bmat % Values(k)*Fn(nLC); EXIT
-                END IF
-              END DO
-            END DO
+        IF (proc == ParEnv % myPE) CYCLE
+        lp = lpnum(proc)
+        cnt = blk(lp) % n
+        blk(lp) % buf(cnt+1:cnt+nz) = z(1:nz,l)
+        blk(lp) % n = cnt+nz
+      END DO
+    END IF
+
+    DO lp=1,nneigh
+      IF (blk(lp) % n <= 0) CYCLE
+      CALL ElmerBsend( blk(lp) % buf, blk(lp) % n, MPI_DOUBLE_PRECISION, &
+          gpnum(lp), 221, ELMER_COMM_WORLD, ierr )
+    END DO
+
+    ! The neighbours' kernels at the DOFs we own, by L.C. row as for RecvVal:
+    ! -----------------------------------------------------------------------
+    maxnzn = 0
+    DO lp=1,nneigh
+      maxnzn = MAX(maxnzn, l_i(lp+1)-l_i(lp))
+    END DO
+    ALLOCATE(RecvBlk(SIZE(RecvVal),MAX(1,maxnzn)))
+    RecvBlk = 0._dp
+
+    m = 0
+    DO lp=1,nneigh
+      m = MAX(m, toReceive(lp) % n*(l_i(lp+1)-l_i(lp)))
+    END DO
+    ALLOCATE(rbuf(MAX(1,m)))
+
+    DO lp=1,nneigh
+      nzn = l_i(lp+1)-l_i(lp)
+      m = toReceive(lp) % n*nzn
+      IF (m <= 0) CYCLE
+      CALL MPI_RECV( rbuf, m, MPI_DOUBLE_PRECISION, gpnum(lp), &
+          221, ELMER_COMM_WORLD, status, ierr )
+      DO j=1,toReceive(lp) % n
+        r = toReceive(lp) % perm(j)
+        IF (r>0) RecvBlk(r,1:nzn) = rbuf((j-1)*nzn+1:j*nzn)
+      END DO
+    END DO
+
+    ! G = B [R_me R_neighbours]:
+    ! --------------------------
+    DO i=1,Bmat % NumberOfRows
+      l = Bmat % Perm(i)
+      IF (l>0) THEN
+        m = lint(l)
+      ELSE
+        m = -l
+      END IF
+
+      DO k=Bmat % Rows(i), Bmat % Rows(i+1)-1
+        r = SrcRow(k)
+        IF (r==0) THEN
+          DO c=1,nz
+            g(i,l_i(0)+c-1) = g(i,l_i(0)+c-1) + Bmat % Values(k)*z(c,m)
+          END DO
+        ELSE
+          lp = lpnum(Bmat % Cols(k))
+          DO c=1,l_i(lp+1)-l_i(lp)
+            g(i,l_i(lp)+c-1) = g(i,l_i(lp)+c-1) + Bmat % Values(k)*RecvBlk(r,c)
           END DO
         END IF
       END DO
     END DO
-    nLC = totnLC
+
+    DO lp=1,nneigh
+      DEALLOCATE(blk(lp) % buf)
+    END DO
+    DEALLOCATE(blk, rbuf, RecvBlk)
+!------------------------------------------------------------------------------
+  END SUBROUTINE AssembleG
 !------------------------------------------------------------------------------
   END FUNCTION FetiSendRecvIf
 !------------------------------------------------------------------------------
@@ -943,8 +1052,10 @@ CONTAINS
     REAL(KIND=dp)::T(n)
     TYPE(matrix_t) :: A
 !------------------------------------------------------------------------------
-    REAL(KIND=dp) :: S(n),err1
-    INTEGER :: i,j,k,l,m,nlc,nrows
+    ! Sized by the number of L.C.'s, which can be large: on the heap rather
+    ! than as an automatic array on the stack.
+    REAL(KIND=dp), ALLOCATABLE :: S(:)
+    INTEGER :: i,j,nlc,nrows
     REAL(KIND=dp),ALLOCATABLE :: x(:),b(:),P(:),Q(:)
 !------------------------------------------------------------------------------
     integer :: ierr,stat(mpi_status_size),l_n,g_n, &
@@ -956,12 +1067,13 @@ CONTAINS
 
     type(matrix_t), pointer :: gtg_m => null()
 
-    integer,save :: size, mygroup, grpsize, subsize, comm_group,solv_group,solv_comm,ir=0
+    integer,save :: mygroup, grpsize, subsize, ir=0, solv_comm=MPI_COMM_NULL
+    integer :: nact, acomm, comm_group, world_group, solv_group
+    integer, allocatable :: act(:), aranks(:)
     integer, allocatable, save :: ranks(:,:),subsizes(:)
 
     save :: g_nz,g_i,gtg_m,g_n,g_x,g_b
 !------------------------------------------------------------------------------
-!!call resettimer('project')
 
     maxnz = parallelreduction(nz,2)
 
@@ -975,22 +1087,27 @@ CONTAINS
     CALL ListPushNameSpace('feti proj:')
 
     nrows = A % NumberOfRows
-    ALLOCATE(x(nz),b(nz),P(nrows),Q(nrows));P=0; Q=0
+    ALLOCATE(x(nz),b(nz),P(nrows),Q(nrows),S(n));P=0; Q=0
 
     iterative=getlogical(getsolverparams(), 'Feti CPG Projection Iterative', found)
 
     if (.not.iterative) then
 
-      comm = a % comm
+      ! All the point-to-point traffic below is addressed by ranks of the
+      ! world communicator (ParEnv % MyPE, gpnum, the 'ranks' table), the
+      ! same as everywhere else in this module. The matrix communicator is
+      ! only the right one for collective calls over the participating
+      ! tasks: when some partitions are inactive it is the subcommunicator
+      ! of the active ones, and its ranks are not the world ranks.
+      ! ---------------------------------------------------------------------
+      comm = ELMER_COMM_WORLD
+      acomm = a % comm
+      if (acomm < 0 .or. acomm == MPI_COMM_NULL) acomm = ELMER_COMM_WORLD
       i_type = mpi_integer
       d_type = mpi_double_precision
 
       if (refactorize .and. op==1) then
-!call resettimer('factorize setup')
 
-        do mactive=0,parenv % pes-1
-          if ( parenv % active(mactive+1) ) exit
-        end do
         me = parenv % mype
 
         ! If not using CG, assemble and factorize the G'G matrix:
@@ -1024,42 +1141,17 @@ CONTAINS
         ! local sequential numbering for the \alpha's,
         ! based on position in the neighbour tables:
         ! ---------------------------------------------
-        if (allocated(g_i)) deallocate(g_i)
-        allocate(l_i(0:nneigh+1),g_i(0:nneigh+1))
+        allocate(l_i(0:nneigh+1))
         l_i(0)=1
         do i=1,nneigh+1
           l_i(i)=l_i(i-1)+l_nz(i-1)
         end do
-        g_i=l_i  ! g_i used as a temporary below
 
         ! do the assembly of the (local) 'G' matrix:
         ! ------------------------------------------
         allocate(l_g(n,l_n)); l_g=0
-        if (nz>0) x=0
-        do i=1,maxnz
-          ! have we already consumed some set of \alpha's
-          ! (own or neighbours)?
-          ! ---------------------------------------------
-          do j=0,nneigh
-            if (g_i(j)<=0.or.g_i(j)>=l_i(j+1)) g_i(j)=-1
-          end do
-
-          if (i<=nz) x(i)=1
-          if (nz>0) p=matmul(x,z)
-          if (i<=nz) x(i)=0
-
-          nLC = FetiSendRecvIf(A,S,P,l_g,g_i)
-          g_i = g_i+1
-
-          ! Seems necessary to slow some guys down. Note that
-          ! everybody needs to iterate the same amount due to
-          ! this, hence the overall max for the loopcount
-          ! above. Could check if this is really necessary...
-          ! well, maybe someone, someday....
-          ! --------------------------------------------------
-          call parallelactivebarrier()
-        end do
-        deallocate(l_i,l_nz,g_i) !
+        nLC = FetiSendRecvIf(A,S,P,l_g,l_i)
+        deallocate(l_i,l_nz)
 
         ! form local part of the G'G:
         ! ============================
@@ -1067,46 +1159,76 @@ CONTAINS
         l_gtg=matmul(transpose(l_g),l_g)
         deallocate(l_g)
 
-        size = parenv % pes
+        ! Split the active tasks (only those get here) into 'grpsize'
+        ! consecutive groups. The first task of each group assembles and
+        ! solves its share of G'G. Inactive tasks are left out: one of
+        ! them as a group leader would never answer.
+        ! ---------------------------------------------------------------
+        nact = COUNT(parenv % active)
+        allocate(act(nact))
+        nact = 0
+        do i=0,parenv % pes-1
+          if (.not. parenv % active(i+1)) cycle
+          nact = nact+1
+          act(nact) = i
+        end do
 
         grpsize=listgetinteger( params, 'Feti Projection Solution Group Size', &
-                          found,minv=1,maxv=size)
+                          found,minv=1,maxv=nact)
         if (.not.found) grpsize=1
 
         if(allocated(ranks)) deallocate(ranks,subsizes)
-        allocate(ranks(grpsize,size/grpsize+1),subsizes(grpsize))
+        allocate(ranks(grpsize,nact/grpsize+1),subsizes(grpsize))
         ranks=0;subsizes=0
 
         ir=0
-        do while(ir<size)
+        do while(ir<nact)
           do j=1,grpsize
             ir=ir+1
-            if(ir>size) exit
+            if(ir>nact) exit
             subsizes(j)=subsizes(j)+1
           end do
         end do
 
         ir = 0
+        mygroup = 0
         do i=1,grpsize
           do j=1,subsizes(i)
-            ranks(i,j)=ir
             ir = ir+1
+            ranks(i,j)=act(ir)
+            if (act(ir)==me) mygroup = i
           end do
-        end do
-
-        mygroup=grpsize
-        do i=1,grpsize-1
-          if (me<ranks(i+1,1)) then
-            mygroup = i
-            exit
-           end if
         end do
         mactive = ranks(mygroup,1)
         subsize = subsizes(mygroup)
 
-        call mpi_comm_group(comm, comm_group, ierr) ! Extract the original group handle
-        call mpi_group_incl(comm_group,grpsize,ranks(:,1),solv_group,ierr)
-        call mpi_comm_create(comm,solv_group,solv_comm,ierr)
+        ! Release the previous factorization and its communicator before
+        ! making new ones; both used to be leaked at every refactorization.
+        ! The free is collective over the old leaders, who all get here.
+        ! -----------------------------------------------------------------
+        IF (ASSOCIATED(gtg_m)) THEN
+          CALL FreeMatrix(gtg_m)
+          gtg_m => NULL()
+        END IF
+        if (solv_comm /= MPI_COMM_NULL) call mpi_comm_free(solv_comm, ierr)
+        if (allocated(g_x)) deallocate(g_x)
+        if (allocated(g_b)) deallocate(g_b)
+
+        ! The leaders' communicator, made over the communicator of the
+        ! participating tasks, so the leaders' world ranks are translated to
+        ! ranks of that first.
+        ! -------------------------------------------------------------------
+        allocate(aranks(grpsize))
+        call mpi_comm_group(ELMER_COMM_WORLD, world_group, ierr)
+        call mpi_comm_group(acomm, comm_group, ierr)
+        call mpi_group_translate_ranks(world_group, grpsize, ranks(:,1), &
+                   comm_group, aranks, ierr)
+        call mpi_group_incl(comm_group,grpsize,aranks,solv_group,ierr)
+        call mpi_comm_create(acomm,solv_group,solv_comm,ierr)
+        call mpi_group_free(solv_group, ierr)
+        call mpi_group_free(comm_group, ierr)
+        call mpi_group_free(world_group, ierr)
+        deallocate(aranks, act)
 
 
         ! form global G'G:
@@ -1152,9 +1274,8 @@ CONTAINS
           end do
           g_n=sum(g_nz)
 
-          ! Get storage for the (global) G'G:
-          ! ---------------------------------
-          IF (ASSOCIATED(gtg_m)) CALL FreeMatrix(gtg_m)
+          ! Get storage for the (global) G'G (the old one was freed above):
+          ! ---------------------------------------------------------------
           gtg_m=>AllocateMatrix()
           gtg_m % Comm = solv_comm
           gtg_m % format = MATRIX_LIST
@@ -1171,9 +1292,11 @@ CONTAINS
 
           ! ...and the rest of it:
           ! ----------------------
-          do i=1,subsize-1 ! -1 to count 'me' out
-            call mpi_recv(n_nbr,1,i_type,mpi_any_source,402,comm,stat,ierr)
-            proc=stat(mpi_source)
+          ! In group order rather than as they arrive: the parts overlap and
+          ! are summed, so a fixed order keeps the result reproducible.
+          do i=2,subsize ! the first member is 'me'
+            proc=ranks(mygroup,i)
+            call mpi_recv(n_nbr,1,i_type,proc,402,comm,stat,ierr)
 
             allocate(l_nbr(0:n_nbr))
             l_nbr(0)=proc
@@ -1196,7 +1319,6 @@ CONTAINS
           allocate(g_x(g_n),g_b(g_n)); g_x=0; g_b=0
 
         end if ! task 'mactive' doing the factoring (and later, solving)
-!call checktimer('factorize setup',delete=.true.)
       end if ! the first time G'G assembly and factorizing
     end if ! direct solver setup
 
@@ -1214,7 +1336,6 @@ CONTAINS
       CALL FCG(nz,x,b)
     else
 
-!call resettimer('coarse prob')
       if (me==mactive) then
 
         ! assemble the r.h.s. vector:
@@ -1255,9 +1376,7 @@ CONTAINS
          if (nz>0) &
            call mpi_recv(x,nz,d_type,mactive,406,comm,stat,ierr)
       endif
-      call parallelactivebarrier()
     endif
-!call checktimer('coarse prob',delete=.true.)
 
     SELECT CASE(OP)
     CASE(0)
@@ -1273,7 +1392,6 @@ CONTAINS
     END SELECT
 
     CALL ListPopNameSpace()
-!call checktimer('project',delete=.true.)
 
 CONTAINS
 
@@ -1391,7 +1509,10 @@ CONTAINS
       err = SparNorm(n,Ri,1)
       IF (err<TOL) EXIT
     END DO
-    IF ( Parenv % MyPE==0 .AND.  err>=TOL ) print*,'fcg not converged',err
+    IF ( err>=TOL ) THEN
+      WRITE(Message,'(A,ES12.5)') 'Projection CG did not converge, residual ',err
+      CALL Warn('FetiProject',Message)
+    END IF
 !------------------------------------------------------------------------------
   END SUBROUTINE FCG
 !------------------------------------------------------------------------------
@@ -1403,22 +1524,20 @@ END SUBROUTINE FetiProject
 !------------------------------------------------------------------------------
 !> The C(onjugate) P(rojected) G(radient) iterative solver.
 !------------------------------------------------------------------------------
-  SUBROUTINE FetiCPG(A,n,x,b,f,Solver,matvecsubr,precsubr,dotprodfun,normfun)
+  SUBROUTINE FetiCPG(A,n,x,b,f,matvecsubr,precsubr,dotprodfun,normfun)
 !------------------------------------------------------------------------------
-    TYPE(Solver_t) :: Solver
     TYPE(Matrix_t),pointer :: A
     INTEGER :: n
     REAL(KIND=dp) :: x(:),b(:), f(:),dotprodfun, normfun
 
     EXTERNAL matvecsubr, precsubr, dotprodfun, normfun
 !------------------------------------------------------------------------------
-    INTEGER :: i,j,m,iter,nLC,nrows,maxit,ipar(50),output,Restart,Saven
+    INTEGER :: i,m,iter,nrows,maxit,ipar(50),output,Restart,Saven
     REAL(KIND=dp) :: beta,alpha,rho,prevrho,bnorm,err0,err1,TOL
     LOGICAL :: Found
     REAL(KIND=dp), ALLOCATABLE :: Ri(:),S(:),T(:),P(:), &
            Ssave(:,:), Psave(:,:), srho(:)
 !------------------------------------------------------------------------------
-!call resettimer('cpg')
     nrows=A % NumberOfRows
 
     Params => ListGetSolverParams()
@@ -1464,7 +1583,6 @@ END SUBROUTINE FetiProject
 
     beta=0._dp
     DO iter=1,maxit
-!call resettimer('iter')
        IF (Restart>0) P=T
 
        IF (Precondition) THEN
@@ -1507,12 +1625,6 @@ END SUBROUTINE FetiProject
        err0 = normfun(n,Ri,1)
        err1 = err0 / bnorm
 
-!err2 = FetiStopc(x,b,Ri,ipar,dpar)
-!CALL matvecsubr(x,rr,ipar)
-!rr = rr - b
-!CALL FetiProject(A,n,rr,OP=0,TOL=1d-12)
-!err2 = normfun(n,rr,1)
-
        IF ( output>0 .AND. MOD(iter,output)==0) THEN
          IF (ParEnv % MyPE==0) THEN
            PRINT*,iter,err0,err1; Flush(6)
@@ -1520,7 +1632,6 @@ END SUBROUTINE FetiProject
        END IF
 
        IF (err1<TOL) EXIT
-!call checktimer('iter',delete=.true.)
     END DO
 
     ! Falling out of the loop without reaching the tolerance used to pass
@@ -1541,7 +1652,6 @@ END SUBROUTINE FetiProject
     T = -(T-b(1:n))
     CALL FetiProject(A,n,T,OP=2,TOL=1d-12)
     IF (nz>0) x(n+1:n+nz) = T(1:nz)
-!call checktimer('cpg',delete=.true.)
 !------------------------------------------------------------------------------
   END SUBROUTINE FetiCPG
 !------------------------------------------------------------------------------
@@ -1813,10 +1923,9 @@ END SUBROUTINE FetiProject
 !------------------------------------------------------------------------------
 !> Compute null(A), return value is whether null(A) is nonempty.
 !------------------------------------------------------------------------------
-  FUNCTION FetiFloatingDomain(A,Solver,FixInds,TOL) RESULT(Floating)
+  FUNCTION FetiFloatingDomain(A,Solver,FixInds) RESULT(Floating)
 !------------------------------------------------------------------------------
     TYPE(Matrix_t), POINTER :: A
-    REAL(KIND=dp) :: TOL
     LOGICAL :: floating
     INTEGER :: FixInds(:)
     TYPE(Solver_t) :: Solver
@@ -1962,8 +2071,16 @@ END SUBROUTINE FetiProject
       ALLOCATE(comp(n))
       nc = FetiConnectedComponents(A,comp)
 
-      IF (dim==2) m2=dofs+1
-      IF (dim==3) m2=dofs+dim
+      ! Translations, plus the rotations a 2D (one) or 3D (three) body has.
+      ! A rotation needs a displacement DOF for each direction it involves,
+      ! so with fewer DOFs than that there are only the translations.
+      IF (dim>=3 .AND. dofs>=3) THEN
+        m2=dofs+3
+      ELSE IF (dim>=2 .AND. dofs>=2) THEN
+        m2=dofs+1
+      ELSE
+        m2=dofs
+      END IF
 
       Anorm = FetiMatrixNorm(A)
       KerTol = GetCReal(Params,'Feti Kernel Tolerance',Found)
@@ -2009,10 +2126,11 @@ END SUBROUTINE FetiProject
             k=dofs*(p(i)-1)+j
             tz(j,k) = 1._dp / dscale(k)
           END DO
+          IF (m2==dofs) CYCLE
           j=dofs*(p(i)-1)
           tz(dofs+1,j+1) = -(coord_y(i)-yc) / hc / dscale(j+1)  ! rot about z
           tz(dofs+1,j+2) =  (coord_x(i)-xc) / hc / dscale(j+2)
-          IF (dim>=3) THEN
+          IF (m2==dofs+3) THEN
             tz(dofs+2,j+2) = -(coord_z(i)-zc) / hc / dscale(j+2) ! rot about x
             tz(dofs+2,j+3) =  (coord_y(i)-yc) / hc / dscale(j+3)
 
@@ -2188,7 +2306,6 @@ END SUBROUTINE FetiProject
     INTEGER :: n,i
     REAL(KIND=dp), POINTER CONTIG :: tx(:),tb(:)
     REAL(KIND=dp), POINTER CONTIG :: bfix(:)
-!call resettimer('direct')
     n = A % NumberOfRows
     tx=>x
     tb=>b
@@ -2265,7 +2382,6 @@ END SUBROUTINE FetiProject
     ELSE IF (FixingByDofs.AND.nz>0) THEN
       DEALLOCATE(bfix)
     END IF
-!call checktimer('direct',delete=.true.)
 !------------------------------------------------------------------------------
   END SUBROUTINE FetiDirectSolver
 !------------------------------------------------------------------------------
@@ -2276,7 +2392,7 @@ END SUBROUTINE FetiProject
 !------------------------------------------------------------------------------
     TYPE(Matrix_t) :: A
 
-    INTEGER :: me, abeg,i,j
+    INTEGER :: me, abeg, i, j, ierr
     INTEGER, ALLOCATABLE :: snd(:), asize(:), bsize(:)
 
     me = Parenv % MyPE
@@ -2332,7 +2448,8 @@ END SUBROUTINE FetiProject
 !------------------------------------------------------------------------------
     INTEGER, ALLOCATABLE :: snd(:), asize(:), bsize(:), cnt(:),ibuf(:,:),gbuf(:,:)
 
-    INTEGER :: bbeg, i,j,k,l,proc,n,m,me
+    INTEGER :: abeg, bbeg, i, j, k, l, proc, m, me, ierr
+    INTEGER :: status(MPI_STATUS_SIZE)
 
     INTEGER, POINTER :: gtags(:)
     LOGICAL, POINTER :: ig(:)
@@ -2463,10 +2580,10 @@ END SUBROUTINE FetiProject
     INTEGER :: SaveNdeg
     REAL(KIND=dp), ALLOCATABLE :: alpha(:)
     REAL(KIND=dp) :: TOL,mind,maxd
-    INTEGER :: i,j,k,l,m,n,nd,q,d,nLC
+    INTEGER :: i,j,k,l,n,nd,d,nLC
 
     LOGICAL  :: Found, Floating=.FALSE., QR, MumpsLU
-    INTEGER(KIND=AddrInt) :: mvProc, dotProc, nrmProc, stopcProc, precProc
+    INTEGER(KIND=AddrInt) :: mvProc, dotProc, nrmProc, precProc
     INTEGER(KIND=AddrInt) :: AddrFunc
     EXTERNAL :: AddrFunc
 
@@ -2483,16 +2600,16 @@ END SUBROUTINE FetiProject
 #ifdef HAVE_CHOLMOD
     INTERFACE
       SUBROUTINE SPQR_NZ(chol,nz) BIND(c,NAME="spqr_nz")
-        USE Types
-        INTEGER :: nz
-        INTEGER(Kind=AddrInt) :: chol
+        USE, INTRINSIC :: ISO_C_BINDING
+        INTEGER(KIND=C_INT) :: nz
+        INTEGER(KIND=C_INTPTR_T) :: chol
       END SUBROUTINE SPQR_NZ
 
       SUBROUTINE SPQR_NullSpace(chol,n,nz,z) BIND(c,NAME="spqr_nullspace")
-        USE Types
-        INTEGER :: nz,n
-        REAL(KIND=dp) :: z(*)
-        INTEGER(Kind=AddrInt) :: chol
+        USE, INTRINSIC :: ISO_C_BINDING
+        INTEGER(KIND=C_INT) :: nz,n
+        REAL(KIND=C_DOUBLE) :: z(*)
+        INTEGER(KIND=C_INTPTR_T) :: chol
       END SUBROUTINE SPQR_NullSpace
     END INTERFACE
 #endif
@@ -2585,11 +2702,18 @@ END SUBROUTINE FetiProject
       MumpsLU = ListGetLogical(Params, 'Mumps Solve Singular', Found)
 
     n = A % NumberOfRows
+
+    ! Fixing a floating subdomain below replaces the matrix structure, and the
+    ! original one, block size included, is put back at the end. The block size
+    ! used to be recorded only on the Lagrange coefficient route, so pinning
+    ! DOFs restored it from an unset variable.
+    SaveNdeg = A % ndeg
+
     ! Sized for the Lagrange coefficients, which can outnumber the rows of the
     ! local matrix, plus the kernel coefficients that both solvers append after
-    ! them. maxnz bounds the latter.
-    ALLOCATE(y(MAX(n,FetiMaxLC(A)+n)))
-    ALLOCATE(lambda(MAX(n,FetiMaxLC(A)+n)))
+    ! them. The kernel dimension is at most n, which bounds the latter.
+    nd = FetiMaxLC(A) + n
+    ALLOCATE(y(nd), lambda(nd))
 
     ! The kernel dimension is bounded by the number of rows and by nothing
     ! smaller: a subdomain in several disconnected pieces carries the modes of
@@ -2597,13 +2721,6 @@ END SUBROUTINE FetiProject
     ! the 20 these used to be given.
     IF (ALLOCATED(FixInds)) DEALLOCATE(FixInds)
     ALLOCATE(FixInds(n), alpha(n))
-
-    ! Initialize parallel matrix for the original system for
-    ! matrix-vector multiply in FetiStopc. NOT USED at the
-    ! moment.
-    ! ------------------------------------------------------
-    ! y=b
-    ! CALL ParallelInitSolve(A,x,y,rtmp)
 
     dumptofiles = GetLogical( Params, 'Feti dump system', Found)
     IF(dumptofiles) THEN
@@ -2621,7 +2738,7 @@ END SUBROUTINE FetiProject
       ! Check for floating domains, initialize null space z (a.k.a. R):
       ! ---------------------------------------------------------------
       IF(.NOT.(QR.OR.MumpsLU)) THEN
-        Floating=FetiFloatingDomain(A,Solver,FixInds,TOL)
+        Floating=FetiFloatingDomain(A,Solver,FixInds)
         CALL FetiCheckKernel(A,'rigid body modes')
       END IF
     END IF
@@ -2655,7 +2772,6 @@ END SUBROUTINE FetiProject
         ! unrolled loop reads the wrong entries of the multiplicand -- the
         ! product came out 60% asymmetric, which stalls the conjugate gradient
         ! iteration that preconditions with it. Mark the matrix as unblocked.
-        SaveNdeg = a % ndeg
         a % ndeg = 1
 
         allocate(a % rows(n+nz+1))
@@ -2783,7 +2899,7 @@ END SUBROUTINE FetiProject
     ! the coefficients happened to be fewer.
     lambda=0
     IF ( CPG ) THEN
-      CALL FetiCPG(A,nLC,lambda,y,b,Solver, &
+      CALL FetiCPG(A,nLC,lambda,y,b, &
               FetiMV, FetiPrec, SParDotProd, SParNorm)
     ELSE
       precProc=AddrFunc(FetiPrec)
@@ -2814,7 +2930,6 @@ END SUBROUTINE FetiProject
 
     IF (Floating) THEN
       x = x + MATMUL(alpha(1:nz),z)
-!     DEALLOCATE(z)
 
       IF(.NOT.(QR.OR.MumpsLU)) THEN
         DEALLOCATE(A % Values,A % Rows, A % Cols)
@@ -2841,8 +2956,6 @@ END SUBROUTINE FetiProject
         IF (DirichletDofs(i)) x(i)=b(i)
       END DO
     END IF
-
-    CALL ParallelActiveBarrier()
 !------------------------------------------------------------------------------
   END SUBROUTINE  Feti
 !------------------------------------------------------------------------------
@@ -2856,14 +2969,15 @@ END SUBROUTINE FetiProject
   SUBROUTINE  FetiMV(u,v,ipar)
 !------------------------------------------------------------------------------
     INTEGER, DIMENSION(*) :: ipar
-    REAL(KIND=dp) :: u(HUTI_NDIM), v(HUTI_NDIM), w(HUTI_NDIM)
+    REAL(KIND=dp) :: u(HUTI_NDIM), v(HUTI_NDIM)
+    ! Sized by the number of L.C.'s: on the heap, and only when needed.
+    REAL(KIND=dp), ALLOCATABLE :: w(:)
 
     REAL(KIND=dp), ALLOCATABLE :: x(:),b(:)
     INTEGER :: n,nLC
     TYPE(Matrix_t), POINTER :: A
     TYPE(Solver_t), POINTER :: Solver
 
-!call resettimer('mv')
     Solver => GetSolver()
     A => GetMatrix()
     n = A % NumberOfRows
@@ -2880,11 +2994,11 @@ END SUBROUTINE FetiProject
     IF ( .NOT. CPG ) THEN
       x=0
       IF (nz>0) x=MATMUL(u(nLC+1:nLC+nz),z)
+      ALLOCATE(w(HUTI_NDIM))
       nLC = FetiSendRecvIf(A,w,x)
       v(1:nLC) = v(1:nLC) + w(1:nLC)
       IF (nz>0) v(nLC+1:nLC+nz) = MATMUL(z,b)
     END IF
-!call checktimer('mv',delete=.true.)
 !------------------------------------------------------------------------------
   END SUBROUTINE  FetiMV
 !------------------------------------------------------------------------------
@@ -2904,8 +3018,6 @@ END SUBROUTINE FetiProject
     REAL(KIND=dp), ALLOCATABLE, TARGET :: x(:),b(:)
     INTEGER :: n, nLC
     TYPE(Matrix_t), POINTER :: A
-    TYPE(Solver_t), POINTER :: Solver
-!call resettimer('prec')
 
     IF(.NOT.Precondition) THEN
       u=v
@@ -2927,7 +3039,6 @@ END SUBROUTINE FetiProject
     IF (.NOT. CPG .AND. nz>0) THEN
       u(nLC+1:nLC+nz)=v(nLC+1:nLC+nz)
     END IF
-!call checktimer('prec',delete=.true.)
 !------------------------------------------------------------------------------
   END SUBROUTINE  FetiPrec
 !------------------------------------------------------------------------------

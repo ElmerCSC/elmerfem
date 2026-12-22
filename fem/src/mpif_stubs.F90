@@ -125,6 +125,16 @@ SUBROUTINE mpi_group_incl
   RETURN
 END SUBROUTINE mpi_group_incl
 
+SUBROUTINE mpi_group_free
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_group_free
+
+SUBROUTINE mpi_group_translate_ranks
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_group_translate_ranks
+
 SUBROUTINE mpi_comm_create
   IMPLICIT NONE
   RETURN
