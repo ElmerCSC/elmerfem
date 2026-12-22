@@ -1001,3 +1001,39 @@ END SUBROUTINE
     IF(ParEnv % PEs > 1) CALL ParallelSumVector(Solver % Matrix, WorkVar % Values)
     NULLIFY(WorkVar)
 END SUBROUTINE
+
+!------------------------------------------------------------------------------
+ SUBROUTINE IceToHydroInterp_init( Model,Solver,dt,TransientSimulation )
+!------------------------------------------------------------------------------
+   USE DefUtils
+   IMPLICIT NONE
+   TYPE(Model_t) :: Model
+   TYPE(Solver_t) :: Solver
+   REAL(KIND=dp) :: dt
+   LOGICAL :: TransientSimulation
+
+   ! Interpolates between the whole ice and hydrology meshes.
+   ! Its matrix is never used: without one the driver calls this solver on
+   ! all partitions, not only on those where its variable lives.
+   CALL ListAddNewLogical( Solver % Values, 'No Matrix', .TRUE. )
+!------------------------------------------------------------------------------
+ END SUBROUTINE IceToHydroInterp_init
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+ SUBROUTINE HydroToIceInterp_init( Model,Solver,dt,TransientSimulation )
+!------------------------------------------------------------------------------
+   USE DefUtils
+   IMPLICIT NONE
+   TYPE(Model_t) :: Model
+   TYPE(Solver_t) :: Solver
+   REAL(KIND=dp) :: dt
+   LOGICAL :: TransientSimulation
+
+   ! Interpolates between the whole ice and hydrology meshes.
+   ! Its matrix is never used: without one the driver calls this solver on
+   ! all partitions, not only on those where its variable lives.
+   CALL ListAddNewLogical( Solver % Values, 'No Matrix', .TRUE. )
+!------------------------------------------------------------------------------
+ END SUBROUTINE HydroToIceInterp_init
+!------------------------------------------------------------------------------

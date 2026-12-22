@@ -84,7 +84,7 @@
 
      INTEGER :: i, j, k, l, m, n, t, iter, body_id, eq_id, material_id, &
           istat, LocalNodes, bc_id, DIM, NodeSheet, EdgeSheet, NbMoulin, NbMoulinAll, &
-          GhostNodes, it, itOut, ierr, ChannelSolver
+          GhostNodes, it, itOut, ierr, ChannelSolver, SolComm, SolRank
      INTEGER, ALLOCATABLE :: TableNodeSheet(:), TableMoulin(:)     
 
      CHARACTER(LEN=MAX_NAME_LEN) :: SolverName, HydPotName, &
@@ -358,9 +358,18 @@
           END IF
      END IF ! FirstTime
 
+     ! The driver calls this solver only on the partitions where it has a
+     ! matrix, and that matrix's communicator holds just these: talk over it.
+     SolComm = ELMER_COMM_WORLD
+     IF( ASSOCIATED(Solver % Matrix) ) THEN
+       IF( Solver % Matrix % Comm >= 0 ) SolComm = Solver % Matrix % Comm
+     END IF
+     SolRank = ParEnv % myPe
+     IF( ParEnv % PEs > 1 ) CALL MPI_COMM_RANK( SolComm, SolRank, ierr )
+
      ! Check the number of moulins on all partitions
      CALL MPI_ALLREDUCE( NbMoulin, NbMoulinAll, 1, MPI_INTEGER, &
-                         MPI_SUM, ELMER_COMM_WORLD, ierr )
+                         MPI_SUM, SolComm, ierr )
      WRITE(Message,'(a,i0,a)')'Qm will be saved for ',NbMoulinAll,' moulins in total'   
      CALL INFO(SolverName, Message, level=3 )
  
@@ -403,7 +412,7 @@
            VtuFileFormat="ascii"
         ENDIF
 
-        IF (ParEnv%myPe == 0 .AND. ParEnv%PEs >1 ) THEN 
+        IF (SolRank == 0 .AND. ParEnv%PEs >1 ) THEN 
            OPEN( UNIT=PVtuUnit, FILE=PVtuFile, FORM = 'formatted', STATUS='unknown' )
            WRITE( PVtuUnit,'(A)') '<VTKFile type="PUnstructuredGrid" version="0.1" byte_order="LittleEndian">'
            WRITE( PVtuUnit,'(A)') '  <PUnstructuredGrid>'
@@ -432,6 +441,8 @@
               WRITE( PVtuUnit,'(A)') '    </PPointData>'
            END IF
            DO i=1, ParEnv%PEs 
+              ! Only the partitions where this solver runs write a piece.
+              IF( .NOT. ParEnv % Active(i) ) CYCLE
               WRITE(proc_number,'(i4.4)') i
               proc_number = ADJUSTL(proc_number)
               WRITE( PVtuUnit,'(A)') &

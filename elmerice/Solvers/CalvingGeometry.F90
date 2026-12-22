@@ -1981,6 +1981,43 @@ CONTAINS
   !------------------------------------------------------------------------------
 
 
+  !-----------------------------------------------------------------------------
+  !> World ranks of the members of comm, in the order of their ranks in it.
+  !-----------------------------------------------------------------------------
+  SUBROUTINE CommMembers(comm, Memb)
+    INTEGER :: comm
+    INTEGER, ALLOCATABLE :: Memb(:)
+    INTEGER :: n, ierr
+
+    CALL MPI_COMM_SIZE(comm, n, ierr)
+    IF(ALLOCATED(Memb)) DEALLOCATE(Memb)
+    ALLOCATE(Memb(n))
+    CALL MPI_ALLGATHER(ParEnv % MyPE, 1, MPI_INTEGER, Memb, 1, MPI_INTEGER, comm, ierr)
+  END SUBROUTINE CommMembers
+
+  !-----------------------------------------------------------------------------
+  !> The counts and displacements of a gather to the boss, given by partition,
+  !> for the members of its communicator only. Non-members have count zero, so
+  !> the gathered buffer is laid out as before. Only the root reads them.
+  !-----------------------------------------------------------------------------
+  SUBROUTINE MembCountsDisps(Boss, Memb, CountsW, DispsW, c, d)
+    LOGICAL :: Boss
+    INTEGER :: Memb(:)
+    INTEGER, ALLOCATABLE, INTENT(IN) :: CountsW(:), DispsW(:)
+    INTEGER, ALLOCATABLE :: c(:), d(:)
+
+    IF(ALLOCATED(c)) DEALLOCATE(c)
+    IF(ALLOCATED(d)) DEALLOCATE(d)
+    IF(Boss) THEN
+      ALLOCATE(c(SIZE(Memb)), d(SIZE(Memb)))
+      c = CountsW(Memb+1)
+      d = DispsW(Memb+1)
+    ELSE
+      ALLOCATE(c(1), d(1))
+      c = 0; d = 0
+    END IF
+  END SUBROUTINE MembCountsDisps
+
   !If EdgeMaskName is not provided, returns the ring of nodes which define the extent 
   !of the upper surface of the mesh, arbitrarily beginning with the nodes from the lowest
   !partition (PE).
@@ -1989,7 +2026,7 @@ CONTAINS
   !where the edge is determined by the overlap between the two provided permutations
   !NOTE: Returned domain edge is valid only on boss partition (PE=0)
   SUBROUTINE GetDomainEdge(Model, Mesh, TopPerm, OrderedNodes, OrderedNodeNums, Parallel, &
-       EdgeMaskName, Simplify, MinDist) 
+       EdgeMaskName, Simplify, MinDist, EdgeComm) 
 
     IMPLICIT NONE
 
@@ -2001,9 +2038,14 @@ CONTAINS
     CHARACTER(MAX_NAME_LEN), OPTIONAL :: EdgeMaskName
     LOGICAL, OPTIONAL :: Simplify
     REAL(KIND=dp), OPTIONAL :: MinDist
+    !> The partitions taking part, by default all. A solver that the driver
+    !> skips on some partitions passes its active communicator (that of its
+    !> matrix). Partitions outside it count as having no edge nodes.
+    INTEGER, OPTIONAL :: EdgeComm
     !----------------------------------------------------------------
     TYPE(Element_t), POINTER :: Element
     TYPE(NeighbourList_T), ALLOCATABLE :: PartNeighbourList(:)
+    INTEGER, ALLOCATABLE :: Memb(:), WorkGat(:), mc(:), md(:)
     INTEGER :: i,j,k,m,n,prev,next,part_start,find_start,find_fin,find_stride,put_start,&
          put_fin, counter,NoNodes, NoNodesOnEdge, NoNeighbours, neigh, Segments, TotSegSplits, &
          direction, index, segnum, soff, foff, target_nodenum, next_nodenum, EdgeBCtag, GlobalNN
@@ -2058,7 +2100,10 @@ CONTAINS
 
     IF(Parallel) THEN
        comm = ELMER_COMM_WORLD
-       Boss = (ParEnv % MyPE == 0)
+       IF(PRESENT(EdgeComm)) comm = EdgeComm
+       ! World ranks of the members of comm, in rank order: the boss is its rank 0
+       CALL CommMembers(comm, Memb)
+       Boss = (ParEnv % MyPE == Memb(1))
     ELSE
        Boss = .TRUE. !only one part in serial, so it's in charge of computation
     END IF
@@ -2252,8 +2297,11 @@ CONTAINS
        !gather corner count - replaces 101 element detection
        ALLOCATE(PCornerCounts(ParEnv % PEs),disps(ParEnv % PEs))
 
-       CALL MPI_AllGather(SIZE(MyCornerNodes), 1, MPI_INTEGER, PCornerCounts, &
-            1, MPI_INTEGER, ELMER_COMM_WORLD, ierr)
+       ALLOCATE(WorkGat(SIZE(Memb)))
+       CALL MPI_AllGather(SIZE(MyCornerNodes), 1, MPI_INTEGER, WorkGat, &
+            1, MPI_INTEGER, comm, ierr)
+       PCornerCounts = 0
+       PCornerCounts(Memb+1) = WorkGat
 
        disps(1) = 0
        DO i=2, ParEnv % PEs
@@ -2265,8 +2313,8 @@ CONTAINS
 
        !gather corner nodenums
        CALL MPI_AllGatherV(Mesh % ParallelInfo % GlobalDOFs(UnorderedNodeNums(MyCornerNodes)), &
-            SIZE(MyCornerNodes), MPI_INTEGER, GlobalCorners, PCornerCounts, disps, &
-            MPI_INTEGER, ELMER_COMM_WORLD, ierr)
+            SIZE(MyCornerNodes), MPI_INTEGER, GlobalCorners, PCornerCounts(Memb+1), disps(Memb+1), &
+            MPI_INTEGER, comm, ierr)
 
        !note which partition sent each corner node
        counter = 1
@@ -2317,8 +2365,12 @@ CONTAINS
 
        IF(Boss) ALLOCATE(PartSegments(ParEnv % PEs))
 
-       CALL MPI_GATHER(Segments, 1, MPI_INTEGER, PartSegments, &
+       CALL MPI_GATHER(Segments, 1, MPI_INTEGER, WorkGat, &
             1, MPI_INTEGER,  0, comm, ierr)
+       IF(Boss) THEN
+          PartSegments = 0
+          PartSegments(Memb+1) = WorkGat
+       END IF
 
        IF(Boss) THEN
 
@@ -2345,10 +2397,14 @@ CONTAINS
        END IF
 
        !Get found count from each part to boss
-       CALL MPI_GATHER(NoNodesOnEdge, 1, MPI_INTEGER, PartNodesOnEdge, &
+       CALL MPI_GATHER(NoNodesOnEdge, 1, MPI_INTEGER, WorkGat, &
             1, MPI_INTEGER, 0, comm ,ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       IF(Boss) THEN
+          PartNodesOnEdge = 0
+          PartNodesOnEdge(Memb+1) = WorkGat
+       END IF
+       CALL MPI_BARRIER(comm, ierr)
 
        IF(Debug .AND. Boss) THEN
           PRINT *, 'boss size(SegStarts_Gather): ', SIZE(SegStarts_Gather)
@@ -2365,10 +2421,11 @@ CONTAINS
           WorkInt = MAX(PartSegments-1,0)
        END IF
 
+       CALL MembCountsDisps(Boss, Memb, WorkInt, disps, mc, md)
        CALL MPI_GATHERV(NewSegStart, MAX(Segments-1,0), MPI_INTEGER, SegStarts_Gather, &
-            WorkInt, disps, MPI_INTEGER, 0, comm, ierr)
+            mc, md, MPI_INTEGER, 0, comm, ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       CALL MPI_BARRIER(comm, ierr)
 
        IF(Boss) THEN
           ALLOCATE(PartSegStarts(ParEnv % PEs))
@@ -2391,10 +2448,11 @@ CONTAINS
        END IF
 
        !Get neighbour part numbers from each part to boss
+       CALL MembCountsDisps(Boss, Memb, WorkInt, disps, mc, md)
        CALL MPI_GATHERV(MyNeighbourParts, Segments*2, MPI_INTEGER, NeighbourPartsList, &
-            WorkInt, disps, MPI_INTEGER, 0, comm ,ierr)
+            mc, md, MPI_INTEGER, 0, comm ,ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       CALL MPI_BARRIER(comm, ierr)
 
        IF(Debug .AND. Boss) PRINT *, 'DEBUG, NewSegStart: ', NewSegStart
 
@@ -2444,36 +2502,37 @@ CONTAINS
        END IF
 
        !Global Node Numbers
+       CALL MembCountsDisps(Boss, Memb, PartNodesOnEdge, nodenum_disps, mc, md)
        CALL MPI_GATHERV(Mesh % ParallelInfo % GlobalDOFs(OrderedNodeNums),&
             NoNodesOnEdge,MPI_INTEGER,&
-            UOGlobalNodeNums,PartNodesOnEdge,&
-            nodenum_disps,MPI_INTEGER,0,comm, ierr)
+            UOGlobalNodeNums,mc,&
+            md,MPI_INTEGER,0,comm, ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       CALL MPI_BARRIER(comm, ierr)
 
        !X coords
        CALL MPI_GATHERV(Mesh % Nodes % x(OrderedNodeNums),&
             NoNodesOnEdge,MPI_DOUBLE_PRECISION,&
-            UnorderedNodes % x,PartNodesOnEdge,&
-            nodenum_disps,MPI_DOUBLE_PRECISION,0,comm, ierr)
+            UnorderedNodes % x,mc,&
+            md,MPI_DOUBLE_PRECISION,0,comm, ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       CALL MPI_BARRIER(comm, ierr)
 
        !Y coords
        CALL MPI_GATHERV(Mesh % Nodes % y(OrderedNodeNums),&
             NoNodesOnEdge,MPI_DOUBLE_PRECISION,&
-            UnorderedNodes % y,PartNodesOnEdge,&
-            nodenum_disps,MPI_DOUBLE_PRECISION,0,comm, ierr)
+            UnorderedNodes % y,mc,&
+            md,MPI_DOUBLE_PRECISION,0,comm, ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       CALL MPI_BARRIER(comm, ierr)
 
        !Z coords
        CALL MPI_GATHERV(Mesh % Nodes % z(OrderedNodeNums),&
             NoNodesOnEdge,MPI_DOUBLE_PRECISION,&
-            UnorderedNodes % z,PartNodesOnEdge,&
-            nodenum_disps,MPI_DOUBLE_PRECISION,0,comm, ierr)
+            UnorderedNodes % z,mc,&
+            md,MPI_DOUBLE_PRECISION,0,comm, ierr)
        IF(ierr /= MPI_SUCCESS) CALL Fatal(FuncName,"MPI Error!")
-       CALL MPI_BARRIER(ELMER_COMM_WORLD, ierr)
+       CALL MPI_BARRIER(comm, ierr)
 
        !-----------------------------------------------------------
        ! Determine order of partitions by linking neighbours and
@@ -2864,7 +2923,8 @@ CONTAINS
 
     !------------ DEALLOCATIONS ------------------
 
-    DEALLOCATE(OnEdge, UnorderedNodeNums, GlobalCorners, CornerParts, PCornerCounts, OrderedNodeNums)
+    ! OrderedNodeNums is returned to the caller: not ours to deallocate.
+    DEALLOCATE(OnEdge, UnorderedNodeNums, GlobalCorners, CornerParts, PCornerCounts)
 
     IF(Boss .AND. Parallel) THEN !Deallocations
        DEALLOCATE(UnorderedNodes % x, &
@@ -4359,17 +4419,17 @@ CONTAINS
          IF (Debug) PRINT *, 'communicate the corners'
          IF (HaveLeft  .AND. (ParEnv % MyPE>0)) THEN ! left not in root
             iLeft=ParEnv % MyPE
-            CALL MPI_BSEND(xLeft, 1, MPI_DOUBLE_PRECISION, &
+            CALL ElmerBsend(xLeft, 1, MPI_DOUBLE_PRECISION, &
                  0 ,7001, ELMER_COMM_WORLD, ierr )
-            CALL MPI_BSEND(yLeft, 1, MPI_DOUBLE_PRECISION, &
+            CALL ElmerBsend(yLeft, 1, MPI_DOUBLE_PRECISION, &
                  0 ,7002, ELMER_COMM_WORLD, ierr )
             IF (Debug) PRINT *, 'sending left'
          END IF
          IF (HaveRight .AND. (ParEnv % MyPE>0) ) THEN ! right not in root
             iRight=ParEnv % MyPE
-            CALL MPI_BSEND(xRight, 1, MPI_DOUBLE_PRECISION, &
+            CALL ElmerBsend(xRight, 1, MPI_DOUBLE_PRECISION, &
                  0 , 7003, ELMER_COMM_WORLD, ierr )
-            CALL MPI_BSEND(yRight, 1, MPI_DOUBLE_PRECISION, &
+            CALL ElmerBsend(yRight, 1, MPI_DOUBLE_PRECISION, &
                  0 , 7004, ELMER_COMM_WORLD, ierr )
             IF (Debug) PRINT *, 'sending right'
          END IF
@@ -5228,7 +5288,7 @@ CONTAINS
     PartNoSuppNodes(1) = NoSuppNodes
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
-      CALL MPI_BSEND( NoSuppNodes, 1, MPI_INTEGER, proc, &
+      CALL ElmerBsend( NoSuppNodes, 1, MPI_INTEGER, proc, &
         3998, ELMER_COMM_WORLD,ierr )
       CALL MPI_RECV( PartNoSuppNodes(i+1) , 1, MPI_INTEGER, proc, &
         3998, ELMER_COMM_WORLD, status, ierr )
@@ -5259,7 +5319,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( GDOFs, NoSuppNodes, MPI_INTEGER, proc, &
+        CALL ElmerBsend( GDOFs, NoSuppNodes, MPI_INTEGER, proc, &
           3999, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighouring proc has supp nodes
@@ -5311,7 +5371,7 @@ CONTAINS
     PartNoSuppNodes(1) = NoSuppNodes
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
-      CALL MPI_BSEND( NoSuppNodes, 1, MPI_INTEGER, proc, &
+      CALL ElmerBsend( NoSuppNodes, 1, MPI_INTEGER, proc, &
         4000, ELMER_COMM_WORLD,ierr )
       CALL MPI_RECV( PartNoSuppNodes(i+1) , 1, MPI_INTEGER, proc, &
         4000, ELMER_COMM_WORLD, status, ierr )
@@ -5421,7 +5481,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( SuppNodeMask, NoSuppNodes*MaskCount, MPI_LOGICAL, proc, &
+        CALL ElmerBsend( SuppNodeMask, NoSuppNodes*MaskCount, MPI_LOGICAL, proc, &
           4001, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighouring proc has supp nodes
@@ -5440,7 +5500,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( SuppNodePMask, NoSuppNodes*PMaskCount, MPI_LOGICAL, proc, &
+        CALL ElmerBsend( SuppNodePMask, NoSuppNodes*PMaskCount, MPI_LOGICAL, proc, &
           4011, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighouring proc has supp nodes
@@ -5458,7 +5518,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( InterpedValue, MaskCount, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( InterpedValue, MaskCount, MPI_DOUBLE_PRECISION, proc, &
           4002, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighouring prco has supp nodes
@@ -5475,7 +5535,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( InterpedPValue, PMaskCount, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( InterpedPValue, PMaskCount, MPI_DOUBLE_PRECISION, proc, &
           4012, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighouring prco has supp nodes
@@ -5493,7 +5553,7 @@ CONTAINS
     DO i=1, NoNeighbours
       proc = NeighbourParts(i)
       IF(UseProc(1)) THEN ! if this proc has supp nodes send
-        CALL MPI_BSEND( SuppNodeWeights, NoSuppNodes, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( SuppNodeWeights, NoSuppNodes, MPI_DOUBLE_PRECISION, proc, &
           4003, ELMER_COMM_WORLD,ierr )
       END IF
       IF(UseProc(i+1)) THEN !neighouring prco has supp nodes
@@ -8285,7 +8345,7 @@ CONTAINS
           CYCLE
         END IF
         IF(PartGroups(i) == 0) CYCLE
-        CALL MPI_BSEND(GroupCounts(:group), group, MPI_INTEGER, &
+        CALL ElmerBsend(GroupCounts(:group), group, MPI_INTEGER, &
             proc,9000, ELMER_COMM_WORLD, ierr )
         CALL MPI_RECV( PartGroupCounts(counter+1:counter+PartGroups(i)), PartGroups(i), MPI_INTEGER, &
             proc, 9000, ELMER_COMM_WORLD, status, ierr )
@@ -8302,7 +8362,7 @@ CONTAINS
           CYCLE
         END IF
         IF(PartGroups(i) == 0) CYCLE
-        CALL MPI_BSEND(GDOFs(:NNeighbours), NNeighbours, MPI_INTEGER, &
+        CALL ElmerBsend(GDOFs(:NNeighbours), NNeighbours, MPI_INTEGER, &
             proc,9001, ELMER_COMM_WORLD, ierr )
         CALL MPI_RECV( PartGDOFs(counter+1:counter+PNNeighbours(i)), PNNeighbours(i), MPI_INTEGER,&
             proc, 9001, ELMER_COMM_WORLD, status, ierr )
@@ -8323,7 +8383,7 @@ CONTAINS
         END IF
         IF(PartGroups(i) == 0) CYCLE
         DO j=1, group
-          CALL MPI_BSEND(IsNeighbour(j,:), ParEnv % PEs, MPI_LOGICAL, &
+          CALL ElmerBsend(IsNeighbour(j,:), ParEnv % PEs, MPI_LOGICAL, &
               proc,9100+j, ELMER_COMM_WORLD, ierr )
         END DO
         DO j=1, PartGroups(i)
@@ -8381,7 +8441,7 @@ CONTAINS
         END IF
         IF(PartGroups(i) == 0) CYCLE
         DO j=1, group
-          CALL MPI_BSEND(GroupNeighbours(j,:), NGroups, MPI_LOGICAL, &
+          CALL ElmerBsend(GroupNeighbours(j,:), NGroups, MPI_LOGICAL, &
               proc,9200+j, ELMER_COMM_WORLD, ierr )
         END DO
         DO j=1, PartGroups(i)
@@ -8431,7 +8491,7 @@ CONTAINS
         END IF
         IF(PartGroups(i) == 0) CYCLE
         DO j=1, group
-          CALL MPI_BSEND(Grouper(j,:), NGroups, MPI_LOGICAL, &
+          CALL ElmerBsend(Grouper(j,:), NGroups, MPI_LOGICAL, &
                 proc,9300+j, ELMER_COMM_WORLD, ierr )
         END DO
         DO j=1, PartGroups(i)
@@ -8483,7 +8543,7 @@ CONTAINS
         END IF
         IF(PartGroups(i) == 0) CYCLE
         DO j=1, group
-          CALL MPI_BSEND(GroupConstraint(j), 1, MPI_LOGICAL, &
+          CALL ElmerBsend(GroupConstraint(j), 1, MPI_LOGICAL, &
                 proc,9400+j, ELMER_COMM_WORLD, ierr )
         END DO
         DO j=1, PartGroups(i)

@@ -459,7 +459,7 @@ CONTAINS
          TotalArea, TotalBMelt, ElemBMelt, s, t, season, threshold, &
          SqrtElementMetric,U,V,W,Basis(Model % MaxElementNodes)
     INTEGER :: NoNodes, j, FaceNodeCount, GroupNodeCount, county, &
-         Active, ierr, kk, FoundNew, AllFoundNew
+         Active, ierr, kk, FoundNew, AllFoundNew, SolComm, nComm
     INTEGER, PARAMETER :: FileUnit = 75, MaxFloatGroups = 1000, MaxNeighbours = 20
     INTEGER, POINTER :: Perm(:), InvPerm(:), FrontPerm(:)=>NULL(), Neighbours(:,:), &
          NeighbourHolder(:), NoNeighbours(:), NodeIndexes(:)
@@ -486,8 +486,13 @@ CONTAINS
        AboveThreshold = .FALSE.
        ScaleFactor = 1.0_dp
     END SELECT
-    CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
-         .FALSE., FrontPerm, FaceNodeCount)
+    IF(ParEnv % PEs > 1) THEN
+      CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
+           .FALSE., FrontPerm, FaceNodeCount, ActivePEs=ParEnv % Active)
+    ELSE
+      CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
+           .FALSE., FrontPerm, FaceNodeCount)
+    END IF
     
     !Need the matrix for finding neighbours
     Matrix => Solver % Matrix
@@ -558,20 +563,25 @@ CONTAINS
           END DO
        END DO
        
-       !Distribute info to/from all partitions about groups connected to front
-       ALLOCATE(PartNodeCount(ParEnv % PEs))
+       !Distribute info to/from all partitions about groups connected to front.
+       !The driver calls this solver only on the partitions where it has
+       !elements, and its matrix's communicator holds just these.
+       SolComm = ELMER_COMM_WORLD
+       IF(ASSOCIATED(Solver % Matrix)) SolComm = Solver % Matrix % Comm
+       CALL MPI_COMM_SIZE(SolComm, nComm, ierr)
+       ALLOCATE(PartNodeCount(nComm))
        
        CALL MPI_ALLGATHER(GroupNodeCount, 1, MPI_INTEGER, PartNodeCount, 1, &
-            MPI_INTEGER, MPI_COMM_WORLD, ierr)
+            MPI_INTEGER, SolComm, ierr)
        
-       ALLOCATE(AllPartGroupNodes(SUM(PartNodeCount)), disps(ParEnv % PEs))
+       ALLOCATE(AllPartGroupNodes(SUM(PartNodeCount)), disps(nComm))
        disps(1) = 0
-       DO ii=2,ParEnv % PEs
+       DO ii=2,nComm
           disps(ii) = disps(ii-1) + PartNodeCount(ii-1)
        END DO
        
        CALL MPI_ALLGATHERV(AllGroupNodes, GroupNodeCount, MPI_INTEGER, &
-            AllPartGroupNodes, PartNodeCount, disps, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+            AllPartGroupNodes, PartNodeCount, disps, MPI_INTEGER, SolComm, ierr)
        
        !Cycle unconnected groups, looking for partition boundary in connected groups
        CurrentGroup => FloatGroups
@@ -589,7 +599,7 @@ CONTAINS
           END IF
           CurrentGroup => CurrentGroup % Next
        END DO
-       CALL MPI_ALLREDUCE(FoundNew, AllFoundNew, 1, MPI_INTEGER, MPI_MAX, ELMER_COMM_WORLD, ierr)
+       CALL MPI_ALLREDUCE(FoundNew, AllFoundNew, 1, MPI_INTEGER, MPI_MAX, SolComm, ierr)
        IF(AllFoundNew == 1) THEN
           DEALLOCATE(AllGroupNodes, PartNodeCount, AllPartGroupNodes, disps)
        ELSE

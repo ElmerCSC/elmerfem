@@ -540,7 +540,6 @@ SUBROUTINE Remesher( Model, Solver, dt, Transient )
   IF(CalvingOccurs .OR. RemeshOccurs .OR. TangleOccurs) THEN
     !TODO: there are evidently some large buffered sends in this subroutine
     !Find them and calculate this properly...
-    CALL CheckBuffer(104857600)
 
      CALL Info( SolverName, ' ',Level=4 )
      CALL Info( SolverName, '-------------------------------------',Level=4 )

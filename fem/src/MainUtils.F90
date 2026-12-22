@@ -5424,6 +5424,19 @@ CONTAINS
        n = COUNT(ParEnv % Active)
        
        IF ( n>0 .AND. n<ParEnv % PEs ) THEN
+         ! The solver will run on some partitions only, so it cannot gather
+         ! anything from all of them: provide the global extent of the mesh.
+         Mesh => Solver % Mesh
+         IF( ASSOCIATED(Mesh) ) THEN
+           IF( ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs) ) THEN
+             i = 0
+             IF( Mesh % NumberOfNodes > 0 ) &
+                 i = MAXVAL(Mesh % ParallelInfo % GlobalDOFs(1:Mesh % NumberOfNodes))
+             CALL MPI_ALLREDUCE( i, Mesh % ParallelInfo % MaxGlobalDOF, 1, MPI_INTEGER, &
+                 MPI_MAX, ELMER_COMM_WORLD, ierr )
+           END IF
+         END IF
+
          IF ( ASSOCIATED(Solver % Matrix) ) THEN
            IF ( Solver % Matrix % Comm /= ELMER_COMM_WORLD .AND. Solver % Matrix % Comm /= MPI_COMM_NULL ) &
                CALL MPI_Comm_Free( Solver % Matrix % Comm, ierr )

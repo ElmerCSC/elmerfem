@@ -1530,3 +1530,22 @@
     RHO = Rho_zero/(1-(P/bulk_modulus))
 
   END FUNCTION RHO
+
+!------------------------------------------------------------------------------
+ SUBROUTINE Plume_init( Model,Solver,dt,TransientSimulation )
+!------------------------------------------------------------------------------
+   USE DefUtils
+   IMPLICIT NONE
+   TYPE(Model_t) :: Model
+   TYPE(Solver_t) :: Solver
+   REAL(KIND=dp) :: dt
+   LOGICAL :: TransientSimulation
+
+   ! The variable lives on the calving front only, but every partition
+   ! holds grounding line nodes of the hydrology mesh to match against it.
+   ! Its matrix is never used: without one the driver calls this solver on
+   ! all partitions, not only on those where its variable lives.
+   CALL ListAddNewLogical( Solver % Values, 'No Matrix', .TRUE. )
+!------------------------------------------------------------------------------
+ END SUBROUTINE Plume_init
+!------------------------------------------------------------------------------

@@ -87,12 +87,13 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
 
   LOGICAL :: CompAll = .TRUE., CompBC = .TRUE., Found, Parallel, &
        FirstTime = .TRUE.,UnFoundFatal=.TRUE.
-  LOGICAL, ALLOCATABLE :: Hit(:)
+  LOGICAL, ALLOCATABLE :: Hit(:), PrevActive(:)
+  LOGICAL :: Rebuild
 
   CHARACTER(LEN=MAX_NAME_LEN) :: SolverName = 'ComputeNormalSolver'
 
   SAVE :: NeighbourPerm, PassCount, RecvCount, PassIndices, &
-       RecvIndices, LocalPerm, Hit
+       RecvIndices, LocalPerm, Hit, PrevActive
 
   Parallel = (ParEnv % PEs > 1)
   Mesh => Solver % Mesh
@@ -121,7 +122,21 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
     IF (CompAll) CompBC = .TRUE.
   END IF
 
-  IF((FirstTime .OR. Solver % MeshChanged) .AND. Parallel) THEN
+  ! The driver calls this solver only on the partitions that have some of its
+  ! boundary, so exchange with those neighbours only, and redo the tables
+  ! whenever that set changes.
+  Rebuild = FirstTime .OR. Solver % MeshChanged
+  IF(Parallel) THEN
+    IF(.NOT. ALLOCATED(PrevActive)) THEN
+      ALLOCATE(PrevActive(ParEnv % PEs))
+      PrevActive = ParEnv % Active
+    ELSE IF(ANY(PrevActive .NEQV. ParEnv % Active)) THEN
+      PrevActive = ParEnv % Active
+      Rebuild = .TRUE.
+    END IF
+  END IF
+
+  IF(Rebuild .AND. Parallel) THEN
      
      IF(.NOT. FirstTime) THEN
         DEALLOCATE(Hit, NeighbourPerm, PassCount, RecvCount, &
@@ -148,6 +163,7 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
      DO i=1,ParEnv % PEs
         IF(ParEnv % MyPE == i-1) CYCLE
         IF(.NOT. ParEnv % IsNeighbour(i)) CYCLE
+        IF(.NOT. ParEnv % Active(i)) CYCLE
         cnt = cnt + 1
         NeighbourPerm(i) = cnt
      END DO
@@ -205,7 +221,7 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
 
   IF(Parallel) THEN
 
-     IF(FirstTime .OR. Solver % MeshChanged) THEN
+     IF(Rebuild) THEN
 
         !Find nodes on partition boundaries
         FirstTime = .FALSE.
@@ -221,6 +237,7 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
               IF(Neighbours(j) == ParEnv % MyPE) CYCLE
 
               m = NeighbourPerm(Neighbours(j)+1)
+              IF(m == 0) CYCLE !not taking part
               PassCount(m) = PassCount(m) + 1
               PassIndices(m, PassCount(m)) = i
            END DO
@@ -233,9 +250,9 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
         m = NeighbourPerm(i)
 
         !Send count
-        CALL MPI_BSEND(PassCount(m), 1, MPI_INTEGER, i-1, 200, ELMER_COMM_WORLD, ierr)
+        CALL ElmerBsend(PassCount(m), 1, MPI_INTEGER, i-1, 200, ELMER_COMM_WORLD, ierr)
         !Send (global) node numbers
-        CALL MPI_BSEND(Mesh % ParallelInfo % GlobalDOFs(PassIndices(m,1:PassCount(m))),&
+        CALL ElmerBsend(Mesh % ParallelInfo % GlobalDOFs(PassIndices(m,1:PassCount(m))),&
              PassCount(m), MPI_INTEGER, i-1, 201, ELMER_COMM_WORLD, ierr)
 
         !Construct normal vector array to pass
@@ -246,7 +263,7 @@ SUBROUTINE ComputeNormalSolver( Model, Solver, dt, TransientSimulation )
         END DO
 
         !Send normal vectors
-        CALL MPI_BSEND(PassNVector, PassCount(m)*DIM, MPI_DOUBLE_PRECISION, &
+        CALL ElmerBsend(PassNVector, PassCount(m)*DIM, MPI_DOUBLE_PRECISION, &
              i-1, 202, ELMER_COMM_WORLD, ierr)
 
         DEALLOCATE(PassNVector)

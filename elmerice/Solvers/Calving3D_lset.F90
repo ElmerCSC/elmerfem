@@ -31,6 +31,25 @@
 
 !Subroutine for predicting calving in 3D
 
+ !------------------------------------------------------------------------------
+ SUBROUTINE Find_Calving3D_LSet_init( Model,Solver,dt,TransientSimulation )
+ !------------------------------------------------------------------------------
+   USE DefUtils
+   IMPLICIT NONE
+   TYPE(Model_t) :: Model
+   TYPE(Solver_t) :: Solver
+   REAL(KIND=dp) :: dt
+   LOGICAL :: TransientSimulation
+
+   ! The work spans the whole glacier (stress projection, calving result back
+   ! onto the 3D mesh), while the variable lives on the calving front only.
+   ! Its matrix is never used: without one the driver calls this solver on
+   ! all partitions, not only on those with some of the front.
+   CALL ListAddNewLogical( Solver % Values, 'No Matrix', .TRUE. )
+ !------------------------------------------------------------------------------
+ END SUBROUTINE Find_Calving3D_LSet_init
+ !------------------------------------------------------------------------------
+
  SUBROUTINE Find_Calving3D_LSet ( Model, Solver, dt, TransientSimulation )
 
    USE CalvingGeometry
@@ -762,7 +781,7 @@
     CALL MPI_GATHER(counter, 1, MPI_INTEGER, PartCount, 1, MPI_INTEGER, 0, ELMER_COMM_WORLD, ierr)
 
     IF(.NOT. Boss .AND. Counter > 0) THEN
-      CALL MPI_BSEND(ElemsToAdd, counter, MPI_INTEGER, 0, &
+      CALL ElmerBsend(ElemsToAdd, counter, MPI_INTEGER, 0, &
           8000, ELMER_COMM_WORLD, ierr)
     END IF
     IF(Boss.AND. SUM(PartCount) > 0) THEN

@@ -75,7 +75,7 @@
       INTEGER :: DOFs
 
       INTEGER :: i,j,k,l,t
-      INTEGER :: ierr
+      INTEGER :: ierr, SolComm, SolRank
       INTEGER :: MeshDim
 
       REAL(kind=dp) :: Cost,Cost_S
@@ -96,6 +96,13 @@
 
       ! check Parallel/Serial
       Parallel=(ParEnv % PEs > 1)
+      ! The driver calls this solver only on the partitions where it has a
+      ! matrix, and that matrix's communicator holds just these: talk over it.
+      SolComm = ELMER_COMM_WORLD
+      IF( ASSOCIATED(Solver % Matrix) ) THEN
+        IF( Solver % Matrix % Comm >= 0 ) SolComm = Solver % Matrix % Comm
+      END IF
+
 
 
       SolverParams => GetSolverParams()
@@ -245,9 +252,12 @@
 
        IF (Parallel) THEN
            CALL MPI_ALLREDUCE(Cost,Cost_S,1,&
-                  MPI_DOUBLE_PRECISION,MPI_SUM,ELMER_COMM_WORLD,ierr)
+                  MPI_DOUBLE_PRECISION,MPI_SUM,SolComm,ierr)
           CostVar % Values(1)=CostVar % Values(1)+Cost_S
-          IF (ParEnv % MyPE == 0) then
+          ! The first rank of the solver's partitions writes: rank 0 of the
+          ! world may not be among them.
+          CALL MPI_COMM_RANK(SolComm, SolRank, ierr)
+          IF (SolRank == 0) then
                  OPEN (10, FILE=CostFile,POSITION='APPEND')
                  write(10,'(2(ES20.11E3))') GetTime(),Cost_S
                  CLOSE(10)

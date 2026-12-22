@@ -242,12 +242,12 @@ SUBROUTINE Compute2DNodalGradient( Model,Solver,dt,TransientSimulation )
 
          DO i=1,ParEnv % PEs
             IF ( ParEnv % Active(i) .AND. ParEnv % IsNeighbour(i) ) THEN
-              CALL MPI_BSEND( n_count(i), 1, MPI_INTEGER, i-1, &
+              CALL ElmerBsend( n_count(i), 1, MPI_INTEGER, i-1, &
                   900, MPI_COMM_WORLD, ierr )
                IF ( n_count(i)>0 ) THEN
-                 CALL MPI_BSEND( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
+                 CALL ElmerBsend( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
                   901, MPI_COMM_WORLD, ierr )
-                 CALL MPI_BSEND( n_index(i) % values, (STDOFs+1)*n_count(i), MPI_DOUBLE_PRECISION, &
+                 CALL ElmerBsend( n_index(i) % values, (STDOFs+1)*n_count(i), MPI_DOUBLE_PRECISION, &
                     i-1,  902, MPI_COMM_WORLD, ierr )
                END IF
             END IF

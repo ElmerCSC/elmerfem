@@ -71,7 +71,7 @@
     REAL(KIND=dp) :: buffer
 #endif
    INTEGER :: DIM, NoNodes, i,j,n, FaceNodeCount, GroupNodeCount, county, &
-        Active, ierr, k, FoundNew, AllFoundNew
+        Active, ierr, k, FoundNew, AllFoundNew, SolComm, nComm
    INTEGER, PARAMETER :: FileUnit = 75
    INTEGER, POINTER :: Perm(:), InvPerm(:), FrontPerm(:)=>NULL(), Neighbours(:,:), &
         NeighbourHolder(:), NoNeighbours(:), NodeIndexes(:)
@@ -100,8 +100,20 @@
 
    !Identify nodes on the front
    FrontMaskName = "Calving Front Mask"
-   CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
-        .FALSE., FrontPerm, FaceNodeCount)
+   ! The driver calls this solver only on the partitions where it has elements,
+   ! and its matrix's communicator holds just these: talk over it.
+   SolComm = ELMER_COMM_WORLD
+   IF(ParEnv % PEs > 1 .AND. ASSOCIATED(Solver % Matrix)) SolComm = Solver % Matrix % Comm
+   nComm = 1
+   IF(ParEnv % PEs > 1) CALL MPI_COMM_SIZE(SolComm, nComm, ierr)
+
+   IF(ParEnv % PEs > 1) THEN
+     CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
+          .FALSE., FrontPerm, FaceNodeCount, ActivePEs=ParEnv % Active)
+   ELSE
+     CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
+          .FALSE., FrontPerm, FaceNodeCount)
+   END IF
 
    !Need the matrix for finding neighbours
    Matrix => Solver % Matrix
@@ -207,19 +219,19 @@
      END DO
 
      !Distribute info to/from all partitions about groups connected to front
-     ALLOCATE(PartNodeCount(ParEnv % PEs))
+     ALLOCATE(PartNodeCount(nComm))
 
      CALL MPI_ALLGATHER(GroupNodeCount, 1, MPI_INTEGER, PartNodeCount, 1, &
-        MPI_INTEGER, MPI_COMM_WORLD, ierr)
+        MPI_INTEGER, SolComm, ierr)
 
-     ALLOCATE(AllPartGroupNodes(SUM(PartNodeCount)), disps(ParEnv % PEs))
+     ALLOCATE(AllPartGroupNodes(SUM(PartNodeCount)), disps(nComm))
      disps(1) = 0
-     DO i=2,ParEnv % PEs
+     DO i=2,nComm
        disps(i) = disps(i-1) + PartNodeCount(i-1)
      END DO
 
      CALL MPI_ALLGATHERV(AllGroupNodes, GroupNodeCount, MPI_INTEGER, &
-        AllPartGroupNodes, PartNodeCount, disps, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+        AllPartGroupNodes, PartNodeCount, disps, MPI_INTEGER, SolComm, ierr)
 
      !Cycle unconnected groups, looking for partition boundary in connected groups
      CurrentGroup => FloatGroups
@@ -237,7 +249,7 @@
        END IF
        CurrentGroup => CurrentGroup % Next
      END DO
-     CALL MPI_ALLREDUCE(FoundNew, AllFoundNew, 1, MPI_INTEGER, MPI_MAX, ELMER_COMM_WORLD, ierr)
+     CALL MPI_ALLREDUCE(FoundNew, AllFoundNew, 1, MPI_INTEGER, MPI_MAX, SolComm, ierr)
      IF(AllFoundNew == 1) THEN
        DEALLOCATE(AllGroupNodes, PartNodeCount, AllPartGroupNodes, disps)
      ELSE
@@ -323,7 +335,7 @@
 #else
       CALL MPI_AllReduce(MPI_IN_PLACE, &
 #endif
-           TotalArea, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+           TotalArea, 1, MPI_DOUBLE_PRECISION, MPI_SUM, SolComm, ierr)
 
 #ifdef ELMER_BROKEN_MPI_IN_PLACE
       buffer = TotalBMelt
@@ -331,7 +343,7 @@
 #else
       CALL MPI_AllReduce(MPI_IN_PLACE, &
 #endif
-           TotalBMelt, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+           TotalBMelt, 1, MPI_DOUBLE_PRECISION, MPI_SUM, SolComm, ierr)
 
       IF(ParEnv % MyPE == 0) THEN
         IF(.NOT. Visited) THEN

@@ -121,8 +121,9 @@ SUBROUTINE ComputeCalvingNormalSolver( Model, Solver, dt, TransientSimulation )
     IF(Solver % NumberOfActiveElements <= 0) MeActive = .FALSE.
     ALLOCATE(PartActive(ParEnv % PEs))
 
-    CALL MPI_ALLGATHER(MeActive,1,MPI_LOGICAL,&
-         PartActive,1,MPI_LOGICAL, ELMER_COMM_WORLD, ierr)
+    ! The driver calls this solver only on the partitions where it has elements,
+    ! and has gathered which partitions these are.
+    PartActive = ParEnv % Active
 
     IF(.NOT. MeActive) RETURN
 
@@ -216,9 +217,9 @@ SUBROUTINE ComputeCalvingNormalSolver( Model, Solver, dt, TransientSimulation )
       m = NeighbourPerm(i)
 
       !Send count
-      CALL MPI_BSEND(PassCount(m), 1, MPI_INTEGER, i-1, 200, ELMER_COMM_WORLD, ierr)
+      CALL ElmerBsend(PassCount(m), 1, MPI_INTEGER, i-1, 200, ELMER_COMM_WORLD, ierr)
       !Send (global) node numbers
-      CALL MPI_BSEND(Mesh % ParallelInfo % GlobalDOFs(PassIndices(m,1:PassCount(m))),&
+      CALL ElmerBsend(Mesh % ParallelInfo % GlobalDOFs(PassIndices(m,1:PassCount(m))),&
            PassCount(m), MPI_INTEGER, i-1, 201, ELMER_COMM_WORLD, ierr)
 
       !Construct normal vector array to pass
@@ -229,7 +230,7 @@ SUBROUTINE ComputeCalvingNormalSolver( Model, Solver, dt, TransientSimulation )
       END DO
 
       !Send normal vectors
-      CALL MPI_BSEND(PassNVector, PassCount(m)*DIM, MPI_DOUBLE_PRECISION, &
+      CALL ElmerBsend(PassNVector, PassCount(m)*DIM, MPI_DOUBLE_PRECISION, &
            i-1, 202, ELMER_COMM_WORLD, ierr)
 
       DEALLOCATE(PassNVector)

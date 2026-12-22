@@ -106,7 +106,7 @@ RECURSIVE SUBROUTINE IDSSolver( Model,Solver,Timestep,TransientSimulation )
        WpPerm(:)
   INTEGER :: DIM, NonlinearIter, LocalNodes, &
        PenIter, k, N, M, L, t, i, j, istat, &
-       body_id, material_id, bf_id, bc_id, ierr
+       body_id, material_id, bf_id, bc_id, ierr, SolComm
 
   LOGICAL, ALLOCATABLE :: ActiveIDS(:)
   LOGICAL ::Found = .FALSE.,UnFoundFatal=.TRUE.,&
@@ -174,6 +174,13 @@ RECURSIVE SUBROUTINE IDSSolver( Model,Solver,Timestep,TransientSimulation )
   VariableName = TRIM(Solver % Variable % Name)
 
   IF ( .NOT. ASSOCIATED( Solver % Matrix ) ) RETURN
+  ! The driver calls this solver only on the partitions where it has a
+  ! matrix, and that matrix's communicator holds just these: talk over it.
+  SolComm = ELMER_COMM_WORLD
+  IF( ASSOCIATED(Solver % Matrix) ) THEN
+    IF( Solver % Matrix % Comm >= 0 ) SolComm = Solver % Matrix % Comm
+  END IF
+
   PointerToSolver => Solver
 
   IDSHeadSol => Solver % Variable
@@ -373,7 +380,7 @@ RECURSIVE SUBROUTINE IDSSolver( Model,Solver,Timestep,TransientSimulation )
   DO Peniter=1,NonlinearIter
      IF ( ParEnv % PEs > 1 ) THEN
         CALL MPI_ALLREDUCE(UnconstrainedNodesExist,GlobalUnconstrainedNodesExist,1, &
-             MPI_LOGICAL,MPI_LOR,ELMER_COMM_WORLD,ierr)
+             MPI_LOGICAL,MPI_LOR,SolComm,ierr)
      ELSE
         GlobalUnconstrainedNodesExist = UnconstrainedNodesExist
      END IF

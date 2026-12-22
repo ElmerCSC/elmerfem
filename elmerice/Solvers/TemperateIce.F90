@@ -79,7 +79,7 @@ RECURSIVE SUBROUTINE TemperateIceSolver( Model,Solver,Timestep,TransientSimulati
   TYPE(ValueList_t), POINTER :: Equation,Material,SolverParams,BodyForce,BC,Constants
 
   INTEGER :: i,j,k,l,m,n,t,iter,body_id,eq_id,material_id, &
-       istat, LocalNodes,bf_id, bc_id,  DIM, ierr, &
+       istat, LocalNodes,bf_id, bc_id,  DIM, ierr, SolComm, &
        NSDOFs, NonlinearIter, GhostNodes, NonlinearIterMin, constrainednodes
 
   INTEGER, POINTER :: NodeIndexes(:), TempPerm(:),FlowPerm(:),CurrentPerm(:),MeshPerm(:)
@@ -166,6 +166,13 @@ RECURSIVE SUBROUTINE TemperateIceSolver( Model,Solver,Timestep,TransientSimulati
   VariableName = TRIM(Solver % Variable % Name)
 
   IF ( .NOT. ASSOCIATED( Solver % Matrix ) ) RETURN
+  ! The driver calls this solver only on the partitions where it has a
+  ! matrix, and that matrix's communicator holds just these: talk over it.
+  SolComm = ELMER_COMM_WORLD
+  IF( ASSOCIATED(Solver % Matrix) ) THEN
+    IF( Solver % Matrix % Comm >= 0 ) SolComm = Solver % Matrix % Comm
+  END IF
+
   SystemMatrix => Solver % Matrix
   ForceVector => Solver % Matrix % RHS
 
@@ -402,7 +409,7 @@ RECURSIVE SUBROUTINE TemperateIceSolver( Model,Solver,Timestep,TransientSimulati
      FirstTime = .FALSE.
      IF ( ParEnv % PEs > 1 ) THEN
         CALL MPI_ALLREDUCE(UnconstrainedNodesExist,GlobalUnconstrainedNodesExist,1, &
-             MPI_LOGICAL,MPI_LOR,ELMER_COMM_WORLD,ierr)
+             MPI_LOGICAL,MPI_LOR,SolComm,ierr)
      ELSE
         GlobalUnconstrainedNodesExist = UnconstrainedNodesExist
      END IF
@@ -464,9 +471,9 @@ RECURSIVE SUBROUTINE TemperateIceSolver( Model,Solver,Timestep,TransientSimulati
      MaxTemp = MAXVAL( Temp(:))
      IF( ParEnv % PEs > 1 ) THEN
        CurrTemp = MinTemp
-       CALL MPI_ALLREDUCE(CurrTemp,MinTemp,1,MPI_DOUBLE_PRECISION,MPI_MIN,ELMER_COMM_WORLD,ierr)
+       CALL MPI_ALLREDUCE(CurrTemp,MinTemp,1,MPI_DOUBLE_PRECISION,MPI_MIN,SolComm,ierr)
        CurrTemp = MaxTemp
-       CALL MPI_ALLREDUCE(CurrTemp,MaxTemp,1,MPI_DOUBLE_PRECISION,MPI_MAX,ELMER_COMM_WORLD,ierr)
+       CALL MPI_ALLREDUCE(CurrTemp,MaxTemp,1,MPI_DOUBLE_PRECISION,MPI_MAX,SolComm,ierr)
      END IF
      WRITE (Message, *) 'Max/min values Temperature: ', MaxTemp,'/', MinTemp
      !PRINT *, ParEnv % myPe, ': Max/min values Temperature:', MAXVAL( Temp(:)),'/',MINVAL( Temp(:))
@@ -1000,7 +1007,7 @@ RECURSIVE SUBROUTINE TemperateIceSolver( Model,Solver,Timestep,TransientSimulati
            !CALL
           IF (k>0) PRINT *, ParEnv % myPe, ':', 'Deactivated Periodic BC nodes:', k
           IF (ParEnv % PEs > 1 ) THEN
-            CALL MPI_ALLREDUCE(COUNT(ActiveNode), constrainednodes, 1, MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr)
+            CALL MPI_ALLREDUCE(COUNT(ActiveNode), constrainednodes, 1, MPI_INTEGER, MPI_SUM, SolComm, ierr)
           ELSE
             constrainednodes = COUNT(ActiveNode)
           END IF

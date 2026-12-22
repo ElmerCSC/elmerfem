@@ -6048,7 +6048,7 @@ END SUBROUTINE FindNeighbourNodes
 !------------------------------------------------------------------------------
   SUBROUTINE MakePermUsingMask( Model,Solver,Mesh,MaskName, &
       OptimizeBW, Perm, LocalNodes, MaskOnBulk, RequireLogical, &
-      ParallelComm, BreakLoop )
+      ParallelComm, BreakLoop, ActivePEs )
 !------------------------------------------------------------------------------
     TYPE(Model_t)  :: Model
     TYPE(Mesh_t)   :: Mesh
@@ -6061,6 +6061,10 @@ END SUBROUTINE FindNeighbourNodes
     LOGICAL, OPTIONAL :: RequireLogical
     LOGICAL, OPTIONAL :: ParallelComm
     LOGICAL, OPTIONAL :: BreakLoop
+    !> The partitions taking part in the call, by default all: interface nodes
+    !> are only exchanged with these (e.g. ParEnv % Active of a solver that
+    !> the driver skips on the others).
+    LOGICAL, OPTIONAL :: ActivePEs(:)
 !------------------------------------------------------------------------------
     INTEGER, POINTER :: InvPerm(:), Neighbours(:)
     INTEGER, ALLOCATABLE :: s_e(:,:), r_e(:), fneigh(:), ineigh(:)
@@ -6213,6 +6217,9 @@ END SUBROUTINE FindNeighbourNodes
         k = i+1
         IF(i==ParEnv % myPE) CYCLE
         IF(.NOT. IsNeighbour(k) ) CYCLE
+        IF(PRESENT(ActivePEs)) THEN
+          IF(.NOT. ActivePEs(k)) CYCLE
+        END IF
         nn = nn + 1
         fneigh(nn) = k
         ineigh(k) = nn

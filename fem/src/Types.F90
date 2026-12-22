@@ -1055,6 +1055,10 @@ MODULE Types
      LOGICAL, POINTER               :: EdgeInterface(:) => NULL()
      TYPE(NeighbourList_t),POINTER  :: EdgeNeighbourList(:) => NULL()
      LOGICAL                        :: NothingShared = .FALSE.
+     !> Largest global node number over all partitions, -1 if not known. Set by
+     !> SingleSolver whenever it skips some partitions, for the solvers running
+     !> on the others, which cannot gather it from all partitions themselves.
+     INTEGER                        :: MaxGlobalDOF = -1
    END TYPE ParallelInfo_t
 
 !------------------------------------------------------------------------------

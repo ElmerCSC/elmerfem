@@ -48,7 +48,7 @@
    TYPE(ValueList_t), POINTER :: Params
    TYPE(Variable_t), POINTER :: Var, VeloVar, MeltVar, NormalVar, TangledVar
    INTEGER :: i, j, k, m, n, DOFs, TotalNodes, NodesPerLevel, ExtrudedLevels,&
-        FaceNodeCount, DummyInt, col, hits, ierr, FrontLineCount, county,&
+        FaceNodeCount, DummyInt, col, hits, ierr, FrontLineCount, county, SolComm, nComm,&
         ShiftIdx, ShiftToIdx, NoTangledGroups, PivotIdx, CornerIdx, &
         SecondIdx, FirstTangleIdx, LastTangleIdx
    INTEGER, POINTER :: Perm(:), FrontPerm(:)=>NULL(), TopPerm(:)=>NULL(), &
@@ -82,11 +82,23 @@
 
    Debug = .FALSE.
    Parallel = (ParEnv % PEs > 1)
-   Boss = ParEnv % MyPE == 0
 
    SolverName = "FrontAdvance3D"
    Params => Solver % Values
    Mesh => Solver % Mesh
+
+   ! The driver calls this solver only on the partitions that have some of the
+   ! calving front, and its matrix's communicator holds just these: talk over
+   ! it, with its rank 0 as the boss.
+   SolComm = ELMER_COMM_WORLD
+   IF(Parallel .AND. ASSOCIATED(Solver % Matrix)) SolComm = Solver % Matrix % Comm
+   nComm = 1
+   Boss = .TRUE.
+   IF(Parallel) THEN
+     CALL MPI_COMM_SIZE(SolComm, nComm, ierr)
+     CALL MPI_COMM_RANK(SolComm, i, ierr)
+     Boss = (i == 0)
+   END IF
 
    !The main solver var contains the magnitude of front advance
    Var => Solver % Variable
@@ -170,8 +182,14 @@
 
    !-------------------------------------------
    ! Find FNColumns
-   CALL MPI_AllReduce(MAXVAL(Mesh % ParallelInfo % GlobalDOFs), TotalNodes, &
-        1, MPI_INTEGER, MPI_MAX, ELMER_COMM_WORLD,ierr)
+   IF(nComm < ParEnv % PEs) THEN
+     ! Partitions without front are not here: the driver gathered it for us
+     TotalNodes = Mesh % ParallelInfo % MaxGlobalDOF
+     IF(TotalNodes <= 0) CALL Fatal(SolverName,'Global node count of the mesh not known!')
+   ELSE
+     CALL MPI_AllReduce(MAXVAL(Mesh % ParallelInfo % GlobalDOFs), TotalNodes, &
+          1, MPI_INTEGER, MPI_MAX, SolComm,ierr)
+   END IF
 
    ExtrudedLevels = ListGetInteger(CurrentModel % Simulation,'Extruded Mesh Levels',Found)
    IF(.NOT. Found) ExtrudedLevels = &
@@ -187,18 +205,24 @@
    FrontMaskName = "Calving Front Mask"
    TopMaskName = "Top Surface Mask"
 
-   CALL MakePermUsingMask( Model, Solver, Mesh, TopMaskName, &
-        .FALSE., TopPerm, dummyint)
-
-   CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
-        .FALSE., FrontPerm, FaceNodeCount)
+   IF(Parallel) THEN
+     CALL MakePermUsingMask( Model, Solver, Mesh, TopMaskName, &
+          .FALSE., TopPerm, dummyint, ActivePEs=ParEnv % Active)
+     CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
+          .FALSE., FrontPerm, FaceNodeCount, ActivePEs=ParEnv % Active)
+   ELSE
+     CALL MakePermUsingMask( Model, Solver, Mesh, TopMaskName, &
+          .FALSE., TopPerm, dummyint)
+     CALL MakePermUsingMask( Model, Solver, Mesh, FrontMaskName, &
+          .FALSE., FrontPerm, FaceNodeCount)
+   END IF
 
    CALL GetDomainEdge(Model, Mesh, TopPerm, FrontNodes, &
-        FrontNodeNums, Parallel, FrontMaskName, Simplify=.FALSE.)
+        FrontNodeNums, Parallel, FrontMaskName, Simplify=.FALSE., EdgeComm=SolComm)
 
    !Pass FrontNodeNums to all CPUs
    IF(Boss) FrontLineCount = SIZE(FrontNodeNums)
-   CALL MPI_BCAST(FrontLineCount , 1, MPI_INTEGER, 0, ELMER_COMM_WORLD, ierr)
+   CALL MPI_BCAST(FrontLineCount , 1, MPI_INTEGER, 0, SolComm, ierr)
 
    !Determine whether front columns are arranged
    !left to right, and reorder if not
@@ -228,7 +252,7 @@
    END IF
 
    IF(.NOT. Boss) ALLOCATE(FrontNodeNums(FrontLineCount))
-   CALL MPI_BCAST(FrontNodeNums , FrontLineCount, MPI_INTEGER, 0, ELMER_COMM_WORLD, ierr)
+   CALL MPI_BCAST(FrontNodeNums , FrontLineCount, MPI_INTEGER, 0, SolComm, ierr)
 
    !FrontNodeNums is the GlobalDOFs of the nodes on the front
    !So this can be easily converted into a FNColumn like list
@@ -379,9 +403,11 @@
    !This is an 'OR' condition insofar as only one partition
    !will have actually computed the gradient
    IF(Parallel) THEN
-     DO i=1,FrontLineCount
-       CALL SParIterAllReduceOR(DangerZone(i))
-     END DO
+     ALLOCATE(WorkLogical(FrontLineCount))
+     CALL MPI_ALLREDUCE(DangerZone, WorkLogical, FrontLineCount, MPI_LOGICAL, &
+          MPI_LOR, SolComm, ierr)
+     DangerZone = WorkLogical
+     DEALLOCATE(WorkLogical)
    END IF
 
    !Mark before and after dangerzone too
@@ -591,7 +617,7 @@
      CALL MPI_AllReduce(MPI_IN_PLACE, &
 #endif
           Rot_y_coords(i,1), 1, MPI_DOUBLE_PRECISION, MPI_MIN, &
-          ELMER_COMM_WORLD, ierr)
+          SolComm, ierr)
 #ifdef ELMER_BROKEN_MPI_IN_PLACE
      buffer = Rot_y_coords(i,2)
      CALL MPI_AllReduce(buffer, &
@@ -599,7 +625,7 @@
      CALL MPI_AllReduce(MPI_IN_PLACE, &
 #endif
           Rot_y_coords(i,2), 1, MPI_DOUBLE_PRECISION, MPI_MAX, &
-          ELMER_COMM_WORLD, ierr)
+          SolComm, ierr)
 
 #ifdef ELMER_BROKEN_MPI_IN_PLACE
      buffer = Rot_z_coords(i,1)
@@ -608,7 +634,7 @@
      CALL MPI_AllReduce(MPI_IN_PLACE, &
 #endif
           Rot_z_coords(i,1), 1, MPI_DOUBLE_PRECISION, MPI_MIN, &
-          ELMER_COMM_WORLD, ierr)
+          SolComm, ierr)
 #ifdef ELMER_BROKEN_MPI_IN_PLACE
      buffer = Rot_z_coords(i,2)
      CALL MPI_AllReduce(buffer, &
@@ -616,7 +642,7 @@
      CALL MPI_AllReduce(MPI_IN_PLACE, &
 #endif
           Rot_z_coords(i,2), 1, MPI_DOUBLE_PRECISION, MPI_MAX, &
-          ELMER_COMM_WORLD,ierr)
+          SolComm,ierr)
 
      IF(Boss .AND. Debug) PRINT *,'Debug, rot_y_coords: ',i,rot_y_coords(i,:)
      IF(Boss .AND. Debug) PRINT *,'Debug, rot_z_coords: ',i,rot_z_coords(i,:)
