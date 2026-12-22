@@ -1586,13 +1586,15 @@ CONTAINS
 
 
 !-------------------------------------------------------------------------------
-    SUBROUTINE ParallelGlobalNumbering(Mesh,OldMesh,NewNodes,Reorder)
+    SUBROUTINE ParallelGlobalNumbering(Mesh,OldMesh,NewNodes,Reorder,nParents,Parents)
 !-------------------------------------------------------------------------------
        TYPE(Mesh_t) :: Mesh, OldMesh
        INTEGER :: NewNodes,Reorder(:)
+       INTEGER :: nParents(:)   !< #parent nodes of each new node, 0 = inside an element
+       INTEGER :: Parents(:,:)  !< local indexes of the parents (edge or face corners)
 !-------------------------------------------------------------------------------
 #ifdef PARALLEL_FOR_REAL
-        CALL SparGlobalNumbering( Mesh,OldMesh,NewNodes,Reorder )
+        CALL SparGlobalNumbering( Mesh,OldMesh,NewNodes,Reorder,nParents,Parents )
 #endif
 !-------------------------------------------------------------------------------
     END SUBROUTINE ParallelGlobalNumbering

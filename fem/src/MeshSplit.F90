@@ -1754,6 +1754,7 @@ CONTAINS
        INTEGER, POINTER :: IntCnts(:),IntArray(:),Reorder(:)
        INTEGER, ALLOCATABLE :: list1(:), list2(:)
        LOGICAL, ALLOCATABLE :: InterfaceTag(:)
+       INTEGER, ALLOCATABLE :: nParents(:), Parents(:,:)
 
        INTEGER :: jedges
        LOGICAL :: Found
@@ -2093,10 +2094,31 @@ CONTAINS
 
        k = NewMesh % NumberOfNodes - Mesh % NumberOfNodes
 
+!      The parents of the new interface nodes marked above: the corners of
+!      the edge or quad face they were put on. The other new nodes have none
+!      and are not shared (e.g. those on radiation elements copied from other
+!      partitions, which have no parent element here):
+!      ---------------------------------------------------------------------
+       ALLOCATE( nParents(k), Parents(4,k) )
+       nParents = 0
+       Parents = 0
+       DO i = 1, Mesh % NumberOfEdges
+          IF( .NOT. NewMesh % ParallelInfo % GInterface(Mesh % NumberOfNodes+i) ) CYCLE
+          nParents(i) = 2
+          Parents(1:2,i) = Mesh % Edges(i) % NodeIndexes(1:2)
+       END DO
+       DO i = 1, Mesh % NumberOfFaces
+          IF( FacePerm(i) == 0 ) CYCLE
+          IF( .NOT. NewMesh % ParallelInfo % GInterface(FacePerm(i)) ) CYCLE
+          j = FacePerm(i) - Mesh % NumberOfNodes
+          nParents(j) = 4
+          Parents(1:4,j) = Mesh % Faces(i) % NodeIndexes(1:4)
+       END DO
 
        CALL ResetTimer('ParallelGlobalNumbering')
-       CALL ParallelGlobalNumbering( NewMesh, Mesh, k, Reorder )
+       CALL ParallelGlobalNumbering( NewMesh, Mesh, k, Reorder, nParents, Parents )
        CALL CheckTimer('ParallelGlobalNumbering',Level=7,Delete=.TRUE.)
+       DEALLOCATE( nParents, Parents )
 
 
 !      Account for the reordering of the nodes:
