@@ -646,7 +646,7 @@ CONTAINS
       TYPE(Matrix_t), POINTER :: PMatrix
       INTEGER :: IPARAM(11), IPNTR(14), Perm(NEIG)
       LOGICAL, ALLOCATABLE :: Choose(:)
-      COMPLEX(KIND=dp) :: D(NEIG)
+      COMPLEX(KIND=dp), ALLOCATABLE :: D(:)
       REAL(KIND=dp), ALLOCATABLE :: RWORK(:)
       REAL(KIND=dp), ALLOCATABLE, TARGET :: Residual(:), Solution(:), ForceVector(:)
 
@@ -779,7 +779,9 @@ CONTAINS
       IDO   = 0
       kinfo = 0
 
-      ALLOCATE( WORKL(lWORKL), rwork(NCV), &
+      ! PZNEUPD can return more than NEIG values, if there is a tie in the selection criterion
+      ! at the boundary (e.g. a split complex conjugate pair), so D must be larger than NEIG:
+      ALLOCATE( D(NCV), WORKL(lWORKL), rwork(NCV), &
          WORKEV(2*NCV), V(pn,NCV), CHOOSE(NCV), WORKD(3*pn), RESID(pn), xx(pn), STAT=istat )
       IF ( istat /= 0 ) THEN
          CALL Fatal( Caller, 'Memory allocation error.' )
@@ -1124,7 +1126,7 @@ CONTAINS
       END IF
       CALL Info( Caller, '--------------------------------',Level=4 )
 
-      DEALLOCATE( WORKL, rwork, WORKEV, V, CHOOSE, WORKD, RESID, xx, &
+      DEALLOCATE( D, WORKL, rwork, WORKEV, V, CHOOSE, WORKD, RESID, xx, &
           Residual, Solution, ForceVector )
 
       CALL Info(Caller,'Finished eigen system solution!',Level=8)
