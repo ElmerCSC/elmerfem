@@ -69,6 +69,7 @@ CONTAINS
     REAL(KIND=dp) :: ddxFromNodaldx(nd,3,3),ddiff(3,3)
     REAL(KIND=dp), ALLOCATABLE :: dNodal(:,:,:),dx(:,:,:)
     REAL(KIND=dp) :: x, y, z, fx, s
+    REAL(KIND=dp) :: Err(10), Scal(10)
     LOGICAL :: Stat, sq
     INTEGER :: i,j,k,t,p,q, edim
     TYPE(GaussIntegrationPoints_t) :: IP
@@ -148,6 +149,8 @@ CONTAINS
 
     !Numerical integration:
     !----------------------
+    Err = 0.0d0
+    Scal = 0.0d0
     STIFF = 0.0d0
     FORCE = 0.0d0
     IP = GaussPoints( Element )
@@ -243,34 +246,56 @@ CONTAINS
 !     print*,sum(ddbasisddx(1:nd,2,3)*f), ddiff(2,3), sum(ddxFromNodaldx(1:nd,2,3)*f)
 !     print*,'-'
 
-      CALL CheckValue(fx,SUM(Basis(1:nd)*f), 1.0d-7, 'fx')
-
-      CALL CheckValue(diff(1),SUM(dBasisdx(1:nd,1)*f), 2.5d-7, 'dx')
-      CALL CheckValue(diff(2),SUM(dBasisdx(1:nd,2)*f), 2.5d-7, 'dy')
-      CALL CheckValue(diff(3),SUM(dBasisdx(1:nd,3)*f), 2.5d-7, 'dz')
-
-      CALL CheckValue(ddiff(1,1),SUM(ddBasisddx(1:nd,1,1)*f), 2.0d-5, 'dxx')
-      CALL CheckValue(ddiff(1,2),SUM(ddBasisddx(1:nd,1,2)*f), 2.0d-5, 'dxy')
-      CALL CheckValue(ddiff(1,3),SUM(ddBasisddx(1:nd,1,3)*f), 2.0d-5, 'dxz')
-      CALL CheckValue(ddiff(2,2),SUM(ddBasisddx(1:nd,2,2)*f), 2.0d-5, 'dyy')
-      CALL CheckValue(ddiff(2,3),SUM(ddBasisddx(1:nd,2,3)*f), 2.0d-5, 'dyz')
-      CALL CheckValue(ddiff(3,3),SUM(ddBasisddx(1:nd,3,3)*f), 2.0d-5, 'dzz')
+      CALL AddValue(Err(1), Scal(1), fx, SUM(Basis(1:nd)*f))
+      CALL AddValue(Err(2), Scal(2), diff(1), SUM(dBasisdx(1:nd,1)*f))
+      CALL AddValue(Err(3), Scal(3), diff(2), SUM(dBasisdx(1:nd,2)*f))
+      CALL AddValue(Err(4), Scal(4), diff(3), SUM(dBasisdx(1:nd,3)*f))
+      CALL AddValue(Err(5), Scal(5), ddiff(1,1), SUM(ddBasisddx(1:nd,1,1)*f))
+      CALL AddValue(Err(6), Scal(6), ddiff(1,2), SUM(ddBasisddx(1:nd,1,2)*f))
+      CALL AddValue(Err(7), Scal(7), ddiff(1,3), SUM(ddBasisddx(1:nd,1,3)*f))
+      CALL AddValue(Err(8), Scal(8), ddiff(2,2), SUM(ddBasisddx(1:nd,2,2)*f))
+      CALL AddValue(Err(9), Scal(9), ddiff(2,3), SUM(ddBasisddx(1:nd,2,3)*f))
+      CALL AddValue(Err(10), Scal(10), ddiff(3,3), SUM(ddBasisddx(1:nd,3,3)*f))
     END DO
+
+    ! Compare to the largest value within the element. The values at single points may
+    ! be close to zero by cancellation, and then have no relative accuracy.
+    !------------------------------------------------------------------------------
+    CALL CheckValue(Err(1), Scal(1), 1.0d-8, 'fx')
+    CALL CheckValue(Err(2), Scal(2), 2.5d-8, 'dx')
+    CALL CheckValue(Err(3), Scal(3), 2.5d-8, 'dy')
+    CALL CheckValue(Err(4), Scal(4), 2.5d-8, 'dz')
+    CALL CheckValue(Err(5), Scal(5), 2.0d-6, 'dxx')
+    CALL CheckValue(Err(6), Scal(6), 2.0d-6, 'dxy')
+    CALL CheckValue(Err(7), Scal(7), 2.0d-6, 'dxz')
+    CALL CheckValue(Err(8), Scal(8), 2.0d-6, 'dyy')
+    CALL CheckValue(Err(9), Scal(9), 2.0d-6, 'dyz')
+    CALL CheckValue(Err(10), Scal(10), 2.0d-6, 'dzz')
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrix
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
-   SUBROUTINE CheckValue(f1,f2,eps,str)
+   SUBROUTINE AddValue(err,scal,f1,f2)
 !------------------------------------------------------------------------------
-     REAL(KIND=dp)  :: f1,f2,eps
-     REAL :: scal
-     CHARACTER(*) :: str
+     REAL(KIND=dp) :: err,scal,f1,f2
 
      IF( ABS(f1) < 1.d-10 ) RETURN
-     scal = MAX(ABS(f1),ABS(f2))
-     IF(ABS(f1-f2)>scal*eps) THEN
-       PRINT*,f1,f2,ABS(f1-f2), '>', scal*eps, str
+     err  = MAX(err, ABS(f1-f2))
+     scal = MAX(scal, ABS(f1), ABS(f2))
+!------------------------------------------------------------------------------
+   END SUBROUTINE AddValue
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+   SUBROUTINE CheckValue(err,scal,eps,str)
+!------------------------------------------------------------------------------
+     REAL(KIND=dp) :: err,scal,eps
+     CHARACTER(*) :: str
+
+     IF( scal < 1.d-10 ) RETURN
+     IF( err > scal*eps ) THEN
+       PRINT*,err, '>', scal*eps, str
        ERROR STOP "Test failed."
      END IF
 !------------------------------------------------------------------------------

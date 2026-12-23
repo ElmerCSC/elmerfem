@@ -115,7 +115,7 @@ SUBROUTINE SaveLine( Model,Solver,dt,TransientSimulation )
   USE SaveUtils
   USE BandwidthOptimize
   USE DefUtils
-
+  USE SParIterComm, ONLY : SParNumberSharedEntities, MeshNeighbours
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -1616,6 +1616,7 @@ CONTAINS
   SUBROUTINE SavePolyLines()
 
     TYPE(Solver_t), POINTER :: pSolver
+    LOGICAL, ALLOCATABLE :: FaceOwned(:)
     REAL(KIND=dp) :: linepos = 0, tanprod(2), s, eps
 
     pSolver => Solver
@@ -1670,6 +1671,20 @@ CONTAINS
           NoFaces = Mesh % NumberOfEdges
         ELSE
           NoFaces = Mesh % NumberOfFaces
+        END IF
+
+        ! The faces at the partition interfaces exist in several partitions.
+        ! Let only the owner save the intersection.
+        ALLOCATE( FaceOwned(NoFaces) )
+        FaceOwned = .TRUE.
+        IF( ParEnv % PEs > 1 .AND. .NOT. Mesh % SingleMesh ) THEN
+          IF( FieldsEverywhere() ) THEN
+            IF(DIM == 2 .OR. IntersectEdge) THEN
+              CALL FindOwnedFaces( Mesh % Edges, NoFaces, FaceOwned )
+            ELSE
+              CALL FindOwnedFaces( Mesh % Faces, NoFaces, FaceOwned )
+            END IF
+          END IF
         END IF
       END IF
 
@@ -1833,6 +1848,8 @@ CONTAINS
               CurrentElement => Mesh % Faces(t)
             END IF
 
+            IF( .NOT. FaceOwned(t) ) CYCLE
+
             n = CurrentElement % TYPE % NumberOfNodes
             NodeIndexes => CurrentElement % NodeIndexes
 
@@ -1883,6 +1900,76 @@ CONTAINS
     END IF
 
   END SUBROUTINE SavePolyLines
+
+
+  ! Are the variables to be saved defined at all nodes in all partitions? If not, the
+  ! owner of a face might not have the values that another partition has.
+  !-----------------------------------------------------------------------------------
+  FUNCTION FieldsEverywhere() RESULT( Everywhere )
+    LOGICAL :: Everywhere
+    TYPE(Variable_t), POINTER :: pVar
+    INTEGER :: iv, nc, np
+
+    ! All partitions are needed for finding the owners
+    IF( ASSOCIATED( ParEnv % Active ) ) THEN
+      Everywhere = ALL( ParEnv % Active )
+      IF( .NOT. Everywhere ) RETURN
+    END IF
+
+    np = 0
+    DO iv = 1, NoVar
+      pVar => VariableGetN( iv, nc )
+      IF( .NOT. ASSOCIATED( pVar ) ) CYCLE
+      IF( .NOT. ASSOCIATED( pVar % Perm ) ) CYCLE
+      IF( ANY( pVar % Perm(1:MIN(SIZE(pVar % Perm),Mesh % NumberOfNodes)) == 0 ) ) np = 1
+    END DO
+    Everywhere = ( ParallelReduction(np) == 0 )
+  END FUNCTION FieldsEverywhere
+
+
+  ! Find which of the faces (or edges) are owned by this partition. Does not require that
+  ! the parallel numbering of the faces exists, as is the case for nodal elements.
+  !--------------------------------------------------------------------------------------
+  SUBROUTINE FindOwnedFaces( Faces, NoFaces, Owned )
+    TYPE(Element_t), POINTER :: Faces(:)
+    INTEGER :: NoFaces
+    LOGICAL :: Owned(:)
+
+    TYPE(NeighbourList_t), ALLOCATABLE :: Neighbours(:)
+    INTEGER, ALLOCATABLE :: FaceInd(:), Corners(:,:), NoCorners(:), GlobalInd(:)
+    LOGICAL, ALLOCATABLE :: IsNeighbour(:)
+    INTEGER :: iface, nc, cnt, sweep
+
+    ! Only the faces with all corners at the interface may be shared
+    DO sweep = 1, 2
+      cnt = 0
+      DO iface = 1, NoFaces
+        nc = Faces(iface) % TYPE % ElementCode / 100
+        IF( nc < 2 .OR. nc > 4 ) CYCLE
+        IF( .NOT. ALL( Mesh % ParallelInfo % GInterface( &
+            Faces(iface) % NodeIndexes(1:nc) ) ) ) CYCLE
+        cnt = cnt + 1
+        IF( sweep == 1 ) CYCLE
+        FaceInd(cnt) = iface
+        NoCorners(cnt) = nc
+        Corners(1:nc,cnt) = Faces(iface) % NodeIndexes(1:nc)
+      END DO
+      IF( sweep == 1 ) THEN
+        ALLOCATE( FaceInd(cnt), NoCorners(cnt), Corners(4,cnt), GlobalInd(cnt), &
+            Neighbours(cnt), IsNeighbour(ParEnv % PEs) )
+        Corners = 0
+      END IF
+    END DO
+
+    nc = MeshNeighbours( Mesh, IsNeighbour )
+    CALL SParNumberSharedEntities( Neighbours, GlobalInd, Mesh, NoCorners, Corners, &
+        IsNeighbour, 1490, Caller )
+
+    DO iface = 1, cnt
+      Owned(FaceInd(iface)) = ( Neighbours(iface) % Neighbours(1) == ParEnv % MyPe )
+      DEALLOCATE( Neighbours(iface) % Neighbours )
+    END DO
+  END SUBROUTINE FindOwnedFaces
 
 
 
