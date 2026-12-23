@@ -786,6 +786,8 @@ CONTAINS
       END IF
 
       WORKEV = 0
+      ! The first initial guess is read from WORKD before PARPACK has set it:
+      WORKD = 0
 
 !
 !     %---------------------------------------------------%
