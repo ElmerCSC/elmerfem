@@ -788,6 +788,15 @@ CONTAINS
      ELSE
        penv => ParallelInit()
        MPIInitDone = .TRUE.
+
+       ! Without OMP_NUM_THREADS every task would start a thread for each core it
+       ! may use, i.e. usually far too many in total. Use one thread per task then,
+       ! as ElmerSolver does. A single task may still use all the cores.
+       CALL GET_ENVIRONMENT_VARIABLE('OMP_NUM_THREADS', LENGTH=vlen, STATUS=vstat)
+       IF ( ParEnv % PEs > 1 .AND. ( vstat /= 0 .OR. vlen == 0 ) ) THEN
+         CALL Info(Caller,'OMP_NUM_THREADS not set. Using only 1 thread per task.',Level=6)
+         !$ CALL omp_set_num_threads(1)
+       END IF
      END IF
    END SUBROUTINE InitMPI
 
