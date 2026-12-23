@@ -155,6 +155,11 @@ SUBROUTINE mpi_bcast
   RETURN
 END SUBROUTINE mpi_bcast
 
+SUBROUTINE mpi_sendrecv
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_sendrecv
+
 SUBROUTINE mpi_allgather
   IMPLICIT NONE
   RETURN

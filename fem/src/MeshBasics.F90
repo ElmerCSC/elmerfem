@@ -1526,7 +1526,7 @@ CONTAINS
 
      ALLOCATE( x(n_Coord + 4*SUM(Recv_Size)) )
      x(1:n_Coord) = Mesh % ParallelInfo % NeighbourList
-     DO i=n_Coord+1, n_Coord + SUM(Recv_Size)
+     DO i=n_Coord+1, n_Coord + 4*SUM(Recv_Size)
        x(i) % Neighbours=> Null()
      END DO
      DEALLOCATE(Mesh % ParallelInfo % NeighbourList)
@@ -1542,9 +1542,9 @@ CONTAINS
      DEALLOCATE( Mesh % ParallelInfo % GlobalDofs )
      Mesh % ParallelInfo % GlobalDofs => z
 
-     ALLOCATE( xc(n_Coord + SUM(Recv_Size)), &
-               yc(n_Coord + SUM(Recv_Size)), &
-               zc(n_Coord + SUM(Recv_Size)) )
+     ALLOCATE( xc(n_Coord + 4*SUM(Recv_Size)), &
+               yc(n_Coord + 4*SUM(Recv_Size)), &
+               zc(n_Coord + 4*SUM(Recv_Size)) )
 
      xc(1:n_Coord) = Mesh % Nodes % x
      yc(1:n_Coord) = Mesh % Nodes % y

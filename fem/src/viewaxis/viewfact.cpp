@@ -281,7 +281,7 @@ extern "C" void STDCALLBULL viewfactorsaxis
       _z1 = coord[2 * surfEltop[2*j+1]+1];
       _z2 = coord[2 * surfEltop[2*j+0]+1];
 
-      vf[i*nsurf+j] = 0.;
+      vf[(size_t)i*nsurf+j] = 0.;
       vf2 = 0.;
 
       if (a < eps) continue;
@@ -338,19 +338,19 @@ extern "C" void STDCALLBULL viewfactorsaxis
 	    nsurfShade = nsurfTmp;
 	  }
 
-	  vf[i*nsurf+j] += 4. * viewint;
+	  vf[(size_t)i*nsurf+j] += 4. * viewint;
 	  /* Kerroin 4 koostuu tekij�ist� 2 (peilisymmetria), 2pi */
 	  /* (kiertosymmetria) ja 1/pi (integraalin lausekkeessa esiintyv� */
 	  /* vakio) */
 	}
       }
 
-      vf[i*nsurf+j] /= a;
-      sum += vf[i*nsurf+j];
+      vf[(size_t)i*nsurf+j] /= a;
+      sum += vf[(size_t)i*nsurf+j];
 
       if(verify) {
 	vf2 /= a;
-	sumdvf += ( fabs(vf[i*nsurf+j]-vf2 ) / a);
+	sumdvf += ( fabs(vf[(size_t)i*nsurf+j]-vf2 ) / a);
       }
     }
 

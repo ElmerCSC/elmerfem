@@ -323,7 +323,7 @@ static double PairFactor( Geometry_t *lel, int a, int b, int N )
  * nProcs = 1: rows 0..nLocal-1, Factors is nLocal*N and gets the view factors.
  * nProcs > 1: the rows given by RankRow, Factors is nLocal*(N/2) and gets
  *             Area_i * F_ij for the pairs given by PairColumn.  The rows are
- *             expanded by viewfactorsunpack.
+ *             distributed as full rows by viewfactorsexchange.
  */
 static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int LineFlag,
                                    int N, double *Factors, int nLocal, int nProcs)
@@ -383,7 +383,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
       {
          /* Entries j < i are written when row j is processed, do not
           * zero them here. */
-         for( j=i; j<N; j++ ) Factors[i*N+j] = 0.0;
+         for( j=i; j<N; j++ ) Factors[(size_t)i*N+j] = 0.0;
          if ( lel[i].Area<1.0e-10 ) continue;
 
          for( j=i+1; j<N; j++ )
@@ -391,10 +391,10 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
             if ( lel[j].Area<1.0e-10 ) continue;
 
             Fact = PairFactor( lel,i,j,N );
-            Factors[i*N+j] = Fact / lel[i].Area;
+            Factors[(size_t)i*N+j] = Fact / lel[i].Area;
 
             /* with "Viewfactor Use Symmetry" only the first rows are stored */
-            if ( j < nLocal ) Factors[j*N+i] = Fact / lel[j].Area;
+            if ( j < nLocal ) Factors[(size_t)j*N+i] = Fact / lel[j].Area;
          }
 
          FreeChilds( lel[i].Left );
@@ -427,7 +427,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
 	   nz = RadiatorCoords[5*NofRadiators+i] - rz;
          }
 
-         for( j=0; j<N; j++ ) Factors[i*N+j] = 0.0;
+         for( j=0; j<N; j++ ) Factors[(size_t)i*N+j] = 0.0;
          for( j=0; j<N; j++ )
          {
             if ( lel[j].Area<1.0e-10 ) continue;
@@ -438,7 +438,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
             (*RadiatorFactorsCompute[lel[j].GeometryType])( &lel[j],LineFlag,rx,ry,rz,nx,ny,nz,0);
 
             Fact = ComputeViewFactorValue( &lel[j],0 );
-            Factors[i*N+j] = Fact; // lel[j].Area;
+            Factors[(size_t)i*N+j] = Fact; // lel[j].Area;
 
             FreeChilds( lel[j].Left );
             lel[j].Left = NULL;
@@ -465,7 +465,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
     for(i=0; i<Ns; i++ )
     {
          s = 0.0;
-         for( j=0; j<N; j++ ) s += Factors[i*N+j];
+         for( j=0; j<N; j++ ) s += Factors[(size_t)i*N+j];
 
          if ( s < Fmin )
          {
@@ -925,33 +925,53 @@ int viewfactorslocalrows( int *N, int *mpiRank, int *nProcs )
 }
 
 /*
- * Expand the rows computed by the given rank to the full N*N view factor
- * matrix.  Every pair fills both of its entries, so once this has been called
- * for all the ranks the matrix is complete, apart from the entries that are
- * zero by definition: those the caller must have zeroed.  Uses the element
- * areas computed by viewfactors3d, which must have been called first.
+ * Redistribution of the half rows to full rows. The receiving rank gets the rows
+ * first <= i < last. The function goes through the entries (row,col) that the
+ * rank src has computed for these rows, always in the same order, and
+ *
+ *   returns just their number,              if Buf    is NULL
+ *   copies them from Packed to Buf,         if Packed is not NULL (on rank src)
+ *   stores F_ij from Buf to Rows otherwise                        (on the receiver)
+ *
+ * Rows has the full rows, i.e. (last-first)*N values, and must be initialized
+ * to zero. The areas needed are those of the last call of viewfactors3d.
  */
-void viewfactorsunpack( int *N0, int *mpiRank, int *nProcs, double *Packed, double *Factors )
+long long viewfactorsexchange( int *N0, int *src, int *nProcs, int *first, int *last,
+              double *Packed, double *Buf, double *Rows )
 {
-   int N = *N0, Nh = N/2, nLocal = RankRows( N,*mpiRank,*nProcs ), li;
+   int N = *N0, Nh = N/2, nLocal = RankRows( N,*src,*nProcs ), li, i, j, k;
+   long long cnt = 0;
 
-#pragma omp parallel for schedule(static)
+#define EXCHANGE( row,col ) \
+   { \
+      if ( Packed && Buf ) \
+         Buf[cnt] = Packed[(size_t)li*Nh+k]; \
+      else if ( Buf && Elements[row].Area>=1.0e-10 && Elements[col].Area>=1.0e-10 ) \
+         Rows[(size_t)((row)-(*first))*N+(col)] = Buf[cnt] / Elements[row].Area; \
+      cnt++; \
+   }
+
    for( li=0; li<nLocal; li++ )
    {
-      int i = RankRow( li,*mpiRank,*nProcs ), j, k;
-      double *Row = &Packed[(size_t)li*Nh];
+      i = RankRow( li,*src,*nProcs );
 
-      if ( Elements[i].Area<1.0e-10 ) continue;
+      if ( i >= *first && i < *last )
+         for( k=0; k<Nh; k++ )
+         {
+            j = PairColumn( N,i,k );
+            if ( j >= 0 ) EXCHANGE( i,j );
+         }
 
-      for( k=0; k<Nh; k++ )
+      for( j=*first; j<*last; j++ )
       {
-         j = PairColumn( N,i,k );
-         if ( j < 0 || Elements[j].Area<1.0e-10 ) continue;
-
-         Factors[(size_t)i*N+j] = Row[k] / Elements[i].Area;
-         Factors[(size_t)j*N+i] = Row[k] / Elements[j].Area;
+         k = j - i - 1;
+         if ( k < 0 ) k += N;
+         if ( k < Nh && PairColumn( N,i,k ) == j ) EXCHANGE( j,i );
       }
    }
+#undef EXCHANGE
+
+   return cnt;
 }
 
 static void FreeElements( Geometry_t *El, int N )
@@ -963,7 +983,7 @@ static void FreeElements( Geometry_t *El, int N )
 
 /*
  * Free everything that viewfactors3d or radiatorfactors3d left behind.  To be
- * called when viewfactorsunpack is not needed any more.
+ * called when viewfactorsexchange is not needed any more.
  */
 void viewfactorsfree( void )
 {

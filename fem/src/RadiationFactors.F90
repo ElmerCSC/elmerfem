@@ -60,6 +60,7 @@
    SUBROUTINE RadiationFactorsMesh( TSolver, TopoCall, Newton )
 
      USE DefUtils
+     USE ViewFactorUtils, ONLY : ViewFactorRows
      IMPLICIT NONE
 
      LOGICAL :: TopoCall
@@ -138,8 +139,23 @@
      EXTERNAL AddrFunc
      CHARACTER(*), PARAMETER :: Caller = 'RadiationFactors'
 
+     ! The tasks with radiation surfaces, all of them having all the surfaces. The others
+     ! return early, so the communication must be between these only.
+     INTEGER :: RadComm
+     INTEGER :: SplitComm
+     LOGICAL, ALLOCATABLE :: SplitTasks(:)
+
+     ! The radiosity system may be solved iteratively using just the view factors, without
+     ! forming its matrix. Then, in parallel, a task needs only its own rows of them.
+     LOGICAL :: MatrixFree, Distributed, FactorsInMemory
+     INTEGER :: RadRank, RadPEs, FirstRow, LastRow
+     REAL(KIND=dp), ALLOCATABLE :: RadScale(:), RadDiag(:)
+
+     ! Coordinates for which the factors in use were computed
+     REAL(KIND=dp), ALLOCATABLE :: FactorsCoord(:,:)
+
      SAVE TimesVisited, FirstTime, nMap, MapFine, MapCoarse, MapW, &
-         FineRef, CoarseRef, AnchorUV, AnchorElem
+         FineRef, CoarseRef, AnchorUV, AnchorElem, SplitComm, SplitTasks, FactorsCoord
 
 !-------------------------------------------------------------------------------------------
 
@@ -170,6 +186,8 @@
      Radiosity = GetLogical( Params, 'Radiosity Model', Found )
      Spectral = GetLogical( Params, 'Spectral Model' ,Found )
      IF( Spectral ) Radiosity = .TRUE.
+
+     RadComm = ELMER_COMM_WORLD
 
      FineMesh => Mesh
      RadLevel = ListGetInteger( Params,'Radiation Relative Mesh Level',Hybrid )
@@ -284,11 +302,14 @@
      ELSE
        ActiveTasks = ActiveMe
      END IF
+     CALL SetRadiationCommunicator()
 
      IF ( RadiationSurfaces == 0 ) THEN
        IF( FirstTime ) THEN
          CALL Info(Caller,'No surfaces participating in radiation',Level=5)
        END IF
+       ! Return above at the same time as the other tasks
+       IF( DiffuseGrayRadiationFound ) FirstTime = .FALSE.
        RETURN
      END IF
 
@@ -313,6 +334,24 @@
            ' out of '//I2S(Model % NumberOfBoundaryElements),Level=5)
      END IF
 
+     MatrixFree = Radiosity .AND. IterSolveFactors
+     IF( MatrixFree ) MatrixFree = .NOT. ( &
+         ListGetLogical( Params, 'Use Full Matrix for Radiation', Found ) .OR. &
+         ListGetLogical( Params, 'Use ViewFactors As Gebhart Factors', Found ) )
+     Distributed = MatrixFree .AND. ParEnv % PEs > 1
+     FactorsInMemory = .FALSE.
+
+     RadRank = 0
+     RadPEs = 1
+     IF( Distributed ) THEN
+       CALL MPI_Comm_rank( RadComm, RadRank, i )
+       CALL MPI_Comm_size( RadComm, RadPEs, i )
+     END IF
+
+     IF (.NOT. ALLOCATED(TSolver % Mesh % VFStore)) THEN
+       ALLOCATE(TSolver % Mesh % VFStore(MaxRadiationBody))
+     END IF
+
 !-----------------------------------------------------------------------------------
 !    Check that the needed files exist if os assumed, if not, recompute
 !    view factors and radiator factors
@@ -320,9 +359,8 @@
      CALL CheckFactorsFilesExist()
 
 !------------------------------------------------------------------------------
-!    Rewrite the nodes for view factor computations if they have changed
-!    and compute the view factors and/or radiator factors with an external
-!    function call.
+!    Compute the view factors and/or radiator factors for the current geometry,
+!    or with an external program if this should not be used.
 !------------------------------------------------------------------------------
 
      UpdateGeometry = ListGetLogical(Params,'Update Factors Geometry',Found )
@@ -369,19 +407,20 @@
 
 !------------------------------------------------------------------------------
 
-     IF (.NOT. ALLOCATED(TSolver % Mesh % VFStore)) THEN
-       ALLOCATE(TSolver % Mesh % VFStore(MaxRadiationBody))
-     END IF
-
      DO RadiationBody = 1,MaxRadiationBody
        bt = CPUTime()
 
        CALL Info(Caller,'Computing area info for set '//I2S(RadiationBody),Level=12)
        CALL GetBodyRadiationSurfaceInfo(RadiationBody)
        IF(RadiationSurfaces == 0)  CYCLE
+       CALL ViewFactorRows( RadiationSurfaces, RadRank, RadPEs, FirstRow, LastRow )
 
        IF(FirstTime .OR. UpdateViewFactors) THEN
-         IF ( .NOT. ReadViewFactorsFromFile(RadiationBody)) CYCLE
+         IF ( FactorsInMemory ) THEN
+           CALL ScaleViewFactors(RadiationBody)
+         ELSE
+           IF ( .NOT. ReadViewFactorsFromFile(RadiationBody)) CYCLE
+         END IF
        END IF
 
        ! and finally, compute the Gebhart factor or radiosities:
@@ -1163,7 +1202,7 @@
 
        IF( ParEnv % PEs <= 1 ) RETURN
        ALLOCATE( b(SIZE(a)) )
-       CALL MPI_ALLREDUCE( a, b, SIZE(a), MPI_DOUBLE_PRECISION, MPI_SUM, ELMER_COMM_WORLD, ierr )
+       CALL MPI_ALLREDUCE( a, b, SIZE(a), MPI_DOUBLE_PRECISION, MPI_SUM, RadComm, ierr )
        a = b
      END SUBROUTINE ParallelSum
 
@@ -1212,11 +1251,11 @@
        IF( ParEnv % PEs <= 1 ) RETURN
        SELECT CASE(oper)
        CASE('min')
-         CALL MPI_ALLREDUCE( x, y, 1, MPI_DOUBLE_PRECISION, MPI_MIN, ELMER_COMM_WORLD, ierr )
+         CALL MPI_ALLREDUCE( x, y, 1, MPI_DOUBLE_PRECISION, MPI_MIN, RadComm, ierr )
        CASE('max')
-         CALL MPI_ALLREDUCE( x, y, 1, MPI_DOUBLE_PRECISION, MPI_MAX, ELMER_COMM_WORLD, ierr )
+         CALL MPI_ALLREDUCE( x, y, 1, MPI_DOUBLE_PRECISION, MPI_MAX, RadComm, ierr )
        CASE DEFAULT
-         CALL MPI_ALLREDUCE( x, y, 1, MPI_DOUBLE_PRECISION, MPI_SUM, ELMER_COMM_WORLD, ierr )
+         CALL MPI_ALLREDUCE( x, y, 1, MPI_DOUBLE_PRECISION, MPI_SUM, RadComm, ierr )
        END SELECT
      END FUNCTION ParallelScalar
 
@@ -1585,11 +1624,7 @@
          Ec = Ec / Areas(1:nc)
          IF( AccurateNewton ) Ec_d = Ec_d / Areas(1:nc)
 
-         IF ( UseFullMatrix ) THEN
-           G_full = 0.0_dp
-         ELSE
-           G % Values = 0.0_dp
-         END IF
+         CALL ZeroRadiationMatrix()
          CALL RadiosityAssembly(nc,G,Diag)
          DO i=1,nc
            a = Absorptivity(i)
@@ -1671,11 +1706,7 @@
            Absorptivity(1:nc) = SumAbs / CoarseA
            Ec = Ec / Areas(1:nc)
 
-           IF ( UseFullMatrix ) THEN
-             G_full = 0.0_dp
-           ELSE
-             G % Values = 0.0_dp
-           END IF
+           CALL ZeroRadiationMatrix()
            CALL RadiosityAssembly(nc,G,Diag)
            DO i=1,nc
              a = Absorptivity(i)
@@ -1803,98 +1834,55 @@
      END SUBROUTINE FixGeometryAfter
 
 
+     ! Compare the geometry to that for which the factors were computed. If they were
+     ! only read from a file that is not known.
      FUNCTION CheckMeshHasChanged() RESULT ( HasChanged )
 
-       CHARACTER(:), ALLOCATABLE :: OutputName
-       LOGICAL :: HasChanged,Found
-       INTEGER :: i,j,k,iostat
-       REAL(KIND=dp) :: ds,dx,dy,dz,maxds,refds,maxind,x,y,z
-       LOGICAL :: Binary, SinglePrec
+       LOGICAL :: HasChanged, Found
+       INTEGER :: i,n
+       REAL(KIND=dp) :: dx,dy,dz,maxds,refds,unknown,tolerance
 
-       !USE iso_c_binding
-       REAL(c_double) :: Coords(3)
-       REAL(c_float) :: SCoords(3)
+       CALL Info(Caller,'Checking changes in the geometry!',Level=5)
 
-
-       HasChanged = .FALSE.
-
-       ! This is a dirty thrick where the input file is tampered
-       CALL Info(Caller,'Checking changes in mesh.nodes file!',Level=5)
-
-       OutputName = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes.new'
-       Binary = .FALSE.
-       SinglePrec = .FALSE.
-
-       INQUIRE(FILE=OutputName,EXIST=Found)
-       IF(.NOT. Found) THEN
-         OutputName = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes'
+       n = Mesh % NumberOfNodes
+       unknown = 1.0_dp
+       IF( ALLOCATED( FactorsCoord ) ) THEN
+         IF( SIZE(FactorsCoord,2) == n ) unknown = 0.0_dp
        END IF
-       OPEN( VFUnit,File=OutputName,STATUS='old',ACTION='read',IOSTAT=iostat)
-       IF(iostat /= 0) THEN
-         Binary = .TRUE.
-         OPEN( VFUnit,File=TRIM(OutputName)//'.bin',FORM='unformatted',ACCESS='stream',&
-             STATUS='old',ACTION='read',IOSTAT=iostat)
-         IF(iostat /= 0) THEN
-           SinglePrec = .TRUE.
-           OPEN( VFUnit,File=TRIM(OutputName)//'.sbin',FORM='unformatted',ACCESS='stream',&
-               STATUS='old',ACTION='read',IOSTAT=iostat)
-         END IF
-       END IF
+       unknown = ParallelScalar(unknown,'max')
 
-       dx = MAXVAL(Mesh % Nodes % x) - MINVAL(Mesh % Nodes % x)
-       dy = MAXVAL(Mesh % Nodes % y) - MINVAL(Mesh % Nodes % y)
-       dz = MAXVAL(Mesh % Nodes % z) - MINVAL(Mesh % Nodes % z)
-       refds = SQRT(dx*dx+dy*dy+dz*dz)
-
-       maxds = 0.0
-       maxind = 0
-       Found = .FALSE.
-
-       DO i=1,Mesh % NumberOfNodes
-         IF( Binary ) THEN
-           IF(SinglePrec) THEN
-             READ(VFUnit,ERR=10,END=10) j,SCoords
-             Coords = SCoords
-           ELSE
-             READ(VFUnit,ERR=10,END=10) j,Coords
-           END IF
-         ELSE
-           READ(VFUnit,*,ERR=10,END=10) j,k,Coords
-         END IF
-
-         IF(i == Mesh % NumberOfNodes) Found = .TRUE.
-         IF(ActiveNodes(i)) THEN
-           dx = Mesh % Nodes % x(i) - Coords(1)
-           dy = Mesh % Nodes % y(i) - Coords(2)
-           dz = Mesh % Nodes % z(i) - Coords(3)
-           ds = SQRT(dx*dx+dy*dy+dz*dz)
-           IF(ds > maxds) THEN
-             maxds = ds
-             maxind = i
-           END IF
-         END IF
-       END DO
-
-10     CONTINUE
-
-       CLOSE(VFUnit)
-
-       IF(.NOT. Found) THEN
+       IF( unknown > 0.5_dp ) THEN
          HasChanged = .TRUE.
-         CALL Info(Caller,'Mismatch in coordinates compared to file: '//OutputName)
+         CALL Info(Caller,'Geometry of the factors is not known, recomputing them',Level=5)
+         RETURN
+       END IF
+
+       dx = MAXVAL(Mesh % Nodes % x(1:n)) - MINVAL(Mesh % Nodes % x(1:n))
+       dy = MAXVAL(Mesh % Nodes % y(1:n)) - MINVAL(Mesh % Nodes % y(1:n))
+       dz = MAXVAL(Mesh % Nodes % z(1:n)) - MINVAL(Mesh % Nodes % z(1:n))
+       refds = ParallelScalar( SQRT(dx*dx+dy*dy+dz*dz), 'max' )
+
+       maxds = 0.0_dp
+       DO i=1,n
+         IF(.NOT. ActiveNodes(i)) CYCLE
+         dx = Mesh % Nodes % x(i) - FactorsCoord(1,i)
+         dy = Mesh % Nodes % y(i) - FactorsCoord(2,i)
+         dz = Mesh % Nodes % z(i) - FactorsCoord(3,i)
+         maxds = MAX( maxds, SQRT(dx*dx+dy*dy+dz*dz) )
+       END DO
+       maxds = ParallelScalar(maxds,'max')
+
+       WRITE(Message,'(A,E15.5)') 'Maximum geometry alteration on radiation BCs:',maxds
+       CALL Info(Caller,Message)
+
+       tolerance = ListGetConstReal(TSolver % Values,'View Factors Geometry Tolerance',Found)
+       IF(.NOT. Found) tolerance = 1.0d-8
+
+       HasChanged = maxds > refds * tolerance
+       IF( HasChanged ) THEN
+         CALL Info(Caller,'Geometry change requires recomputation of view factors')
        ELSE
-         WRITE(Message,'(A,E15.5)') 'Maximum geometry alteration on radiation BCs:',maxds
-         CALL Info(Caller,Message)
-
-         x = ListGetConstReal(TSolver % Values,'View Factors Geometry Tolerance',Found)
-         IF(.NOT. Found) x = 1.0d-8
-
-         IF(maxds <= refds * x) THEN
-           CALL Info(Caller,'Geometry change is neglected and old view factors are used')
-         ELSE
-           HasChanged = .TRUE.
-           CALL Info(Caller,'Geometry change requires recomputation of view factors')
-         END IF
+         CALL Info(Caller,'Geometry change is neglected and old view factors are used')
        END IF
      END FUNCTION CheckMeshHasChanged
 
@@ -1995,6 +1983,7 @@
          END IF
        END DO
        n = RadiationSurfaces
+       IF( Parallel ) CALL AreasFromOwners()
        RelAreas(1:n) = Areas(1:n) / MAXVAL(Areas(1:n))
 
        IF(MaxRadiationBody > 1) THEN
@@ -2011,89 +2000,182 @@
      END SUBROUTINE GetBodyRadiationSurfaceInfo
 
 
+     ! The copies of the elements of the other partitions do not belong to any body, and hence
+     ! mesh movement may leave their nodes behind. Take the area where the element has a parent.
+     !------------------------------------------------------------------------
+     SUBROUTINE AreasFromOwners()
+       REAL(KIND=dp) :: A(RadiationSurfaces), OwnerA(RadiationSurfaces)
+       TYPE(Element_t), POINTER :: Element
+       INTEGER :: i, ierr
+
+       A = 0.0_dp
+       DO i=1,RadiationSurfaces
+         Element => Mesh % Elements(ElementNumbers(i))
+         IF( ASSOCIATED(Element % BoundaryInfo % Left) .OR. &
+             ASSOCIATED(Element % BoundaryInfo % Right) ) A(i) = Areas(i)
+       END DO
+       CALL MPI_ALLREDUCE( A, OwnerA, SIZE(A), MPI_DOUBLE_PRECISION, MPI_MAX, RadComm, ierr )
+       WHERE( OwnerA > 0.0_dp ) Areas(1:RadiationSurfaces) = OwnerA
+     END SUBROUTINE AreasFromOwners
+
+
+     ! Communicator for the tasks that have radiation surfaces. This is called by all.
+     !---------------------------------------------------------------------------
+     SUBROUTINE SetRadiationCommunicator()
+       LOGICAL :: Same
+       INTEGER :: ierr
+
+       ! With independent radiation mesh all have it
+       IF( ParEnv % PEs <= 1 .OR. ALL( ActiveTasks ) ) RETURN
+
+       Same = .FALSE.
+       IF( ALLOCATED( SplitTasks ) ) THEN
+         Same = ALL( SplitTasks .EQV. ActiveTasks )
+         IF(.NOT. Same) CALL MPI_Comm_free( SplitComm, ierr )
+       END IF
+       IF(.NOT. Same) THEN
+         SplitTasks = ActiveTasks
+         i = 0
+         IF( ActiveTasks(ParEnv % MyPE) ) i = 1
+         CALL MPI_Comm_split( ELMER_COMM_WORLD, i, ParEnv % MyPE, SplitComm, ierr )
+       END IF
+       RadComm = SplitComm
+     END SUBROUTINE SetRadiationCommunicator
+
+
      SUBROUTINE ComputeViewFactorsAndRadiators()
+       USE ViewFactorUtils, ONLY : FreeRadiationMesh
 
-       CHARACTER(:), ALLOCATABLE :: cmd, OutputName, OutputName2
-       INTEGER :: cmdStatus
-       LOGICAL :: DoScale
-       INTEGER :: i,j
-       REAL(KIND=dp), POINTER :: Wrk(:,:)
-       REAL(KIND=dp) :: BackScale(3), Coord(3)
+       TYPE(Mesh_t), POINTER :: SurfMesh
+       INTEGER, ALLOCATABLE :: Keys(:), FineNums(:)
+       LOGICAL :: DoViewFactors, DoRadiatorFactors, Collect
+       INTEGER :: i,n
 
-       ! This is a dirty thrick where the input mesh is scaled after loading.
-       ! We need to perform scaling and backscaling then here too.
-       IF( UpdateGeometry ) THEN
-         CALL Info(Caller,'Temporarily updating the mesh.nodes file!',Level=5)
+       DoViewFactors = DiffuseGrayRadiationFound .AND. &
+           MERGE( ComputeViewFactors, UpdateViewFactors, FirstTime )
+       DoRadiatorFactors = RadiatorsFound .AND. &
+           MERGE( ComputeRadiatorFactors, UpdateRadiatorFactors, FirstTime )
+       IF(.NOT. (DoViewFactors .OR. DoRadiatorFactors) ) RETURN
 
-         OutputName  = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes'
-         OutputName2 = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes.orig'
-         CALL RenameF(OutputName, OutputName2)
+       IF(.NOT. UpdateGeometry ) THEN
+         ! The programs use the mesh on disk, and possibly map it
+         IF( DoViewFactors ) CALL RunFactorsProgram('ViewFactors')
+         IF( DoRadiatorFactors ) CALL RunFactorsProgram('Radiators')
 
-         DoScale = ListCheckPresent( Model % Simulation,'Coordinate Scaling')
-
-         IF( DoScale ) THEN
-           Wrk => ListGetConstRealArray( Model % Simulation,'Coordinate Scaling',Found )
-           BackScale = 1.0_dp
-           DO i=1,Mesh % MeshDim
-             j = MIN( i, SIZE(Wrk,1) )
-             BackScale(i) = 1.0_dp / Wrk(j,1)
-           END DO
+       ELSE
+         IF( DoViewFactors .OR. .NOT. Hybrid ) THEN
+           Collect = ParEnv % PEs > 1 .AND. .NOT. GeneralMesh
+           n = RadiationSurfaces
+           Keys = ElementNumbers(1:n)
+           IF( Collect ) Keys = [(Mesh % Elements(ElementNumbers(i)) % GElementIndex,i=1,n)]
+           SurfMesh => RadiationSurfaceMesh( Mesh, ElementNumbers(1:n), Keys, Collect )
+           IF( DoViewFactors ) CALL ComputeFactors( SurfMesh, .FALSE., MeshDirName, VFSuffix )
+           IF( DoRadiatorFactors .AND. .NOT. Hybrid ) &
+               CALL ComputeFactors( SurfMesh, .TRUE., RadDirName, RadSuffix )
+           CALL FreeRadiationMesh( SurfMesh )
          END IF
 
-         OPEN( VFUnit,FILE=OutputName, STATUS='unknown' )
-         DO i=1,Mesh % NumberOfNodes
-           Coord(1) = Mesh % Nodes % x(i)
-           Coord(2) = Mesh % Nodes % y(i)
-           Coord(3) = Mesh % Nodes % z(i)
-           IF( DoScale ) Coord = BackScale * Coord
-           WRITE( VFUnit,'(i7,i3,3f20.12)' ) i,-1, Coord
-         END DO
-         CLOSE(VFUnit)
-       END IF
-
-       ! Compute the factors using an external program call.
-       ! Only rank 0 spawns the subprocess; other ranks wait at a barrier.
-       ! Set ELMER_NO_MPI in the process environment so the child ViewFactors
-       ! does not try to join the parent's MPI job via inherited PMI/PMIx vars.
-       IF (ComputeViewFactors .OR.  .NOT.FirstTime .AND. UpdateViewFactors ) THEN
-         IF ( ParEnv % MyPE == 0 ) THEN
-           cmd = SpawnCommand('ViewFactors')//' '//TRIM(GetSifName())
-           CALL Info('ComputeViewFactorsAndRadiators','Using system call: '//TRIM(cmd),Level=15)
-           CALL ElmerSetNoMPI( 1 )
-           CALL SystemCommand( cmd, cmdStatus )
-           CALL ElmerSetNoMPI( 0 )
-           IF ( cmdStatus /= 0 ) CALL Fatal('ComputeViewFactorsAndRadiators', &
-               'View factor computation failed, command was: '//TRIM(cmd))
-         END IF
-         IF ( ParEnv % PEs > 1 ) CALL MPI_Barrier( ELMER_COMM_WORLD, i )
-       END IF
-
-       IF( RadiatorsFound ) THEN
-         IF (ComputeRadiatorFactors .OR. .NOT.FirstTime .AND. UpdateRadiatorFactors ) THEN
-           IF ( ParEnv % MyPE == 0 ) THEN
-             cmd = SpawnCommand('Radiators')//' '//TRIM(GetSifName())
-             CALL Info('ComputeViewFactorsAndRadiators','Using system call: '//TRIM(cmd),Level=15)
-             CALL ElmerSetNoMPI( 1 )
-             CALL SystemCommand( cmd, cmdStatus )
-             CALL ElmerSetNoMPI( 0 )
-             IF ( cmdStatus /= 0 ) CALL Fatal('ComputeViewFactorsAndRadiators', &
-                 'Radiator factor computation failed, command was: '//TRIM(cmd))
-           END IF
-           IF ( ParEnv % PEs > 1 ) CALL MPI_Barrier( ELMER_COMM_WORLD, i )
+         ! Direct radiator irradiation is resolved on the fine mesh
+         IF( DoRadiatorFactors .AND. Hybrid ) THEN
+           CALL NumberFineRadiatorElements( FineNums )
+           n = SIZE( FineNums )
+           Keys = [(i,i=1,n)]
+           SurfMesh => RadiationSurfaceMesh( FineMesh, FineNums, Keys, ParEnv % PEs > 1 )
+           CALL ComputeFactors( SurfMesh, .TRUE., RadDirName, RadSuffix )
+           CALL FreeRadiationMesh( SurfMesh )
          END IF
        END IF
 
-       ! Set back the original node coordinates to prevent unwanted user errors
-       IF( UpdateGeometry ) THEN
-         OutputName = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes'
-         OutputName2 = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes.new'
-         CALL RenameF(OutputName, OutputName2)
-
-         OutputName = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes.orig'
-         OutputName2 = TRIM(OutputPath) // '/' // TRIM(MeshDirName) // '/mesh.nodes'
-         CALL RenameF(OutputName, OutputName2)
+       ! Memorize the geometry, unless some of the factors are from an old file
+       IF( FirstTime ) THEN
+         IF( DiffuseGrayRadiationFound .AND. .NOT. DoViewFactors ) RETURN
+         IF( RadiatorsFound .AND. .NOT. DoRadiatorFactors ) RETURN
        END IF
-     END SUBROUTINE ComputeViewfactorsAndRadiators
+       n = Mesh % NumberOfNodes
+       IF( ALLOCATED( FactorsCoord ) ) DEALLOCATE( FactorsCoord )
+       ALLOCATE( FactorsCoord(3,n) )
+       FactorsCoord(1,:) = Mesh % Nodes % x(1:n)
+       FactorsCoord(2,:) = Mesh % Nodes % y(1:n)
+       FactorsCoord(3,:) = Mesh % Nodes % z(1:n)
+     END SUBROUTINE ComputeViewFactorsAndRadiators
+
+
+     ! The given boundary elements with their parents, collected from all the partitions
+     ! if requested. The factors are later read assuming that no element is missing.
+     !---------------------------------------------------------------------------
+     FUNCTION RadiationSurfaceMesh( FromMesh, Indexes, Keys, Collect ) RESULT( SurfMesh )
+       USE ViewFactorUtils, ONLY : GatherRadiationMesh
+       TYPE(Mesh_t) :: FromMesh
+       INTEGER :: Indexes(:), Keys(:)
+       LOGICAL :: Collect
+       TYPE(Mesh_t), POINTER :: SurfMesh
+
+       IF( Collect ) THEN
+         SurfMesh => GatherRadiationMesh( FromMesh, Indexes, Keys, RadComm )
+       ELSE
+         SurfMesh => GatherRadiationMesh( FromMesh, Indexes, Keys )
+       END IF
+       IF( SurfMesh % NumberOfBoundaryElements /= SIZE(Indexes) ) THEN
+         CALL Fatal(Caller,'Mismatch in the number of radiation elements: '//&
+             I2S(SurfMesh % NumberOfBoundaryElements)//' vs. '//I2S(SIZE(Indexes)))
+       END IF
+     END FUNCTION RadiationSurfaceMesh
+
+
+     ! Compute the factors to a file, sharing the work between the tasks when possible.
+     !---------------------------------------------------------------------------
+     SUBROUTINE ComputeFactors( SurfMesh, DoRadiators, DirName, Suffix )
+       USE ViewFactorUtils, ONLY : ViewFactorsOfMesh => ComputeViewFactors
+       TYPE(Mesh_t), POINTER :: SurfMesh
+       LOGICAL :: DoRadiators
+       CHARACTER(*) :: DirName, Suffix
+       INTEGER :: ierr
+
+       ! If all the factors are needed by each task, they are read from the file
+       FactorsInMemory = .NOT. DoRadiators .AND. ( ParEnv % PEs <= 1 .OR. Distributed )
+
+       IF( ParEnv % PEs <= 1 ) THEN
+         IF( DoRadiators ) THEN
+           CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE. )
+         ELSE
+           CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
+               Store = TSolver % Mesh % VFStore )
+         END IF
+       ELSE IF( FactorsInMemory ) THEN
+         CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
+             RadComm, Store = TSolver % Mesh % VFStore )
+       ELSE
+         CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
+             RadComm )
+         ! The file is complete after this
+         CALL MPI_Barrier( RadComm, ierr )
+       END IF
+     END SUBROUTINE ComputeFactors
+
+
+     ! Compute the factors using an external program call.
+     ! Only one task spawns the subprocess; the others wait at a barrier.
+     ! Set ELMER_NO_MPI in the process environment so the child does not
+     ! try to join the parent's MPI job via inherited PMI/PMIx vars.
+     !---------------------------------------------------------------------------
+     SUBROUTINE RunFactorsProgram( Name )
+       CHARACTER(*) :: Name
+       CHARACTER(:), ALLOCATABLE :: cmd
+       INTEGER :: cmdStatus, Rank, ierr
+
+       Rank = 0
+       IF ( ParEnv % PEs > 1 ) CALL MPI_Comm_rank( RadComm, Rank, ierr )
+       IF ( Rank == 0 ) THEN
+         cmd = SpawnCommand(Name)//' '//TRIM(GetSifName())
+         CALL Info(Caller,'Using system call: '//TRIM(cmd),Level=15)
+         CALL ElmerSetNoMPI( 1 )
+         CALL SystemCommand( cmd, cmdStatus )
+         CALL ElmerSetNoMPI( 0 )
+         IF ( cmdStatus /= 0 ) CALL Fatal(Caller, &
+             'Computation of factors failed, command was: '//TRIM(cmd))
+       END IF
+       IF ( ParEnv % PEs > 1 ) CALL MPI_Barrier( RadComm, ierr )
+     END SUBROUTINE RunFactorsProgram
 
 
      SUBROUTINE CheckFactorsFilesExist()
@@ -2141,6 +2223,12 @@
          END DO
          IF(.NOT. FilesExist) ComputeRadiatorFactors = .TRUE.
        END IF
+
+       ! The tasks must agree on what to compute
+       IF( ParallelScalar( MERGE(1.0_dp,0.0_dp,ComputeViewFactors),'max') > 0.5_dp ) &
+           ComputeViewFactors = .TRUE.
+       IF( ParallelScalar( MERGE(1.0_dp,0.0_dp,ComputeRadiatorFactors),'max') > 0.5_dp ) &
+           ComputeRadiatorFactors = .TRUE.
      END SUBROUTINE CheckFactorsFilesExist
 
 
@@ -2257,24 +2345,46 @@
      END SUBROUTINE ReadRadiatorFactorsFromFile
 
 
-     ! Radiator factors for the fine mesh boundary elements, in the element order
-     ! of the Radiators program.
+     ! Radiator factors for the fine mesh boundary elements
      !--------------------------------------------------------------------------
      SUBROUTINE ReadFineRadiatorFactors()
        TYPE(Element_t), POINTER :: Element
-       TYPE(ValueList_t), POINTER :: BC
-       TYPE(Mesh_t), POINTER :: pMesh
-       INTEGER, ALLOCATABLE :: FineNums(:), cKey(:), cPerm(:), cOffset(:), First(:)
+       INTEGER, ALLOCATABLE :: FineNums(:)
        REAL(KIND=dp), ALLOCATABLE :: FineAreas(:)
+       INTEGER :: i,n,nf
+
+       CALL NumberFineRadiatorElements( FineNums )
+       nf = SIZE( FineNums )
+       ALLOCATE( FineAreas(nf) )
+       FineAreas = 1.0_dp
+       DO i=1,nf
+         IF( FineNums(i) <= 0 ) CYCLE
+         Element => FineMesh % Elements(FineNums(i))
+         n = GetElementNOFNodes(Element)
+         FineAreas(i) = ElementArea(FineMesh,Element,n)
+       END DO
+
+       CALL Info(Caller,'Reading radiator factors for '//I2S(nf)//' fine mesh elements',Level=7)
+       CALL ReadRadiatorFactorsFromFile(FineMesh,nf,FineNums,FineAreas)
+     END SUBROUTINE ReadFineRadiatorFactors
+
+
+     ! The radiator elements of the fine mesh in the order of the Radiators program, i.e.
+     ! that of the whole mesh. Zero if this partition does not have the element.
+     !--------------------------------------------------------------------------
+     SUBROUTINE NumberFineRadiatorElements( FineNums )
+       INTEGER, ALLOCATABLE :: FineNums(:)
+       TYPE(Element_t), POINTER :: Element
+       TYPE(Mesh_t), POINTER :: pMesh
+       INTEGER, ALLOCATABLE :: cKey(:), cPerm(:), cOffset(:), First(:)
        INTEGER :: i,j,k,b,n,nb,nf,nrc,nl,pos,mult
-       LOGICAL :: Found
 
        nb = FineMesh % NumberOfBoundaryElements
 
        IF( ParEnv % PEs > 1 .AND. GeneralMesh ) THEN
          ! All radiator elements of the heat equation mesh are present in each
          ! partition, the serial order is that of their global indexes.
-         ALLOCATE( FineNums(nb), FineAreas(nb), cKey(nb), cPerm(nb) )
+         ALLOCATE( cKey(nb), cPerm(nb) )
          nf = 0
          DO j=1,nb
            Element => FineMesh % Elements(FineMesh % NumberOfBulkElements+j)
@@ -2284,23 +2394,17 @@
            cPerm(nf) = j
          END DO
          CALL Sorti(nf,cKey,cPerm)
-         DO i=1,nf
-           Element => FineMesh % Elements(FineMesh % NumberOfBulkElements+cPerm(i))
-           n = GetElementNOFNodes(Element)
-           FineNums(i) = Element % ElementIndex
-           FineAreas(i) = ElementArea(FineMesh,Element,n)
-         END DO
+         FineNums = FineMesh % NumberOfBulkElements + cPerm(1:nf)
        ELSE IF( ParEnv % PEs <= 1 ) THEN
-         ALLOCATE( FineNums(nb), FineAreas(nb) )
+         ALLOCATE( FineNums(nb) )
          nf = 0
          DO j=1,nb
            Element => FineMesh % Elements(FineMesh % NumberOfBulkElements+j)
            IF ( .NOT. IsRadiatorBC(Element) ) CYCLE
            nf = nf + 1
-           n = GetElementNOFNodes(Element)
            FineNums(nf) = Element % ElementIndex
-           FineAreas(nf) = ElementArea(FineMesh,Element,n)
          END DO
+         FineNums = FineNums(1:nf)
        ELSE
          ! The fine elements are numbered as in the serial split of the whole mesh,
          ! done by the Radiators program: coarse elements in the order of their global
@@ -2328,9 +2432,8 @@
            nf = nf + NumberOfChildren(Element)**nl
          END DO
 
-         ALLOCATE( FineNums(nf), FineAreas(nf) )
+         ALLOCATE( FineNums(nf) )
          FineNums = 0
-         FineAreas = 1.0_dp
 
          DO k=1,nb
            Element => FineMesh % Elements(FineMesh % NumberOfBulkElements+k)
@@ -2355,16 +2458,10 @@
            END DO
 
            j = cOffset(FineParent(k)) + pos + 1
-           n = GetElementNOFNodes(Element)
            FineNums(j) = Element % ElementIndex
-           FineAreas(j) = ElementArea(FineMesh,Element,n)
          END DO
        END IF
-
-       CALL Info(Caller,'Reading radiator factors for '//I2S(nf)//' fine mesh elements',Level=7)
-       CALL ReadRadiatorFactorsFromFile(FineMesh,nf,FineNums,FineAreas)
-
-     END SUBROUTINE ReadFineRadiatorFactors
+     END SUBROUTINE NumberFineRadiatorElements
 
 
      ! Same selection as in ExtractSurfaces of the Radiators program
@@ -2417,6 +2514,7 @@
        INTEGER, POINTER :: Cols(:)
        REAL(KIND=dp), POINTER :: Vals(:)
        REAL :: sval
+       INTEGER(KIND=8) :: FilePos
        CHARACTER(:), ALLOCATABLE :: ViewFactorsFile, OutputName
 
        Success = .TRUE.
@@ -2427,10 +2525,6 @@
          IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error 4.')
        ELSE
          IF (RadiationSurfaces /= SIZE(ViewFactors)) THEN
-           DO i=1,SIZE(ViewFactors)
-             IF (ALLOCATED(ViewFactors(i) % Factors)) DEALLOCATE(ViewFactors(i) % Factors)
-             IF (ALLOCATED(ViewFactors(i) % Elements)) DEALLOCATE(ViewFactors(i) % Elements)
-           END DO
            DEALLOCATE( ViewFactors )
            ALLOCATE( ViewFactors(RadiationSurfaces), STAT=istat )
            IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error 5.')
@@ -2483,11 +2577,25 @@
        END IF
 
        ! Read in the ViewFactors
-       DO i=1,RadiationSurfaces
+       DO i=1,LastRow
          IF( BinaryMode ) THEN
            READ( VFUnit ) n
          ELSE
            READ( VFUnit,* ) n
+         END IF
+
+         ! Skip the rows of the other tasks
+         IF( i < FirstRow ) THEN
+           IF( BinaryMode ) THEN
+             INQUIRE( UNIT=VFUnit, POS=FilePos )
+             FilePos = FilePos + INT(n,8) * MERGE( 8, 12, SinglePrec )
+             IF( i+1 <= LastRow ) READ( VFUnit, POS=FilePos )
+           ELSE
+             DO j=1,n
+               READ( VFUnit,* )
+             END DO
+           END IF
+           CYCLE
          END IF
 
          IF(.NOT.ALLOCATED(ViewFactors(i) % Factors)) THEN
@@ -2518,12 +2626,47 @@
            ELSE
              READ(VFUnit,*) t,Cols(j),Vals(j)
            END IF
-           Vals(j) = RelAreas(i) * Vals(j)  ! Scale by area to make symmetric
          END DO
        END DO
        CLOSE(VFUnit)
 
+       CALL ScaleViewFactors(RadiationBody)
+
      END FUNCTION ReadViewFactorsFromFile
+
+
+     ! Scale by area to make symmetric
+     !------------------------------------------------------------------------
+     SUBROUTINE ScaleViewFactors(RadiationBody)
+       INTEGER :: RadiationBody, i
+
+       ViewFactors => TSolver % Mesh % VFStore(RadiationBody) % VF
+       IF( .NOT. ASSOCIATED(ViewFactors) ) CALL Fatal(Caller,'View factors were not computed!')
+       IF( SIZE(ViewFactors) /= RadiationSurfaces ) CALL Fatal(Caller, &
+           'Mismatch in the number of view factors: '//I2S(SIZE(ViewFactors))//' vs. '//I2S(RadiationSurfaces))
+       DO i=FirstRow,LastRow
+         ViewFactors(i) % Factors = RelAreas(i) * ViewFactors(i) % Factors
+       END DO
+     END SUBROUTINE ScaleViewFactors
+
+
+     ! Collect a vector, of which each task has set the values on its own rows.
+     !------------------------------------------------------------------------
+     SUBROUTINE GatherRows(x)
+       REAL(KIND=dp), CONTIGUOUS :: x(:)
+       REAL(KIND=dp) :: xloc(FirstRow:LastRow)
+       INTEGER :: Counts(0:RadPEs-1), Displs(0:RadPEs-1), i, first, last, ierr
+
+       IF( .NOT. Distributed ) RETURN
+       DO i=0,RadPEs-1
+         CALL ViewFactorRows( SIZE(x), i, RadPEs, first, last )
+         Counts(i) = last-first+1
+         Displs(i) = first-1
+       END DO
+       xloc = x(FirstRow:LastRow)
+       CALL MPI_Allgatherv( xloc, SIZE(xloc), MPI_DOUBLE_PRECISION, x, Counts, Displs, &
+           MPI_DOUBLE_PRECISION, RadComm, ierr )
+     END SUBROUTINE GatherRows
 
 
 
@@ -2566,11 +2709,16 @@
        LOGICAL :: AllocDone
        INTEGER :: i,j,t,previ,MatrixEntries
 
+       UseFullMatrix = .FALSE.
+       IF( MatrixFree ) THEN
+         CALL Info('CreateRadiationMatrix','Using the view factors directly for radiosity of size '//I2S(n),Level=12)
+         RETURN
+       END IF
+
        ALLOCATE(RowSpace(n), Reorder(n))
 
        CALL Info('CreateRadiationMatrix','Creating matrix for Gebhart computation of size '//TRIM(I2S(n)),Level=12)
 
-       UseFullMatrix = .FALSE.
        IF (IterSolveFactors) THEN
          UseFullMatrix = ListGetLogical( Params, 'Use Full Matrix for Radiation', Found )
        END IF
@@ -2590,7 +2738,8 @@
        AllocDone = ASSOCIATED(G) .AND. .NOT. UseFullMatrix
        AllocDone = AllocDone .OR. ALLOCATED(G_full) .AND. UseFullMatrix
 
-       IF(.NOT. AllocDone .OR. UpdateViewFactors) THEN
+       ! The bodies have different matrices
+       IF(.NOT. AllocDone .OR. UpdateViewFactors .OR. MaxRadiationBody > 1) THEN
          IF (UseFullMatrix) THEN
            IF (ALLOCATED(G_full)) DEALLOCATE(G_full)
            ALLOCATE(G_full(n,n)); G_full = 0.0_dp
@@ -2614,7 +2763,7 @@
            CALL CRS_SortMatrix(G)
            CALL CRS_ZeroMatrix(G)
            MatrixEntries = SIZE(G % Cols)
-           WRITE(Message,'(A,T35,ES15.4)') 'View factors filling (%)',(100.0*MatrixEntries)/(n**2)
+           WRITE(Message,'(A,T35,ES15.4)') 'View factors filling (%)',(100.0*MatrixEntries)/(1.0_dp*n*n)
            CALL Info('RadiationFactors',Message,Level=5)
          END IF
          CALL Info('CreateRadiationMatrix','Number of entries in radiation matrix: '//I2S(MatrixEntries),Level=5)
@@ -3251,7 +3400,7 @@
        WRITE(Message,'(A,T35,ES15.6)') 'Maximum share of omitted factors',MaxOmittedFactor
        CALL Info(Caller,Message,Level=5)
        WRITE(Message,'(A,T35,ES15.6)') 'Gebhart factors filling (%)',(100.0 * MatrixEntries) / &
-           (RadiationSurfaces**2)
+           (1.0_dp*RadiationSurfaces*RadiationSurfaces)
        CALL Info(Caller,Message,Level=5)
        WRITE(Message,'(A,T38,I0)') 'Gebhart factors count',MatrixEntries
        CALL Info(Caller,Message,Level=5)
@@ -3259,7 +3408,7 @@
          WRITE(Message,'(A,T38,I0)') 'Implicit factors count',ImplicitEntries
          CALL Info(Caller,Message,Level=5)
          WRITE(Message,'(A,T35,ES15.6)') 'Implicit factors filling (%)',(100.0 * ImplicitEntries) / &
-             (RadiationSurfaces**2)
+             (1.0_dp*RadiationSurfaces*RadiationSurfaces)
          CALL Info(Caller,Message,Level=5)
        END IF
 
@@ -3636,11 +3785,7 @@
          RHS  = 0.0_dp
          IF(Newton) RHS_d = 0.0_dp
 
-         IF ( UseFullMatrix ) THEN
-            G_full = 0.0_dp
-         ELSE
-            G % Values = 0.0_dp
-         END IF
+         CALL ZeroRadiationMatrix()
 
          ! This is the temperature under study for which we will get the emissivities for.
          Trad = k*dT
@@ -3737,11 +3882,7 @@
            ! Initialize matrix equation
            Diag = 0.0_dp
            RHS = 0.0_dp
-           IF ( UseFullMatrix ) THEN
-             G_full = 0.0_dp
-           ELSE
-             G % Values = 0.0_dp
-           END IF
+           CALL ZeroRadiationMatrix()
 
            CALL TabulateSpectralEmissivity(Emissivity,Absorptivity,Trad,.TRUE.,SimpleTdep)
            CALL RadiosityAssembly(RadiationSurfaces,G,Diag)
@@ -3854,8 +3995,18 @@
      ! Their contribution to the gray rows is moved to the RHS by BlackRadiosityToRHS.
      ! The heat equation needs the absorbed irradiation, see AbsorbedIrradiation.
      ! ---------------------------------------------------------------------------
+     SUBROUTINE ZeroRadiationMatrix()
+       IF ( MatrixFree ) RETURN
+       IF ( UseFullMatrix ) THEN
+         G_full = 0.0_dp
+       ELSE
+         G % Values = 0.0_dp
+       END IF
+     END SUBROUTINE ZeroRadiationMatrix
+
+
      SUBROUTINE RadiosityAssembly(n,G,Diag)
-       TYPE(Matrix_t) :: G
+       TYPE(Matrix_t), POINTER :: G
        INTEGER :: n
        REAL(KIND=dp) :: Diag(:)
 
@@ -3864,7 +4015,27 @@
        INTEGER :: i, j, nf, previ
        REAL(KIND=dp) :: s,r,e,a,rj,ej,aj,c
 
+       IF( MatrixFree ) THEN
+         IF( ALLOCATED(RadScale) ) DEALLOCATE( RadScale, RadDiag )
+         ALLOCATE( RadScale(n), RadDiag(n) )
+       END IF
+
        DO i=1,n
+         IF( MatrixFree ) THEN
+           ! The entries are (r_i/a_i)*A_i*F_ij*(r_j/a_j), see RadiosityMatVec
+           a = Absorptivity(i)
+           r = 1-a
+           IF( IsBlack(i) ) THEN
+             c = RelAreas(i)
+           ELSE
+             c = RelAreas(i) * r / a**2
+           END IF
+           RadScale(i) = r/a
+           Diag(i) = -c
+           RadDiag(i) = -c
+           CYCLE
+         END IF
+
          nf = ViewFactors(i) % NumberOfFactors
          Vals => ViewFactors(i) % Factors
          Cols => ViewFactors(i) % Elements
@@ -3898,6 +4069,30 @@
      END SUBROUTINE RadiosityAssembly
 
 
+     ! Multiply a vector by the matrix of the radiosity system scaled symmetrically by D
+     ! ---------------------------------------------------------------------------
+     SUBROUTINE RadiosityMatVec(n,D,u,v)
+       INTEGER :: n
+       REAL(KIND=dp) :: D(n), u(n)
+       REAL(KIND=dp), CONTIGUOUS :: v(:)
+
+       REAL(KIND=dp) :: w(n), s
+       INTEGER :: i, j
+
+       w = RadScale * D * u
+!$omp parallel do private(i,j,s) schedule(static)
+       DO i=FirstRow,LastRow
+         s = 0.0_dp
+         DO j=1,ViewFactors(i) % NumberOfFactors
+           s = s + ViewFactors(i) % Factors(j) * w(ViewFactors(i) % Elements(j))
+         END DO
+         v(i) = D(i) * ( RadScale(i) * s + RadDiag(i) * D(i) * u(i) )
+       END DO
+!$omp end parallel do
+       CALL GatherRows(v)
+     END SUBROUTINE RadiosityMatVec
+
+
      ! Black surfaces have zero reflectivity and hence a priori known radiosity.
      ! ---------------------------------------------------------------------------
      FUNCTION IsBlack(i) RESULT(Black)
@@ -3912,14 +4107,14 @@
      ! ---------------------------------------------------------------------------
      SUBROUTINE BlackRadiosityToRHS(n,RHS)
        INTEGER :: n
-       REAL(KIND=dp) :: RHS(:)
+       REAL(KIND=dp), CONTIGUOUS :: RHS(:)
 
        REAL(KIND=dp), POINTER :: Vals(:)
        INTEGER, POINTER :: Cols(:)
        INTEGER :: i, j, k
        REAL(KIND=dp) :: a, s
 
-       DO i=1,n
+       DO i=FirstRow,LastRow
          IF( IsBlack(i) ) CYCLE
          Vals => ViewFactors(i) % Factors
          Cols => ViewFactors(i) % Elements
@@ -3931,6 +4126,7 @@
          a = Absorptivity(i)
          RHS(i) = RHS(i) - (1-a)/a * s
        END DO
+       CALL GatherRows(RHS)
      END SUBROUTINE BlackRadiosityToRHS
 
 
@@ -3942,7 +4138,8 @@
      ! ---------------------------------------------------------------------------
      SUBROUTINE AbsorbedIrradiation(n,SOL,AG,AbsG)
        INTEGER :: n
-       REAL(KIND=dp) :: SOL(:), AG(:)
+       REAL(KIND=dp) :: SOL(:)
+       REAL(KIND=dp), CONTIGUOUS :: AG(:)
        LOGICAL, OPTIONAL :: AbsG
 
        REAL(KIND=dp), POINTER :: Vals(:)
@@ -3965,7 +4162,7 @@
          END IF
        END DO
 
-       DO i=1,n
+       DO i=FirstRow,LastRow
          Vals => ViewFactors(i) % Factors
          Cols => ViewFactors(i) % Elements
          s = 0.0_dp
@@ -3975,6 +4172,7 @@
          AG(i) = s / RelAreas(i)
          IF( Absorbed ) AG(i) = Absorptivity(i) * AG(i)
        END DO
+       CALL GatherRows(AG)
      END SUBROUTINE AbsorbedIrradiation
 
 
@@ -3993,11 +4191,12 @@
        REAL(KIND=dp) :: bscal, eps
        INTEGER :: i,j, maxiter, FirstActive
 
-       ! Solve serially and distribute the result afterwards, memory bandwidth
+       ! When the view factors are distributed all the tasks take part. Otherwise
+       ! solve serially and distribute the result afterwards, memory bandwidth
        ! destroys the performance otherwise (at least for non-supercomputer systems)
        ! A serially loaded radiation mesh is the same in all partitions:
        ! then each partition solves the (small) system itself.
-       IF ( ParEnv % PEs <= 1 .OR. GeneralMesh ) THEN
+       IF ( ParEnv % PEs <= 1 .OR. GeneralMesh .OR. Distributed ) THEN
          FirstActive = ParEnv % myPE
        ELSE
          FirstActive = -1
@@ -4011,11 +4210,21 @@
        scal = .TRUE.
        IF(PRESENT(Scaling)) scal = Scaling
 
+       IF( Distributed ) THEN
+         ! The iteration must be exactly the same in all the tasks
+         CALL MPI_BCAST( b, n, MPI_DOUBLE_PRECISION, 0, RadComm, i )
+         CALL MPI_BCAST( Diag, n, MPI_DOUBLE_PRECISION, 0, RadComm, i )
+         CALL MPI_BCAST( RadScale, n, MPI_DOUBLE_PRECISION, 0, RadComm, i )
+         CALL MPI_BCAST( RadDiag, n, MPI_DOUBLE_PRECISION, 0, RadComm, i )
+       END IF
+
        IF ( ParEnv % myPE == FirstActive ) THEN
          ! Scale matrix to unit diagonals (if not done already)
          IF(scal) THEN
            Diag = SQRT(1._dp/ABS(Diag))
-           IF (UseFullMatrix) THEN
+           IF (MatrixFree) THEN
+             CONTINUE    ! Scaled when used
+           ELSE IF (UseFullMatrix) THEN
              DO j=1,n
                DO i=1,n
                  G_full(i,j) = G_full(i,j)*Diag(i)*Diag(j)
@@ -4039,7 +4248,7 @@
            b = b / bscal
 
            IF(IterSolveFactors) THEN
-             Solver % Matrix => A
+             IF(.NOT. MatrixFree) Solver % Matrix => A
 
              eps = ListGetCReal( Params,'Linear System Convergence Tolerance', Found)
              IF  (.NOT. Found ) eps = 1.0d-8
@@ -4053,11 +4262,11 @@
                  Gm => AllocateMatrix()
                  Gm % NumberOfRows = n
                  mvProc = ADDRFUNC(fm_MatVec)
-                 CALL RadiationCG( n, Gm, x, b, eps, maxiter )
+                 CALL RadiationCG( n, Gm, x, b, eps, maxiter, Diag )
                  DEALLOCATE(Gm)
                END BLOCK
              ELSE
-               CALL RadiationCG( n, A, x, b, eps, maxiter )
+               CALL RadiationCG( n, A, x, b, eps, maxiter, Diag )
              END IF
            ELSE
              CALL DirectSolver( A, x, b, Solver )
@@ -4066,7 +4275,7 @@
          END IF
        END IF
 
-       IF ( ParEnv % Pes <= 1 .OR. GeneralMesh ) RETURN
+       IF ( ParEnv % Pes <= 1 .OR. GeneralMesh .OR. Distributed ) RETURN
 
        ! Distribute the linear system result
        BLOCK
@@ -4113,8 +4322,8 @@
      ! Tailored local CG algo for speed testing (somewhat faster than any of the
      ! library routines but not so much...)
      !-------------------------------------------------------------------------
-     SUBROUTINE  RadiationCG( n, A, x, b, eps, maxiter )
-       REAL(KIND=dp) :: x(n),b(n), eps
+     SUBROUTINE  RadiationCG( n, A, x, b, eps, maxiter, Diag )
+       REAL(KIND=dp) :: x(n),b(n), eps, Diag(n)
        INTEGER :: n, maxiter
        TYPE(Matrix_t), POINTER :: A
 
@@ -4128,7 +4337,9 @@
 
        eps2 = eps*eps
 
-       IF ( UseFullMatrix) THEN
+       IF ( MatrixFree ) THEN
+         CALL RadiosityMatVec( n,Diag,x,r )
+       ELSE IF ( UseFullMatrix) THEN
          CALL DGEMV('N',n,n,1.0_dp,G_full,n,x,1,0.0_dp,r,1)
        ELSE
          CALL CRS_MatrixVectorMultiply(A,x,r)
@@ -4148,7 +4359,9 @@
            p = r + beta * p
          END IF
 
-         IF ( UseFullMatrix) THEN
+         IF ( MatrixFree ) THEN
+           CALL RadiosityMatVec( n,Diag,p,q )
+         ELSE IF ( UseFullMatrix) THEN
            CALL DGEMV('N',n,n,1.0_dp,G_full,n,p,1,0.0_dp,q,1)
          ELSE
            CALL CRS_MatrixVectorMultiply(A,p,q)
@@ -4163,14 +4376,16 @@
          oldrho = rho
        END DO
 
-       IF ( UseFullMatrix) THEN
+       IF ( MatrixFree ) THEN
+         CALL RadiosityMatVec( n,Diag,x,r )
+       ELSE IF ( UseFullMatrix) THEN
          CALL DGEMV('N',n,n,1.0_dp,G_full,n,x,1,0.0_dp,r,1)
        ELSE
          CALL CRS_MatrixVectorMultiply(A,x,r)
        END IF
        r = b - r
        residual = SQRT(SUM(r*r))
-       WRITE (*, '(I8, E11.4)') iter, residual
+       IF( RadRank == 0 ) WRITE (*, '(I8, E11.4)') iter, residual
        IF( residual > eps ) THEN
          WRITE(Message,'(A,I0,A,ES11.4)') 'Radiosity CG not converged in ',maxiter,&
              ' iterations, residual: ',residual

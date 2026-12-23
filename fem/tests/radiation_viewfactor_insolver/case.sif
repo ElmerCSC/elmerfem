@@ -1,0 +1,107 @@
+! View factors computed by ElmerSolver itself in serial and in parallel, for a
+! geometry that changes: the inner square rotates within the cavity, and the view
+! factors are updated for each timestep.
+!
+! The frame around the cavity is wide enough for the outermost partitions to have
+! no radiation surfaces at all.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "cavity"
+End
+
+Constants
+  Stefan Boltzmann = 5.67e-8
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  Timestep Intervals = 2
+  Timestep Sizes = 1000.0
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Body 2
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Temperature = 250.0
+End
+
+Body Force 1
+  Heat Source = 10000
+  Mesh Rotate 3 = Variable time
+    Real MATC "0.01*tx"
+  Mesh Origin(3) = Real 0.5 0.5 0.0
+End
+
+Material 1
+  Density = 1.0
+  Heat Conductivity = 1.0
+  Heat Capacity = 1.0
+End
+
+Solver 1
+  Equation = MeshDeform
+  Procedure = "RigidMeshMapper" "RigidMeshMapper"
+End
+
+Solver 2
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Max Iterations = 500
+  Linear System Preconditioning = ILU0
+  Nonlinear System Newton After Iterations = 1
+  Nonlinear System Newton After Tolerance = 1.0e-4
+  Nonlinear System Max Iterations = 50
+  Nonlinear System Convergence Tolerance = 1.0e-8
+  Nonlinear System Relaxation Factor = 0.7
+  Nonlinear System Consistent Norm = Logical True
+
+  Radiosity Model = Logical True
+  Update View Factors = Logical True
+
+! Tight enough for the order of the element nodes, which is not the same in the
+! partitioned mesh, not to matter.
+  Viewfactor Area Tolerance = Real 0.001
+  Viewfactor Factor Tolerance = Real 0.001
+  Viewfactor Number Of Rays = Integer 4
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Boundary Condition 1
+  Target Boundaries(2) = 1 2
+  Radiation = Diffuse Gray
+  Emissivity = 0.6
+  Radiation Target Body = -1
+End
+
+Boundary Condition 2
+  Target Boundaries = 3
+  Temperature = 100
+End
+
+Solver 2 :: Reference Norm = Real 283.78985
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-5
+RUN

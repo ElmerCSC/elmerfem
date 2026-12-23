@@ -43,7 +43,7 @@
 
 !------------------------------------------------------------------------------
 !> Computation of the view factors and radiator factors. Used by the program
-!> ViewFactors.
+!> ViewFactors, and by the radiation solver.
 !------------------------------------------------------------------------------
 MODULE ViewFactorUtils
 
@@ -54,7 +54,7 @@ MODULE ViewFactorUtils
   IMPLICIT NONE
 
   PRIVATE
-  PUBLIC :: ComputeViewFactors
+  PUBLIC :: ComputeViewFactors, ViewFactorRows, GatherRadiationMesh, FreeRadiationMesh
 
 CONTAINS
 
@@ -65,9 +65,14 @@ CONTAINS
 !> The mesh is not modified. Every MPI task must have the whole mesh. The work
 !> is shared between the tasks of Comm, whose first task saves the files. By
 !> default these are the tasks and the number of OpenMP threads of the caller.
+!>
+!> No task has the whole matrix: each computes and keeps the rows given by
+!> ViewFactorRows, and the result does not depend on the number of tasks. These
+!> rows are returned if Store is given, "Save View Factors = False" then leaves
+!> out the files.
 !------------------------------------------------------------------------------
   SUBROUTINE ComputeViewFactors( Model, Params, InputMesh, DoRadiators, &
-      MeshDirName, FactorsSuffix, DoMapping, Comm, NoThreads )
+      MeshDirName, FactorsSuffix, DoMapping, Comm, NoThreads, Store )
 !------------------------------------------------------------------------------
      TYPE(Model_t), POINTER :: Model
      TYPE(ValueList_t), POINTER :: Params       !< Keywords of the radiation solver
@@ -78,6 +83,7 @@ CONTAINS
      LOGICAL :: DoMapping                       !< Has the mesh been mapped: map the shadow mesh too
      INTEGER, OPTIONAL :: Comm                  !< MPI communicator
      INTEGER, OPTIONAL :: NoThreads             !< Number of OpenMP threads
+     TYPE(FactorsStore_t), OPTIONAL :: Store(:) !< Rows of this task, for each radiation body
 !------------------------------------------------------------------------------
      TYPE(Mesh_t), POINTER :: Mesh              ! InputMesh, or a mirrored copy of it
      TYPE(Mesh_t), POINTER :: SurfMesh, RT_Mesh
@@ -94,7 +100,8 @@ CONTAINS
      REAL(KIND=dp), POINTER :: Coord(:)
      INTEGER, POINTER :: Type(:)
      INTEGER, ALLOCATABLE ::  Surf(:)
-     REAL(KIND=dp), ALLOCATABLE :: Normals(:),Factors(:),Areas(:)
+     REAL(KIND=dp), ALLOCATABLE :: Normals(:),Areas(:)
+     REAL(KIND=dp), ALLOCATABLE :: Factors(:,:)  ! (column,row), only rows FirstRow:LastRow
 
      ! mesh for the shadowing
      !-----------------------
@@ -123,8 +130,12 @@ CONTAINS
      INTEGER :: SaveCoordinates, SaveThreads
 
      ! MPI distribution of the view factor computation
-     INTEGER :: nLocal, n_global, myRank, nProcs, vf_comm, mpiErr
-     REAL(KIND=dp), ALLOCATABLE :: Factors_local(:), RecvBuf(:)
+     INTEGER :: nLocal, myRank, nProcs, vf_comm, mpiErr
+     INTEGER :: FirstRow, LastRow
+     LOGICAL :: SaveFile, Lumping
+
+     ! Largest number of values in one message, as the MPI counts are 32 bit integers
+     INTEGER, PARAMETER :: MaxCount = 2**27
 
      ! Radiators
      !------------------------------
@@ -190,13 +201,17 @@ CONTAINS
         END FUNCTION ViewFactorsLocalRows
 
 
-        ! Expand the rows computed by the given MPI rank to the full matrix
-        SUBROUTINE ViewFactorsUnpack(n, mpiRank, nProcs, Packed, Factors) BIND(C)
+        ! Copy the entries computed by the rank src for the rows first <= i < last (from
+        ! zero) from Packed to Buf, or from Buf to the full rows. See ViewFactors.c.
+        FUNCTION ViewFactorsExchange(n, src, nProcs, first, last, Packed, Buf, Rows) &
+            RESULT(cnt) BIND(C)
+            USE, INTRINSIC :: ISO_C_BINDING
             IMPLICIT NONE
             INTEGER, PARAMETER :: dp = 8
-            INTEGER :: n, mpiRank, nProcs
-            REAL(KIND=dp) :: Packed(*), Factors(*)
-        END SUBROUTINE ViewFactorsUnpack
+            INTEGER :: n, src, nProcs, first, last
+            REAL(KIND=dp), OPTIONAL :: Packed(*), Buf(*), Rows(*)
+            INTEGER(KIND=C_LONG_LONG) :: cnt
+        END FUNCTION ViewFactorsExchange
 
 
         SUBROUTINE ViewFactorsAxis(n, surf, crd, vf, idiv, fast) BIND(C)
@@ -221,6 +236,18 @@ CONTAINS
        vf_comm = Comm
        CALL MPI_Comm_rank( vf_comm, myRank, mpiErr )
        CALL MPI_Comm_size( vf_comm, nProcs, mpiErr )
+     END IF
+
+     ! Radiator factors are not computed in parallel: the first task does it
+     IF ( DoRadiators .AND. nProcs > 1 ) THEN
+       IF ( myRank > 0 ) RETURN
+       nProcs = 1
+     END IF
+
+     SaveFile = .TRUE.
+     IF ( PRESENT(Store) ) THEN
+       SaveFile = ListGetLogical( Params, 'Save View Factors', Found )
+       IF ( .NOT. Found ) SaveFile = .TRUE.
      END IF
 
      ! Check if computing radiator factors (as opposed to view factors)
@@ -332,15 +359,16 @@ CONTAINS
        END IF
        CALL Info(Caller,'Number of surfaces participating in radiation: '//I2S(N))
 
-       n_global = n
-       Ni = N
+       ! The rows to compute, without those of the mirror images
+       Ni = N / 2**NSymmetry
        IF ( DoRadiators ) Ni = NofRadiators
+       CALL ViewFactorRows( Ni, myRank, nProcs, FirstRow, LastRow )
        UseSymmetry = .FALSE.
 
        ! Allocate arrays
        ! ---------------
        IF ( CylindricSymmetry ) THEN
-         ALLOCATE( Areas(n), Surf(2*n), Factors(n*n), STAT=istat )
+         ALLOCATE( Areas(n), Surf(2*n), STAT=istat )
        ELSE
          ! Factors are allocated later
          ALLOCATE( Areas(n), Normals(3*n), Surf(4*n), STAT=istat )
@@ -408,13 +436,9 @@ CONTAINS
 
        IF ( CylindricSymmetry ) THEN
          ! Axisymmetric case (radiators not implemented).
-         ! MPI row decomposition is not yet implemented for this path;
-         ! the computation runs on every rank but only rank 0 writes output.
-         IF ( nProcs > 1 ) CALL Warn(Caller, &
-             'MPI: axisymmetric view factors computed redundantly on all ranks')
          divide = GetInteger( Params, 'Viewfactor divide',GotIt)
          IF ( .NOT. GotIt ) Divide = 1
-         CALL ViewFactorsAxis( N, Surf, Coord, Factors, divide, CombineInt )
+         CALL AxisymmetricFactors()
        ELSE
          CALL CartesianFactors()
          IF ( StopNow ) EXIT
@@ -425,30 +449,31 @@ CONTAINS
        CALL Info( Caller,Message, Level=3 )
        at2 = CPUTime(); rt2 = RealTime()
 
-       ! Only rank 0 has the full Factors matrix — normalisation and output
-       ! are rank-0-only operations.  Other ranks already did their work.
-       IF ( myRank == 0 ) THEN
-         IF(.NOT. UseSymmetry) THEN
-           CALL SymmetryReduction(DoRadiators,NofRadiators,n,Ni,Factors)
-         END IF
+       IF(.NOT. UseSymmetry) CALL SymmetryReduction(n)
 
-         CALL FindInitialMinMax(Ni,N,Factors,RadiationOpen)
-         CALL NormalizeFactors(Model,DoRadiators,NofRadiators,n,Factors,RadiationOpen)
-         CALL FindNormalizedMinMax(Ni,n,Factors)
+       CALL FindInitialMinMax(Ni,N,Factors,RadiationOpen)
+       CALL NormalizeFactors(Model,DoRadiators,n,Factors,RadiationOpen)
+       CALL FindNormalizedMinMax(Ni,n,Factors)
 
-         WRITE (Message,'(A,2F8.2)') 'View factors manipulated in time (s):',&
-             CPUTime()-at2, realtime()-rt2
-         CALL Info( Caller,Message, Level=3 )
-         at2 = CPUTime(); rt2 = RealTime()
+       WRITE (Message,'(A,2F8.2)') 'View factors manipulated in time (s):',&
+           CPUTime()-at2, realtime()-rt2
+       CALL Info( Caller,Message, Level=3 )
+       at2 = CPUTime(); rt2 = RealTime()
 
-         IF(InfoActive(12)) CALL ViewFactorsLumping()
+       ! Not all the tasks may show the information, but all must take part
+       Lumping = InfoActive(12)
+       IF ( nProcs > 1 ) CALL MPI_Bcast( Lumping, 1, MPI_LOGICAL, 0, vf_comm, mpiErr )
+       IF ( Lumping ) CALL ViewFactorsLumping()
+
+       IF ( SaveFile ) THEN
          CALL WriteOutputFile(DoRadiators,Ni,n,Factors,RadiationBody)
 
          WRITE (Message,'(A,2F8.2)') 'View factors saved in time (s):',&
              CPUTime()-at2, realtime()-rt2
          CALL Info( Caller,Message, Level=3 )
-         at2 = CPUTime(); rt2 = RealTime()
        END IF
+       IF ( PRESENT(Store) ) CALL StoreFactors( n, Factors, Store(RadiationBody) )
+       at2 = CPUTime(); rt2 = RealTime()
 
        DEALLOCATE( Surf, Areas )
        IF ( ALLOCATED(Factors) ) DEALLOCATE( Factors )
@@ -474,9 +499,11 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 !> Cartesian 2d & 3d, both view factors & radiator factors computed, as needed.
-!> The full matrix ends up in Factors on the first MPI task.
+!> Each MPI task gets its own rows of the matrix.
 !------------------------------------------------------------------------------
    SUBROUTINE CartesianFactors()
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: Packed(:,:)
 !------------------------------------------------------------------------------
      CALL GetCartParameters( AreaEPS, FactEPS, RayEps, Nrays, LineInteg, QuadInteg, &
                     TriInteg, UseSymmetry, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
@@ -496,8 +523,9 @@ CONTAINS
      IF( nProcs > 1 ) THEN
        nLocal   = ViewFactorsLocalRows( n, myRank, nProcs )
        CALL Info(Caller,'MPI: '//I2S(nProcs)//' ranks, '// &
-           I2S(nLocal)//' local rows of '//I2S(n_global), Level=5)
-       IF(UseSymmetry) CALL Fatal(Caller,'"Viewfactor use symmetry" not implemented in parallel!')
+           I2S(nLocal)//' local rows of '//I2S(n), Level=5)
+       ! Not implemented in parallel, where all the pairs are computed. The result is the same.
+       UseSymmetry = .FALSE.
      ELSE
        IF(UseSymmetry) THEN
          ! When we use symmetry the only compute the n/2 first rows
@@ -584,21 +612,20 @@ CONTAINS
      IF ( StopNow ) THEN
        CALL Info(Caller,'"Shadow Mesh Stop" given, not computing the factors')
      ELSE IF ( DoRadiators ) THEN
-       ! Radiators: no MPI row decomposition yet; serial path unchanged
-       ALLOCATE( Factors(NofRadiators * n_global), STAT=istat )
+       ALLOCATE( Factors(n,NofRadiators), STAT=istat )
        IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
        CALL RadiatorFactors3d( n, Surf, TYPE, Coord, Normals, RT_n, RT_Surf, &
             RT_Data, RT_Perm, RT_Type, RT_Coord, NofRadiators, Radiators, LineFlag, &
                  Factors, FactEPS, AreaEPS, RayEPS, Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
                    ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, RelAreaEPS, MaxSubLevel )
      ELSE
-       ! Allocate local Factors for C kernel: full rows in serial, half rows in parallel
-       ALLOCATE( Factors_local(nLocal * MERGE(n_global/2, n_global, nProcs>1)), STAT=istat )
-       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors_local')
-       Factors_local = 0.0_dp
+       ! The C kernel gives full rows in serial, half rows in parallel
+       ALLOCATE( Packed(MERGE(n/2,n,nProcs>1),nLocal), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for view factors')
+       Packed = 0.0_dp
 
        CALL ViewFactors3D( n, Surf, Type, Coord, Normals, RT_n, RT_Surf, &
-            RT_Data, RT_Perm, RT_Type, RT_Coord, Factors_local, FactEPS, AreaEPS, RayEPS, &
+            RT_Data, RT_Perm, RT_Type, RT_Coord, Packed, FactEPS, AreaEPS, RayEPS, &
                 Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
                 nLocal, myRank, nProcs, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
                 RelAreaEPS, MaxSubLevel )
@@ -609,52 +636,27 @@ CONTAINS
        IF ( RayCullInt == 1 ) &
          CALL Info(Caller,'Culling the rays of each pair to its shaft candidates',Level=8)
 
-       ! Assemble the full matrix on rank 0 only, where it is needed for
-       ! normalisation and output.  One rank at a time, so that only one
-       ! rank's share has to be buffered on top of the full matrix.
        IF ( nProcs > 1 ) THEN
-         IF ( myRank == 0 ) THEN
-           ALLOCATE( Factors(n_global * n_global), STAT=istat )
-           IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
-           Factors = 0.0_dp
-           CALL ViewFactorsUnpack( n_global, 0, nProcs, Factors_local, Factors )
-           DEALLOCATE( Factors_local )
-
-           ! No rank has more than this many rows
-           ALLOCATE( RecvBuf((n_global/nProcs+1) * (n_global/2)), STAT=istat )
-           IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for RecvBuf')
-           DO i = 1, nProcs-1
-             CALL MPI_Recv( RecvBuf, ViewFactorsLocalRows(n_global,i,nProcs)*(n_global/2), &
-                 MPI_DOUBLE_PRECISION, i, 1200, vf_comm, MPI_STATUS_IGNORE, mpiErr )
-             CALL ViewFactorsUnpack( n_global, i, nProcs, RecvBuf, Factors )
+         CALL ExchangeRows( Packed )
+       ELSE IF( UseSymmetry ) THEN
+         ! Do not ever create the full matrix but directly reduce the size to half.
+         n2 = n/2
+         ALLOCATE( Factors(n2,n2), STAT=istat )
+         IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
+         DO i=1,n2
+           DO j=1,n2
+             Factors(j,i) = Packed(j,i) + Packed(j+n2,i)
            END DO
-           DEALLOCATE( RecvBuf )
-         ELSE
-           CALL MPI_Send( Factors_local, nLocal*(n_global/2), MPI_DOUBLE_PRECISION, &
-               0, 1200, vf_comm, mpiErr )
-         END IF
+         END DO
+         n = n2
        ELSE
-         IF( UseSymmetry ) THEN
-           ! Do not ever create the full matrix but directly reduce the size to half.
-           n2 = n_global/2
-           ALLOCATE( Factors(n2*n2), STAT=istat )
-           IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
-           DO i=1,n2
-             DO j=1,n2
-               Factors((i-1)*n2+j) = Factors_local((i-1)*n+j) + Factors_local((i-1)*n+j+n2)
-             END DO
-           END DO
-           n = n2
-           ni = n2
-         ELSE
-           ! Take over the storage, a copy would double the O(N^2) peak memory.
-           CALL MOVE_ALLOC( Factors_local, Factors )
-         END IF
+         ! Take over the storage, a copy would double the O(N^2) peak memory.
+         CALL MOVE_ALLOC( Packed, Factors )
        END IF
-       IF ( ALLOCATED(Factors_local) ) DEALLOCATE( Factors_local )
+       IF ( ALLOCATED(Packed) ) DEALLOCATE( Packed )
      END IF
 
-     ! The unpacking above still needs the data of the kernel
+     ! The exchange above still needs the data of the kernel
      CALL ViewFactorsFree()
 
      DEALLOCATE( RT_Surf, RT_Data, RT_Perm )
@@ -673,6 +675,180 @@ CONTAINS
      CALL FreeMeshCopy( SurfMesh, .FALSE. )
 !------------------------------------------------------------------------------
    END SUBROUTINE CartesianFactors
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Form the full rows of this task from the half rows computed by all the tasks.
+!> In each step data is sent to one task and received from another.
+!------------------------------------------------------------------------------
+   SUBROUTINE ExchangeRows( Packed )
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), CONTIGUOUS :: Packed(:,:)
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: SendBuf(:), RecvBuf(:)
+     INTEGER(KIND=8) :: ns, nr
+     INTEGER :: step, dest, src, first, last
+!------------------------------------------------------------------------------
+     ALLOCATE( Factors(n,FirstRow:LastRow), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
+     Factors = 0.0_dp
+
+     DO step=0,nProcs-1
+       dest = MODULO( myRank+step, nProcs )
+       src  = MODULO( myRank-step, nProcs )
+
+       CALL ViewFactorRows( Ni, dest, nProcs, first, last )
+       ns = ViewFactorsExchange( n, myRank, nProcs, first-1, last )
+       nr = ViewFactorsExchange( n, src, nProcs, FirstRow-1, LastRow )
+
+       ALLOCATE( SendBuf(ns), RecvBuf(nr), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for exchanging rows')
+
+       ns = ViewFactorsExchange( n, myRank, nProcs, first-1, last, Packed=Packed, Buf=SendBuf )
+       CALL SendReceive( SendBuf, ns, dest, RecvBuf, nr, src )
+       nr = ViewFactorsExchange( n, src, nProcs, FirstRow-1, LastRow, Buf=RecvBuf, Rows=Factors )
+
+       DEALLOCATE( SendBuf, RecvBuf )
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE ExchangeRows
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Send ns values to one task and receive nr from another, in pieces if needed.
+!------------------------------------------------------------------------------
+   SUBROUTINE SendReceive( SendBuf, ns, dest, RecvBuf, nr, src )
+!------------------------------------------------------------------------------
+     REAL(KIND=dp) :: SendBuf(*), RecvBuf(*)
+     INTEGER(KIND=8) :: ns, nr
+     INTEGER :: dest, src
+!------------------------------------------------------------------------------
+     INTEGER(KIND=8) :: pos
+     INTEGER :: cs, cr
+!------------------------------------------------------------------------------
+     IF ( dest == myRank .AND. src == myRank ) THEN
+       RecvBuf(1:nr) = SendBuf(1:ns)
+       RETURN
+     END IF
+
+     pos = 0
+     DO WHILE( pos < MAX(ns,nr) )
+       cs = INT( MAX( 0_8, MIN( ns-pos, INT(MaxCount,8) ) ) )
+       cr = INT( MAX( 0_8, MIN( nr-pos, INT(MaxCount,8) ) ) )
+       CALL MPI_Sendrecv( SendBuf(MIN(pos,ns)+1), cs, MPI_DOUBLE_PRECISION, &
+           MERGE(dest,MPI_PROC_NULL,cs>0), 1200, RecvBuf(MIN(pos,nr)+1), cr, MPI_DOUBLE_PRECISION, &
+           MERGE(src,MPI_PROC_NULL,cr>0), 1200, vf_comm, MPI_STATUS_IGNORE, mpiErr )
+       pos = pos + MaxCount
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE SendReceive
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Collect a vector, of which each task has set the values of its own rows.
+!------------------------------------------------------------------------------
+   SUBROUTINE GatherRows( x )
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), CONTIGUOUS :: x(:)
+!------------------------------------------------------------------------------
+     REAL(KIND=dp) :: xloc(FirstRow:LastRow)
+     INTEGER :: Counts(0:nProcs-1), Displs(0:nProcs-1), i, first, last
+!------------------------------------------------------------------------------
+     IF ( nProcs == 1 ) RETURN
+
+     DO i=0,nProcs-1
+       CALL ViewFactorRows( SIZE(x), i, nProcs, first, last )
+       Counts(i) = last-first+1
+       Displs(i) = first-1
+     END DO
+     xloc = x(FirstRow:LastRow)
+     CALL MPI_Allgatherv( xloc, SIZE(xloc), MPI_DOUBLE_PRECISION, x, Counts, Displs, &
+         MPI_DOUBLE_PRECISION, vf_comm, mpiErr )
+!------------------------------------------------------------------------------
+   END SUBROUTINE GatherRows
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Axisymmetric case. This is not parallel: the first task computes the factors
+!> and sends the rows to the others.
+!------------------------------------------------------------------------------
+   SUBROUTINE AxisymmetricFactors()
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: Full(:,:)
+     INTEGER :: i, k, m, rank, first, last
+!------------------------------------------------------------------------------
+     IF ( myRank == 0 ) THEN
+       ALLOCATE( Full(n,n), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
+       CALL ViewFactorsAxis( N, Surf, Coord, Full, divide, CombineInt )
+       IF ( nProcs == 1 ) THEN
+         CALL MOVE_ALLOC( Full, Factors )
+         RETURN
+       END IF
+     END IF
+
+     ALLOCATE( Factors(n,FirstRow:LastRow), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
+
+     m = MAX( 1, MaxCount / n )
+     IF ( myRank == 0 ) THEN
+       Factors = Full(:,FirstRow:LastRow)
+       DO rank=1,nProcs-1
+         CALL ViewFactorRows( Ni, rank, nProcs, first, last )
+         DO i=first,last,m
+           k = MIN( m, last-i+1 )
+           CALL MPI_Send( Full(1,i), n*k, MPI_DOUBLE_PRECISION, rank, 1201, vf_comm, mpiErr )
+         END DO
+       END DO
+     ELSE
+       DO i=FirstRow,LastRow,m
+         k = MIN( m, LastRow-i+1 )
+         CALL MPI_Recv( Factors(1,i), n*k, MPI_DOUBLE_PRECISION, 0, 1201, vf_comm, &
+             MPI_STATUS_IGNORE, mpiErr )
+       END DO
+     END IF
+!------------------------------------------------------------------------------
+   END SUBROUTINE AxisymmetricFactors
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Give the rows of this task to the caller in sparse format. What is given is
+!> the same as what may be read from the file.
+!------------------------------------------------------------------------------
+   SUBROUTINE StoreFactors( n, F, Store )
+!------------------------------------------------------------------------------
+     INTEGER :: n
+     REAL(KIND=dp) :: F(:,FirstRow:)
+     TYPE(FactorsStore_t) :: Store
+!------------------------------------------------------------------------------
+     INTEGER :: i,j,k
+     LOGICAL :: SinglePrec, GotIt
+     REAL(KIND=dp) :: Eps
+!------------------------------------------------------------------------------
+     IF ( ASSOCIATED( Store % VF ) ) DEALLOCATE( Store % VF )
+     ALLOCATE( Store % VF(n), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for storing factors')
+
+     Eps = MinFactor / 10.0_dp
+     SinglePrec = ListGetLogical( Params,'Viewfactor Single Precision',GotIt )
+
+     DO i=FirstRow,LastRow
+       k = COUNT( F(1:n,i) > Eps )
+       Store % VF(i) % NumberOfFactors = k
+       ALLOCATE( Store % VF(i) % Elements(k), Store % VF(i) % Factors(k), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for storing factors')
+       k = 0
+       DO j=1,n
+         IF ( F(j,i) > Eps ) THEN
+           k = k + 1
+           Store % VF(i) % Elements(k) = j
+           Store % VF(i) % Factors(k) = F(j,i)
+           IF ( SinglePrec ) Store % VF(i) % Factors(k) = REAL( REAL( F(j,i) ), dp )
+         END IF
+       END DO
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE StoreFactors
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -708,7 +884,7 @@ CONTAINS
 !------------------------------------------------------------------------------
    SUBROUTINE ViewFactorsLumping()
 !------------------------------------------------------------------------------
-     INTEGER :: i,j,k,m,MaxRadBC,bc_id,NoRows
+     INTEGER :: i,j,m,MaxRadBC,bc_id,NoRows
      INTEGER, ALLOCATABLE :: BCNumbering(:), VFPerm(:)
      REAL(KIND=dp), ALLOCATABLE :: LumpedVF(:,:), LumpedAreas(:)
 !------------------------------------------------------------------------------
@@ -751,9 +927,8 @@ CONTAINS
 
        DO i=1,NoRows
          DO j=1,N
-           k = (i-1)*N+j
            IF( VFPerm(j) > 0) THEN
-             LumpedVF(i,VFPerm(j)) = LumpedVF(i,VFPerm(j)) + Factors(k)
+             LumpedVF(i,VFPerm(j)) = LumpedVF(i,VFPerm(j)) + Factors(j,i)
            END IF
          END DO
        END DO
@@ -775,14 +950,20 @@ CONTAINS
        WRITE(Message,*) LumpedAreas(:)
        CALL Info(Caller, Message )
 
-       DO i=1,N
+       DO i=FirstRow,LastRow
          DO j=1,N
-           k = (i-1)*N+j
            IF( VFPerm(i) > 0 .AND. VFPerm(j) > 0) THEN
-             LumpedVF(VFPerm(i),VFPerm(j)) = LumpedVF(VFPerm(i),VFPerm(j)) + Areas(i) * Factors(k)
+             LumpedVF(VFPerm(i),VFPerm(j)) = LumpedVF(VFPerm(i),VFPerm(j)) + Areas(i) * Factors(j,i)
            END IF
          END DO
        END DO
+       IF( nProcs > 1 ) THEN
+         BLOCK
+           REAL(KIND=dp) :: Tmp(MaxRadBC,MaxRadBC)
+           Tmp = LumpedVF
+           CALL MPI_Allreduce( Tmp, LumpedVF, MaxRadBC**2, MPI_DOUBLE_PRECISION, MPI_SUM, vf_comm, mpiErr )
+         END BLOCK
+       END IF
 
        DO i=1,MaxRadBC
          DO j=1,MaxRadBC
@@ -805,20 +986,17 @@ CONTAINS
 !> normalization it is ensured that all boundary elements see exactly half
 !> space.
 !------------------------------------------------------------------------------
-   SUBROUTINE NormalizeFactors( Model, DoRadiators, NofRadiators, &
-                    N, Factors, RadiationOpen )
+   SUBROUTINE NormalizeFactors( Model, DoRadiators, N, Factors, RadiationOpen )
      IMPLICIT NONE
 !------------------------------------------------------------------------------
      TYPE(Model_t) :: Model
-     INTEGER :: NofRadiators, N
-     REAL(KIND=dp), CONTIGUOUS :: Factors(:)
+     INTEGER :: N
+     REAL(KIND=dp), CONTIGUOUS :: Factors(:,FirstRow:)
      LOGICAL :: DoRadiators, RadiationOpen
 !------------------------------------------------------------------------------
-     INTEGER :: itmax,it,i,j,k
-     LOGICAL :: li,lj
+     INTEGER :: itmax,it,i,j
      REAL(KIND=dp), ALLOCATABLE :: RHS(:),SOL(:),FS(:),Y(:)
-     REAL(KIND=dp) :: cum,s,si,sj
-     REAL(KIND=dp) :: at1
+     REAL(KIND=dp) :: cum,s
      REAL(KIND=dp), PARAMETER :: eps=EPSILON(1._dp)
 !------------------------------------------------------------------------------
 
@@ -831,14 +1009,14 @@ CONTAINS
      IF ( DoRadiators ) THEN
        IF( .NOT. RadiationOpen ) THEN
 !$omp parallel do private(s,i,j)
-         DO i=1,NofRadiators
+         DO i=FirstRow,LastRow
            s = 0.0_dp
            DO j=1,n
-             s = s + Factors((i-1)*N+j)
+             s = s + Factors(j,i)
            END DO
 
            DO j=1,n
-             Factors((i-1)*N+j) = Factors((i-1)*N+j) / s
+             Factors(j,i) = Factors(j,i) / s
            END DO
          END DO
 !$omp end parallel do
@@ -854,30 +1032,7 @@ CONTAINS
 !    First force the matrix (before dividing by area) to be symmetric
 !------------------------------------------------------------------------------
 
-!$omp parallel do private(s,si,sj,li,lj,i,j)
-     DO i=1,n
-       DO j=i,n
-         si = Areas(i) * Factors((i-1)*n+j)
-         sj = Areas(j) * Factors((j-1)*n+i)
-
-         li = (ABS(si) < HUGE(si))
-         lj = (ABS(sj) < HUGE(sj))
-
-         IF(li .AND. lj) THEN
-           s = (si+sj)/2.0
-         ELSE IF(li) THEN
-           s = si
-         ELSE IF(lj) THEN
-           s = sj
-         ELSE
-           s = 0.0
-         END IF
-
-         Factors((i-1)*n+j) = s
-         Factors((j-1)*n+i) = s
-       END DO
-     END DO
-!$omp end parallel do
+     CALL SymmetrizeFactors( n, Factors )
 
 !------------------------------------------------------------------------------
 !    Next we solve the equation DFD = A by Newton iteration (this is a very
@@ -921,24 +1076,98 @@ CONTAINS
 !    Normalize the factors and (re)divide by areas
 !------------------------------------------------------------------------------
 !$omp parallel do private(i,j)
-       DO i=1,N
+       DO i=FirstRow,LastRow
          DO j=1,N
-           Factors((i-1)*N+j) = Factors((i-1)*N+j)*SOL(i)*SOL(j)/Areas(i)
+           Factors(j,i) = Factors(j,i)*SOL(i)*SOL(j)/Areas(i)
          END DO
        END DO
 !$omp end parallel do
        DEALLOCATE( SOL,RHS,FS,Y )
      ELSE
 !$omp parallel do private(i,j)
-       DO i=1,N
+       DO i=FirstRow,LastRow
          DO j=1,N
-           Factors((i-1)*N+j) = Factors((i-1)*N+j)/Areas(i)
+           Factors(j,i) = Factors(j,i)/Areas(i)
          END DO
        END DO
 !$omp end parallel do
      END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE NormalizeFactors
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Multiply the factors by area, and average with the transpose. In parallel the
+!> tasks go through all the pairs of tasks, exchanging the blocks they need.
+!------------------------------------------------------------------------------
+   SUBROUTINE SymmetrizeFactors( n, F )
+!------------------------------------------------------------------------------
+     INTEGER :: n
+     REAL(KIND=dp), CONTIGUOUS :: F(:,FirstRow:)
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: SendBuf(:,:), RecvBuf(:,:)
+     REAL(KIND=dp) :: s
+     INTEGER :: i, j, step, other, first, last
+!------------------------------------------------------------------------------
+     DO step=0,nProcs-1
+       ! The same pairs come up in both of the tasks
+       other = MODULO( step-myRank, nProcs )
+
+       IF( other == myRank ) THEN
+!$omp parallel do private(s,i,j) schedule(dynamic,10)
+         DO i=FirstRow,LastRow
+           DO j=i,LastRow
+             s = Average( Areas(i) * F(j,i), Areas(j) * F(i,j) )
+             F(j,i) = s
+             F(i,j) = s
+           END DO
+         END DO
+!$omp end parallel do
+         CYCLE
+       END IF
+
+       CALL ViewFactorRows( n, other, nProcs, first, last )
+       ALLOCATE( SendBuf(first:last,FirstRow:LastRow), RecvBuf(FirstRow:LastRow,first:last), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error in SymmetrizeFactors')
+       SendBuf = F(first:last,FirstRow:LastRow)
+       CALL SendReceive( SendBuf, SIZE(SendBuf,KIND=8), other, RecvBuf, SIZE(RecvBuf,KIND=8), other )
+!$omp parallel do private(i,j)
+       DO i=FirstRow,LastRow
+         DO j=first,last
+           F(j,i) = Average( Areas(i) * F(j,i), Areas(j) * RecvBuf(i,j) )
+         END DO
+       END DO
+!$omp end parallel do
+       DEALLOCATE( SendBuf, RecvBuf )
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE SymmetrizeFactors
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Average of the finite ones of the two values
+!------------------------------------------------------------------------------
+   PURE FUNCTION Average( si, sj ) RESULT( s )
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), INTENT(IN) :: si, sj
+     REAL(KIND=dp) :: s
+!------------------------------------------------------------------------------
+     LOGICAL :: li, lj
+!------------------------------------------------------------------------------
+     li = (ABS(si) < HUGE(si))
+     lj = (ABS(sj) < HUGE(sj))
+
+     IF(li .AND. lj) THEN
+       s = (si+sj)/2.0
+     ELSE IF(li) THEN
+       s = si
+     ELSE IF(lj) THEN
+       s = sj
+     ELSE
+       s = 0.0
+     END IF
+!------------------------------------------------------------------------------
+   END FUNCTION Average
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -1060,36 +1289,6 @@ CONTAINS
      END DO
 !------------------------------------------------------------------------------
    END FUNCTION CopyMeshForMirroring
-!------------------------------------------------------------------------------
-
-!------------------------------------------------------------------------------
-!> Free a mesh made by CopyMesh, or by PlanarReduce when given CopyNodes. The
-!> boundary info is shared with the original, except in mirrored meshes.
-!------------------------------------------------------------------------------
-   SUBROUTINE FreeMeshCopy( Mesh, OwnBoundaryInfo )
-!------------------------------------------------------------------------------
-     TYPE(Mesh_t), POINTER :: Mesh
-     LOGICAL :: OwnBoundaryInfo
-!------------------------------------------------------------------------------
-     TYPE(Element_t), POINTER :: Element
-     INTEGER :: i
-!------------------------------------------------------------------------------
-     CALL ReleaseMeshEdgeTables( Mesh )
-
-     DO i=1,SIZE( Mesh % Elements )
-       Element => Mesh % Elements(i)
-       IF ( ASSOCIATED(Element % NodeIndexes) ) DEALLOCATE( Element % NodeIndexes )
-       IF ( OwnBoundaryInfo ) THEN
-         IF ( ASSOCIATED(Element % BoundaryInfo) ) DEALLOCATE( Element % BoundaryInfo )
-       END IF
-     END DO
-
-     DEALLOCATE( Mesh % Elements )
-     DEALLOCATE( Mesh % Nodes % x, Mesh % Nodes % y, Mesh % Nodes % z )
-     DEALLOCATE( Mesh % Nodes )
-     DEALLOCATE( Mesh )
-!------------------------------------------------------------------------------
-   END SUBROUTINE FreeMeshCopy
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -1320,38 +1519,35 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
-   SUBROUTINE SymmetryReduction(DoRadiators,NofRadiators,N,Ni,Factors)
+   SUBROUTINE SymmetryReduction(n)
 !------------------------------------------------------------------------------
-     REAL(KIND=dp) :: Factors(:)
-     LOGICAL :: DoRadiators
-     INTEGER :: NofRadiators, N, Ni
+!    Add the factors to the mirror images. The rows are those of the original
+!    elements only.
 !------------------------------------------------------------------------------
+     INTEGER :: n
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: Reduced(:,:)
      REAL(KIND=dp) :: Plane
-     INTEGER :: i,j,k,l,m
-     LOGICAL :: Found
+     INTEGER :: i,j,l
 !------------------------------------------------------------------------------
-     DO l=6,1,-1
-       Found = SymmetryPlane( l, Plane )
-       IF(.NOT.Found) CYCLE
+     IF( NSymmetry == 0 ) RETURN
 
+     DO l=6,1,-1
+       IF(.NOT. SymmetryPlane( l, Plane )) CYCLE
        CALL Info(Caller,'Symmetry reduction in coordinate direction: '//I2S((l+1)/2))
 
-       k = 0
-       IF (DoRadiators) THEN
-         m = NofRadiators
-       ELSE
-         m = n/2
-       END IF
-
-       DO i=1,m
-         DO j=1,n/2
-           k = k + 1
-           Factors(k) = Factors((i-1)*n+j) + Factors((i-1)*n+j+n/2)
+       n = n/2
+       DO i=FirstRow,LastRow
+         DO j=1,n
+           Factors(j,i) = Factors(j,i) + Factors(j+n,i)
          END DO
        END DO
-       n = n/2
-       IF ( .NOT. DoRadiators ) Ni=n
      END DO
+
+     ALLOCATE( Reduced(n,FirstRow:LastRow), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error in SymmetryReduction')
+     Reduced = Factors(1:n,FirstRow:LastRow)
+     CALL MOVE_ALLOC( Reduced, Factors )
 !------------------------------------------------------------------------------
    END SUBROUTINE SymmetryReduction
 !------------------------------------------------------------------------------
@@ -1522,9 +1718,10 @@ CONTAINS
 !------------------------------------------------------------------------------
      INTEGER :: ni,n
      LOGICAL :: RadiationOpen
-     REAL(KIND=dp) :: Factors(:)
+     REAL(KIND=dp) :: Factors(:,FirstRow:)
 !------------------------------------------------------------------------------
      INTEGER :: nprob, i,j,k, nbad, kbad
+     REAL(KIND=dp) :: RowSum(Ni)
      REAL(KIND=dp) :: s, Fmin, Fmax, Fave, RowTol, dev, devmax, sbad
      REAL(KIND=dp), ALLOCATABLE :: VF_cohorts(:)
      LOGICAL :: Closed, GotIt
@@ -1543,13 +1740,19 @@ CONTAINS
      ALLOCATE(VF_cohorts(100))
      VF_cohorts = 0
 
-     k = 0
-     DO i=1,Ni
+     DO i=FirstRow,LastRow
        s = 0.0_dp
        DO j=1,N
-         IF(Factors((i-1)*N+j) < MinFactor) Factors((i-1)*N+j) = 0.0d0
-         s = s + Factors((i-1)*N+j)
+         IF(Factors(j,i) < MinFactor) Factors(j,i) = 0.0d0
+         s = s + Factors(j,i)
        END DO
+       RowSum(i) = s
+     END DO
+     CALL GatherRows( RowSum )
+
+     k = 0
+     DO i=1,Ni
+       s = RowSum(i)
 
        IF( .NOT. RadiationOpen .AND. s < 0.5 ) nprob = nprob + 1
 
@@ -1594,10 +1797,12 @@ CONTAINS
        WRITE( Message,'(I0,A,I0,A,ES9.2,A)') nbad,' of ',Ni, &
            ' raw row sums of the closed enclosure differ from 1 by more than ',RowTol, &
            ' ("Viewfactor Row Sum Tolerance")'
-       CALL Warn( Caller, Message )
-       CALL Warn( Caller, 'The view factors are inaccurate there: normalization only hides it. ' // &
-           'Facets close to each other compared to their size need finer subdivision, ' // &
-           'see "Viewfactor Relative Area Tolerance".' )
+       IF( myRank == 0 ) THEN
+         CALL Warn( Caller, Message )
+         CALL Warn( Caller, 'The view factors are inaccurate there: normalization only hides it. ' // &
+             'Facets close to each other compared to their size need finer subdivision, ' // &
+             'see "Viewfactor Relative Area Tolerance".' )
+       END IF
        CALL ReportRow( kbad, sbad, 'Largest deviation' )
      END IF
 
@@ -1654,20 +1859,25 @@ CONTAINS
    SUBROUTINE FindNormalizedMinMax(Ni,N,Factors)
 !------------------------------------------------------------------------------
      INTEGER :: Ni,N
-     REAL(KIND=dP) :: Factors(:)
+     REAL(KIND=dP) :: Factors(:,FirstRow:)
 !------------------------------------------------------------------------------
      INTEGER :: i
-     REAL(KIND=dp) :: s, Fmin,Fmax
+     REAL(KIND=dp) :: s, Fmin,Fmax,RowSum(Ni)
 !------------------------------------------------------------------------------
+
+     DO i=FirstRow,LastRow
+       s = 0.0_dp
+       DO j=1,n
+         s = s + Factors(j,i)
+       END DO
+       RowSum(i) = s
+     END DO
+     CALL GatherRows( RowSum )
 
      Fmin = HUGE(Fmin); Fmax = 0
      DO i=1,Ni
-       s = 0.0_dp
-       DO j=1,n
-         s = s + Factors((i-1)*n+j)
-       END DO
-       Fmin = MIN(Fmin,s)
-       Fmax = MAX(Fmax,s)
+       Fmin = MIN(Fmin,RowSum(i))
+       Fmax = MAX(Fmax,RowSum(i))
      END DO
 
      CALL Info( Caller, ' ', Level=3 )
@@ -1677,12 +1887,12 @@ CONTAINS
      WRITE( Message,'(A,ES12.3)') 'Maximum row sum: ',Fmax
      CALL Info( Caller, Message )
      IF( Fmax > 1.001d0 ) THEN
-       CALL Warn(Caller,'Rowsum of view factors/radiator factors should not be larger than one!')
+       IF( myRank == 0 ) CALL Warn(Caller,'Rowsum of view factors/radiator factors should not be larger than one!')
      END IF
      IF( Fmin < 0.999_dp ) THEN
        ! For open BCs the view factor sum may be much less than one, otherwise not.
        IF(.NOT. ListCheckPresentAnyBC( Model,'Radiation Boundary Open') ) THEN
-         CALL Warn(Caller,'Rowsum of view factors should not be smaller than one!')
+         IF( myRank == 0 ) CALL Warn(Caller,'Rowsum of view factors should not be smaller than one!')
        END IF
      END IF
 !------------------------------------------------------------------------------
@@ -2166,15 +2376,25 @@ CONTAINS
    SUBROUTINE WriteOutputFile(DoRadiators,Ni,n,Factors,RadiationBody)
 !------------------------------------------------------------------------------
      LOGICAL :: DoRadiators
-     REAL(KIND=dp) :: Factors(:)
+     REAL(KIND=dp), CONTIGUOUS :: Factors(:,FirstRow:)
      INTEGER :: Ni, n, RadiationBody
 !------------------------------------------------------------------------------
      CHARACTER(:), ALLOCATABLE :: ViewFactorsFile, OutputName, TempString
      LOGICAL :: BinaryMode, SinglePrec
-     REAL :: sval
-     INTEGER :: i,j,k,VFUnit
+     INTEGER :: i,k,m,VFUnit,rank,first,last
      REAL(KIND=dp) :: Eps
+     REAL(KIND=dp), ALLOCATABLE :: Rows(:,:)
 !------------------------------------------------------------------------------
+
+     ! The first task writes also the rows of the others, getting a bunch at a time
+     m = MAX( 1, MaxCount / n )
+     IF ( myRank > 0 ) THEN
+       DO i=FirstRow,LastRow,m
+         k = MIN( m, LastRow-i+1 )
+         CALL MPI_Send( Factors(1,i), n*k, MPI_DOUBLE_PRECISION, 0, 1202, vf_comm, mpiErr )
+       END DO
+       RETURN
+     END IF
 
      IF ( DoRadiators ) THEN
        ViewFactorsFile = GetString( GetSimulation(),'Radiator Factors',GotIt)
@@ -2210,9 +2430,6 @@ CONTAINS
      BinaryMode = ListGetLogical( Params,'Viewfactor Binary Output',Found )
      SinglePrec = getLogical( Params,'Viewfactor single precision',GotIt)
 
-     ! Only the first Ni rows of length n are saved; Factors may still have its
-     ! pre-symmetry-reduction size.
-
      IF( BinaryMode ) THEN
        CALL Info(Caller,'Saving view factors in binary mode',Level=5)
 
@@ -2220,44 +2437,69 @@ CONTAINS
            ACCESS = 'stream', STATUS='replace', ACTION='write' )
 
        WRITE( VFUnit ) n
-
-       DO i=1,Ni
-         k = COUNT( Factors((i-1)*n+1:i*n) > Eps )
-         WRITE( VFUnit ) k
-         DO j=1,n
-           IF( Factors((i-1)*N+j) > Eps ) THEN
-             IF(SinglePrec) THEN
-               sval = Factors((i-1)*N+j)
-               WRITE( VFUnit ) j,sval
-             ELSE
-               WRITE( VFUnit ) j,Factors((i-1)*N+j)
-             END IF
-           END IF
-         END DO
-       END DO
      ELSE
        CALL Info(Caller,'Saving view factors in ascii mode',Level=5)
 
        OPEN( NEWUNIT=VFUnit, FILE=TRIM(OutputName), STATUS='unknown', ACTION='write' )
-       DO i=1,Ni
-         k = COUNT( Factors((i-1)*n+1:i*n) > Eps )
-         WRITE( VFUnit,* ) k
-         DO j=1,n
-           IF ( Factors((i-1)*N+j) > Eps ) THEN
-             IF(SinglePrec) THEN
-               sval = Factors((i-1)*N+j)
-               WRITE( VFUnit,* ) i,j,sval
-             ELSE
-               WRITE( VFUnit,* ) i,j,Factors((i-1)*n+j)
-             END IF
-           END IF
-         END DO
-       END DO
      END IF
+
+     CALL WriteRows( n, FirstRow, LastRow, Factors, VFUnit, BinaryMode, SinglePrec, Eps )
+     DO rank=1,nProcs-1
+       CALL ViewFactorRows( Ni, rank, nProcs, first, last )
+       DO i=first,last,m
+         k = MIN( m, last-i+1 )
+         IF( ALLOCATED(Rows) ) THEN
+           IF( SIZE(Rows,2) < k ) DEALLOCATE( Rows )
+         END IF
+         IF( .NOT. ALLOCATED(Rows) ) ALLOCATE( Rows(n,k) )
+         CALL MPI_Recv( Rows, n*k, MPI_DOUBLE_PRECISION, rank, 1202, vf_comm, &
+             MPI_STATUS_IGNORE, mpiErr )
+         CALL WriteRows( n, i, i+k-1, Rows, VFUnit, BinaryMode, SinglePrec, Eps )
+       END DO
+     END DO
 
      CLOSE(VFUnit)
 !------------------------------------------------------------------------------
    END SUBROUTINE WriteOutputFile
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Write the given rows, omitting the smallest values.
+!------------------------------------------------------------------------------
+   SUBROUTINE WriteRows( n, first, last, F, VFUnit, BinaryMode, SinglePrec, Eps )
+     INTEGER :: n, first, last, VFUnit
+     LOGICAL :: BinaryMode, SinglePrec
+     REAL(KIND=dp) :: Eps
+     REAL(KIND=dp) :: F(n,first:*)
+     INTEGER :: i,j,k
+     REAL :: sval
+
+     DO i=first,last
+       k = COUNT( F(1:n,i) > Eps )
+       IF( BinaryMode ) THEN
+         WRITE( VFUnit ) k
+       ELSE
+         WRITE( VFUnit,* ) k
+       END IF
+       DO j=1,n
+         IF( F(j,i) <= Eps ) CYCLE
+         IF( SinglePrec ) THEN
+           sval = F(j,i)
+           IF( BinaryMode ) THEN
+             WRITE( VFUnit ) j,sval
+           ELSE
+             WRITE( VFUnit,* ) i,j,sval
+           END IF
+         ELSE
+           IF( BinaryMode ) THEN
+             WRITE( VFUnit ) j,F(j,i)
+           ELSE
+             WRITE( VFUnit,* ) i,j,F(j,i)
+           END IF
+         END IF
+       END DO
+     END DO
+   END SUBROUTINE WriteRows
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -2268,13 +2510,13 @@ CONTAINS
     SUBROUTINE FactorsMatVec( n,F,x,y )
       IMPLICIT NONE
       INTEGER :: n
-      REAL(KIND=dp) :: F(n,n),x(n),y(n)
+      REAL(KIND=dp) :: F(n,FirstRow:LastRow),x(n),y(n)
 !------------------------------------------------------------------------------
       INTEGER :: i,j
       REAL(KIND=dp) :: s
 !------------------------------------------------------------------------------
 !$omp parallel do private(i,j,s) schedule(static)
-      DO i=1,n
+      DO i=FirstRow,LastRow
         s = 0.0_dp
 !$omp simd reduction(+:s)
         DO j=1,n
@@ -2283,6 +2525,7 @@ CONTAINS
         y(i) = s
       END DO
 !$omp end parallel do
+      CALL GatherRows( y )
     END SUBROUTINE FactorsMatVec
 !------------------------------------------------------------------------------
 
@@ -2293,7 +2536,7 @@ CONTAINS
     SUBROUTINE NewtonStepCG( n,F,S,FS,b,x )
       IMPLICIT NONE
       INTEGER :: n
-      REAL(KIND=dp) :: F(n,n),S(n),FS(n),b(n),x(n)
+      REAL(KIND=dp) :: F(n,FirstRow:LastRow),S(n),FS(n),b(n),x(n)
 !------------------------------------------------------------------------------
       INTEGER, PARAMETER :: MaxIter = 100
       REAL(KIND=dp), PARAMETER :: Tol = 1.0d-6
@@ -2304,9 +2547,10 @@ CONTAINS
       ALLOCATE( r(n),z(n),p(n),q(n),D(n), STAT=istat )
       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error in NewtonStepCG.')
 
-      DO i=1,n
+      DO i=FirstRow,LastRow
         D(i) = S(i)*F(i,i)*S(i) + S(i)*FS(i)
       END DO
+      CALL GatherRows( D )
 
       x = 0.0_dp
       r = b
@@ -2341,6 +2585,312 @@ CONTAINS
 
 !------------------------------------------------------------------------------
   END SUBROUTINE ComputeViewFactors
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> The rows of the view factor matrix of size n that the given task has.
+!------------------------------------------------------------------------------
+   PURE SUBROUTINE ViewFactorRows( n, rank, nProcs, FirstRow, LastRow )
+!------------------------------------------------------------------------------
+     INTEGER, INTENT(IN) :: n, rank, nProcs
+     INTEGER, INTENT(OUT) :: FirstRow, LastRow
+!------------------------------------------------------------------------------
+     FirstRow = INT( INT(n,8) * rank / nProcs ) + 1
+     LastRow  = INT( INT(n,8) * (rank+1) / nProcs )
+!------------------------------------------------------------------------------
+   END SUBROUTINE ViewFactorRows
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Create a mesh of the given boundary elements and their parents, for computing
+!> the view factors. The parents tell to which side the elements radiate.
+!>
+!> With several tasks the elements are collected from all the tasks of Comm, and
+!> each of these gets the whole mesh. Copies of the elements of other tasks have no
+!> parents and are omitted. The boundary elements are sorted by the given keys, the
+!> nodes by their (global) index, i.e. they are ordered as in the whole mesh.
+!------------------------------------------------------------------------------
+   FUNCTION GatherRadiationMesh( Mesh, Indexes, Keys, Comm ) RESULT( NewMesh )
+!------------------------------------------------------------------------------
+     TYPE(Mesh_t) :: Mesh
+     INTEGER :: Indexes(:)            !< Indexes of the elements, zeros are skipped
+     INTEGER :: Keys(:)               !< Order of the elements, the same in all tasks
+     INTEGER, OPTIONAL :: Comm        !< Give only to collect the elements from several tasks
+     TYPE(Mesh_t), POINTER :: NewMesh
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: Element, Parent
+     INTEGER, ALLOCATABLE :: IData(:), NodeId(:), Start(:), Key(:), Perm(:), NodePerm(:)
+     REAL(KIND=dp), ALLOCATABLE :: Crd(:)
+     LOGICAL, ALLOCATABLE :: Needed(:)
+     INTEGER :: i,j,k,m,n,ne,nb,nn,pos,side,step,istat
+     CHARACTER(*), PARAMETER :: Caller = 'GatherRadiationMesh'
+!------------------------------------------------------------------------------
+     ! For each element: key, boundary condition and three times (the element and its
+     ! parents) the element code, body and node indexes. The code of a missing parent is 0.
+     ALLOCATE( Needed(Mesh % NumberOfNodes) )
+     Needed = .FALSE.
+     DO step=1,2
+       n = 0
+       DO i=1,SIZE(Indexes)
+         IF( Indexes(i) <= 0 ) CYCLE
+         Element => Mesh % Elements(Indexes(i))
+         IF( PRESENT(Comm) .AND. .NOT. ASSOCIATED(Element % BoundaryInfo % Left) .AND. &
+             .NOT. ASSOCIATED(Element % BoundaryInfo % Right) ) CYCLE
+
+         IF( step == 2 ) THEN
+           IData(n+1) = Keys(i)
+           IData(n+2) = Element % BoundaryInfo % Constraint
+         END IF
+         n = n + 2
+
+         DO side=0,2
+           SELECT CASE(side)
+           CASE(0)
+             Parent => Element
+           CASE(1)
+             Parent => Element % BoundaryInfo % Left
+           CASE(2)
+             Parent => Element % BoundaryInfo % Right
+           END SELECT
+
+           IF( .NOT. ASSOCIATED(Parent) ) THEN
+             IF( step == 2 ) IData(n+1:n+2) = 0
+             n = n + 2
+             CYCLE
+           END IF
+
+           m = Parent % TYPE % NumberOfNodes
+           IF( step == 2 ) THEN
+             IData(n+1) = Parent % TYPE % ElementCode
+             IData(n+2) = Parent % BodyId
+             DO j=1,m
+               k = Parent % NodeIndexes(j)
+               Needed(k) = .TRUE.
+               IF( PRESENT(Comm) ) k = Mesh % ParallelInfo % GlobalDOFs(k)
+               IData(n+2+j) = k
+             END DO
+           END IF
+           n = n + 2 + m
+         END DO
+       END DO
+       IF( step == 1 ) THEN
+         ALLOCATE( IData(n), STAT=istat )
+         IF( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for elements')
+       END IF
+     END DO
+
+     n = COUNT( Needed )
+     ALLOCATE( NodeId(n), Crd(3*n), STAT=istat )
+     IF( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for nodes')
+     n = 0
+     DO i=1,Mesh % NumberOfNodes
+       IF( .NOT. Needed(i) ) CYCLE
+       n = n + 1
+       NodeId(n) = i
+       IF( PRESENT(Comm) ) NodeId(n) = Mesh % ParallelInfo % GlobalDOFs(i)
+       Crd(3*n-2) = Mesh % Nodes % x(i)
+       Crd(3*n-1) = Mesh % Nodes % y(i)
+       Crd(3*n)   = Mesh % Nodes % z(i)
+     END DO
+
+     IF( PRESENT(Comm) ) CALL GatherToAll()
+
+     ! Order the elements
+     DO step=1,2
+       ne = 0
+       nb = 0
+       pos = 1
+       DO WHILE( pos <= SIZE(IData) )
+         ne = ne + 1
+         IF( step == 2 ) THEN
+           Key(ne) = IData(pos)
+           Start(ne) = pos
+           Perm(ne) = ne
+         END IF
+         pos = pos + 2
+         DO side=0,2
+           IF( IData(pos) > 0 .AND. side > 0 ) nb = nb + 1
+           pos = pos + 2 + NodesOfCode( IData(pos) )
+         END DO
+       END DO
+       IF( step == 1 ) ALLOCATE( Key(ne), Start(ne), Perm(ne) )
+     END DO
+     CALL SortI( ne, Key, Perm )
+     DO i=2,ne
+       IF( Key(i) == Key(i-1) ) CALL Fatal(Caller,'Radiation element '//I2S(Key(i))// &
+           ' is in several partitions, its parents should be in the same one!')
+     END DO
+
+     ! Order the nodes, and drop the duplicates. Then NodeId has the unique ones.
+     n = SIZE( NodeId )
+     ALLOCATE( NodePerm(n) )
+     NodePerm = [(i,i=1,n)]
+     CALL SortI( n, NodeId, NodePerm )
+     nn = 0
+     DO i=1,n
+       IF( nn > 0 ) THEN
+         IF( NodeId(i) == NodeId(nn) ) CYCLE
+       END IF
+       nn = nn + 1
+       NodeId(nn) = NodeId(i)
+       NodePerm(nn) = NodePerm(i)
+     END DO
+
+     ! And finally create the mesh
+     NewMesh => AllocateMesh()
+     NewMesh % Name = Mesh % Name
+     NewMesh % MeshDim = Mesh % MeshDim
+     NewMesh % NumberOfNodes = nn
+     NewMesh % Nodes % NumberOfNodes = nn
+     NewMesh % NumberOfBulkElements = nb
+     NewMesh % NumberOfBoundaryElements = ne
+
+     ALLOCATE( NewMesh % Nodes % x(nn), NewMesh % Nodes % y(nn), NewMesh % Nodes % z(nn), &
+         NewMesh % Elements(nb+ne), STAT=istat )
+     IF( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for mesh')
+     DO i=1,nn
+       NewMesh % Nodes % x(i) = Crd(3*NodePerm(i)-2)
+       NewMesh % Nodes % y(i) = Crd(3*NodePerm(i)-1)
+       NewMesh % Nodes % z(i) = Crd(3*NodePerm(i))
+     END DO
+
+     nb = 0
+     DO i=1,ne
+       pos = Start(Perm(i))
+       Element => NewMesh % Elements(NewMesh % NumberOfBulkElements+i)
+       Element % ElementIndex = NewMesh % NumberOfBulkElements+i
+       ALLOCATE( Element % BoundaryInfo )
+       Element % BoundaryInfo % Constraint = IData(pos+1)
+       pos = pos + 2
+       CALL SetElement( Element )
+       DO side=1,2
+         IF( IData(pos) == 0 ) THEN
+           pos = pos + 2
+           CYCLE
+         END IF
+         nb = nb + 1
+         Parent => NewMesh % Elements(nb)
+         Parent % ElementIndex = nb
+         CALL SetElement( Parent )
+         IF( side == 1 ) THEN
+           Element % BoundaryInfo % Left => Parent
+         ELSE
+           Element % BoundaryInfo % Right => Parent
+         END IF
+       END DO
+     END DO
+
+   CONTAINS
+
+     ! Element code is 100*family + number of nodes
+     PURE FUNCTION NodesOfCode( Code ) RESULT( n )
+       INTEGER, INTENT(IN) :: Code
+       INTEGER :: n
+       n = MODULO( Code, 100 )
+     END FUNCTION NodesOfCode
+
+     ! Set the type, body and nodes from the data at pos, and move to the next one
+     SUBROUTINE SetElement( Elem )
+       TYPE(Element_t) :: Elem
+       INTEGER :: j,n,lo,hi,mid
+
+       Elem % TYPE => GetElementType( IData(pos), .FALSE. )
+       Elem % BodyId = IData(pos+1)
+       n = NodesOfCode( IData(pos) )
+       NewMesh % MaxElementNodes = MAX( n, NewMesh % MaxElementNodes )
+       ALLOCATE( Elem % NodeIndexes(n) )
+       DO j=1,n
+         lo = 1
+         hi = nn
+         DO WHILE( lo < hi )
+           mid = (lo+hi) / 2
+           IF( NodeId(mid) < IData(pos+1+j) ) THEN
+             lo = mid + 1
+           ELSE
+             hi = mid
+           END IF
+         END DO
+         Elem % NodeIndexes(j) = lo
+       END DO
+       pos = pos + 2 + n
+     END SUBROUTINE SetElement
+
+     ! Replace the data by that of all the tasks
+     SUBROUTINE GatherToAll()
+       INTEGER, ALLOCATABLE :: Counts(:,:), Displs(:), IAll(:)
+       REAL(KIND=dp), ALLOCATABLE :: RAll(:)
+       INTEGER :: i, np, ierr
+
+       CALL MPI_Comm_size( Comm, np, ierr )
+       ALLOCATE( Counts(np,2), Displs(np) )
+       CALL MPI_Allgather( SIZE(IData), 1, MPI_INTEGER, Counts(:,1), 1, MPI_INTEGER, Comm, ierr )
+       CALL MPI_Allgather( SIZE(NodeId), 1, MPI_INTEGER, Counts(:,2), 1, MPI_INTEGER, Comm, ierr )
+
+       Displs(1) = 0
+       DO i=2,np
+         Displs(i) = Displs(i-1) + Counts(i-1,1)
+       END DO
+       ALLOCATE( IAll(SUM(Counts(:,1))) )
+       CALL MPI_Allgatherv( IData, SIZE(IData), MPI_INTEGER, IAll, Counts(:,1), Displs, &
+           MPI_INTEGER, Comm, ierr )
+       CALL MOVE_ALLOC( IAll, IData )
+
+       DO i=2,np
+         Displs(i) = Displs(i-1) + Counts(i-1,2)
+       END DO
+       ALLOCATE( IAll(SUM(Counts(:,2))), RAll(3*SUM(Counts(:,2))) )
+       CALL MPI_Allgatherv( NodeId, SIZE(NodeId), MPI_INTEGER, IAll, Counts(:,2), Displs, &
+           MPI_INTEGER, Comm, ierr )
+       CALL MOVE_ALLOC( IAll, NodeId )
+
+       CALL MPI_Allgatherv( Crd, SIZE(Crd), MPI_DOUBLE_PRECISION, RAll, 3*Counts(:,2), 3*Displs, &
+           MPI_DOUBLE_PRECISION, Comm, ierr )
+       CALL MOVE_ALLOC( RAll, Crd )
+     END SUBROUTINE GatherToAll
+!------------------------------------------------------------------------------
+   END FUNCTION GatherRadiationMesh
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Free a mesh made by GatherRadiationMesh.
+!------------------------------------------------------------------------------
+   SUBROUTINE FreeRadiationMesh( Mesh )
+!------------------------------------------------------------------------------
+     TYPE(Mesh_t), POINTER :: Mesh
+!------------------------------------------------------------------------------
+     CALL FreeMeshCopy( Mesh, .TRUE. )
+!------------------------------------------------------------------------------
+   END SUBROUTINE FreeRadiationMesh
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Free a mesh made by CopyMesh, or by PlanarReduce when given CopyNodes. The
+!> boundary info is shared with the original, except in mirrored meshes.
+!------------------------------------------------------------------------------
+   SUBROUTINE FreeMeshCopy( Mesh, OwnBoundaryInfo )
+!------------------------------------------------------------------------------
+     TYPE(Mesh_t), POINTER :: Mesh
+     LOGICAL :: OwnBoundaryInfo
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: Element
+     INTEGER :: i
+!------------------------------------------------------------------------------
+     CALL ReleaseMeshEdgeTables( Mesh )
+
+     DO i=1,SIZE( Mesh % Elements )
+       Element => Mesh % Elements(i)
+       IF ( ASSOCIATED(Element % NodeIndexes) ) DEALLOCATE( Element % NodeIndexes )
+       IF ( OwnBoundaryInfo ) THEN
+         IF ( ASSOCIATED(Element % BoundaryInfo) ) DEALLOCATE( Element % BoundaryInfo )
+       END IF
+     END DO
+
+     DEALLOCATE( Mesh % Elements )
+     DEALLOCATE( Mesh % Nodes % x, Mesh % Nodes % y, Mesh % Nodes % z )
+     DEALLOCATE( Mesh % Nodes )
+     DEALLOCATE( Mesh )
+!------------------------------------------------------------------------------
+   END SUBROUTINE FreeMeshCopy
 !------------------------------------------------------------------------------
 
 END MODULE ViewFactorUtils
