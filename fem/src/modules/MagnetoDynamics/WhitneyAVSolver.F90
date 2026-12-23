@@ -796,11 +796,12 @@ CONTAINS
 !------------------------------------------------------------------------------
    IMPLICIT NONE
    CHARACTER(LEN=MAX_NAME_LEN) :: potname
-   INTEGER :: i,j,k,t,n,nd,nb,IterNo
+   INTEGER :: i,j,k,t,n,nd,nb,IterNo,Nmax
 
    REAL(KIND=dp)::TOL,Norm,PrevNorm, NonLinError, LinTol, RelTol, BaseTol
    LOGICAL :: Found, FoundMagnetization, CalculateNonlinearResidual, LFactFound
    LOGICAL :: AdaptiveTols, FoundAny, ConstraintActive, GotCoil, MassIsZero
+   LOGICAL :: ParallelAssembly, HasReluctivityFunctionAny
 
    TYPE(Matrix_t), POINTER :: MMatrix
    REAL(KIND=dp), POINTER :: Mx(:), Mb(:), Mr(:)
@@ -838,26 +839,48 @@ CONTAINS
   IF(ASSOCIATED(AmsScalMat)) AmsScalMat % Values = 0.0_dp
 
   Active = GetNOFActive()
-
-  IF( ListCheckPresentAnyMaterial(Model,'Reluctivity Function') ) THEN
+  Nmax = Mesh % MaxElementDOFs
+  HasReluctivityFunctionAny = ListCheckPresentAnyMaterial(Model,'Reluctivity Function')
+  IF( HasReluctivityFunctionAny ) THEN
     CALL ListInitElementKeyword( mu_h,'Material','Reluctivity Function',&
         EvaluateAtIp=.TRUE.,DummyCount=3)
   END IF
+  ParallelAssembly = .NOT. ( TransientGauge .OR. ASSOCIATED(AmsMat) .OR. &
+      ASSOCIATED(AmsScalMat) .OR. HasReluctivityFunctionAny )
 
-  PrevMaterial => NULL()
-  DO t=1,active
+  IF ( (Transient .OR. EigenSystem) .AND. .NOT. ASSOCIATED(A % MassValues) ) THEN
+    ALLOCATE( A % MassValues(SIZE(A % Values)) )
+    A % MassValues = 0.0_dp
+  END IF
+
+  !$omp parallel IF(ParallelAssembly)
+  BLOCK
+    INTEGER :: i,j,k,n,nd,nb,t
+    TYPE(Element_t), POINTER :: Element
+    TYPE(ValueList_t), POINTER :: BodyForce, Material, CompParams, PrevMaterial
+    REAL(KIND=dp) :: MASS(Nmax,Nmax), DAMP(Nmax,Nmax), STIFF(Nmax,Nmax), &
+        FORCE(Nmax), JFixFORCE(Nmax), JFixVec(3,Nmax), LOAD(7,Nmax), &
+        Tcoef(3,3,Nmax), Acoef(Nmax), LamThick(Nmax), LamCond(Nmax), &
+        RotM(3,3,Nmax), AmsSTIFF(3*Nmax,3*Nmax), AmsSTIFF2(Nmax,Nmax), &
+        AmsFORCE(3*Nmax)
+    REAL(KIND=dp), POINTER :: Acoef_t(:,:,:)
+    REAL(KIND=dp) :: CurrAmp
+    LOGICAL :: FoundMagnetization, Found, ConstraintActive, GotCoil, CoilBody, &
+        LaminateStack, HasTensorReluctivity, MassIsZero, NewMaterial, &
+        HasHBCurve, HasReluctivityFunction
+    CHARACTER(LEN=MAX_NAME_LEN) :: CoilType, LaminateStackModel
+
+    PrevMaterial => NULL()
+    HasHBCurve = .FALSE.
+    HasReluctivityFunction = .FALSE.
+
+    !$omp do schedule(static)
+    DO t=1,active
      Element => GetActiveElement(t)
      n  = GetElementNOFNodes() ! kulmat
      nd = GetElementNOFDOFs()  ! vapausasteet
      nb = GetElementNOFBDOFs()  ! sisäiset vapausasteet
-
-     IF (SIZE(Tcoef,3) /= n) THEN
-       DEALLOCATE(Tcoef)
-       ALLOCATE(Tcoef(3,3,n), STAT=istat)
-       IF ( istat /= 0 ) THEN
-         CALL Fatal( Caller, 'Memory allocation error.' )
-       END IF
-     END IF
+     Acoef_t => NULL()
 
      LOAD = 0.0d0
 
@@ -910,7 +933,7 @@ CONTAINS
      RotM = 0._dp
      ConstraintActive = .TRUE.
      IF (ASSOCIATED(CompParams)) THEN
-       CoilType = GetString(CompParams, 'Coil Type', Found)
+       CALL GetStringThreadSafe(CompParams, 'Coil Type', CoilType, Found)
        IF (Found) THEN
          SELECT CASE (CoilType)
          CASE ('stranded')
@@ -952,8 +975,8 @@ CONTAINS
 !------------------------------------------------------------------------------
 !      Read conductivity values (might be a tensor)
 !------------------------------------------------------------------------------
-       Tcoef = GetElectricConductivityTensor(Element,n,'re',CoilBody,CoilType)
-       LaminateStackModel = GetString( Material, 'Laminate Stack Model', LaminateStack )
+       Tcoef(:,:,1:n) = GetElectricConductivityTensor(Element,n,'re',CoilBody,CoilType)
+       CALL GetStringThreadSafe(Material, 'Laminate Stack Model', LaminateStackModel, LaminateStack)
      END IF
 
 
@@ -978,13 +1001,14 @@ CONTAINS
      CALL LocalMatrix( MASS, DAMP, STIFF, FORCE, JFixFORCE, JFixVec, LOAD, &
          Tcoef, Acoef, LaminateStack, LaminateStackModel, &
          LamThick, LamCond, CoilBody, CoilType, RotM, ConstraintActive, &
-         Element, n, nd+nb, PiolaVersion, SecondOrder, AmsSTIFF, AmsSTIFF2, MassIsZero )
+         Element, n, nd+nb, PiolaVersion, SecondOrder, AmsSTIFF, AmsSTIFF2, MassIsZero, &
+         BodyForce, Material, Acoef_t, HasTensorReluctivity, HasHBCurve, HasReluctivityFunction )
+     IF (ASSOCIATED(Acoef_t)) DEALLOCATE(Acoef_t)
 
      ! Update global matrix and rhs vector from local matrix & vector:
      !---------------------------------------------------------------
      IF (Transient .OR. EigenSystem) THEN
-       ! The first update allocates the mass values, so it cannot be skipped.
-       IF ( .NOT. MassIsZero .OR. .NOT. ASSOCIATED(A % MassValues) ) CALL DefaultUpdateMass(MASS)
+       IF ( .NOT. MassIsZero ) CALL DefaultUpdateMass(MASS)
        IF ( ElectroDynamics ) CALL DefaultUpdateDamp(DAMP)
      END IF
 
@@ -1013,6 +1037,7 @@ CONTAINS
      ! 2) The source terms at the surface to determine the direction
      !-------------------------------------------------------------------
      IF( JFixSolve ) THEN
+       !$omp critical(whitneyav_jfix_update)
        JFixRhs(JFixVar % Perm(Element % NodeIndexes)) = &
            JFixRhs(JFixVar % Perm(Element % NodeIndexes)) + JFixFORCE(1:n)
        DO i=1,n
@@ -1020,9 +1045,13 @@ CONTAINS
          IF( j > 0 ) JFixSurfaceVec(3*j-2:3*j) = &
              JFixSurfaceVec(3*j-2:3*j) + JFixVec(1:3,i)
        END DO
+       !$omp end critical(whitneyav_jfix_update)
      END IF
 
    END DO
+    !$omp end do
+  END BLOCK
+  !$omp end parallel
 
   CALL DefaultFinishBulkAssembly(BulkUpdate=ConstantBulk)
 
@@ -2197,7 +2226,8 @@ END SUBROUTINE LocalConstraintMatrix
   SUBROUTINE LocalMatrix( MASS, DAMP, STIFF, FORCE, JFixFORCE, JFixVec, LOAD, &
             Tcoef, Acoef, LaminateStack, LaminateStackModel, &
             LamThick, LamCond, CoilBody, CoilType, RotM, ConstraintActive, &
-            Element, n, nd, PiolaVersion, SecondOrder, AmsSTIFF, AmsSTIFF2, MassIsZero )
+            Element, n, nd, PiolaVersion, SecondOrder, AmsSTIFF, AmsSTIFF2, MassIsZero, &
+            BodyForce, Material, Acoef_t, HasTensorReluctivity, HasHBCurve, HasReluctivityFunction )
 !------------------------------------------------------------------------------
     IMPLICIT NONE
     REAL(KIND=dp) :: STIFF(:,:), FORCE(:), MASS(:,:), DAMP(:,:), JFixFORCE(:), JFixVec(:,:)
@@ -2211,6 +2241,9 @@ END SUBROUTINE LocalConstraintMatrix
     LOGICAL :: PiolaVersion, SecondOrder
     LOGICAL, INTENT(OUT) :: MassIsZero
     REAL(KIND=dp) :: AmsSTIFF(:,:), AmsSTIFF2(:,:)
+    TYPE(ValueList_t), POINTER :: BodyForce, Material
+    REAL(KIND=dp), POINTER :: Acoef_t(:,:,:)
+    LOGICAL, INTENT(IN) :: HasTensorReluctivity, HasHBCurve, HasReluctivityFunction
 
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: Aloc(nd), JAC(nd,nd), mu, muder, B_ip(3), Babs
