@@ -1,0 +1,81 @@
+! Heat flux and convection on boundaries that also radiate, in two separate cavities.
+! In parallel each partition has copies of all the radiating boundary elements, and
+! these conditions must be assembled only by the owner of the element.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "two_cavities"
+End
+
+Constants
+  Stefan Boltzmann = 5.67e-08
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Compute View Factors = Logical True
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Nonlinear System Consistent Norm = Logical True
+  Nonlinear System Max Iterations = 50
+  Nonlinear System Relaxation Factor = 0.7
+  Nonlinear System Convergence Tolerance = 1.0e-8
+End
+
+Material 1
+  Density = 1.0
+  Heat Conductivity = 1.0
+End
+
+Boundary Condition 1
+  Name = "outer"
+  Target Boundaries(1) = 1
+  Temperature = 300.0
+End
+
+Boundary Condition 2
+  Name = "first cavity"
+  Target Boundaries(1) = 2
+  Radiation = Diffuse Gray
+  Radiation Boundary = Integer 1
+  Radiation Target Body = Integer -1
+  Emissivity = 0.5
+  Heat Transfer Coefficient = 10.0
+  External Temperature = 400.0
+End
+
+Boundary Condition 3
+  Name = "second cavity"
+  Target Boundaries(1) = 3
+  Radiation = Diffuse Gray
+  Radiation Boundary = Integer 2
+  Radiation Target Body = Integer -1
+  Emissivity = 0.5
+  Heat Flux = 500.0
+End
+
+Solver 1 :: Reference Norm = Real 347.64654
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6
+RUN

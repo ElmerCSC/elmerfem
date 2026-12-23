@@ -2422,7 +2422,13 @@ CONTAINS
           IF ( Element % BoundaryInfo % Right % PartIndex == ParEnv % myPE ) NoOwners = NoOwners + 1
         END IF
       END IF
-      AssFrac = 1.0_dp * NoOwners / NoParents
+      IF( NoParents > 0 ) THEN
+        AssFrac = 1.0_dp * NoOwners / NoParents
+      ELSE IF( ForeignBoundaryElement( Element ) ) THEN
+        AssFrac = 0.0_dp
+      ELSE
+        AssFrac = 1.0_dp
+      END IF
     ELSE
       AssFrac = 1.0_dp
     END IF

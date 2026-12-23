@@ -2050,6 +2050,22 @@ CONTAINS
   END FUNCTION GetBoundaryElement
 
 
+!> Is this a boundary element of another partition having no parents here? Such are the
+!> copies of the radiation surfaces, see RadiationParallelMeshDistribute. The owner takes
+!> care of their assembly.
+  PURE FUNCTION ForeignBoundaryElement(Element) RESULT(l)
+     TYPE(Element_t), INTENT(IN) :: Element
+     LOGICAL :: l
+
+     l = .FALSE.
+     IF ( ParEnv % PEs <= 1 .OR. .NOT. ASSOCIATED(Element % BoundaryInfo) ) RETURN
+     IF ( ASSOCIATED(Element % BoundaryInfo % Left) .OR. &
+          ASSOCIATED(Element % BoundaryInfo % Right) ) RETURN
+     ! The partition is not known (-1) for some elements created on the fly
+     l = Element % PartIndex >= 0 .AND. Element % PartIndex /= ParEnv % myPE
+  END FUNCTION ForeignBoundaryElement
+
+
 !> Check if the boundary element is active in the current solve
   FUNCTION ActiveBoundaryElement(UElement,USolver,DGBoundary) RESULT(l)
      TYPE(Element_t), OPTIONAL,  TARGET :: UElement
@@ -4944,6 +4960,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           IF(GetLogical(Solver % Values,'Linear System FCT',Found)) THEN
@@ -5190,6 +5208,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5279,6 +5299,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5368,6 +5390,8 @@ CONTAINS
           IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
         ELSE IF ( ASSOCIATED(P2) ) THEN
           IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+        ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+          RETURN
         END IF
       ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
         RETURN
@@ -5456,6 +5480,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5522,6 +5548,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5585,6 +5613,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5648,6 +5678,8 @@ CONTAINS
              IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
            ELSE IF ( ASSOCIATED(P2) ) THEN
              IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+           ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+             RETURN
            END IF
         ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
            RETURN
@@ -5718,6 +5750,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5798,6 +5832,8 @@ CONTAINS
              IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
            ELSE IF ( ASSOCIATED(P2) ) THEN
              IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+           ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+             RETURN
            END IF
         ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
            RETURN
@@ -5886,6 +5922,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           IF (ListGetLogical(Solver % Values, 'Linear System FCT', Found)) THEN
@@ -5974,6 +6012,8 @@ CONTAINS
              IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
            ELSE IF ( ASSOCIATED(P2) ) THEN
              IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+           ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+             RETURN
            END IF
         ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
            RETURN
@@ -6054,6 +6094,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6130,6 +6172,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6211,6 +6255,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6300,6 +6346,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
