@@ -44,7 +44,7 @@ SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
   LinearForms.F90 H1Basis.F90 CircuitUtils.F90 BackwardError.F90
   ElmerSolver.F90 MagnetoDynamicsUtils.F90 VectorHelmholtzUtils.F90 LumpingUtils.F90
   ZirkaHysteresis.F90 SolidMechanicsUtils.F90 MatrixAssembly.F90
-  OptimizationUtils.F90 MeshGenerate.F90 ViewUtils.F90)
+  OptimizationUtils.F90 MeshGenerate.F90 ViewUtils.F90 ViewFactorUtils.F90)
 
 #SET_PROPERTY(SOURCE MaxwellAxiS.F90 PROPERTY
 #COMPILE_DEFINITIONS FULL_INDUCTION)
@@ -195,7 +195,8 @@ IF (NOT MPI_FOUND)
 ENDIF()
 
 ADD_LIBRARY(mpi_stubs SHARED mpif_stubs.F90)
-ADD_LIBRARY(elmersolver SHARED ${solverlib_SOURCES})
+ADD_LIBRARY(elmersolver SHARED ${solverlib_SOURCES}
+  $<TARGET_OBJECTS:view3d> $<TARGET_OBJECTS:viewaxis>)
 SET_TARGET_PROPERTIES(mpi_stubs
                       PROPERTIES LINKER_LANGUAGE Fortran)
 SET_TARGET_PROPERTIES(elmersolver
@@ -389,11 +390,7 @@ ENDIF()
 # ViewFactors
 ADD_EXECUTABLE(ViewFactors ViewFactors.F90)
 SET_TARGET_PROPERTIES(ViewFactors PROPERTIES LINKER_LANGUAGE Fortran)
-# TARGET_INCLUDE_DIRECTORIES(ViewFactors PUBLIC ${CMAKE_BINARY_DIR}/fem/src/view3d)
-# TARGET_INCLUDE_DIRECTORIES(ViewFactors PUBLIC ${CMAKE_BINARY_DIR}/fem/src/viewfactors)
-# FIND_LIBRARY(VIEW3D_LIBRARIES PATHS ${CMAKE_CURRENT_BINARY_DIR}/view3d)
-# FIND_LIBRARY(VIEWAXIS_LIBRARIES PATHS ${CMAKE_CURRENT_BINARY_DIR}/viewaxis)
-TARGET_LINK_LIBRARIES(ViewFactors view3d viewaxis elmersolver)
+TARGET_LINK_LIBRARIES(ViewFactors elmersolver)
 INSTALL(TARGETS ViewFactors RUNTIME DESTINATION "bin")
 
 IF(NOT(WIN32))
@@ -403,11 +400,7 @@ ENDIF()
 # Radiators
 ADD_EXECUTABLE(Radiators Radiators.F90)
 SET_TARGET_PROPERTIES(Radiators PROPERTIES LINKER_LANGUAGE Fortran)
-# TARGET_INCLUDE_DIRECTORIES(Radiators PUBLIC ${CMAKE_BINARY_DIR}/fem/src/view3d)
-# TARGET_INCLUDE_DIRECTORIES(Radiators PUBLIC ${CMAKE_BINARY_DIR}/fem/src/viewfactors)
-# FIND_LIBRARY(VIEW3D_LIBRARIES PATHS ${CMAKE_CURRENT_BINARY_DIR}/view3d)
-# FIND_LIBRARY(VIEWAXIS_LIBRARIES PATHS ${CMAKE_CURRENT_BINARY_DIR}/viewaxis)
-TARGET_LINK_LIBRARIES(Radiators view3d viewaxis elmersolver)
+TARGET_LINK_LIBRARIES(Radiators elmersolver)
 INSTALL(TARGETS Radiators RUNTIME DESTINATION "bin")
 
 IF(NOT(WIN32))

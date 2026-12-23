@@ -1385,6 +1385,22 @@ void InitVolumeBounds( int NBounds,int N,Geometry_t *RTElements )
     VolumeDivide( VolumeBounds,NBounds,RTElements,0 );
 }
 
+static void FreeVolume( VolumeBounds_t *Volume )
+{
+    if ( !Volume ) return;
+
+    FreeVolume( Volume->Left );
+    FreeVolume( Volume->Right );
+    free( Volume->Elements );
+    free( Volume );
+}
+
+void FreeVolumeBounds( void )
+{
+    FreeVolume( VolumeBounds );
+    VolumeBounds = NULL;
+}
+
 void InitRayTracer(double eps)
 {
      REPS = eps;

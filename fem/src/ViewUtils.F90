@@ -156,9 +156,12 @@ CONTAINS
       END DO
       DEALLOCATE(MeshOut % Elements)
       DEALLOCATE(MeshOut)
+      DEALLOCATE(Mesh2)
       MeshOut => NULL()
       RETURN
     END IF
+
+    DEALLOCATE(Mesh2)
 
     MeshOut % NumberOfBulkElements = nn
     MeshOut % NumberOfBoundaryElements = 0
@@ -393,11 +396,16 @@ CONTAINS
        ALLOCATE(el % NodeIndexes(2))
        el % NodeIndexes = ed % NodeIndexes
      END DO
+     ! The surface elements that were not replaced by an edge line
+     DO j=np2+1,Setn
+       DEALLOCATE(Mesh2 % Elements(j) % NodeIndexes)
+     END DO
      Mesh2 % NumberOfBulkElements = np2
 
      ! -----
      DO j=1,Mesh2 % NumberOfEdges
        DEALLOCATE(Mesh2 % Edges(j) % NodeIndexes)
+       DEALLOCATE(Mesh2 % Edges(j) % BoundaryInfo)
      END DO
      DEALLOCATE(Mesh2 % Edges)
      Mesh2 % Edges => NULL()
@@ -631,6 +639,9 @@ CONTAINS
      DO j=1,Mesh2 % NumberOfBulkElements
        DEALLOCATE(Mesh2 % Elements(j) % NodeIndexes)
        DEALLOCATE(Mesh2 % Elements(j) % EdgeIndexes)
+     END DO
+     DO j=1,Mesh2 % NumberOfEdges
+       DEALLOCATE(Mesh2 % Edges(j) % BoundaryInfo)
      END DO
      DEALLOCATE(Mesh2 % Edges)
      DEALLOCATE(Mesh2 % Elements)

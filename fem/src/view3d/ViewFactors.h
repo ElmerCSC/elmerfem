@@ -267,6 +267,7 @@ EXT int (*RayHit[MAX_GEOMETRY_TYPES])(Geometry_t *,double,double,double,double,d
 EXT int RayHitGeometry(double,double,double,double,double,double );
 void InitRayTracer(double);
 void InitVolumeBounds( int,int,Geometry_t * );
+void FreeVolumeBounds( void );
 
 void GetMatrixToRotateVectorToZAxis(double x,double y,double z,Matrix_t Matrix,int *Ident);
 void RotateVector(double *x,double *y,double *z,Matrix_t Matrix);

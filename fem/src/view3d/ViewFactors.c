@@ -62,6 +62,7 @@ typedef struct {
 
 static pcg32_rng_t **rbuf = NULL;
 static int rbufn = 0;     /* allocated length of rbuf */
+static int NRTElements = 0; /* size of RTElements, 0 if it is just Elements */
 static int MPIRank = 0;   /* set by viewfactors3d before parallel region */
 
 static inline uint32_t pcg32_random(pcg32_rng_t *rng)
@@ -195,18 +196,22 @@ static double ComputeViewFactorValue( Geometry_t *Geom,int Level )
 
 /*******************************************************************************
 *******************************************************************************/
+static void FreeLinkList( Geometry_t *Geom )
+{
+    GeometryList_t *Link=Geom->Link, *Link1;
+
+    while( Link )
+    {
+       Link1 = Link->Next;
+       free( Link );
+       Link = Link1;
+    }
+    Geom->Link = NULL;
+}
+
 static void FreeLinks( Geometry_t *Geom )
 {
-     GeometryList_t *Link=Geom->Link, *Link1;
-
-     while( Link )
-     {
-        Link1 = Link->Next;
-        free(Link);
-        Link = Link1;
-
-     }
-     Geom->Link = NULL;
+     FreeLinkList( Geom );
 
      if ( Geom->Flags & GEOMETRY_FLAG_LEAF )
      {
@@ -225,10 +230,27 @@ static void FreeChilds( Geometry_t *Geom )
 {
     if ( !Geom ) return;
 
-     FreeChilds( Geom->Left );
-     FreeChilds( Geom->Right );
+    FreeChilds( Geom->Left );
+    FreeChilds( Geom->Right );
 
+    FreeLinkList( Geom );
+    free( Geom->Linear );   /* any member of the union */
     free( Geom );
+}
+
+/* The working copies of a thread: the elements themselves are shared, the
+ * subdivisions and links are not. */
+static void FreeThreadElements( Geometry_t *lel, int N )
+{
+    int i;
+
+    for( i=0; i<N; i++ )
+    {
+       FreeChilds( lel[i].Left );
+       FreeChilds( lel[i].Right );
+       FreeLinkList( &lel[i] );
+    }
+    free( lel );
 }
 
 
@@ -382,7 +404,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
          lel[i].Right = NULL;
       }
       }
-      free(lel);
+      FreeThreadElements( lel,N );
 }
     } else {
       Geometry_t *lel;
@@ -426,7 +448,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
          }
       }
 
-      free(lel);
+      FreeThreadElements( lel,N );
     }
 
     if ( nProcs > 1 ) {
@@ -782,6 +804,7 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    InitShapeFunctions();
 
    Elements = (Geometry_t *)calloc(N,sizeof(Geometry_t));
+   NElements = N;
    InitPolyFactors(N,Elements,Type,Topo,Coord,Normals, NULL, NULL);
 
 
@@ -801,11 +824,14 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    if ( RT_N > 0 ) {
      RTElements = (Geometry_t *)calloc( RT_N,sizeof(Geometry_t) );
      InitPolyFactors(RT_N,RTElements,RT_Type,RT_Topo,RT_Coord,NULL, RT_Data, RT_Perm);
+     NRTElements = RT_N;
      NOFRayElements = RT_N;
    } else {
      NOFRayElements = N;
      RTElements = Elements;
+     NRTElements = 0;
    }
+   if ( RT_Topo != RT_Topo0 ) free( RT_Topo );
 
    FillIPointArrays(NInteg2,NInteg3,NInteg4);
    InitGeometryTypes();
@@ -926,4 +952,36 @@ void viewfactorsunpack( int *N0, int *mpiRank, int *nProcs, double *Packed, doub
          Factors[(size_t)j*N+i] = Row[k] / Elements[j].Area;
       }
    }
+}
+
+static void FreeElements( Geometry_t *El, int N )
+{
+   int i;
+   for( i=0; i<N; i++ ) free( El[i].Linear );   /* any member */
+   free( El );
+}
+
+/*
+ * Free everything that viewfactors3d or radiatorfactors3d left behind.  To be
+ * called when viewfactorsunpack is not needed any more.
+ */
+void viewfactorsfree( void )
+{
+   FreeVolumeBounds();
+
+   if ( NRTElements > 0 ) FreeElements( RTElements,NRTElements );
+   if ( Elements ) FreeElements( Elements,NElements );
+   RTElements = Elements = NULL;
+   NRTElements = NElements = 0;
+
+   free( RTElementBBox );
+   RTElementBBox = NULL;
+   RTElementNof  = 0;
+
+   free( U_Integ1d ); free( S_Integ1d );
+   free( U_Integ );   free( V_Integ );  free( S_Integ );
+   free( U_Integ3 );  free( V_Integ3 ); free( S_Integ3 );
+   U_Integ1d = S_Integ1d = NULL;
+   U_Integ   = V_Integ   = S_Integ  = NULL;
+   U_Integ3  = V_Integ3  = S_Integ3 = NULL;
 }

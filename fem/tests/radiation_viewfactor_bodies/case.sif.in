@@ -1,0 +1,62 @@
+! Two separate cavities, which are two radiation bodies. The radiation keywords
+! are set by runtest.cmake to compute either both, or only one of them.
+Header
+  Mesh DB "." "two_cavities"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian @DIM@D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Constants
+  Stefan Boltzmann = 5.67e-08
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = Heat Equation
+  Variable = Temperature
+  Procedure = "HeatSolve" "HeatSolver"
+  Radiation Solver = Logical True
+  Viewfactor Combine Elements = Logical True
+End
+
+Material 1
+  Density = 1.0
+  Heat Conductivity = 1.0
+End
+
+Boundary Condition 1
+  Name = "outer"
+  Target Boundaries(1) = 1
+  Temperature = 300.0
+End
+
+Boundary Condition 2
+  Name = "first cavity"
+  Target Boundaries(1) = 2
+  Radiation = String "@RADIATION1@"
+  Radiation Boundary = Integer 1
+  Radiation Target Body = Integer -1
+  Emissivity = 0.5
+End
+
+Boundary Condition 3
+  Name = "second cavity"
+  Target Boundaries(1) = 3
+  Radiation = String "@RADIATION2@"
+  Radiation Boundary = Integer @BODY2@
+  Radiation Target Body = Integer -1
+  Emissivity = 0.5
+End
