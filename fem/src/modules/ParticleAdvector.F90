@@ -63,16 +63,11 @@ SUBROUTINE ParticleAdvector( Model,Solver,dt,TransientSimulation )
   TYPE(ValueList_t), POINTER :: Params
   TYPE(Solver_t), POINTER :: PSolver
   TYPE(Variable_t), POINTER :: Var, PTimeVar
-  LOGICAL :: GotIt, Hit, InitLocation, InitTimestep, Found, &
-      ParticleInfo, InitAllVelo, ReverseTime, Reinitialize
-  INTEGER :: i,j,k,n,dim,No,nodims,&
-      ElementIndex, VisitedTimes = 0, nstep, &
-      Status,TimeOrder, PartitionChanges, TimeStepsTaken=0,&
-      ParticleStepsTaken=0, TotParticleStepsTaken, TotNoParticles, &
-      istep,iorder,NoMoving
+  LOGICAL :: GotIt, InitTimestep, Found, ParticleInfo, InitAllVelo, ReverseTime, Reinitialize
+  INTEGER :: i, j, n, dim, ElementIndex, VisitedTimes = 0, nstep, TimeOrder, TimeStepsTaken=0, &
+      ParticleStepsTaken=0, istep, iorder, NoMoving
   REAL(KIND=dp) :: maxdt, dertime = 0.0, tottime = 0.0
   REAL(KIND=dp), ALLOCATABLE :: OrigCoordinate(:,:)
-  CHARACTER(LEN=MAX_NAME_LEN) :: VariableName, IntegMethod
   TYPE(Particle_t), POINTER  :: Particles
   CHARACTER(*), PARAMETER :: Caller = 'ParticleAdvector'
 
@@ -134,6 +129,7 @@ SUBROUTINE ParticleAdvector( Model,Solver,dt,TransientSimulation )
 
     IF( ReverseTime ) THEN
       n = Particles % NumberOfParticles
+      IF( ALLOCATED( OrigCoordinate ) ) DEALLOCATE( OrigCoordinate )
       ALLOCATE(OrigCoordinate(n,dim))
       DO i=1,n
         DO j=1,dim
@@ -403,9 +399,9 @@ CONTAINS
   !-------------------------------------------------------------------------
   SUBROUTINE SetRetiredParticles( )
 
-    INTEGER :: i,j,k
+    INTEGER :: k
     REAL(KIND=dp) :: MaxIntegTime
-    LOGICAL :: Found, GotMaxIntegTime
+    LOGICAL :: GotMaxIntegTime
     INTEGER :: FixedCount
     TYPE(ValueList_t), POINTER :: Params
 
@@ -476,17 +472,15 @@ CONTAINS
 
     TYPE(Element_t), POINTER :: BulkElement
     INTEGER :: No, Status
-    REAL(KIND=dp) :: Coord(3),Velo(3),GradVelo(3,3)
-    TYPE(Element_t), POINTER :: BulkElement2
+    REAL(KIND=dp) :: Coord(3), Velo(3)
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Valuelist_t), POINTER :: Params
     REAL(KIND=dp) :: VeloAtPoint(3), GradVeloAtPoint(3,3),dtime
     LOGICAL :: Stat, UseGradVelo, Visited = .FALSE.
-    INTEGER :: i,j,k,l,n,TimeOrder, NewLost(3), OldLost, FixedLost
-    INTEGER, POINTER :: NodeIndexes(:), FieldPerm(:),FieldIndexes(:)
-    REAL(KIND=dp) :: SqrtElementMetric, Weight, Speed, SpeedMin
+    INTEGER :: i, n, NewLost(3), OldLost, FixedLost
+    REAL(KIND=dp) :: SqrtElementMetric, Speed, SpeedMin
     REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:), Coordinate(:,:), Velocity(:,:)
-    LOGICAL :: GotIt, SkipZeroTime
+    LOGICAL :: SkipZeroTime
     CHARACTER(LEN=MAX_NAME_LEN) :: VariableName
     TYPE(Variable_t), POINTER :: VeloVar
     TYPE(Variable_t), POINTER :: DtVar
@@ -634,23 +628,22 @@ CONTAINS
   SUBROUTINE SetAdvectedField()
 
     TYPE(Element_t), POINTER :: BulkElement
-    INTEGER :: No, Status, NoParticles
-    REAL(KIND=dp) :: dtime, Coord(3),Velo(3),val,vals(10)
+    INTEGER :: Status, NoParticles
+    REAL(KIND=dp) :: Coord(3), Velo(3), val, vals(10)
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Valuelist_t), POINTER :: Params
     LOGICAL :: Stat, Visited = .FALSE.
-    INTEGER :: i,j,k,l,n,nsize,wallcount,NoVar,NoNorm,dofs,maxdim,VarType
-    INTEGER, POINTER :: NodeIndexes(:), PPerm(:)
+    INTEGER :: i, j, k, n, nsize, NoVar, NoNorm, dofs, maxdim, VarType
+    INTEGER, POINTER :: PPerm(:)
     REAL(KIND=dp) :: SqrtElementMetric, Norm, PrevNorm = 0.0_dp, Change
     REAL(KIND=dp), POINTER :: Basis(:)
-    LOGICAL :: GotIt, Difference,Cumulative,Derivative,GotVar,GotRes,GotOper,&
-        UsePerm,InternalVariable,Initiated, Parallel, InitIntegral
+    LOGICAL :: GotIt, Difference, Cumulative, Derivative, GotVar, GotRes, GotOper, &
+        InternalVariable, Initiated, Parallel, InitIntegral
     CHARACTER(LEN=MAX_NAME_LEN) :: VariableName, ResultName, OperName, Name
-    TYPE(Variable_t), POINTER :: TargetVar, ResultVar, DataVar, Var
+    TYPE(Variable_t), POINTER :: TargetVar, ResultVar, DataVar
     TYPE(Variable_t), POINTER :: ParticleVar
-    REAL(KIND=dp), POINTER :: TmpValues(:), NodeValues(:), NewValues(:)
-    INTEGER, POINTER :: TmpPerm(:), UnitPerm(:)
-    REAL(KIND=dp) :: x,y,z
+    REAL(KIND=dp), POINTER :: NodeValues(:), NewValues(:)
+    INTEGER, POINTER :: UnitPerm(:)
 
 
     SAVE :: Visited, PrevNorm, UnitPerm
@@ -1130,7 +1123,6 @@ SUBROUTINE ParticleAdvector_Init( Model,Solver,dt,TransientSimulation )
 
   TYPE(ValueList_t), POINTER :: Params
   LOGICAL :: Found, AdvectElemental, AdvectDG, AdvectIp
-  INTEGER :: NormInd
 
   Params => GetSolverParams()
 

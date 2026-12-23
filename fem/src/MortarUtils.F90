@@ -77,7 +77,7 @@ CONTAINS
     TYPE(Mesh_t), TARGET :: BMesh1, BMesh2
     LOGICAL :: Success
 !------------------------------------------------------------------------------
-    INTEGER :: i,j,k,l,m,n,n1,n2,e1,e2,f1,f2,k1,k2,ind,Constraint,DIM,ii,jj,kk
+    INTEGER :: i,j,k,l,m,n,n1,n2,e1,e2,k1,k2,ind,Constraint,ii,jj
     TYPE(Element_t), POINTER :: Element, Left, Right, Elements(:)
     LOGICAL :: ThisActive, TargetActive
     INTEGER, POINTER :: NodeIndexes(:), Perm1(:), Perm2(:), PPerm(:), &
@@ -88,7 +88,7 @@ CONTAINS
     TYPE(Element_t), POINTER :: Parent,q
     INTEGER :: SplitMap(4), SplitSizes(5)
     LOGICAL, ALLOCATABLE :: ActiveNode(:)
-    INTEGER :: en, in, HaloCount, ActiveCount, ElemCode, nSplit
+    INTEGER :: en, HaloCount, ElemCode, nSplit
 
     LOGICAL :: TagNormalFlip, Turn
     TYPE(Nodes_t) :: ElementNodes
@@ -738,7 +738,7 @@ CONTAINS
     TYPE(Element_t), POINTER :: Element
     TYPE(Nodes_t) :: ElementNodes
     INTEGER, POINTER :: NodeIndexes(:)
-    INTEGER :: i,j,k,n
+    INTEGER :: i,k,n
     REAL(KIND=dp) :: Normal(3), Normal1(3), Normal2(3), Dot1Min, Dot2Min, Alpha
     LOGICAL :: ConstantNormals
     CHARACTER(*), PARAMETER :: Caller = 'CheckInterfaceMeshAngle'
@@ -847,7 +847,7 @@ CONTAINS
     REAL(KIND=dp) :: x(4), RotMatrix(4,4),TrsMatrix(4,4),SclMatrix(4,4), &
            TrfMatrix(4,4),Identity(4,4),Angles(3),Alpha,scl(3),s1,s2
     REAL(KIND=dp), POINTER :: PArray(:,:)
-    INTEGER :: i,j,k,n
+    INTEGER :: i,j,n
     CHARACTER(*), PARAMETER :: Caller = 'OverlayInterfaceMeshes'
 
     ! First, check the bounding boxes
@@ -1180,10 +1180,10 @@ CONTAINS
 
     TYPE(Element_t), POINTER :: ElementP, ElementLin
     TYPE(GaussIntegrationPoints_t) :: IPT
-    REAL(KIND=dp) :: area, xt, yt, zt = 0.0_dp, u, v, w, um, vm, wm, uq, vq, &
+    REAL(KIND=dp) :: area, xt, yt, zt = 0.0_dp, u, v, w, um, vm, wm, &
         detJ, val, val_dual, weight, Lvals(30), LVals2(30)
     REAL(KIND=dp), ALLOCATABLE :: BasisT(:),Basis(:), BasisM(:), MASS(:,:), CoeffBasis(:)
-    INTEGER :: i,j,k,jj,n,m,ne,nM,neM,nd,ndM,ElemCode,LinCode,ElemCodeM,LinCodeM,nip,nrow,AllocStat
+    INTEGER :: i,j,k,jj,n,ne,nM,neM,nd,ndM,ElemCode,LinCode,ElemCodeM,LinCodeM,nip,nrow,AllocStat
     INTEGER, POINTER :: Indexes(:),IndexesM(:)
     INTEGER, TARGET :: pIndexes(128),pIndexesM(128),Linds(30)
     LOGICAL :: Stat, InitPhase, AllocationsDone = .FALSE.
@@ -1598,17 +1598,15 @@ CONTAINS
     TYPE(Matrix_t) :: Projector
     REAL(KIND=dp) :: ArcCoeff, NodeScale, SumArea
     INTEGER :: NodePerm(:)
-    INTEGER, ALLOCATABLE :: DualNodePerm(:)
     INTEGER :: InvPerm(:), InvPermM(:)
     TYPE(ValueList_t), POINTER :: BC
     !----------------------------------------------------------------------------------------
     TYPE(GaussIntegrationPoints_t) :: IPT
-    INTEGER :: i,j,ii,jj,n,nd,nM,ndM,nrow,nip
+    INTEGER :: i,j,ii,jj,n,nd,nM,ndM,nip
     INTEGER, POINTER :: Indexes(:), IndexesM(:)
-    REAL(KIND=dp) :: val, val_dual, u, v, w, um, vm, wm, xt, yt, zt, weight,DetJ
+    REAL(KIND=dp) :: u, v, w, um, vm, wm, xt, yt, zt, weight,DetJ
     REAL(KIND=dp), ALLOCATABLE :: BasisT(:),Basis(:), BasisM(:),pBasis(:),pBasisM(:),dBasisdx(:,:), dBasisdxM(:,:)
     LOGICAL :: AllocationsDone = .FALSE., Found
-    TYPE(Matrix_t), POINTER :: DualProjector
     LOGICAL :: Stat
 
     TYPE(Mesh_t), POINTER :: Mesh
@@ -1849,14 +1847,12 @@ CONTAINS
     TYPE(Matrix_t), POINTER :: Projector
     !--------------------------------------------------------------------------
     INTEGER, POINTER :: InvPerm1(:), InvPerm2(:)
-    INTEGER, POINTER :: Rows(:),Cols(:)
-    REAL(KIND=dp), POINTER :: Values(:)
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Matrix_t), POINTER :: DualProjector
     LOGICAL :: Found, Parallel, BiOrthogonalBasis, &
         CreateDual, DualSlave, DualMaster, DualLCoeff
     REAL(KIND=dp) :: NodeScale, MaxNormalDot, MaxDistance
-    INTEGER, POINTER :: NodePerm(:)
+    INTEGER, ALLOCATABLE :: NodePerm(:)
     TYPE(Element_t), POINTER :: Element
     INTEGER :: i,n,m,MeshDim
     CHARACTER(*), PARAMETER :: Caller = 'NormalProjector'
@@ -2027,22 +2023,21 @@ CONTAINS
 
       INTEGER, TARGET :: IndexesT(3)
       INTEGER, POINTER :: Indexes(:), IndexesM(:)
-      INTEGER :: i,j,n,jj,ii,sgn0,k,kmax,ind,indM,nip,nn,ne,inds(10),nM,neM,iM,i2,i2M
+      INTEGER :: i,j,n,sgn0,k,kmax,ind,indM,ne,inds(10),nM,neM,iM,i2,i2M
       INTEGER :: ElemCands, TotCands, ElemHits, TotHits, EdgeHits, CornerHits, &
-          MaxErrInd, MinErrInd, InitialHits, ActiveHits, TimeStep, Nrange1, NoGaussPoints, &
-          AllocStat, NrangeAve, nrow, SubTri
-      TYPE(Element_t), POINTER :: Element, ElementM, ElementP
+          MaxErrInd, MinErrInd, InitialHits, ActiveHits, TimeStep, NoGaussPoints, &
+          AllocStat, nrow, SubTri
+      TYPE(Element_t), POINTER :: Element, ElementM
       TYPE(Element_t) :: ElementT
-      TYPE(Element_t), TARGET :: ElementLin
       TYPE(GaussIntegrationPoints_t) :: IP, IPT
       TYPE(Nodes_t) :: Nodes, NodesM, NodesT
       REAL(KIND=dp) :: x(10),y(10),xt,yt,zt,xmax,ymax,xmin,ymin,xmaxm,ymaxm,&
-          xminm,yminm,DetJ,Wtemp,q,u,v,w,RefArea,dArea,&
+          xminm,yminm,DetJ,u,v,w,RefArea,dArea,&
           SumArea,MaxErr,MinErr,Err,Depth,MinDepth,MaxDepth,phi(10),Point(3),uvw(3), &
-          val_dual, zmin, zmax, zave, zminm, zmaxm, uq, vq, TolS, &
+          zmin, zmax, zave, zminm, zmaxm, TolS, &
           ElemdCoord(3), ElemH, MaxElemH(2), MinElemH(2)
-      REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, rlen, &
-          x1, x2, y1, y2, x1M, x2M, y1M, y2M, x0, y0, dist
+      REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, &
+          x1, x2, y1, y2, x1M, x2M, y1M, y2M, dist
       REAL(KIND=dp) :: TotRefArea, TotSumArea
       REAL(KIND=dp), ALLOCATABLE :: Basis(:)
       LOGICAL :: Stat, CornerFound(4), CornerFoundM(4)
@@ -2712,7 +2707,7 @@ CONTAINS
       TYPE(Element_t) :: ElementT
       TYPE(GaussIntegrationPoints_t) :: IP, IPT
       TYPE(Nodes_t) :: Nodes, NodesM, NodesT
-      REAL(KIND=dp) :: xt,xmax,xmin,ymin,ymax,dx,dxcut,xmaxm,ymaxm,u,v,w, &
+      REAL(KIND=dp) :: xmax,xmin,ymin,ymax,dx,dxcut,xmaxm,ymaxm,u,v,w, &
           xminm,yminm,DetJ, SumArea, RefArea, MaxErr,MinErr,Err, &
           ElemdCoord(2),MaxDepth,MinDepth
       REAL(KIND=dp) :: TotRefArea, TotSumArea, ArcCoeff = 1.0_dp, NodeCoeff = 1.0_dp
@@ -2724,7 +2719,7 @@ CONTAINS
       TYPE(Mesh_t), POINTER :: pMesh
       INTEGER, POINTER :: pIndexes(:)
       INTEGER, ALLOCATABLE :: DualNodePerm(:)
-      REAL(KIND=dp) :: Center(3), ElemCoord(3), ElemH, MinElemH(2), MaxElemH(2), &
+      REAL(KIND=dp) :: Center(3), ElemH, MinElemH(2), MaxElemH(2), &
           MaxDistance, Normal(3), Tangent(3), NormalM(3), r(3)
 
       ! These are used temporarily for debugging purposes
@@ -3290,7 +3285,7 @@ CONTAINS
 
     TYPE(Mesh_t) :: BMesh1, BMesh2
     LOGICAL :: DoNodes, DoEdges
-    LOGICAL :: Repeating, AntiRepeating, FullCircle, NotAllQuads, NotAllQuads2
+    LOGICAL :: Repeating, AntiRepeating, FullCircle
     REAL(KIND=dp) :: Radius, NodeScale, EdgeScale
     TYPE(ValueList_t), POINTER :: BC
     TYPE(Matrix_t), POINTER :: Projector
@@ -3304,7 +3299,7 @@ CONTAINS
         Cylindrical, CreateDual, HaveMaxDistance
     REAL(KIND=dp) :: XmaxAll, XminAll, YminAll, YmaxAll, Xrange, Yrange, &
         RelTolX, RelTolY, XTol, YTol, &
-        ArcCoeff, EdgeCoeff, NodeCoeff, MaxDistance, val
+        ArcCoeff, EdgeCoeff, NodeCoeff, MaxDistance
     INTEGER :: Indexes(256)
     INTEGER :: MeshDim
     INTEGER :: i,j,k,n,m,Nrange,Nrange2, nrow, Naxial
@@ -3901,7 +3896,7 @@ CONTAINS
       REAL(KIND=dp) :: MaxSkew
       LOGICAL :: NotAllQuads
 
-      INTEGER :: i,j,n,indM,k,knext,kprev
+      INTEGER :: j,n,indM,k,knext,kprev
       TYPE(Element_t), POINTER :: ElementM
       TYPE(Nodes_t) :: NodesM
       REAL(KIND=dp) :: e1(2),e2(2),DotProdM, PhiM
@@ -3971,8 +3966,8 @@ CONTAINS
       TYPE(Element_t), POINTER :: ElementM
       INTEGER, POINTER :: IndexesM(:), coeffi(:)
       REAL(KIND=dp), POINTER :: Basis(:),coeff(:)
-      INTEGER :: n, nM, ncoeff, sgn0, ind, indm, j1, j2, j3, Nundefined
-      REAL(KIND=dp) :: x1, y1, z1, xmin, xmax, xminm, xmaxm, ymaxm, yminm, &
+      INTEGER :: n, nM, ncoeff, sgn0, ind, indm, Nundefined
+      REAL(KIND=dp) :: x1, y1, z1, xminm, xmaxm, ymaxm, yminm, &
           Dist, MaxMinBasis, detJ, ArcTol, ArcRange
       REAL(KIND=dp) :: val, u, v, w
       TYPE(Nodes_t) :: NodesM
@@ -4284,7 +4279,7 @@ CONTAINS
 
       TYPE(GaussIntegrationPoints_t) :: IP
       INTEGER :: i,j,m,nip,AllocStat
-      REAL(KIND=dp) :: u,v,w,uq,vq,CMass(6,6),CForce(6),detJ,wtemp
+      REAL(KIND=dp) :: u,v,w,CMass(6,6),CForce(6),detJ,wtemp
       REAL(KIND=dp), POINTER, SAVE :: Basis(:),WBasis(:,:),RotWBasis(:,:), &
           dBasisdx(:,:)
       LOGICAL :: stat, Visited = .FALSE.
@@ -4362,25 +4357,24 @@ CONTAINS
       INTEGER, TARGET :: IndexesT(3)
       INTEGER :: Indexes(256), IndexesM(256)
 
-      INTEGER :: jj,ii,sgn0,k,kmax,ind,indM,nip,nd,ndM,nn,ne,inds(24),nM,neM,iM,i2,i2M
+      INTEGER :: jj,sgn0,k,kmax,ind,indM,nip,nd,ndM,nn,ne,inds(24),nM,neM,iM,i2,i2M
       INTEGER :: nnM, ndtot, ndtotM, vecdofs, vecdofsM, bdofs, edofs, bdofsM, edofsM
       INTEGER :: edge, edof, fdof
       INTEGER :: ElemCands, TotCands, ElemHits, TotHits, EdgeHits, CornerHits, &
           MaxErrInd, MinErrInd, InitialHits, ActiveHits, TimeStep, Nrange1, NoGaussPoints, &
-          Centeri, CenteriM, CenterJ, CenterJM, AllocStat, NrangeAve
+          Centeri, CenteriM, CenterJ, CenterJM, AllocStat
       TYPE(Element_t), POINTER :: Element, ElementM, ElementP, TrueElement, TrueElementM
       INTEGER :: ElemCode, LinCode, ElemCodeM, LinCodeM
       TYPE(Element_t) :: ElementT
       TYPE(Element_t), TARGET :: ElementLin
       TYPE(GaussIntegrationPoints_t) :: IP
-      LOGICAL :: RightSplit, LeftSplit, LeftSplit2, RightSplit2, TopEdge, BottomEdge
       TYPE(Nodes_t) :: Nodes, NodesM, NodesT
       ! Intersection polygon: at most ne*neM (<=16) edge hits + ne+neM (<=8) corner hits
       REAL(KIND=dp) :: x(24),y(24),xt,yt,zt,xmax,ymax,xmin,ymin,xmaxm,ymaxm,&
-          xminm,yminm,DetJ,Wtemp,q,ArcTol,u,v,w,um,vm,wm,val,RefArea,dArea,&
+          xminm,yminm,DetJ,Wtemp,ArcTol,u,v,w,um,vm,wm,val,RefArea,dArea,&
           SumArea,MaxErr,MinErr,Err,phi(24),Point(3),uvw(3),ArcRange , &
-          val_dual, zmin, zmax, zminm, zmaxm, dAlpha, uq, vq
-      REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, rlen, &
+          val_dual, zmin, zmax, zminm, zmaxm, dAlpha
+      REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, &
           x1, x2, y1, y2, x1M, x2M, y1M, y2M, x0, y0, dist, DistTol, &
           amin, amax, aminM, amaxM, rmin2, rmax2, rmin2M, rmax2M
       REAL(KIND=dp) :: TotRefArea, TotSumArea, Area
@@ -5731,21 +5725,20 @@ CONTAINS
     !----------------------------------------------------------------------
     SUBROUTINE AddEdgeProjectorStrongGeneric()
 
-      INTEGER, POINTER :: Indexes(:), IndexesM(:)
-      INTEGER :: jj,ii,sgn0,k,kmax,ind,indM,nip,nn,ne,nf,nM,neM,nfM,iM,i2
-      INTEGER :: edof, fdof
-      INTEGER :: ElemCands, TotCands, ElemHits, TotHits, EdgeHits, CornerHits, &
-          TimeStep, Nrange1, AllocStat, ZeroCuts, &
+      INTEGER, POINTER :: IndexesM(:)
+      INTEGER :: jj,ii,sgn0,k,ind,indM,ne,nf,nM,neM,nfM,i2
+      INTEGER :: ElemCands, TotCands, TotHits, EdgeHits, &
+          Nrange1, AllocStat, ZeroCuts, &
           TotalEdges, SaveInd, IpHit, IpCount
-      TYPE(Element_t), POINTER :: Element, ElementM, ElementP, TrueElement
+      TYPE(Element_t), POINTER :: Element, ElementM, TrueElement
       TYPE(GaussIntegrationPoints_t) :: IP
       LOGICAL :: AnyQuad
       TYPE(Nodes_t) :: Nodes, NodesM
-      REAL(KIND=dp) :: x(10),y(10),xt,yt,zt,xmax,ymax,xmin,ymin,xmaxm,ymaxm,&
-          xminm,yminm,DetJ,q,ArcTol,u,v,w,um,vm,wm,val,SlaveSum,MasterSum,&
-          SumArea,uvw(3),ArcRange, dAlpha, uq, vq, s0
+      REAL(KIND=dp) :: zt,xmax,ymax,xmin,ymin,xmaxm,ymaxm,&
+          xminm,yminm,DetJ,ArcTol,u,v,w,um,vm,wm,val,SlaveSum,MasterSum,&
+          ArcRange, s0
       REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, &
-          x1, x2, y1, y2, x1M, x2M, y1M, y2M, x0, y0, dist, DistTol
+          x1, x2, y1, y2, dist, DistTol
       REAL(KIND=dp), ALLOCATABLE :: Basis(:), BasisM(:)
       REAL(KIND=dp), POINTER :: Alpha(:), AlphaM(:)
       REAL(KIND=dp), ALLOCATABLE :: WBasis(:,:),WBasisM(:,:),RotWbasis(:,:),dBasisdx(:,:)
@@ -5763,7 +5756,7 @@ CONTAINS
       TYPE(EdgeHelper_t), ALLOCATABLE :: EdgeHelper(:)
       INTEGER, ALLOCATABLE :: Eperm1(:), Eperm2(:)
       INTEGER :: DebugInd, Nslave, Nmaster, symmCount, DebugEdge, ipi, LeftCnt, RedCuts
-      LOGICAL :: SaveElem, DebugElem, SaveErr, symmX, symmY
+      LOGICAL :: SaveErr, symmX, symmY
       CHARACTER(*), PARAMETER :: Caller = "AddEdgeProjectorStrongGeneric"
 
       CALL Info(Caller,'Creating strong (edge-to-surface) constraints using a generic integrator',Level=8)
@@ -6524,8 +6517,8 @@ CONTAINS
       TYPE(Element_t) :: ElementT
       TYPE(GaussIntegrationPoints_t) :: IP
       TYPE(Nodes_t) :: Nodes, NodesM, NodesT
-      REAL(KIND=dp) :: xt,xmax,xmin,dx,dxcut,xmaxm,ymaxm,u,v,w, &
-          xminm,yminm,DetJ, SumArea, RefArea, MaxErr,MinErr,Err, &
+      REAL(KIND=dp) :: xmax,xmin,dx,dxcut,xmaxm,u,v,w, &
+          xminm,DetJ, SumArea, RefArea, MaxErr,MinErr,Err, &
           zmin,zmax, zminm, zmaxm
       REAL(KIND=dp) :: TotRefArea, TotSumArea
       REAL(KIND=dp), ALLOCATABLE :: Basis(:)
@@ -6911,17 +6904,17 @@ CONTAINS
     INTEGER, POINTER :: NodePerm(:)
     TYPE(Model_t), POINTER :: Model
     TYPE(GaussIntegrationPoints_t), TARGET :: IntegStuff
-    INTEGER :: p,q,i,j,it,nn,n,m,t,NoOrigNodes, NoDiscontNodes, indp, indq, &
+    INTEGER :: p,q,i,j,it,nn,n,t,NoOrigNodes, NoDiscontNodes, indp, indq, &
         e1, e2, e12, i1, i2, j1, j2, ParentMissing, ParentFound, PosSides, ActSides, &
         InvPermSize, indpoffset
-    INTEGER, POINTER :: Rows(:),Cols(:), InvPerm(:)
-    REAL(KIND=dp), POINTER :: Values(:), Basis(:), WBasis(:,:), &
+    INTEGER, POINTER :: InvPerm(:)
+    REAL(KIND=dp), POINTER :: Basis(:), WBasis(:,:), &
                  Wbasis2(:,:),RotWBasis(:,:),dBasisdx(:,:)
     REAL(KIND=dp) :: u,v,w,val,detJ,Scale,x,weight,Coeff
     INTEGER, ALLOCATABLE :: Indexes(:), DiscontIndexes(:)
     TYPE(Nodes_t) :: ElementNodes
     TYPE(Element_t), POINTER :: Element, Left, Right, OldFace, NewFace, Swap
-    LOGICAL :: Stat,DisCont,Found,NodalJump,AxisSym, SetDiag, &
+    LOGICAL :: Stat,Found,NodalJump,AxisSym, SetDiag, &
         SetDiagEdges, DoNodes, DoEdges, LocalConstraints, NoHalo
     LOGICAL, ALLOCATABLE :: EdgeDone(:)
     REAL(KIND=dp) :: point(3), uvw(3), DiagEps
@@ -7458,13 +7451,12 @@ CONTAINS
     TYPE(Element_t), POINTER :: Element
     REAL(KIND=dp) :: x1_min(3),x1_max(3),x2_min(3),x2_max(3),&
         x1r_min(3),x1r_max(3),x2r_min(3),x2r_max(3)
-    REAL(KIND=dp) :: x(3), xcyl(3),rad2deg,F1min,F1max,F2min,F2max,dFii1,dFii2,eps_rad,&
-        err1,err2,dF,Fii,Fii0,Nsymmetry,fmin,fmax,DegOffset,rad,alpha,x0(3),xtmp(3),&
+    REAL(KIND=dp) :: x(3), rad2deg,dFii1,dFii2,eps_rad,&
+        err1,err2,Fii,Fii0,Nsymmetry,fmin,fmax,DegOffset,rad,alpha,x0(3),xtmp(3),&
         Normal(3), Tangent1(3), Tangent2(3)
-    REAL(KIND=dp), POINTER :: TmpCoord(:)
     REAL(KIND=dp),ALLOCATABLE :: Angles(:)
     INTEGER, POINTER :: NodeIndexes(:)
-    INTEGER :: i,j,k,n,ind,Nmax,Nmin,Nfii,Nnodes,MaxElemNodes,NElems
+    INTEGER :: i,j,k,n,Nnodes,MaxElemNodes,NElems
     LOGICAL :: Found, Hit0, Hit90, Hit180, Hit270, SetDegOffset
     LOGICAL :: GotNormal, GotCenter, MoveAngle
 
@@ -7811,15 +7803,11 @@ CONTAINS
     TYPE(Valuelist_t), POINTER :: BParams
     !--------------------------------------------------------------------------
     TYPE(Mesh_t), POINTER :: PMesh
-    TYPE(Element_t), POINTER :: Element
     REAL(KIND=dp) :: minalpha, maxalpha, minalpha2, maxalpha2
-    REAL(KIND=dp) :: x(3), xcyl(3),rad2deg,F1min,F1max,F2min,F2max,dFii, dFii1,dFii2,eps_rad,&
-        err1,err2,dF,Nsymmetry,rad,alpha,x0(3),xtmp(3), maxrad, &
+    REAL(KIND=dp) :: x(3), rad2deg,dFii, dFii1,dFii2,&
+        err1,Nsymmetry,rad,alpha,x0(3),xtmp(3), maxrad, &
         Normal(3), Tangent1(3), Tangent2(3)
-    REAL(KIND=dp), POINTER :: TmpCoord(:)
-    REAL(KIND=dp),ALLOCATABLE :: Angles(:)
-    INTEGER, POINTER :: NodeIndexes(:)
-    INTEGER :: i,j,k,n,ind,Nmax,Nmin,Nfii,Nnodes,MaxElemNodes,sweep
+    INTEGER :: i,k,n,MaxElemNodes,sweep
     LOGICAL :: Found, Hit0, Hit90, Hit180, Hit270
     LOGICAL :: GotNormal, GotCenter, FullCircle
 
@@ -7971,7 +7959,7 @@ CONTAINS
     TYPE(Mesh_t), POINTER :: PMesh
     REAL(KIND=dp) :: x1_min(3),x1_max(3),x2_min(3),x2_max(3), x(3), r, phi, z, &
         err1, err2, phierr, eps_rad, rad, rad2deg
-    INTEGER :: i,j,k
+    INTEGER :: i,k
 
     ! We choose degrees as they are more intuitive
     rad2deg = 180.0_dp / PI
@@ -8178,7 +8166,7 @@ CONTAINS
     TYPE(Mesh_t), POINTER :: Bmesh
     INTEGER :: i, j, n, nip, MeshDim
     REAL(KIND=dp) :: Normal(3), NormalSum(3), RefSum, Length, Planeness, &
-        PlaneNormal(3,1), PlaneNormal1(3,1), Planeness1, Normal1(3), &
+        PlaneNormal(3,1), PlaneNormal1(3,1), Planeness1, &
         Tangent(3), Tangent2(3), Coord(3), detJ, Normal0(3)
     REAL(KIND=dp), POINTER :: PNormal(:,:), Basis(:)
     TYPE(Element_t), POINTER :: Element
@@ -8328,7 +8316,7 @@ CONTAINS
     TYPE(Valuelist_t), POINTER :: BParams
     !--------------------------------------------------------------------------
     LOGICAL :: Found
-    REAL(KIND=dp), POINTER CONTIG:: NodesX(:), NodesY(:), NodesZ(:), Wrk(:,:)
+    REAL(KIND=dp), POINTER CONTIG:: NodesX(:), NodesY(:), NodesZ(:)
     INTEGER, POINTER :: CoordMap(:)
     INTEGER :: MeshNo
     TYPE(Mesh_t), POINTER :: BMesh
@@ -8442,16 +8430,14 @@ CONTAINS
     LOGICAL, OPTIONAL :: Galerkin
     TYPE(Matrix_t), POINTER :: Projector
 !------------------------------------------------------------------------------
-    INTEGER :: i,j,k,n,dim
+    INTEGER :: i,dim
     LOGICAL :: GotIt, UseQuadrantTree, Success, WeakProjector, &
         Rotational, AntiRotational, Sliding, AntiSliding, Repeating, AntiRepeating, &
-        Discontinuous, NodalJump, Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
+        NodalJump, Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
         Flat, Plane, AntiPlane, LevelProj, FullCircle, Cylindrical, &
         ParallelNumbering, TimestepNumbering, EnforceOverlay, NormalProj
-    LOGICAL, ALLOCATABLE :: MirrorNode(:)
     TYPE(Mesh_t), POINTER ::  BMesh1, BMesh2, PMesh
-    TYPE(Nodes_t), POINTER :: MeshNodes, GaussNodes
-    REAL(KIND=dp) :: NodeScale, EdgeScale, Radius, Coeff, val
+    REAL(KIND=dp) :: NodeScale, EdgeScale, Radius, Coeff
     TYPE(ValueList_t), POINTER :: BC
     TYPE(Variable_t), POINTER :: v
     CHARACTER(MAX_NAME_LEN) :: FilePrefix
@@ -8884,7 +8870,7 @@ CONTAINS
 !------------------------------------------------------------------------------
     INTEGER :: i, edofs, fdofs, dim
     LOGICAL :: DoFaces, GradientVersion
-    LOGICAL :: GotIt, Success, Rotational, AntiRotational, Sliding, AntiSliding, Repeating, &
+    LOGICAL :: GotIt, Success, Rotational, AntiRotational, Sliding, AntiSliding, &
         Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
         Flat, Plane, AntiPlane, Cylindrical, EnforceOverlay, &
         FullCircle, AntiPeriodic
@@ -9408,10 +9394,8 @@ CONTAINS
     INTEGER :: BcMode
     LOGICAL :: SameCoordinate
     !------------------------------------------------------------------------------
-    INTEGER :: i,j,k,l,n,MinBC,MaxBC,BC,ElemCode
-    TYPE(Element_t), POINTER :: Element, Parent, Left, Right, Elements(:)
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Found
+    INTEGER :: i,j,k,n,MinBC,MaxBC,BC,ElemCode
+    TYPE(Element_t), POINTER :: Element, Parent, Elements(:)
     LOGICAL, ALLOCATABLE :: BCSet(:), BCPos(:), BCNeg(:), BCNot(:)
     INTEGER, ALLOCATABLE :: BCCount(:)
     REAL(KIND=dp) :: x,y,z,f
@@ -9728,7 +9712,7 @@ CONTAINS
     !---------------------------------------------------------------------------------
     INTEGER :: n, e, em, eind, eindm, k1, k2, km1, km2, i1, i2, &
         noedges, noedgesm, n0, dim
-    INTEGER :: i, nd, nd_m, edofs
+    INTEGER :: i, edofs
     TYPE(Element_t), POINTER :: Edge, EdgeM
     INTEGER :: Indexes(Mesh % MaxElementDOFs), IndexesM(Mesh % MaxElementDOFs)
     REAL(KIND=dp) :: xm1, xm2, ym1, ym2, x1, y1, x2, y2, z1, zm1, z2, zm2
@@ -10055,10 +10039,9 @@ CONTAINS
     LOGICAL :: Radial
     LOGICAL, OPTIONAL :: AntiPeriodic
     !---------------------------------------------------------------------------------
-    INTEGER :: n, indm, e, em, eind, eindm, i, i1, i2, &
-        nofaces, nofacesm, nf0, ne0, edofs, fdofs, j, cnts(4)
+    INTEGER :: n, e, em, eind, eindm, i1, i2, &
+        nofaces, nofacesm, nf0, ne0, edofs, fdofs, cnts(4)
     TYPE(Element_t), POINTER :: Face, FaceM
-    INTEGER :: Indexes(Mesh % MaxElementDOFs), IndexesM(Mesh % MaxElementDOFs)
     REAL(KIND=dp) :: x1, y1, x2, y2
     INTEGER, ALLOCATABLE :: PeriodicFace(:)
     REAL(KIND=dp), ALLOCATABLE :: FaceX(:), FaceY(:), FaceMX(:), FaceMY(:)
@@ -10066,7 +10049,7 @@ CONTAINS
     INTEGER :: minuscount, samecount, mini, doubleusecount, swap(6)
     INTEGER :: BasisDegree
 !    LOGICAL :: Parallel
-    LOGICAL :: AntiPer, Piola, SecondFamily, GradVersion, Given
+    LOGICAL :: AntiPer, Piola, SecondFamily, GradVersion
     LOGICAL, ALLOCATABLE :: FaceUsed(:)
     CHARACTER(*), PARAMETER :: Caller = 'ConformingFacePerm'
 
@@ -10235,10 +10218,10 @@ CONTAINS
       !------------------------------------------------------------------------------
       TYPE(Nodes_t), SAVE :: Nodes
       LOGICAL :: Lstat
-      INTEGER :: i,j,p,n,DOFs,elem,k,imax,jmax,kmin,kmax
+      INTEGER :: i,j,n,elem,k,imax,kmax
       REAL(KIND=dp) :: Basis(6)
       REAL(KIND=dp), TARGET :: EdgeBasis(6,3),EdgeBasisB(6,3)
-      REAL(KIND=dp) :: v,s,DetJ,uvw(3),phi,smax,r1(3),r2(3)
+      REAL(KIND=dp) :: s,DetJ,uvw(3),phi,smax,r1(3),r2(3)
       REAL(KIND=dp), POINTER :: pEdgeBasis(:,:)
       TYPE(Element_t), POINTER :: pElement
       !------------------------------------------------------------------------------
@@ -10414,7 +10397,7 @@ CONTAINS
     LOGICAL, POINTER, OPTIONAL :: PerFlip(:)
     LOGICAL, OPTIONAL :: AntiPeriodic
     !----------------------------------------------------------------------
-    INTEGER :: n, i1, i2, j1, j2, mini, samecount, doubleusecount, hitcount
+    INTEGER :: n, i1, i2, j1, mini, samecount, doubleusecount, hitcount
     REAL(KIND=dp) :: x1, y1, z1, x2, y2, z2
     REAL(KIND=dp) :: ss, minss, maxminss
     LOGICAL, ALLOCATABLE :: NodeUsed(:)

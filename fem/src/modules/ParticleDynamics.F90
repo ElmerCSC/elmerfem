@@ -461,22 +461,16 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
 
   TYPE(Mesh_t), POINTER :: Mesh
   TYPE(Solver_t), POINTER :: PSolver
-  TYPE(Element_t), POINTER :: CurrentElement
   TYPE(ValueList_t), POINTER :: Params
   TYPE(Variable_t), POINTER :: Var
-  LOGICAL :: WorkLoop, AssemblyLoop, CollisionInteraction, &
-      ContactInteraction, ParticleToField, &
-      ParticleInBox, ParticleWall, &
-      TrueCollision, StatInfo, ParticleInfo, TimeInfo, Found, &
-      FieldReset, ParticlesLocated, ParticleBunch, DoParticleScattering
-  INTEGER :: i,j,k,n,dim,NoParticles = 0,&
-       ElementIndex, VisitedTimes = 0, nstep, OutputInterval, &
-       TimeOrder, TimeStepsTaken=0,estindexes(6),&
-       ParticleStepsTaken=0, Group, NoGroups = 0
+  LOGICAL :: AssemblyLoop, CollisionInteraction, ContactInteraction, ParticleToField, &
+      ParticleInBox, ParticleWall, TrueCollision, StatInfo, ParticleInfo, TimeInfo, Found, &
+      FieldReset, ParticlesLocated, DoParticleScattering
+  INTEGER :: i, j, dim, NoParticles = 0, ElementIndex, VisitedTimes = 0, nstep, OutputInterval, &
+      TimeOrder, TimeStepsTaken=0, estindexes(6), ParticleStepsTaken=0, Group, NoGroups = 0
   REAL(KIND=dp) :: dtime, tottime = 0.0
   REAL(KIND=dp) :: cput1,cput2,dcput
   REAL(KIND=dp) :: Coord(3)
-  REAL(KIND=dp), POINTER :: TmpValues(:)
   TYPE(Particle_t), POINTER :: Particles
   CHARACTER(LEN=MAX_NAME_LEN) :: str
   CHARACTER(*), PARAMETER :: Caller = 'ParticleDynamics'
@@ -534,8 +528,9 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
 
     DoParticleScattering = GetLogical( Params,'Particle Scattering',Found)
 
-    TrueCollision = .FALSE.
-    CALL ListAddLogical( Params,'True Collision Mode',TrueCollision)
+    ! The routines for particle collisions read this keyword directly from the list
+    ! so we may not overwrite the user choice here.
+    TrueCollision = GetLogical( Params,'True Collision Mode',Found)
 
     StatInfo = GetLogical( Params,'Statistical Info',Found)
     ParticleInfo = GetLogical( Params,'Particle Info',Found)
@@ -830,8 +825,7 @@ CONTAINS
   SUBROUTINE ParticleScattering( Particles )
     TYPE(Particle_t), POINTER :: Particles
 
-    REAL(KIND=dp) :: dt,dt0,Angle,VeloAbs,Pscatter,&
-        Velo(3),Ptest,MFP
+    REAL(KIND=dp) :: dt, Angle, VeloAbs, Pscatter, Velo(3), Ptest, MFP
     INTEGER :: No,NoParticles,NoScattered,Status
     LOGICAL :: Visited=.FALSE.,Scatter,Found
 
@@ -1067,6 +1061,7 @@ CONTAINS
              EXIT
            END IF
 
+           j = 0
            SELECT CASE( FieldMode )
 
            CASE ('weight')
@@ -1093,7 +1088,7 @@ CONTAINS
                  j =  9
                  ParticleVars(i) % Var => Var
                ELSE
-                 CALL Warn(Caller,'Field modes does not exist as operator or variable: '//TRIM(VariableName))
+                 CALL Fatal(Caller,'Field mode does not exist as operator or variable: '//TRIM(FieldMode))
                END IF
              ELSE
                CALL Fatal(Caller,'Unknown field mode: '//TRIM(FieldMode))
@@ -1406,7 +1401,7 @@ CONTAINS
              ValCoeff = SQRT( SUM( Velo ** 2 ) )
 
            CASE DEFAULT
-             CALL Fatal(Caller,'Unknown field weight: '//TRIM(FieldMode))
+             CALL Fatal(Caller,'Unknown field weight: '//TRIM(FieldWeight))
 
            END SELECT
          ELSE
@@ -1563,7 +1558,7 @@ CONTAINS
      TYPE(Nodes_t) :: BoundaryNodes
      REAL(KIND=dp) :: vn, dta, dtb, rn(3), v1na, v1nb, v2na, eta, AccumulationShear, ShearRate, &
          SqrtElementMetric, Weight, val, SumBasis, s
-     REAL(KIND=dp), POINTER :: WallValues(:), Basis(:), dBasisdx(:,:)
+     REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:)
      TYPE(Solver_t), POINTER :: Solver
 
      CHARACTER(LEN=MAX_NAME_LEN) :: VariableName
@@ -1948,7 +1943,6 @@ SUBROUTINE ParticleDynamics_Init( Model,Solver,dt,TransientSimulation )
 !------------------------
 
   TYPE(ValueList_t), POINTER :: Params
-  LOGICAL :: Found
 
   Params => Solver % Values
 
