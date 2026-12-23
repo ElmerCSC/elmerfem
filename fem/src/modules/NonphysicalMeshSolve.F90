@@ -64,19 +64,20 @@
   REAL(KIND=dp), POINTER :: MeshUpdate(:), PrevMeshUpdate(:)
   INTEGER, POINTER :: MeshPerm(:), NodeIndexes(:)
   CHARACTER(LEN=MAX_NAME_LEN) :: TargetFieldName
-  LOGICAL :: AllocationsDone = .FALSE., Isotropic = .TRUE., &
+  LOGICAL :: AllocationsDone = .FALSE., &
             GotForceBC, Found, MovingMesh, Cumulative,GotTargetField, &
             GotTargetSurface, GotGradSol
   REAL(KIND=dp),ALLOCATABLE:: STIFF(:,:),&
-       LOAD(:,:),FORCE(:), ElasticModulus(:),PoissonRatio(:), &
-                Alpha(:,:), Beta(:), Gamma(:), RefSurface(:)
+       LOAD(:,:),FORCE(:), Alpha(:,:), Beta(:), Gamma(:), RefSurface(:)
+  TYPE(ValueHandle_t), SAVE :: Young_h, MeshYoung_h, Poisson_h, MeshPoisson_h
+  REAL(KIND=dp) :: MassCoeff
   REAL(KIND=dp), POINTER CONTIG :: OrigX(:), OrigY(:), OrigZ(:), &
       TrueX(:), TrueY(:), TrueZ(:)
   REAL(KIND=dp) :: at,at0
   CHARACTER(*), PARAMETER :: Caller = 'NonPhysicalMeshSolve'
 
+  ! STIFF, FORCE, LOAD, Alpha, Beta, Gamma and RefSurface are used by the serial boundary loop only.
   SAVE STIFF, LOAD, FORCE, AllocationsDone, &
-       ElasticModulus, PoissonRatio, &
        OrigX, OrigY, OrigZ, TrueX, TrueY, TrueZ, PrevMeshUpdate, &
        VisitedTimes,dim,Alpha,Beta,Gamma,RefSurface
 
@@ -114,13 +115,11 @@
     N = Mesh % MaxElementDOFs
 
     IF ( AllocationsDone ) THEN
-      DEALLOCATE(  ElasticModulus, PoissonRatio, &
-          FORCE, STIFF, Alpha, Beta, Gamma, RefSurface, LOAD, STAT=istat )
+      DEALLOCATE( FORCE, STIFF, Alpha, Beta, Gamma, RefSurface, LOAD, STAT=istat )
     END IF
 
     ALLOCATE( &
         Alpha(3,N), Beta(N), Gamma(N), RefSurface(N), &
-        ElasticModulus( N ), PoissonRatio( N ), &
         FORCE( STDOFs*N ), STIFF( STDOFs*N,STDOFs*N ),  &
         LOAD( 4,N ),STAT=istat )
 
@@ -178,46 +177,30 @@
   at0 = RealTime()
 
   CALL DefaultInitialize()
-  CALL StartAdvanceOutput( 'NonphysicalMeshSolve', 'Assembly: ' )
 !------------------------------------------------------------------------------
 
   NoActive = GetNOFActive()
 
+  CALL ListInitElementKeyword( MeshYoung_h,'Material','Mesh Elastic Modulus')
+  CALL ListInitElementKeyword( Young_h,'Material','Youngs Modulus')
+  CALL ListInitElementKeyword( MeshPoisson_h,'Material','Mesh Poisson Ratio')
+  CALL ListInitElementKeyword( Poisson_h,'Material','Poisson Ratio')
 
+  MassCoeff = ListGetConstReal( Params,'Mass Coefficient',Found)
+  IF( .NOT. Found ) MassCoeff = 0.0_dp
+
+  ! The element matrices are computed by the threads. The glueing to the global
+  ! matrix is done one thread at a time.
+  !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t, Element, n, nd, nb)
   DO t=1,NoActive
-
-    CALL AdvanceOutput( t, NoActive )
-
     Element => GetActiveElement(t)
-    nd = GetElementNOFDOFs()
-    nb = GetElementNOFBDOFs()
-    n  = GetElementNOFNodes()
-
-    Material => GetMaterial()
-
-    ElasticModulus(1:n) = GetReal( Material,'Mesh Elastic Modulus', Found )
-    IF ( .NOT. Found ) THEN
-      ElasticModulus(1:n) = GetReal( Material,'Youngs Modulus', Found )
-    END IF
-    IF ( .NOT. Found ) ElasticModulus(1:n) = 1.0_dp
-
-    PoissonRatio(1:n) = GetReal( Material,'Mesh Poisson Ratio', Found )
-    IF ( .NOT. Found ) THEN
-      PoissonRatio(1:n) = GetReal( Material,'Poisson Ratio', Found )
-    END IF
-    IF ( .NOT. Found ) PoissonRatio(1:n) = 0.25_dp
-
-!------------------------------------------------------------------------------
-!    Get element local stiffness & mass matrices
-!------------------------------------------------------------------------------
-    CALL LocalMatrix( STIFF, FORCE, ElasticModulus, &
-        PoissonRatio, .FALSE., Isotropic, Element, n, nd, nb )
-
-!------------------------------------------------------------------------------
-!    Update global matrices from local matrices
-!------------------------------------------------------------------------------
-    CALL DefaultUpdateEquations( STIFF, FORCE )
+    n  = GetElementNOFNodes(Element)
+    nd = GetElementNOFDOFs(Element)
+    nb = GetElementNOFBDOFs(Element)
+    CALL BulkElement( Element, n, nd, nb )
   END DO
+  !$OMP END PARALLEL DO
+
   CALL DefaultFinishBulkAssembly()
 
 
@@ -387,48 +370,51 @@
   CONTAINS
 
 !------------------------------------------------------------------------------
-   SUBROUTINE LocalMatrix( STIFF,FORCE,NodalYoung, NodalPoisson, &
-              PlaneStress, Isotropic, Element,n, nd, nb )
+!> The element matrix of a bulk element. This is called by the threads, so everything that
+!> is needed is allocated here. The glueing to the global matrix is done one thread at a time.
+!------------------------------------------------------------------------------
+   SUBROUTINE BulkElement( Element, n, nd, nb )
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: Element
+     INTEGER :: n, nd, nb
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: BSTIFF(:,:), BFORCE(:)
+
+     ALLOCATE( BSTIFF(dim*nd,dim*nd), BFORCE(dim*nd) )
+
+     CALL LocalMatrix( BSTIFF, BFORCE, Element, n, nd, nb )
+
+     !$OMP CRITICAL (NonphysicalMeshGlue)
+     CALL DefaultUpdateEquations( BSTIFF, BFORCE, UElement=Element )
+     !$OMP END CRITICAL (NonphysicalMeshGlue)
+
+   END SUBROUTINE BulkElement
+
+
+!------------------------------------------------------------------------------
+   SUBROUTINE LocalMatrix( STIFF, FORCE, Element, n, nd, nb )
 !------------------------------------------------------------------------------
      IMPLICIT NONE
 
-     REAL(KIND=dp) :: NodalPoisson(:), NodalYoung(:)
      REAL(KIND=dp), TARGET :: STIFF(:,:), FORCE(:)
      INTEGER :: n,nd,nb
-     TYPE(Element_t) :: Element
-     LOGICAL :: PlaneStress, Isotropic
+     TYPE(Element_t), POINTER :: Element
 !------------------------------------------------------------------------------
-!
      REAL(KIND=dp) :: Basis(nd)
      REAL(KIND=dp) :: dBasisdx(nd,3),detJ
 
-     REAL(KIND=dp) :: NodalLame1(n),NodalLame2(n),Lame1,Lame2, &
-                      Poisson, Young, Coeff
+     REAL(KIND=dp) :: Lame1,Lame2,Poisson,Young
 
      REAL(KIND=dp), POINTER :: A(:,:)
-     REAL(KIND=dp) :: s,u,v,w
-     INTEGER :: i,j,k,p,q,t,dim
-     LOGICAL :: stat
-     TYPE(GaussIntegrationPoints_t), TARGET :: IntegStuff
+     REAL(KIND=dp) :: s
+     INTEGER :: i,j,p,q,t
+     LOGICAL :: stat, Found
+     TYPE(GaussIntegrationPoints_t) :: IntegStuff
 
      TYPE(Nodes_t) :: Nodes
-     SAVE  Nodes
 !------------------------------------------------------------------------------
 
-     CALL GetElementNodes( Nodes )
-     dim = CoordinateSystemDimension()
-
-     Coeff = ListGetConstReal( Params,'Mass Coefficient',Stat)
-
-     IF ( PlaneStress ) THEN
-        NodalLame1(1:n) = NodalYoung(1:n) * NodalPoisson(1:n) / &
-               ((1.0d0 - NodalPoisson(1:n)**2))
-     ELSE
-        NodalLame1(1:n) = NodalYoung(1:n) * NodalPoisson(1:n) /  &
-           ((1.0d0 + NodalPoisson(1:n)) * (1.0d0 - 2.0d0*NodalPoisson(1:n)))
-     END IF
-
-     NodalLame2(1:n) = NodalYoung(1:n) / (2* (1.0d0 + NodalPoisson(1:n)))
+     CALL GetElementNodes( Nodes, Element )
 
      STIFF = 0.0d0
      FORCE = 0.0d0
@@ -440,22 +426,26 @@
      ! Now we start integrating:
      ! -------------------------
      DO t=1,IntegStuff % n
-       u = IntegStuff % u(t)
-       v = IntegStuff % v(t)
-       w = IntegStuff % w(t)
 
        ! Basis function values & derivatives at the integration point:
        !--------------------------------------------------------------
-       stat = ElementInfo( Element,Nodes, u, v, w, detJ, &
-             Basis, dBasisdx )
+       stat = ElementInfo( Element,Nodes, IntegStuff % u(t), IntegStuff % v(t), &
+             IntegStuff % w(t), detJ, Basis, dBasisdx )
 
        s = detJ * IntegStuff % s(t)
 
-       ! Lame parameters at the integration point:
-       ! -----------------------------------------
-       Lame1 = SUM( NodalLame1(1:n)*Basis(1:n) )
-       Lame2 = SUM( NodalLame2(1:n)*Basis(1:n) )
+       ! Material parameters at the integration point:
+       ! ---------------------------------------------
+       Young = ListGetElementReal( MeshYoung_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Young = ListGetElementReal( Young_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Young = 1.0_dp
 
+       Poisson = ListGetElementReal( MeshPoisson_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Poisson = ListGetElementReal( Poisson_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Poisson = 0.25_dp
+
+       Lame1 = Young * Poisson / ((1.0d0 + Poisson) * (1.0d0 - 2.0d0*Poisson))
+       Lame2 = Young / (2* (1.0d0 + Poisson))
 
        ! Loop over basis functions (of both unknowns and weights):
        ! ---------------------------------------------------------
@@ -468,7 +458,7 @@
                 A(i,i) = A(i,i) + s * Lame2 * dBasisdx(q,j) * dBasisdx(p,j)
                 A(i,j) = A(i,j) + s * Lame2 * dBasisdx(q,i) * dBasisdx(p,j)
              END DO
-             A(i,i) = A(i,i) + s * Coeff * dBasisdx(q,i) * dBasisdx(p,i)
+             A(i,i) = A(i,i) + s * MassCoeff * dBasisdx(q,i) * dBasisdx(p,i)
           END DO
        END DO
        END DO

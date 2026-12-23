@@ -71,6 +71,7 @@ SUBROUTINE FluxSolver( Model,Solver,dt,Transient )
     REAL(KIND=dp), POINTER :: Values(:)
   END TYPE FieldTable_t
   TYPE(FieldTable_t) :: Fields(8)
+  TYPE(ValueHandle_t), SAVE :: Cond_h
 
 
   CALL Info( 'FluxSolver', '-------------------------------------',Level=4 )
@@ -288,161 +289,184 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE BulkAssembly()
 !------------------------------------------------------------------------------
-
-    INTEGER :: elem,t,i,j,k,p,q,n,nd, Rank
+    INTEGER :: elem, n
     REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), FORCE(:,:)
-    TYPE(GaussIntegrationPoints_t), TARGET :: IntegStuff
-    TYPE(Nodes_t) :: Nodes
     TYPE(Element_t), POINTER :: Element
-    REAL(KIND=dp) :: weight,C(3,3),coeff,detJ,FluxAtIp(3),GradAtIp(3)
-    REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:)
-    REAL(KIND=dp), ALLOCATABLE :: LocalPotential(:)
     LOGICAL :: Found
-    TYPE(ValueList_t), POINTER :: Material
-    REAL(KIND=dp), POINTER :: Conductivity(:,:,:)=>NULL()
 
-    SAVE Conductivity, Nodes
+    IF( CalculateFlux .OR. CalculateFluxMag ) THEN
+      CALL ListInitElementKeyword( Cond_h,'Material',CondName )
+    END IF
 
-    n = 2*MAX( Solver % Mesh % MaxElementDOFs, Solver % Mesh % MaxElementNodes )
-    ALLOCATE( STIFF(n,n), FORCE(dofs,n) )
-    ALLOCATE( LocalPotential(n), Basis(n), dBasisdx(n,3) )
-
+    ! The element matrices and vectors are computed by the threads. The glueing to
+    ! the global system is done one thread at a time.
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(elem, Element)
     DO elem = 1,Solver % NumberOFActiveElements
-
-      ! Element information
-      ! ---------------------
       Element => GetActiveElement(elem)
-      Material => GetMaterial()
-      CALL GetElementNodes( Nodes )
-      nd = GetElementNOFDOFs()
-      n  = GetElementNOFNodes()
-
-      ! Integrate local stresses:
-      ! -------------------------
-      IntegStuff = GaussPoints( Element )
-      STIFF  = 0.0_dp
-      FORCE  = 0.0_dp
-
-      IF( CalculateFlux .OR. CalculateFluxMag ) THEN
-        CALL GetRealArray( Material, Conductivity, CondName, Found )
-        Rank = 0
-        IF ( Found ) Rank = GetTensorRank(Conductivity)
-
-        C = 0.0_dp
-        FluxAtIp = 0.0_dp
-        DO i=1,dim
-          C(i,i) = 1.0_dp
-        END DO
-      END IF
-
-      IF( UsePot ) THEN
-        LocalPotential(1:n) = GetReal( Material, PotName )
-      ELSE
-        CALL GetScalarLocalSolution( LocalPotential, VarName )
-      END IF
-
-      DO t=1,IntegStuff % n
-        Found = ElementInfo( Element, Nodes, IntegStuff % u(t), &
-            IntegStuff % v(t), IntegStuff % w(t), detJ, Basis, dBasisdx )
-
-        Weight = IntegStuff % s(t) * detJ
-        IF ( CSymmetry ) Weight = Weight * SUM( Basis(1:n) * Nodes % x(1:n) )
-
-        IF ( .NOT. ConstantBulkMatrixInUse ) THEN
-          DO p=1,nd
-            DO q=1,nd
-              STIFF(p,q) = STIFF(p,q) + Weight * Basis(q) * Basis(p)
-            END DO
-          END DO
-        END IF
-
-        GradAtIp(1:dim) = MATMUL( LocalPotential(1:nd), dBasisdx(1:nd,1:dim) )
-
-        IF( CalculateFlux .OR. CalculateFluxMag ) THEN
-          SELECT CASE(Rank)
-          CASE(0)
-          CASE(1)
-            DO i=1,dim
-              C(i,i) = SUM( Basis(1:n) * Conductivity(1,1,1:n) )
-            END DO
-          CASE(2)
-            DO i=1,dim
-              C(i,i) = SUM( Basis(1:n) * Conductivity(i,1,1:n) )
-            END DO
-          CASE DEFAULT
-            DO i=1,dim
-              DO j=1,dim
-                C(i,j) = SUM( Basis(1:n) * Conductivity(i,j,1:n) )
-              END DO
-            END DO
-          END SELECT
-
-          DO i=1,dim
-            FluxAtIp(i) = SUM( C(i,1:dim) * GradAtIp(1:dim) )
-          END DO
-        END IF
-
-
-        k = 0
-        IF( CalculateFlux ) THEN
-          DO i=1,dim
-            Coeff = Weight * FluxAtIp(i)
-            FORCE(i,1:nd) = FORCE(i,1:nd) - Coeff * Basis(1:nd)
-          END DO
-          k = k + dim
-        END IF
-
-        IF( CalculateGrad ) THEN
-          DO i=1,dim
-            Coeff = Weight * GradAtIp(i)
-            FORCE(k + i,1:nd) = FORCE(k + i,1:nd) + Coeff * Basis(1:nd)
-          END DO
-          k = k + dim
-        END IF
-
-        IF( CalculateFluxMag ) THEN
-          Coeff = Weight * SQRT( SUM(FluxAtIp ** 2) )
-          k = k + 1
-          FORCE(k,1:nd) = FORCE(k,1:nd) + Coeff * Basis(1:nd)
-        END IF
-
-        IF( CalculateGradMag ) THEN
-          Coeff = Weight * SQRT( SUM( GradAtIp ** 2) )
-          k = k + 1
-          FORCE(k,1:nd) = FORCE(k,1:nd) + Coeff*Basis(1:nd)
-        END IF
-
-      END DO
-
-!------------------------------------------------------------------------------
-!      Update global matrices from local matrices
-!------------------------------------------------------------------------------
-      IF ( .NOT. ConstantBulkMatrixInUse ) THEN
-        Solver % Matrix % Rhs => SaveRHS
-        CALL DefaultUpdateEquations( STIFF, FORCE(1,1:nd) )
-      END IF
-
-      DO i=1,Dofs
-        Solver % Matrix % RHS => ForceVector(:,i)
-        CALL DefaultUpdateForce( FORCE(i,1:nd) )
-      END DO
-
+      CALL BulkElement( Element )
     END DO
+    !$OMP END PARALLEL DO
 
     ! Assembly of the face terms:
     !----------------------------
 
     IF (GetLogical(GetSolverParams(),'Discontinuous Galerkin',Found)) THEN
       IF (GetLogical(GetSolverParams(),'Average Within Materials',Found)) THEN
+        n = 2*MAX( Solver % Mesh % MaxElementDOFs, Solver % Mesh % MaxElementNodes )
+        ALLOCATE( STIFF(n,n), FORCE(dofs,n) )
         FORCE = 0.0d0
         CALL AddLocalFaceTerms( STIFF, FORCE(1,:) )
+        DEALLOCATE( STIFF, FORCE )
       END IF
     END IF
 
-    DEALLOCATE( LocalPotential, STIFF, FORCE, Basis, dBasisdx )
-
 !------------------------------------------------------------------------------
   END SUBROUTINE BulkAssembly
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> The local matrix and the force vectors of a bulk element. This is called by
+!> the threads, so everything that is needed is allocated here.
+!------------------------------------------------------------------------------
+  SUBROUTINE BulkElement( Element )
+!------------------------------------------------------------------------------
+    TYPE(Element_t), POINTER :: Element
+!------------------------------------------------------------------------------
+    INTEGER :: t,i,j,k,p,q,n,nd,nm, Rank
+    REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), FORCE(:,:)
+    TYPE(GaussIntegrationPoints_t) :: IntegStuff
+    TYPE(Nodes_t) :: Nodes
+    REAL(KIND=dp) :: weight,C(3,3),coeff,detJ,FluxAtIp(3),GradAtIp(3)
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:)
+    REAL(KIND=dp), ALLOCATABLE :: LocalPotential(:)
+    REAL(KIND=dp) :: CondAtIp
+    REAL(KIND=dp), POINTER :: CondTensor(:,:)
+    LOGICAL :: Found, CondFound
+    TYPE(ValueList_t), POINTER :: Material
+!------------------------------------------------------------------------------
+    NULLIFY( CondTensor )
+
+    Material => GetMaterial(Element)
+    CALL GetElementNodes( Nodes, Element )
+    nd = GetElementNOFDOFs(Element)
+    n  = GetElementNOFNodes(Element)
+
+    nm = 2*MAX( nd, n )
+    ALLOCATE( STIFF(nm,nm), FORCE(dofs,nm), LocalPotential(nm), Basis(nm), dBasisdx(nm,3) )
+
+    ! Integrate local stresses:
+    ! -------------------------
+    IntegStuff = GaussPoints( Element )
+    STIFF  = 0.0_dp
+    FORCE  = 0.0_dp
+
+    FluxAtIp = 0.0_dp
+    C = 0.0_dp
+
+    IF( UsePot ) THEN
+      LocalPotential(1:n) = GetReal( Material, PotName, UElement = Element )
+    ELSE
+      CALL GetScalarLocalSolution( LocalPotential, VarName, UElement = Element )
+    END IF
+
+    DO t=1,IntegStuff % n
+      Found = ElementInfo( Element, Nodes, IntegStuff % u(t), &
+          IntegStuff % v(t), IntegStuff % w(t), detJ, Basis, dBasisdx )
+
+      Weight = IntegStuff % s(t) * detJ
+      IF ( CSymmetry ) Weight = Weight * SUM( Basis(1:n) * Nodes % x(1:n) )
+
+      IF ( .NOT. ConstantBulkMatrixInUse ) THEN
+        DO p=1,nd
+          DO q=1,nd
+            STIFF(p,q) = STIFF(p,q) + Weight * Basis(q) * Basis(p)
+          END DO
+        END DO
+      END IF
+
+      GradAtIp(1:dim) = MATMUL( LocalPotential(1:nd), dBasisdx(1:nd,1:dim) )
+
+      IF( CalculateFlux .OR. CalculateFluxMag ) THEN
+        ! The coefficient is a scalar (Rank=0), diagonal (Rank=1) or a full tensor.
+        C = 0.0_dp
+        CondAtIp = ListGetElementReal( Cond_h, Basis, Element, CondFound, &
+            GaussPoint = t, Rdim = Rank, Rtensor = CondTensor )
+
+        IF( .NOT. CondFound ) THEN
+          DO i=1,dim
+            C(i,i) = 1.0_dp
+          END DO
+        ELSE IF( Rank == 0 ) THEN
+          DO i=1,dim
+            C(i,i) = CondAtIp
+          END DO
+        ELSE IF( Rank == 1 ) THEN
+          DO i=1,dim
+            C(i,i) = CondTensor(i,1)
+          END DO
+        ELSE
+          DO i=1,dim
+            DO j=1,dim
+              C(i,j) = CondTensor(i,j)
+            END DO
+          END DO
+        END IF
+
+        DO i=1,dim
+          FluxAtIp(i) = SUM( C(i,1:dim) * GradAtIp(1:dim) )
+        END DO
+      END IF
+
+      k = 0
+      IF( CalculateFlux ) THEN
+        DO i=1,dim
+          Coeff = Weight * FluxAtIp(i)
+          FORCE(i,1:nd) = FORCE(i,1:nd) - Coeff * Basis(1:nd)
+        END DO
+        k = k + dim
+      END IF
+
+      IF( CalculateGrad ) THEN
+        DO i=1,dim
+          Coeff = Weight * GradAtIp(i)
+          FORCE(k + i,1:nd) = FORCE(k + i,1:nd) + Coeff * Basis(1:nd)
+        END DO
+        k = k + dim
+      END IF
+
+      IF( CalculateFluxMag ) THEN
+        Coeff = Weight * SQRT( SUM(FluxAtIp ** 2) )
+        k = k + 1
+        FORCE(k,1:nd) = FORCE(k,1:nd) + Coeff * Basis(1:nd)
+      END IF
+
+      IF( CalculateGradMag ) THEN
+        Coeff = Weight * SQRT( SUM( GradAtIp ** 2) )
+        k = k + 1
+        FORCE(k,1:nd) = FORCE(k,1:nd) + Coeff*Basis(1:nd)
+      END IF
+
+    END DO
+
+!------------------------------------------------------------------------------
+!   Update global matrices from local matrices. The right hand side vector
+!   of the global system is switched for each component.
+!------------------------------------------------------------------------------
+    !$OMP CRITICAL (FluxGlue)
+    IF ( .NOT. ConstantBulkMatrixInUse ) THEN
+      Solver % Matrix % Rhs => SaveRHS
+      CALL DefaultUpdateEquations( STIFF(1:nd,1:nd), FORCE(1,1:nd), UElement = Element )
+    END IF
+
+    DO i=1,Dofs
+      Solver % Matrix % RHS => ForceVector(:,i)
+      CALL DefaultUpdateForce( FORCE(i,1:nd), UElement = Element )
+    END DO
+    !$OMP END CRITICAL (FluxGlue)
+
+!------------------------------------------------------------------------------
+  END SUBROUTINE BulkElement
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
@@ -549,21 +573,6 @@ CONTAINS
 
 
 
-!------------------------------------------------------------------------------
-  FUNCTION GetTensorRank( Tensor ) RESULT ( Rank )
-!------------------------------------------------------------------------------
-    REAL(KIND=dp) :: Tensor(:,:,:)
-    INTEGER :: Rank
-
-    IF ( SIZE(Tensor,1) == 1 ) THEN
-      Rank = 1
-    ELSE IF ( SIZE(Tensor,2) == 1 ) THEN
-      Rank = 2
-    ELSE
-      Rank = 3
-    END IF
-!-----------------------------------------------------------------------------
-  END FUNCTION GetTensorRank
 !------------------------------------------------------------------------------
 
 

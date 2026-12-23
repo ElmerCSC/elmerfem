@@ -105,20 +105,19 @@ END SUBROUTINE MeshSolver_Init
   INTEGER, POINTER :: MeshPerm(:), StressPerm(:), MeshVeloPerm(:)
   INTEGER, ALLOCATABLE :: TPerm(:)
 
-  LOGICAL :: Isotropic = .TRUE., &
-      GotForceBC, Found, ComputeMeshVelocity, DisplaceFirst, &
+  LOGICAL :: GotForceBC, Found, ComputeMeshVelocity, DisplaceFirst, &
       SkipFirstMeshVelocity, FirstTime, &
       SkipDisplace, DoIt
   REAL(KIND=dp),ALLOCATABLE:: STIFF(:,:),&
-       LOAD(:,:),FORCE(:), ElasticModulus(:,:,:),PoissonRatio(:), &
-       Alpha(:,:), Beta(:)
+       LOAD(:,:),FORCE(:), Alpha(:,:), Beta(:)
+  TYPE(ValueHandle_t), SAVE :: Young_h, MeshYoung_h, Poisson_h, MeshPoisson_h
   INTEGER :: dim
   REAL(KIND=dp) :: at,at0
 
   ! The SAVEd work arrays are shared by all instances of this solver, so they
   ! are resized as needed. Per-instance "first call" is Solver % TimesVisited.
-  SAVE STIFF, LOAD, FORCE, MeshVelocity, MeshVeloPerm, &
-       ElasticModulus, PoissonRatio, TPerm, Alpha, Beta
+  ! STIFF, FORCE, LOAD, Alpha and Beta are used by the serial boundary loop only.
+  SAVE STIFF, LOAD, FORCE, MeshVelocity, MeshVeloPerm, TPerm, Alpha, Beta
 
 !------------------------------------------------------------------------------
 ! Get variables needed for solution
@@ -201,15 +200,13 @@ END SUBROUTINE MeshSolver_Init
   N = Solver % Mesh % MaxElementDOFs
   IF( ALLOCATED(STIFF) ) THEN
      IF( SIZE(Beta) /= N .OR. SIZE(FORCE) /= STDOFs*N ) THEN
-        DEALLOCATE(  ElasticModulus, PoissonRatio, &
-             FORCE, Alpha, Beta, STIFF, LOAD, STAT=istat )
+        DEALLOCATE( FORCE, Alpha, Beta, STIFF, LOAD, STAT=istat )
      END IF
   END IF
 
   IF ( .NOT. ALLOCATED(STIFF) ) THEN
      ALLOCATE( &
           Alpha(3,N), Beta(N), &
-          ElasticModulus( 6,6,N ), PoissonRatio( N ), &
           FORCE( STDOFs*N ), STIFF( STDOFs*N,STDOFs*N ),  &
           LOAD( 4,N ),STAT=istat )
 
@@ -239,56 +236,27 @@ END SUBROUTINE MeshSolver_Init
 
   ! In some rare case we may have contact and then we need nonlinear iterations.
   !----------------------------------------------------------------------------
+  CALL ListInitElementKeyword( MeshYoung_h,'Material','Mesh Elastic Modulus')
+  CALL ListInitElementKeyword( Young_h,'Material','Youngs Modulus')
+  CALL ListInitElementKeyword( MeshPoisson_h,'Material','Mesh Poisson Ratio')
+  CALL ListInitElementKeyword( Poisson_h,'Material','Poisson Ratio')
+
   DO iter=1,MaxIter
 
     CALL DefaultInitialize()
 
+    ! The element matrices are computed by the threads. The glueing to the global
+    ! matrix is done one thread at a time.
+    !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(t, Element, n, nd, nb)
     DO t=1,Solver % NumberOfActiveElements
-
-      IF ( RealTime() - at0 > 1.0 ) THEN
-        WRITE(Message,'(a,i3,a)' ) '   Assembly: ', INT(100.0 - 100.0 * &
-            (Solver % NumberOfActiveElements-t) / &
-            (1.0*Solver % NumberOfActiveElements)), ' % done'
-
-        CALL Info( 'MeshSolve', Message, Level=5 )
-
-        at0 = RealTime()
-      END IF
-
       Element => GetActiveElement(t)
-      nd = GetElementNOFDOFs()
-      nb = GetElementNOFBDOFs()
-      n  = GetElementNOFNodes()
-
-      Material => GetMaterial()
-
-      ElasticModulus(1,1,1:n) = GetReal( Material, &
-          'Mesh Elastic Modulus', Found )
-      IF ( .NOT. Found ) THEN
-        ElasticModulus(1,1,1:n) = GetReal( Material, &
-            'Youngs Modulus', Found )
-      END IF
-      IF ( .NOT. Found ) ElasticModulus(1,1,1:n) = 1.0d0
-
-      PoissonRatio(1:n) = GetReal( Material, &
-          'Mesh Poisson Ratio', Found )
-      IF ( .NOT. Found ) THEN
-        PoissonRatio(1:n) = GetReal( Material, &
-            'Poisson Ratio', Found )
-      END IF
-      IF ( .NOT. Found ) PoissonRatio(1:n) = 0.25d0
-
-!------------------------------------------------------------------------------
-!    Get element local stiffness & mass matrices
-!------------------------------------------------------------------------------
-      CALL LocalMatrix( STIFF, FORCE, ElasticModulus, &
-          PoissonRatio, .FALSE., Isotropic, Element, n, nd, nb )
-
-!------------------------------------------------------------------------------
-!    Update global matrices from local matrices
-!------------------------------------------------------------------------------
-      CALL DefaultUpdateEquations( STIFF, FORCE )
+      n  = GetElementNOFNodes(Element)
+      nd = GetElementNOFDOFs(Element)
+      nb = GetElementNOFBDOFs(Element)
+      CALL BulkElement( Element, n, nd, nb )
     END DO
+    !$OMP END PARALLEL DO
+
     CALL DefaultFinishBulkAssembly()
 
 
@@ -441,48 +409,52 @@ END SUBROUTINE MeshSolver_Init
   CONTAINS
 
 !------------------------------------------------------------------------------
-   SUBROUTINE LocalMatrix( STIFF,FORCE,NodalYoung, NodalPoisson, &
-              PlaneStress, Isotropic, Element,n, nd, nb )
+!> The element matrix of a bulk element. This is called by the threads, so everything that
+!> is needed is allocated here. The glueing to the global matrix is done one thread at a time.
+!------------------------------------------------------------------------------
+   SUBROUTINE BulkElement( Element, n, nd, nb )
+!------------------------------------------------------------------------------
+     TYPE(Element_t), POINTER :: Element
+     INTEGER :: n, nd, nb
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), ALLOCATABLE :: BSTIFF(:,:), BFORCE(:)
+
+     ALLOCATE( BSTIFF(dim*nd,dim*nd), BFORCE(dim*nd) )
+
+     CALL LocalMatrix( BSTIFF, BFORCE, Element, n, nd, nb )
+
+     !$OMP CRITICAL (MeshSolveGlue)
+     CALL DefaultUpdateEquations( BSTIFF, BFORCE, UElement=Element )
+     !$OMP END CRITICAL (MeshSolveGlue)
+
+   END SUBROUTINE BulkElement
+
+
+!------------------------------------------------------------------------------
+   SUBROUTINE LocalMatrix( STIFF, FORCE, Element, n, nd, nb )
 !------------------------------------------------------------------------------
      IMPLICIT NONE
 
-     REAL(KIND=dp) :: NodalPoisson(:), NodalYoung(:,:,:)
      REAL(KIND=dp), TARGET :: STIFF(:,:), FORCE(:)
-
      INTEGER :: n,nd,nb
-
-     TYPE(Element_t) :: Element
-     LOGICAL :: PlaneStress, Isotropic
+     TYPE(Element_t), POINTER :: Element
 !------------------------------------------------------------------------------
-!
      REAL(KIND=dp) :: Basis(nd)
      REAL(KIND=dp) :: dBasisdx(nd,3),detJ
 
-     REAL(KIND=dp) :: NodalLame1(n),NodalLame2(n),Lame1,Lame2, &
-                      Poisson, Young
+     REAL(KIND=dp) :: Lame1,Lame2,Poisson,Young
 
      REAL(KIND=dp), POINTER :: A(:,:)
-     REAL(KIND=dp) :: s,u,v,w
-     INTEGER :: i,j,k,p,q,t
+     REAL(KIND=dp) :: s
+     INTEGER :: i,j,p,q,t
 
-     LOGICAL :: stat
-     TYPE(GaussIntegrationPoints_t), TARGET :: IntegStuff
+     LOGICAL :: stat, Found
+     TYPE(GaussIntegrationPoints_t) :: IntegStuff
 
      TYPE(Nodes_t) :: Nodes
-     SAVE  Nodes
 !------------------------------------------------------------------------------
 
-     CALL GetElementNodes( Nodes )
-
-     IF ( PlaneStress ) THEN
-        NodalLame1(1:n) = NodalYoung(1,1,1:n) * NodalPoisson(1:n) / &
-               ((1.0d0 - NodalPoisson(1:n)**2))
-     ELSE
-        NodalLame1(1:n) = NodalYoung(1,1,1:n) * NodalPoisson(1:n) /  &
-           ((1.0d0 + NodalPoisson(1:n)) * (1.0d0 - 2.0d0*NodalPoisson(1:n)))
-     END IF
-
-     NodalLame2(1:n) = NodalYoung(1,1,1:n) / (2* (1.0d0 + NodalPoisson(1:n)))
+     CALL GetElementNodes( Nodes, Element )
 
      STIFF = 0.0d0
      FORCE = 0.0d0
@@ -494,22 +466,26 @@ END SUBROUTINE MeshSolver_Init
      ! Now we start integrating:
      ! -------------------------
      DO t=1,IntegStuff % n
-       u = IntegStuff % u(t)
-       v = IntegStuff % v(t)
-       w = IntegStuff % w(t)
 
        ! Basis function values & derivatives at the integration point:
        !--------------------------------------------------------------
-       stat = ElementInfo( Element,Nodes, u, v, w, detJ, &
-             Basis, dBasisdx )
+       stat = ElementInfo( Element,Nodes, IntegStuff % u(t), IntegStuff % v(t), &
+             IntegStuff % w(t), detJ, Basis, dBasisdx )
 
        s = detJ * IntegStuff % s(t)
 
-       ! Lame parameters at the integration point:
-       ! -----------------------------------------
-       Lame1 = SUM( NodalLame1(1:n)*Basis(1:n) )
-       Lame2 = SUM( NodalLame2(1:n)*Basis(1:n) )
+       ! Material parameters at the integration point:
+       ! ---------------------------------------------
+       Young = ListGetElementReal( MeshYoung_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Young = ListGetElementReal( Young_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Young = 1.0_dp
 
+       Poisson = ListGetElementReal( MeshPoisson_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Poisson = ListGetElementReal( Poisson_h, Basis, Element, Found, GaussPoint = t )
+       IF( .NOT. Found ) Poisson = 0.25_dp
+
+       Lame1 = Young * Poisson / ((1.0d0 + Poisson) * (1.0d0 - 2.0d0*Poisson))
+       Lame2 = Young / (2* (1.0d0 + Poisson))
 
        ! Loop over basis functions (of both unknowns and weights):
        ! ---------------------------------------------------------
