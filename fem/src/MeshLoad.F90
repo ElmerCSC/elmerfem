@@ -1043,7 +1043,8 @@ CONTAINS
 
          ! If element is of type tetrahedron and is a p element,
          ! do the Ainsworth & Coyle trick
-         IF (Element % TYPE % ElementCode == 504) CALL ConvertToACTetra(Element)
+         IF (Element % TYPE % ElementCode == 504) &
+             CALL ConvertToACTetra(Element, Mesh % ParallelInfo % GlobalDOFs)
          CALL GetRefPElementNodes( Element % Type,  Element % Type % NodeU, &
              Element % Type % NodeV, Element % Type % NodeW )
        ELSE

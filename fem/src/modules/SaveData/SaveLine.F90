@@ -567,6 +567,10 @@ CONTAINS
 
     IF(.NOT. Inside) RETURN
 
+    ! The coordinates found above refer to the nodal reference element
+    IF( isActivePElement(Element) ) &
+        CALL ConvertToPReference( Element % TYPE % ElementCode, U, V, W )
+
     stat = ElementInfo( Element, Plane, U, V, W, SqrtElementMetric, &
         Basis, dBasisdx )
 
@@ -668,6 +672,10 @@ CONTAINS
     ! Ok, we are this far so we must be inside
     Inside = .TRUE.
     u = -1.0d0 + 2.0d0 * C(2)
+
+    ! The coordinates found above refer to the nodal reference element
+    IF( isActivePElement(Element) ) &
+        CALL ConvertToPReference( Element % TYPE % ElementCode, U, V, W )
 
     stat = ElementInfo( Element, Plane, U, V, W, SqrtElementMetric, &
         Basis, dBasisdx )
@@ -1752,6 +1760,10 @@ CONTAINS
               IF( ANY( Solver % Variable % Perm( NodeIndexes) == 0 ) ) CYCLE
             END IF
 
+            ! With active p-elements ElementInfo uses all entries, so do not leave old ones
+            ElementNodes % x(n+1:) = 0.0_dp
+            ElementNodes % y(n+1:) = 0.0_dp
+            ElementNodes % z(n+1:) = 0.0_dp
             ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
             ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
             ElementNodes % z(1:n) = Mesh % Nodes % z(NodeIndexes)
@@ -1824,6 +1836,9 @@ CONTAINS
             n = CurrentElement % TYPE % NumberOfNodes
             NodeIndexes => CurrentElement % NodeIndexes
 
+            ElementNodes % x(n+1:) = 0.0_dp
+            ElementNodes % y(n+1:) = 0.0_dp
+            ElementNodes % z(n+1:) = 0.0_dp
             ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
             ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
             IF(DIM == 3) THEN
@@ -1952,6 +1967,9 @@ CONTAINS
           IF( ANY( Solver % Variable % Perm( NodeIndexes) == 0 ) ) CYCLE
         END IF
 
+        ElementNodes % x(n+1:) = 0.0_dp
+        ElementNodes % y(n+1:) = 0.0_dp
+        ElementNodes % z(n+1:) = 0.0_dp
         ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
         ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
         ElementNodes % z(1:n) = Mesh % Nodes % z(NodeIndexes)

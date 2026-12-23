@@ -1011,7 +1011,7 @@ CONTAINS
                      Basis(q) = SD_QuadBubblePBasis(i,j,u,v,direction)
                      dLBasisdx(q,1:2) = SD_dQuadBubblePBasis(i,j,u,v,direction)
                      IF (Compute2ndDerivatives) THEN
-                       ddLBasisddx(q,1:2,1:2) = SD_ddQuadBubblePBasis(i,j,u,v)
+                       ddLBasisddx(q,1:2,1:2) = SD_ddQuadBubblePBasis(i,j,u,v,direction)
                      END IF
                    ELSE
                      ! 2d element bubbles have no direction
@@ -1037,7 +1037,7 @@ CONTAINS
                      Basis(q) = QuadBubblePBasis(i,j,u,v,direction)
                      dLBasisdx(q,1:2) = dQuadBubblePBasis(i,j,u,v,direction)
                      IF (Compute2ndDerivatives) THEN
-                       ddLBasisddx(q,1:2,1:2) = ddQuadBubblePBasis(i,j,u,v)
+                       ddLBasisddx(q,1:2,1:2) = ddQuadBubblePBasis(i,j,u,v,direction)
                      END IF
                    ELSE
                      ! 2d element bubbles have no direction
@@ -1950,6 +1950,7 @@ CONTAINS
 
      INTEGER :: cdim, dim, i, j, k, l, ll, lln, ncl, ip, n, p, nb, bdofs, &
            nbp, nbq, nbdxp, allocstat, ncpad, EdgeMaxDegree, FaceMaxDegree, BodyId
+     INTEGER :: GIndexes(Element % TYPE % NumberOfNodes)
 
      TYPE(Solver_t), POINTER :: pSolver
      TYPE(Element_t), POINTER :: Parent
@@ -1985,6 +1986,12 @@ CONTAINS
            I2S(Element % TYPE % ElementCode)//' has 0 BodyId, assuming index 1')
        BodyId = 1
      END IF
+
+     ! If running in parallel use global indexing in orienting degrees of freedom,
+     ! the local order may be different in each partition (as in EvalPElementBasis)
+     GIndexes = Element % NodeIndexes
+     IF (ASSOCIATED(pSolver % Mesh % ParallelInfo % GlobalDOFs)) &
+       GIndexes = pSolver % Mesh % ParallelInfo % GlobalDOFs(GIndexes)
 
      retval = .TRUE.
      n    = Element % TYPE % NumberOfNodes
@@ -2031,7 +2038,7 @@ CONTAINS
            ! For first round of blocked loop, compute edge direction
            IF (ll==1) THEN
              IF (Element % PDefs % isEdge .AND. &
-                   Element % NodeIndexes(1)> Element % NodeIndexes(2)) THEN
+                   GIndexes(1) > GIndexes(2)) THEN
                invertBubble = .TRUE.
              ELSE
                invertBubble = .FALSE.
@@ -2083,7 +2090,7 @@ CONTAINS
              IF (Element % PDefs % isEdge) THEN
                ! Get 2D face direction
                CALL H1Basis_GetFaceDirection(Element % Type % ElementCode, &
-                     1, Element % NodeIndexes, FaceDirection)
+                     1, GIndexes, FaceDirection)
              END IF
            END IF
            IF (Element % PDefs % isEdge) THEN
@@ -2110,13 +2117,6 @@ CONTAINS
            IF (ll==1) THEN
              CALL GetElementMeshEdgeInfo(CurrentModel % Solver % Mesh, &
                    Element, EdgeDegree, EdgeDirection, EdgeMaxDegree)
-             ! The mesh edge degrees are whatever the highest-order solver on
-             ! this mesh asked for, so cap them by what THIS solver owns. Without
-             ! it a nodal solver sharing a mesh with a p:2 one silently picks up
-             ! the other's edge functions; cf. the scalar path, which caps via
-             ! GetEdgeDOFs(Element, pSolver % Def_Dofs(4,BodyId,6)).
-             EdgeDegree(1:4) = MIN(EdgeDegree(1:4), MAX(pSolver % Def_Dofs(4,BodyId,6),1))
-             EdgeMaxDegree = MAXVAL(EdgeDegree(1:4))
            END IF
 
            ! Compute basis function values
@@ -2162,7 +2162,7 @@ CONTAINS
              IF (Element % PDefs % isEdge) THEN
                ! Get 2D face direction
                CALL H1Basis_GetFaceDirection(Element % Type % ElementCode, &
-                     1,  Element % NodeIndexes,  FaceDirection)
+                     1, GIndexes, FaceDirection)
              END IF
            END IF
 
@@ -2606,11 +2606,6 @@ CONTAINS
        EdgeMaxDegree = 0
 
        IF( Mesh % MaxEdgeDofs == 0 ) THEN
-         ! EdgeDegree is INTENT(OUT): leaving it unset here is fine for callers
-         ! that only ever look at EdgeMaxDegree, but the quad path in
-         ! ElementInfoVec_ComputePElementBasis also re-derives EdgeMaxDegree
-         ! from EdgeDegree via MAXVAL, which would then taint it with stack
-         ! garbage -- explicitly zero it so that re-derivation stays correct.
          EdgeDegree(1:Element % Type % NumberOfEdges) = 0
 
        ELSE IF (Mesh % MinEdgeDOFs == Mesh % MaxEdgeDOFs) THEN
@@ -2625,11 +2620,19 @@ CONTAINS
           END DO
        END IF
 
+       ! The mesh edge degrees are whatever the highest-order solver and body on
+       ! this mesh asked for, so cap them by what THIS solver has in this body.
+       ! This is also how mGetElementDOFs and the scalar path count the edge dofs.
+       i = Element % TYPE % NumberOfEdges
+       EdgeDegree(1:i) = MIN(EdgeDegree(1:i), &
+           MAX(pSolver % Def_Dofs(Element % TYPE % ElementCode/100,BodyId,6),1))
+       EdgeMaxDegree = MAXVAL(EdgeDegree(1:i))
+
        ! Get edge directions if needed
        IF (EdgeMaxDegree > 1) THEN
          CALL H1Basis_GetEdgeDirection(Element % Type % ElementCode, &
                                        Element % Type % NumberOfEdges, &
-                                       Element % NodeIndexes, &
+                                       GIndexes, &
                                        EdgeDirection)
        END IF
      END SUBROUTINE GetElementMeshEdgeInfo
@@ -2648,7 +2651,7 @@ CONTAINS
        FaceMaxDegree = 0
 
        IF( Mesh % MaxFaceDofs == 0 ) THEN
-         CONTINUE
+         FaceDegree(1:Element % Type % NumberOfFaces) = 0
 
        ELSE IF (Mesh % MinFaceDOFs == Mesh % MaxFaceDOFs) THEN
           FaceMaxDegree = Mesh % Faces( Element % FaceIndexes(1) ) % PDefs % P
@@ -2665,11 +2668,17 @@ CONTAINS
           END DO
        END IF
 
+       ! Cap by the degree of this solver in this body, as for the edges
+       i = Element % TYPE % NumberOfFaces
+       FaceDegree(1:i) = MIN(FaceDegree(1:i), &
+           MAX(pSolver % Def_Dofs(Element % TYPE % ElementCode/100,BodyId,6),0))
+       FaceMaxDegree = MAXVAL(FaceDegree(1:i))
+
        ! Get face directions
        IF (FaceMaxDegree > 1) THEN
          CALL H1Basis_GetFaceDirection(Element % Type % ElementCode, &
                                        Element % Type % NumberOfFaces, &
-                                       Element % NodeIndexes, &
+                                       GIndexes, &
                                        FaceDirection)
        END IF
      END SUBROUTINE GetElementMeshFaceInfo

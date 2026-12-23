@@ -5753,16 +5753,20 @@ END SUBROUTINE FindNeighbourNodes
 !------------------------------------------------------------------------------
 !>  Convert tetrahedral element to Ainsworth & Coyle type tetrahedron.
 !------------------------------------------------------------------------------
-  SUBROUTINE ConvertToACTetra( Tetra )
+  SUBROUTINE ConvertToACTetra( Tetra, GlobalDOFs )
 !------------------------------------------------------------------------------
     USE PElementMaps, ONLY : getTetraEdgeMap, getTetraFaceMap
     IMPLICIT NONE
 
     TYPE(Element_t), POINTER :: Tetra  !< Tetrahedral element to convert
+    INTEGER, POINTER, OPTIONAL :: GlobalDOFs(:) !< Global node numbers: when given and associated the
+                                       !< orientation follows these, as the local order may be
+                                       !< different in each partition.
 !------------------------------------------------------------------------------
     INTEGER :: i, globalMin, globalMax, globalMinI
-    INTEGER, DIMENSION(3) :: face, globalFace
-    INTRINSIC MIN, MAX, CSHIFT
+    INTEGER, DIMENSION(3) :: face
+    INTEGER, DIMENSION(4) :: ind, gind
+    INTRINSIC CSHIFT
 
     ! Sanity check
     IF (Tetra % TYPE % ElementCode /= 504 .OR. &
@@ -5771,17 +5775,23 @@ END SUBROUTINE FindNeighbourNodes
        RETURN
     END IF
 
+    ind = Tetra % NodeIndexes(1:4)
+    gind = ind
+    IF (PRESENT(GlobalDOFs)) THEN
+      IF (ASSOCIATED(GlobalDOFs)) gind = GlobalDOFs(ind)
+    END IF
+
     ! Find global min and max vertices
-    globalMin = Tetra % NodeIndexes(1)
+    globalMin = gind(1)
     globalMinI = 1
-    globalMax = Tetra % NodeIndexes(1)
+    globalMax = gind(1)
     DO i=2,4
        ! Find min
-       IF (globalMin > Tetra % NodeIndexes(i)) THEN
-          globalMin = Tetra % NodeIndexes(i)
+       IF (globalMin > gind(i)) THEN
+          globalMin = gind(i)
           globalMinI = i
-       ELSE IF (globalMax < Tetra % NodeIndexes(i)) THEN
-          globalMax = Tetra % NodeIndexes(i)
+       ELSE IF (globalMax < gind(i)) THEN
+          globalMax = gind(i)
        END IF
     END DO
 
@@ -5791,35 +5801,25 @@ END SUBROUTINE FindNeighbourNodes
     ELSE
        face = getTetraFaceMap(1)
     END IF
-    globalFace(1:3) = Tetra % NodeIndexes(face)
 
     ! Rotate face until first local index is min global
-    DO
-       ! Check if first node matches global min node
-       IF (globalMin == globalFace(1)) EXIT
-
-       globalFace(1:3) = CSHIFT(globalFace,1)
+    DO WHILE( gind(face(1)) /= globalMin )
+       ind(face) = CSHIFT(ind(face),1)
+       gind(face) = CSHIFT(gind(face),1)
     END DO
-    ! Assign new local numbering
-    Tetra % NodeIndexes(face) = globalFace(1:3)
 
-    ! Face 3 now contains global max
+    ! Rotate face 3 (nodes 2,3,4) until node 4 is the global max
     face = getTetraFaceMap(3)
-    globalFace(1:3) = Tetra % NodeIndexes(face)
-    ! Rotate face until last local index is max global
-    DO
-       ! Check if last node matches global max node
-       IF (globalMax == globalFace(3)) EXIT
-
-       globalFace(1:3) = CSHIFT(globalFace,1)
+    DO WHILE( gind(face(3)) /= globalMax )
+       ind(face) = CSHIFT(ind(face),1)
+       gind(face) = CSHIFT(gind(face),1)
     END DO
-    ! Assign new local numbering
-    Tetra % NodeIndexes(face) = globalFace(1:3)
+    Tetra % NodeIndexes(1:4) = ind
 
-    ! Set AC tetra type
-    IF (Tetra % NodeIndexes(2) < Tetra % NodeIndexes(3)) THEN
+    ! Set AC type
+    IF (gind(2) < gind(3)) THEN
        Tetra % PDefs % TetraType = 1
-    ELSE IF (Tetra % NodeIndexes(3) < Tetra % NodeIndexes(2)) THEN
+    ELSE IF (gind(3) < gind(2)) THEN
        Tetra % PDefs % TetraType = 2
     ELSE
        CALL Fatal('MeshUtils::ConvertToACTetra','Corrupt element type')

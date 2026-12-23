@@ -3779,12 +3779,14 @@ CONTAINS
         PiolaVersion, PElem, NeedDerBasis, Stat, UseGivenNode, IsGrad, IsDiv, &
         IsEigen, IsModes
     INTEGER :: i1,i2,ii,i,j,k,l,comps, n, n2, nd, np, NoEigenValues, NoConstraintModes, iMode
-    INTEGER, TARGET :: DGIndexes(27), Indexes(100), DofIndexes(100), NodeIndex(1)
+    INTEGER, TARGET :: DGIndexes(27), NodeIndex(1), &
+        Indexes(MAX(100,Mesh % MaxElementDOFs)), DofIndexes(MAX(100,Mesh % MaxElementDOFs))
     INTEGER, POINTER :: pToIndexes(:)
     REAL(KIND=dp) :: u,v,w,detJ
     TYPE(Nodes_t), SAVE :: Nodes
     INTEGER :: lr
-    REAL(KIND=dp), TARGET :: Basis(100),dBasisdx(100,3),NodeBasis(1)
+    REAL(KIND=dp), TARGET :: Basis(MAX(100,Mesh % MaxElementDOFs)), &
+        dBasisdx(MAX(100,Mesh % MaxElementDOFs),3), NodeBasis(1)
     REAL(KIND=dp) :: WBasis(54,3),RotWBasis(54,3)
     REAL(KIND=dp), ALLOCATABLE, SAVE :: fdg(:), fip(:)
     REAL(KIND=dp), POINTER :: pToBasis(:)
@@ -3987,7 +3989,10 @@ CONTAINS
           !CALL CopyElementNodesFromMesh(Nodes,Mesh,n2,Element2 % NodeIndexes)
           PtoIndexes => Indexes
           CALL CopyElementNodesFromMesh(Nodes,Mesh,nd,pToIndexes)
-          CALL ConvertToPReference(Element2 % TYPE % ElementCode,u,v,w)
+          ! The local coordinates (from GaussPoints, PointInElement,...) already refer to
+          ! the p-reference element if the calling solver has active p-elements.
+          IF( .NOT. isActivePElement(Element2) ) &
+              CALL ConvertToPReference(Element2 % TYPE % ElementCode,u,v,w)
           IF( NeedDerBasis ) THEN
             stat = ElementInfo( Element2, Nodes, u, v, w, detJ, Basis, dBasisdx, &
                 USolver = Var % Solver )

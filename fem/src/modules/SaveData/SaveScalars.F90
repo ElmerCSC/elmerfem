@@ -136,7 +136,7 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
 !------------------------------------------------------------------------------
 ! Local variables
 !------------------------------------------------------------------------------
-  TYPE(Solver_t), POINTER :: ParSolver
+  TYPE(Solver_t), POINTER :: ParSolver, SavedSolver => NULL()
   TYPE(ValueList_t), POINTER :: Params
   TYPE(ValueListEntry_t), POINTER :: Lst
   TYPE(Variable_t), POINTER :: Var, OldVar, Var2, Var3
@@ -825,7 +825,9 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
           'int variance','volume','potential energy','diffusive energy','convective energy')
 
         IF( MaskOper ) CALL CreateNodeMask()
+        CALL UseSolverOfVariable(Var)
         Val = BulkIntegrals(Var, Oper, GotCoeff, CoefficientName)
+        CALL RestoreSolver()
         IF(GotCoeff) THEN
           SaveName = TRIM(SaveName)//' with '//TRIM(CoefficientName)
         END IF
@@ -861,7 +863,8 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
       CASE ('boundary int','boundary int mean','area','diffusive flux','convective flux')
 
         IF( .NOT. ANY( ActiveBC ) ) THEN
-          CALL Fatal(Caller,'No flag > '//TRIM(MaskName)// &
+          ! The integrals over the polylines do not need any boundary
+          IF( NoLines == 0 ) CALL Fatal(Caller,'No flag > '//TRIM(MaskName)// &
               '< active for operator: '// TRIM(Oper))
         ELSE
           BoundaryHits = 0
@@ -872,8 +875,10 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
             Maximum = -HUGE(Maximum)
           END IF
 
+          CALL UseSolverOfVariable(Var)
           CALL BoundaryIntegrals(Var, Oper, GotCoeff, CoefficientName,&
               BoundaryFluxes,BoundaryAreas,BoundaryHits)
+          CALL RestoreSolver()
 
           DO j=1,Model % NumberOfBCs
             IF( ActiveBC(j) ) THEN
@@ -908,12 +913,16 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
           BoundaryFluxes = 0.0_dp
           BoundaryAreas = 0.0_dp
 
+          CALL UseSolverOfVariable(Var)
           CALL PolylineIntegrals(Var, Oper, GotCoeff, CoefficientName,&
               BoundaryFluxes,BoundaryAreas, BoundaryHits)
+          CALL RestoreSolver()
 
           DO j=1,NoLines
             IF( TRIM(Oper) == 'boundary int mean' ) THEN
-              IF( BoundaryHits(j) > 0 ) THEN
+              IF( IsParallel .AND. ParallelReduce ) THEN
+                CALL Warn(Caller,'Operator > boundary int mean < not implemented in parallel!')
+              ELSE IF( BoundaryHits(j) > 0 ) THEN
                 BoundaryFluxes(j) = BoundaryFluxes(j) / BoundaryAreas(j)
               END IF
             END IF
@@ -1956,7 +1965,6 @@ CONTAINS
 
     INTEGER :: t
     TYPE(Element_t), POINTER :: Element
-    TYPE(ValueList_t), POINTER :: MaskList
 
     IF(.NOT. MaskOper ) RETURN
 
@@ -1981,22 +1989,7 @@ CONTAINS
         NodeIndexes => Element % NodeIndexes
       END IF
 
-      ! If we are masking operators with correct (body, body force, or material) then do it here
-      IF( BodyOper ) THEN
-        MaskList => GetBodyParams( Element )
-        IF(.NOT. ASSOCIATED(MaskList)) CYCLE
-      ELSE IF( BodyForceOper ) THEN
-        MaskList => GetBodyForce( Element, GotIt )
-        IF( .NOT. GotIt ) CYCLE
-      ELSE IF( MaterialOper ) THEN
-        MaskList => GetMaterial( Element, GotIt )
-        IF(.NOT. GotIt ) CYCLE
-      ELSE
-        CALL Fatal('MaskNodes','Unknown mask strategy')
-      END IF
-      IF( ListGetLogical( MaskList, MaskName, GotIt ) ) THEN
-        NodeMask(NodeIndexes(1:n)) = .TRUE.
-      END IF
+      IF( ElementInMask( Element ) ) NodeMask(NodeIndexes(1:n)) = .TRUE.
     END DO
 
     t = COUNT( NodeMask )
@@ -2004,6 +1997,29 @@ CONTAINS
         //I2S(t),Level=12)
 
   END SUBROUTINE CreateNodeMask
+
+
+  !> If we are masking operators with correct (body, body force, or material) then do it here
+  FUNCTION ElementInMask( Element ) RESULT ( InMask )
+    TYPE(Element_t), POINTER :: Element
+    LOGICAL :: InMask
+    TYPE(ValueList_t), POINTER :: MaskList
+
+    InMask = .FALSE.
+    IF( BodyOper ) THEN
+      MaskList => GetBodyParams( Element )
+      IF(.NOT. ASSOCIATED(MaskList)) RETURN
+    ELSE IF( BodyForceOper ) THEN
+      MaskList => GetBodyForce( Element, GotIt )
+      IF( .NOT. GotIt ) RETURN
+    ELSE IF( MaterialOper ) THEN
+      MaskList => GetMaterial( Element, GotIt )
+      IF(.NOT. GotIt ) RETURN
+    ELSE
+      CALL Fatal('MaskNodes','Unknown mask strategy')
+    END IF
+    InMask = ListGetLogical( MaskList, MaskName, GotIt )
+  END FUNCTION ElementInMask
 
 
 
@@ -2020,6 +2036,10 @@ CONTAINS
     INTEGER :: Nonodes, i, j, k, l, NoDofs, sumi
     TYPE(NeighbourList_t), POINTER :: nlist(:)
     INTEGER, POINTER :: PPerm(:)
+    LOGICAL :: Sampled
+    INTEGER :: t, npoints
+    TYPE(Element_t), POINTER :: Element
+    REAL(KIND=dp), ALLOCATABLE :: xs(:)
 
     CALL Info(Caller,'Computing operator: '//TRIM(OperName),Level=12)
 
@@ -2082,6 +2102,14 @@ CONTAINS
       LastInd = NoNodes
     END IF
 
+    ! The extreme values of a p-element field are found from the values at the nodes and at
+    ! sampling points in the elements, not from the coefficients of the p-basis.
+    Sampled = .FALSE.
+    SELECT CASE(OperName)
+    CASE('max','min','range','max abs','min abs')
+      IF(.NOT. PRESENT( NodalOper ) ) Sampled = IsPField(Var)
+    END SELECT
+    IF( Sampled ) LastInd = MIN( LastInd, Mesh % NumberOfNodes )
 
     DO i=FirstInd,LastInd
       IF( MaskOper ) THEN
@@ -2126,6 +2154,35 @@ CONTAINS
         IF(ABS(x) < ABS(AbsMinimum) ) AbsMinimum = x
       END IF
     END DO
+
+    IF( Sampled ) THEN
+      CALL UseSolverOfVariable(Var)
+      l = sumi
+      DO t = 1, Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
+        ! The boundary elements are needed only for fields living just there
+        IF( t == Mesh % NumberOfBulkElements + 1 .AND. sumi > l ) EXIT
+
+        Element => Mesh % Elements(t)
+        Model % CurrentElement => Element
+        IF( ANY( Var % Perm( Element % NodeIndexes ) == 0 ) ) CYCLE
+        IF( MaskOper ) THEN
+          IF( .NOT. ElementInMask( Element ) ) CYCLE
+        END IF
+
+        CALL SampleElement(Var, Element, npoints, xs)
+        sumi = sumi + npoints
+        DO i=1,npoints
+          x = xs(i)
+          IF( PosOper .AND. x < 0 ) CYCLE
+          IF( NegOper .AND. x > 0 ) CYCLE
+          Maximum = MAX(x,Maximum)
+          Minimum = MIN(x,Minimum)
+          IF(ABS(x) > ABS(AbsMaximum) ) AbsMaximum = x
+          IF(ABS(x) < ABS(AbsMinimum) ) AbsMinimum = x
+        END DO
+      END DO
+      CALL RestoreSolver()
+    END IF
 
     ! These operators cannot be done in parallel afterwards, since they are more complex
     ! than 'min','max', or 'sum'
@@ -2315,6 +2372,146 @@ CONTAINS
 
 !------------------------------------------------------------------------------
 
+  !> The values of a p-element field are directly available only at the nodes, the other
+  !> dofs being coefficients of the edge, face and bubble functions. Evaluate the field at
+  !> a lattice of points in the element, for finding the extreme values.
+  !> To be called between UseSolverOfVariable and RestoreSolver.
+  SUBROUTINE SampleElement(Var, Element, npoints, x)
+    TYPE(Variable_t), POINTER :: Var
+    TYPE(Element_t), POINTER :: Element
+    INTEGER :: npoints
+    REAL(KIND=dp), ALLOCATABLE :: x(:)
+
+    INTEGER :: i, j, k, m, nc, No, family
+    REAL(KIND=dp) :: h, Corner(3,8), Vals(100)
+    REAL(KIND=dp), ALLOCATABLE :: uvw(:,:)
+
+    npoints = 0
+    IF( .NOT. isActivePElement(Element) ) RETURN
+
+    ! Have p+1 points on each edge, but at least the midpoint. The last point is the center,
+    ! where the lowest bubble has its maximum.
+    m = MAX(2, MAXVAL(Var % Solver % Def_Dofs(:,:,6)))
+    h = 1.0_dp / m
+    ALLOCATE( uvw(3,(m+1)**3+1) )
+    uvw = 0.0_dp
+
+    ! The number of corners
+    family = Element % TYPE % ElementCode / 100
+    nc = family
+    IF( family >= 5 .AND. family <= 7 ) nc = family-1
+    Corner(1,1:nc) = Element % TYPE % NodeU(1:nc)
+    Corner(2,1:nc) = Element % TYPE % NodeV(1:nc)
+    Corner(3,1:nc) = Element % TYPE % NodeW(1:nc)
+
+    SELECT CASE( family )
+    CASE(2,4,8)
+      DO k=0,MERGE(m,0,family==8)
+        DO j=0,MERGE(m,0,family>=4)
+          DO i=0,m
+            npoints = npoints + 1
+            uvw(1,npoints) = 2*i*h-1
+            IF(family >= 4) uvw(2,npoints) = 2*j*h-1
+            IF(family == 8) uvw(3,npoints) = 2*k*h-1
+          END DO
+        END DO
+      END DO
+    CASE(3,7)
+      DO k=0,MERGE(m,0,family==7)
+        DO j=0,m
+          DO i=0,m-j
+            npoints = npoints + 1
+            uvw(:,npoints) = MATMUL( Corner(:,1:3), [(m-i-j)*h, i*h, j*h] )
+            IF(family == 7) uvw(3,npoints) = 2*k*h-1
+          END DO
+        END DO
+      END DO
+    CASE(5)
+      DO k=0,m
+        DO j=0,m-k
+          DO i=0,m-k-j
+            npoints = npoints + 1
+            uvw(:,npoints) = MATMUL( Corner(:,1:4), [(m-i-j-k)*h, i*h, j*h, k*h] )
+          END DO
+        END DO
+      END DO
+    CASE(6)
+      ! The basis is singular at the apex, which is a node anyway
+      DO k=0,m-1
+        DO j=0,m
+          DO i=0,m
+            npoints = npoints + 1
+            uvw(1,npoints) = (1-k*h)*(2*i*h-1)
+            uvw(2,npoints) = (1-k*h)*(2*j*h-1)
+            uvw(3,npoints) = k*h*Corner(3,5)
+          END DO
+        END DO
+      END DO
+    CASE DEFAULT
+      RETURN
+    END SELECT
+    npoints = npoints + 1
+    uvw(:,npoints) = SUM( Corner(:,1:nc), 2 ) / nc
+
+    IF( ALLOCATED(x) ) THEN
+      IF( SIZE(x) < npoints ) DEALLOCATE(x)
+    END IF
+    IF( .NOT. ALLOCATED(x) ) ALLOCATE( x(SIZE(uvw,2)) )
+
+    DO i=1,npoints
+      No = 0
+      Vals(1) = 0.0_dp
+      CALL EvaluateVariableAtGivenPoint(No,Vals,Mesh,Var,Element=Element,LocalCoord=uvw(:,i))
+      IF(No > 1) THEN
+        x(i) = SQRT(SUM(Vals(1:No)**2))
+      ELSE
+        x(i) = Vals(1)
+      END IF
+    END DO
+  END SUBROUTINE SampleElement
+
+  !> Is this a field with p-element dofs, the extreme values of which must be sampled?
+  FUNCTION IsPField(Var) RESULT(pField)
+    TYPE(Variable_t), POINTER :: Var
+    LOGICAL :: pField
+
+    pField = .FALSE.
+    IF(.NOT. ASSOCIATED(Var)) RETURN
+    IF(.NOT. ASSOCIATED(Var % Solver)) RETURN
+    IF(.NOT. ASSOCIATED(Var % Perm)) RETURN
+    IF(Var % TYPE /= Variable_on_nodes) RETURN
+    IF(.NOT. ASSOCIATED(Var % Solver % Mesh, Mesh)) RETURN
+    IF(SIZE(Var % Perm) <= Mesh % NumberOfNodes) RETURN
+    IF(.NOT. isActivePSolver(Var % Solver)) RETURN
+    pField = ANY(Var % Perm(Mesh % NumberOfNodes+1:) > 0)
+  END FUNCTION IsPField
+
+  !> The p-elements may be active only for the solver of the variable, when "Element" is
+  !> given in its Solver section. The current solver defines the Gauss points and the
+  !> reference element, so integrate a p-element field as if we were in that solver.
+  SUBROUTINE UseSolverOfVariable(Var)
+    TYPE(Variable_t), POINTER :: Var
+
+    IF(.NOT. ASSOCIATED(Var)) RETURN
+    IF(.NOT. ASSOCIATED(Var % Solver)) RETURN
+    IF(.NOT. ASSOCIATED(Var % Solver % Mesh, Mesh)) RETURN
+    IF(.NOT. isActivePSolver(Var % Solver)) RETURN
+
+    ! In nested calls remember the original solver
+    IF(.NOT. ASSOCIATED(SavedSolver)) SavedSolver => CurrentModel % Solver
+    CurrentModel % Solver => Var % Solver
+    CALL SwapRefElemNodes(.TRUE.)
+  END SUBROUTINE UseSolverOfVariable
+
+  SUBROUTINE RestoreSolver()
+    IF(.NOT. ASSOCIATED(SavedSolver)) RETURN
+    CurrentModel % Solver => SavedSolver
+    CALL SwapRefElemNodes(isActivePSolver(SavedSolver))
+    SavedSolver => NULL()
+  END SUBROUTINE RestoreSolver
+
+!------------------------------------------------------------------------------
+
   FUNCTION BulkIntegrals(Var, OperName, GotCoeff, CoeffName) RESULT (operx)
     TYPE(Variable_t), POINTER :: Var
     CHARACTER(LEN=MAX_NAME_LEN) :: OperName, CoeffName
@@ -2464,7 +2661,7 @@ CONTAINS
         END IF
 
         coeff = SUM( EnergyCoeff(1:n) * Basis(1:n))
-        vol =  coeff * vol + S
+        vol = vol + coeff * S
 
         uvw(1)=u;uvw(2)=v;uvw(3)=w;
 
@@ -2628,7 +2825,8 @@ CONTAINS
     REAL(KIND=dp) :: LocalVectorSolution(MAX(4,Var % Dofs),MAX(35,Mesh % MaxElementDOFs)), &
         LocalVeloSolution(4,MAX(35,Mesh % MaxElementDOFs))
 
-    LOGICAL :: Stat, Permutated
+    LOGICAL :: Stat, Permutated, PField
+    REAL(KIND=dp) :: uvw(3), Vals(100)
     INTEGER :: i,j,k,p,q,DIM,bc,NoDofs,pn,hits,istat
     TYPE(GaussIntegrationPoints_t) :: IntegStuff
     TYPE(Nodes_t) :: ParentNodes
@@ -2665,6 +2863,7 @@ CONTAINS
       IF( ASSOCIATED( Var3 ) ) NoDofs = 3
     END IF
 
+    VeloVar => NULL()
     SELECT CASE(OperName)
 
       CASE('diffusive flux')
@@ -2691,6 +2890,16 @@ CONTAINS
       CALL Warn(Caller,'Unknown statistical OPERATOR')
 
     END SELECT
+
+    ! For a p-element field the nodal values are not enough to define the field
+    PField = .FALSE.
+    IF( OperName /= 'area' .AND. OperName /= 'diffusive flux' ) THEN
+      PField = IsPField(Var)
+      IF( .NOT. PField .AND. OperName == 'convective flux' .AND. NoDofs == 1 ) THEN
+        PField = IsPField(VeloVar)
+        IF( PField ) CALL UseSolverOfVariable(VeloVar)
+      END IF
+    END IF
 
     fluxes = 0.0_dp
     areas = 0.0_dp
@@ -2890,7 +3099,16 @@ CONTAINS
 
         CASE ('area','boundary int','boundary int mean')
            IF(GotCoeff) THEN
-             i = ListGetInteger( Model % Bodies(Element % BodyId) % Values, 'Material', &
+             ! An ordinary boundary element has no body, use that of the parent
+             j = Element % BodyId
+             IF( j <= 0 ) THEN
+               Parent => Element % BoundaryInfo % Left
+               IF(.NOT. ASSOCIATED( Parent ) ) Parent => Element % BoundaryInfo % Right
+               IF(.NOT. ASSOCIATED( Parent ) ) CALL Fatal( Caller,&
+                   'No parent element to give the coefficient for boundary integral' )
+               j = Parent % BodyId
+             END IF
+             i = ListGetInteger( Model % Bodies(j) % Values, 'Material', &
                  minv=1, maxv=Model % NumberOFMaterials )
              Material => Model % Materials(i) % Values
              EnergyCoeff(1:n) = ListGetReal( Material, CoeffName, n, NodeIndexes )
@@ -2966,7 +3184,24 @@ CONTAINS
             Normal = NormalVector( Element,ElementNodes,u,v,.TRUE. )
             coeff = SUM( EnergyCoeff(1:n) * Basis(1:n))
 
-            IF(NoDofs == 1) THEN
+            IF(PField) THEN
+              uvw = [u,v,w]
+              k = 0
+              IF(NoDofs == 1) THEN
+                CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Element,LocalCoord=uvw)
+                func = Vals(1)
+                k = 0
+                CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,VeloVar,Element=Element,LocalCoord=uvw)
+                Flow(1:DIM) = coeff * func * Vals(1:DIM)
+              ELSE
+                IF( ComponentVar ) THEN
+                  CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Var2,Var3,Element=Element,LocalCoord=uvw)
+                ELSE
+                  CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Element,LocalCoord=uvw)
+                END IF
+                Flow(1:DIM) = coeff * Vals(1:DIM)
+              END IF
+            ELSE IF(NoDofs == 1) THEN
               DO j=1,DIM
                 Flow(j) = coeff * SUM(LocalVectorSolution(1,1:n) * LocalVeloSolution(j,1:n)*Basis(1:n))
               END DO
@@ -2993,7 +3228,19 @@ CONTAINS
 
             coeff = SUM( EnergyCoeff(1:n) * Basis(1:n))
 
-            IF(NoDofs == 1) THEN
+            IF(PField) THEN
+              uvw = [u,v,w]
+              k = 0
+              CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Element,LocalCoord=uvw)
+              IF(NoDofs == 1) THEN
+                flux = coeff * Vals(1)
+              ELSE
+                flux = coeff * SQRT( SUM( Vals(1:NoDofs)**2 ) )
+              END IF
+              IF( PosOper ) flux = MAX( flux, 0.0_dp )
+              IF( NegOper ) flux = MIN( flux, 0.0_dp )
+              fluxes(bc) = fluxes(bc) + s * flux
+            ELSE IF(NoDofs == 1) THEN
               func = SUM( LocalVectorSolution(1,1:n) * Basis(1:n) )
               flux = coeff * func
               IF( PosOper ) flux = MAX( flux, 0.0_dp )
@@ -3049,7 +3296,10 @@ CONTAINS
     LOGICAL :: Stat, Permutated, NodalVar
     INTEGER :: i,j,j2,k,p,q,t,DIM,bc,n,nd,hits,istat
     INTEGER :: tmpDofs
-    INTEGER, TARGET :: Indexes(100)
+    INTEGER, TARGET :: Indexes(MAX(100,Mesh % MaxElementDOFs))
+    LOGICAL :: Sampled
+    INTEGER :: npoints
+    REAL(KIND=dp), ALLOCATABLE :: xs(:)
 
     IF( ASSOCIATED( Var % Perm ) ) THEN
       n = SIZE( Var % Perm )
@@ -3075,8 +3325,12 @@ CONTAINS
       fluxes = HUGE( val )
       FindMinMax = .TRUE.
 
-    CASE('boundary max','boundary max abs')
+    CASE('boundary max')
       fluxes = -HUGE( val )
+      FindMinMax = .TRUE.
+
+    CASE('boundary max abs')
+      fluxes = 0.0_dp
       FindMinMax = .TRUE.
 
     CASE DEFAULT
@@ -3084,6 +3338,11 @@ CONTAINS
 
     END SELECT
 
+
+    ! The extreme values are not found from the coefficients of the p-basis
+    Sampled = .FALSE.
+    IF( FindMinMax ) Sampled = IsPField(Var)
+    IF( Sampled ) CALL UseSolverOfVariable(Var)
 
     DO t = Mesh % NumberOfBulkElements+1, Mesh % NumberOfBulkElements &
         + Mesh % NumberOfBoundaryElements
@@ -3105,6 +3364,7 @@ CONTAINS
         END IF
         NodeIndexes => Indexes
         NodalVar = .FALSE.
+        IF( Sampled ) nd = n
       END IF
 
       DO bc=1, Model % NumberOfBCs
@@ -3113,6 +3373,15 @@ CONTAINS
         IF(.NOT. ListGetLogical(Model % BCs(bc) % Values, MaskName, gotIt ) ) CYCLE
 
         hits = hits + 1
+
+        IF( Sampled ) THEN
+          IF( ALL( Var % Perm( Element % NodeIndexes ) > 0 ) ) THEN
+            CALL SampleElement(Var, Element, npoints, xs)
+            DO i=1,npoints
+              CALL UpdateMinMax( OperName, xs(i), fluxes(1) )
+            END DO
+          END IF
+        END IF
 
         DO i=1,nd
           j = NodeIndexes(i)
@@ -3139,28 +3408,14 @@ CONTAINS
           ELSE
             val = 0.0_dp
             DO k=1,NoDofs
-              val = val + Var % Values(NoDofs*(j2-1)+k)
+              val = val + Var % Values(NoDofs*(j2-1)+k)**2
             END DO
             val = SQRT( val )
           END IF
 
 
           IF(FindMinMax) THEN
-            SELECT CASE(OperName)
-
-            CASE('boundary min')
-              fluxes(1) = MIN( val, fluxes(1) )
-
-            CASE('boundary max')
-              fluxes(1) = MAX( val, fluxes(1) )
-
-            CASE('boundary min abs')
-              IF(ABS(fluxes(1)) < ABS( val )) fluxes(1) = val
-
-            CASE('boundary max abs')
-              IF(ABS(fluxes(1)) > ABS( val )) fluxes(1) = val
-
-            END SELECT
+            CALL UpdateMinMax( OperName, val, fluxes(1) )
           ELSE
             fluxes(1) = fluxes(1) + val
           END IF
@@ -3172,6 +3427,8 @@ CONTAINS
     END DO
 
 
+    IF( Sampled ) CALL RestoreSolver()
+
     SELECT CASE(OperName)
 
     CASE('boundary dofs')
@@ -3180,6 +3437,23 @@ CONTAINS
     END SELECT
 
   END SUBROUTINE BoundaryStatistics
+
+  !> Update the extreme value of a "boundary min" etc. operator
+  SUBROUTINE UpdateMinMax(OperName, val, extreme)
+    CHARACTER(LEN=*) :: OperName
+    REAL(KIND=dp) :: val, extreme
+
+    SELECT CASE(OperName)
+    CASE('boundary min')
+      extreme = MIN( val, extreme )
+    CASE('boundary max')
+      extreme = MAX( val, extreme )
+    CASE('boundary min abs')
+      IF(ABS(val) < ABS(extreme)) extreme = val
+    CASE('boundary max abs')
+      IF(ABS(val) > ABS(extreme)) extreme = val
+    END SELECT
+  END SUBROUTINE UpdateMinMax
 
 
 !------------------------------------------------------------------------------
@@ -3194,95 +3468,93 @@ CONTAINS
     REAL(KIND=dp) :: fluxes(:),areas(:)
     INTEGER :: fluxescomputed(:)
 
-    INTEGER :: t
-    TYPE(Element_t), TARGET :: SideElement
-    TYPE(Element_t), POINTER :: Element, Parent
+    TYPE(Variable_t), POINTER :: VeloVar
+    TYPE(Element_t), POINTER :: Parent
     TYPE(ValueList_t), POINTER :: Material
-    REAL(KIND=dp) :: LocalCoordinates(3),Point(3)
-    REAL(KIND=dp) :: Basis(Model % MaxElementNodes),ParentBasis(Model % MaxElementNodes),&
-        EnergyTensor(3,3,Model % MaxElementNodes),&
-        EnergyCoeff(Model % MaxElementNodes)
-    REAL(KIND=dp) :: DetJ,U,V,W,up,vp,wp,S,A,L,C(3,3),x,y,z,dx,dy,dz,ds,dsmax,Grad(3)
-    REAL(KIND=dp) :: func, coeff, Normal(3), Flow(3), x0, y0, z0, pos(2), flux
-    REAL(KIND=DP), POINTER :: Pwrk(:,:,:) => Null()
-    INTEGER, POINTER :: ParentIndexes(:), PermIndexes(:), SideIndexes(:), OnLine(:,:)
-
-    LOGICAL :: Stat, Permutated, Inside
-    INTEGER :: i,j,k,p,q,DIM,bc,NoDofs,pn,Line, NoSides, Side, NodeNumber, LineNode(2), istat
+    REAL(KIND=dp) :: ParentBasis(Model % MaxElementNodes), Vals(100), &
+        EnergyTensor(3,3,Model % MaxElementNodes), EnergyCoeff(Model % MaxElementNodes)
+    REAL(KIND=dp) :: LineStart(3), LineVec(3), LineLen, Normal(3), Point(3), uvw(3), &
+        Grad(3), Flow(3), DetJ, t0, t1, s, coeff, flux
+    REAL(KIND=DP), POINTER :: Pwrk(:,:,:)
+    INTEGER, POINTER :: ParentIndexes(:), PermIndexes(:)
+    INTEGER, ALLOCATABLE :: OnLine(:,:)
+    LOGICAL :: Stat, GotIt
+    INTEGER :: t,i,j,k,DIM,NoDofs,pn,np,Line,NoSides,Side
     TYPE(GaussIntegrationPoints_t) :: IntegStuff
-    TYPE(Nodes_t) :: ParentNodes, LineNodes, SideNodes
+    TYPE(Nodes_t), SAVE :: ParentNodes
 
+    CALL Info('PolylineIntegrals','OPERATOR: '//TRIM(OperName),Level=8)
 
-    n = Model % MaxElementNodes
     DIM = CoordinateSystemDimension()
 
-    ALLOCATE(PermIndexes(n), &
-      SideNodes % x(n), SideNodes % y(n), SideNodes % z(n), SideIndexes(n), &
-      LineNodes % x(n), LineNodes % y(n), LineNodes % z(n), &
-      OnLine(Mesh % NumberOfNodes,2), STAT=istat )
-    IF( istat /= 0 ) CALL Fatal('PolylineIntegrals','Memory allocation error')
-
-
-    CALL Info('PolylineIntegrals','OPERATOR: '//TRIM(OperName))
-
+    fluxes = 0.0_dp
     areas = 0.0_dp
-    coeff = 1.0_dp
 
     NoDofs = Var % Dofs
-    IF( OperName == 'area' ) THEN
-      Permutated = .FALSE.
-    ELSE
-      Permutated = ASSOCIATED(Var % Perm)
-    END IF
+    VeloVar => NULL()
 
-    DO i=1,3
-      EnergyTensor(i,i,:) = 1.0d0
-    END DO
+    ! A vector given by its components, as in BoundaryIntegrals
+    IF( ComponentVar .AND. NoDofs == 1 .AND. OperName == 'convective flux' ) THEN
+      IF( ASSOCIATED( Var2 ) ) NoDofs = 2
+      IF( ASSOCIATED( Var3 ) ) NoDofs = 3
+    END IF
 
     SELECT CASE(OperName)
 
-      CASE('diffusive flux')
+    CASE('diffusive flux')
       IF(NoDofs /= 1) THEN
         CALL Warn(Caller,'diffusive flux & NoDofs /= 1?')
         RETURN
       END IF
 
-      CASE ('convective flux')
-      IF(NoDofs /= 1 .AND. NoDofs < DIM) THEN
+    CASE ('convective flux')
+      IF(NoDofs == 1) THEN
+        VeloVar => VariableGet( Mesh % Variables,'Flow Solution')
+        IF( .NOT. ASSOCIATED( VeloVar ) ) THEN
+          CALL Fatal(Caller,'For convective flux of a scalar we need the convective field!')
+        END IF
+      ELSE IF(NoDofs < DIM) THEN
         CALL Warn(Caller,'convective flux & NoDofs < DIM?')
         RETURN
       END IF
 
-      CASE ('area','boundary int','boundary int mean')
+    CASE ('area','boundary int','boundary int mean')
 
     CASE DEFAULT
       CALL Warn(Caller,'Unknown physical operator')
+      RETURN
 
     END SELECT
 
-    DIM = CoordinateSystemDimension()
-    IF(DIM < 3) THEN
-      LineNodes % z = 0.0d0
-      SideNodes % z(1:2) = 0.0d0
-    END IF
-
-    fluxes = 0.0d0
-    SideElement % TYPE => GetElementType( 202, .FALSE.)
-    SideElement % Bdofs = 0
-    Element => SideElement
+    ALLOCATE( OnLine(Mesh % NumberOfNodes,2) )
 
 !   /* Go through the line segments */
     DO Line = 1,NoLines
 
-      LineNodes % x(1:2) = LineCoordinates(2*Line-1:2*Line,1)
-      LineNodes % y(1:2) = LineCoordinates(2*Line-1:2*Line,2)
-      IF(DIM == 3) LineNodes % z(1:2) = LineCoordinates(2*Line-1:2*Line,3)
+      LineStart = 0.0_dp
+      LineVec = 0.0_dp
+      k = MIN(3,SIZE(LineCoordinates,2))
+      LineStart(1:k) = LineCoordinates(2*Line-1,1:k)
+      LineVec(1:k) = LineCoordinates(2*Line,1:k) - LineStart(1:k)
+      LineLen = SQRT(SUM(LineVec**2))
+      IF( LineLen < TINY(LineLen) ) CYCLE
+
+      ! The normal points to the right when going from the 1st to the 2nd point
+      Normal = 0.0_dp
+      Normal(1) = LineVec(2) / LineLen
+      Normal(2) = -LineVec(1) / LineLen
+
       OnLine = 0
 
       DO t = 1, Mesh % NumberOfBulkElements
 
         Parent => Mesh % Elements(t)
-        Model % CurrentElement => Mesh % Elements(t)
+        Model % CurrentElement => Parent
+
+        ! Skip halo elements, they are owned and integrated by another partition.
+        IF( ParEnv % PEs > 1 ) THEN
+          IF( Parent % PartIndex /= ParEnv % MyPe ) CYCLE
+        END IF
 
         NoSides = Parent % TYPE % ElementCode / 100
         IF(NoSides < 3 .OR. NoSides > 4) CYCLE
@@ -3290,321 +3562,240 @@ CONTAINS
         pn = Parent % TYPE % NumberOfNodes
         ParentIndexes => Parent % NodeIndexes
 
+        IF( OperName /= 'area' .AND. ASSOCIATED(Var % Perm) ) THEN
+          PermIndexes => ParentIndexes
+          IF( Var % TYPE == Variable_on_nodes_on_elements ) PermIndexes => Parent % DGIndexes
+          IF(.NOT. ASSOCIATED( PermIndexes ) ) CYCLE
+          IF( ANY( Var % Perm(PermIndexes) == 0 ) ) CYCLE
+        END IF
+
         CALL CopyElementNodesFromMesh( ParentNodes, Mesh, pn, ParentIndexes)
 
-        IF(Permutated) THEN
-          PermIndexes(1:pn) = Var % Perm(ParentIndexes(1:pn))
-          IF (ANY( PermIndexes(1:pn) == 0)) CYCLE
-        ELSE
-          PermIndexes(1:pn) = ParentIndexes(1:pn)
+        ! The part of the line within the element
+        CALL ClipLineToElement( ParentNodes, NoSides, LineStart, LineVec, t0, t1, Side )
+        IF( t1 - t0 < 1.0e-8_dp ) CYCLE
+
+        ! If the line goes along the side of the element the other element would
+        ! give the same contribution again.
+        IF( Side > 0 ) THEN
+          IF( SideAlreadyDone( OnLine, ParentIndexes(Side), ParentIndexes(MOD(Side,NoSides)+1) ) ) CYCLE
         END IF
 
-        NodeNumber = 0
-
-        DO Side = 1, NoSides
-
-          SideIndexes(1) = ParentIndexes(Side)
-          SideIndexes(2) = ParentIndexes(MOD(Side,NoSides)+1)
-
-          SideNodes % x(1:2) = Mesh % Nodes % x(SideIndexes(1:2))
-          SideNodes % y(1:2) = Mesh % Nodes % y(SideIndexes(1:2))
-          IF(DIM == 3) SideNodes % z(1:2) = Mesh % Nodes % z(SideIndexes(1:2))
-
-          CALL LineIntersectionCoords(SideNodes,LineNodes,Inside,x0,y0,z0,u)
-
-          IF(.NOT. Inside) CYCLE
-
-          NodeNumber = NodeNumber + 1
-          ElementNodes % x(NodeNumber) = x0
-          ElementNodes % y(NodeNumber) = y0
-          ElementNodes % z(NodeNumber) = z0
-          pos(NodeNumber) = u
-
-        END DO
-
-        IF(NodeNumber == 0) CYCLE
-
-        IF(NodeNumber > 2) THEN
-          CALL Warn('PolylineIntergrals','There should not be more than 2 intersections!')
-          CYCLE
-        END IF
-
-        !---------------------------------------------------------------------------
-        ! If there is only one intersection the other end of the node must lie
-        ! inside the element. Assuming that the line is long compared to the
-        ! element the correct end of the line segment may be easily deduced.
-        !---------------------------------------------------------------------------
-        IF(NodeNumber == 1) THEN
-          IF(pos(1) < 0.5d0) THEN
-            i = 1
-            pos(2) = 0.0
-          ELSE
-            i = 2
-            pos(2) = 1.0
-          END IF
-          x0 = LineNodes % x(i)
-          y0 = LineNodes % y(i)
-          z0 = LineNodes % z(i)
-
-          ElementNodes % x(2) = LineNodes % x(i)
-          ElementNodes % y(2) = LineNodes % y(i)
-          ElementNodes % z(2) = LineNodes % z(i)
-        END IF
-
-        IF(ABS(pos(1)-pos(2)) < 1.0d-8) CYCLE
-
-        !-----------------------------------------------------------------------------
-        ! Change the order of nodes so that the normal always points to the same direction
-        !-----------------------------------------------------------------------------
-        IF(pos(1) < pos(2)) THEN
-          ElementNodes % x(2) = ElementNodes % x(1)
-          ElementNodes % y(2) = ElementNodes % y(1)
-          ElementNodes % z(2) = ElementNodes % z(1)
-          ElementNodes % x(1) = x0
-          ElementNodes % y(1) = y0
-          ElementNodes % z(1) = z0
-        END IF
-
-        !--------------------------------------------------------------------------------
-        ! The following avoids the cases where the line goes exactly at the element
-        ! interface and therefore the flux would be computed twice
-        !--------------------------------------------------------------------------------
-        dx = ElementNodes % x(1) - ElementNodes % x(2)
-        dy = ElementNodes % y(1) - ElementNodes % y(2)
-        dsmax = SQRT(dx*dx+dy*dy)
-        LineNode = 0
-
-
-        DO i=1,Parent % TYPE % ElementCode / 100
-          DO j=1,2
-            dx = ParentNodes % x(i) - ElementNodes % x(j)
-            dy = ParentNodes % y(i) - ElementNodes % y(j)
-            ds = SQRT(dx*dx+dy*dy)
-            IF(ds < 1.0d-4 * dsmax) LineNode(j) = ParentIndexes(i)
-          END DO
-        END DO
-
-        IF(ALL(LineNode(1:2) > 0)) THEN
-          IF(ANY(OnLine(LineNode(1),:) == LineNode(2))) CYCLE
-          IF(ANY(OnLine(LineNode(2),:) == LineNode(1))) CYCLE
-
-          IF(OnLine(LineNode(1),1) == 0) THEN
-            OnLine(LineNode(1),1) = LineNode(2)
-          ELSE IF(OnLine(LineNode(1),2) == 0) THEN
-            OnLine(LineNode(1),2) = LineNode(2)
-          ELSE
-            CALL Warn('PolylineIntegrate','This should never happen')
-          END IF
-
-          IF(OnLine(LineNode(2),1) == 0) THEN
-            OnLine(LineNode(2),1) = LineNode(1)
-          ELSE IF(OnLine(LineNode(2),2) == 0) THEN
-            OnLine(LineNode(2),2) = LineNode(1)
-          ELSE
-            CALL Warn('PolylineIntegrate','This should never happen')
-          END IF
-        END IF
-
-        i = ListGetInteger( Model % Bodies(Parent % BodyId) % Values, 'Material', &
-            minv=1, maxv=Model % NumberOFMaterials )
-        Material => Model % Materials(i) % Values
         fluxescomputed(Line) = fluxescomputed(Line) + 1
 
+        EnergyTensor = 0.0_dp
+        DO i=1,3
+          EnergyTensor(i,i,1:pn) = 1.0_dp
+        END DO
+        EnergyCoeff(1:pn) = 1.0_dp
 
-        SELECT CASE(OperName)
-
-          CASE('diffusive flux')
-
-            IF(GotCoeff) THEN
-              CALL ListGetRealArray( Material, CoeffName, Pwrk, &
-                  pn, ParentIndexes, gotIt )
-
-              EnergyTensor = 0._dp
-              IF(GotIt) THEN
-                IF ( SIZE(Pwrk,1) == 1 ) THEN
-                  DO i=1,3
-                    EnergyTensor( i,i,1:pn ) = Pwrk( 1,1,1:pn )
-                  END DO
-                ELSE IF ( SIZE(Pwrk,2) == 1 ) THEN
-                  DO i=1,MIN(3,SIZE(Pwrk,1))
-                    EnergyTensor(i,i,1:pn) = Pwrk(i,1,1:pn)
-                  END DO
-                ELSE
-                  DO i=1,MIN(3,SIZE(Pwrk,1))
-                    DO j=1,MIN(3,SIZE(Pwrk,2))
-                      EnergyTensor( i,j,1:pn ) = Pwrk(i,j,1:pn)
-                    END DO
-                  END DO
-                END IF
-              ELSE
+        IF( GotCoeff ) THEN
+          Material => GetMaterial( Parent, GotIt )
+          IF( .NOT. GotIt ) CALL Fatal(Caller,'No material to give the coefficient for polyline integral')
+          IF( OperName == 'diffusive flux' ) THEN
+            Pwrk => NULL()
+            CALL ListGetRealArray( Material, CoeffName, Pwrk, pn, ParentIndexes, GotIt )
+            IF( GotIt ) THEN
+              EnergyTensor = 0.0_dp
+              IF ( SIZE(Pwrk,1) == 1 ) THEN
                 DO i=1,3
-                  EnergyTensor(i,i,1:pn) = 1.0d0
+                  EnergyTensor( i,i,1:pn ) = Pwrk( 1,1,1:pn )
+                END DO
+              ELSE IF ( SIZE(Pwrk,2) == 1 ) THEN
+                DO i=1,MIN(3,SIZE(Pwrk,1))
+                  EnergyTensor(i,i,1:pn) = Pwrk(i,1,1:pn)
+                END DO
+              ELSE
+                DO i=1,MIN(3,SIZE(Pwrk,1))
+                  DO j=1,MIN(3,SIZE(Pwrk,2))
+                    EnergyTensor( i,j,1:pn ) = Pwrk(i,j,1:pn)
+                  END DO
                 END DO
               END IF
             END IF
-
-          CASE ('convective flux','area')
-            EnergyCoeff(1:n) = ListGetReal( Material, CoeffName, pn, ParentIndexes, gotIt )
-            IF(.NOT. GotIt) EnergyCoeff(1:pn) = 1.0d0
-
-        END SELECT
+            IF( ASSOCIATED(Pwrk) ) DEALLOCATE( Pwrk )
+          ELSE
+            EnergyCoeff(1:pn) = ListGetReal( Material, CoeffName, pn, ParentIndexes, GotIt )
+            IF(.NOT. GotIt) EnergyCoeff(1:pn) = 1.0_dp
+          END IF
+        END IF
 
 !------------------------------------------------------------------------------
-!    Numerical integration
+!    Numerical integration. In a quadrilateral the field of degree p may be of degree
+!    2p along the line, and then there is the coefficient and the axisymmetric weight.
 !------------------------------------------------------------------------------
-
-        IntegStuff = GaussPoints( Element, 2 )
+        np = Parent % TYPE % BasisFunctionDegree
+        IF( IsPField(Var) ) np = MAX( np, MAXVAL(Var % Solver % Def_Dofs(:,:,6)) )
+        IntegStuff = GaussPoints1D( MIN( np+2, 13 ) )
 
         DO i=1,IntegStuff % n
-          U = IntegStuff % u(i)
-          V = IntegStuff % v(i)
-          W = IntegStuff % w(i)
+          s = t0 + (t1-t0) * (1.0_dp + IntegStuff % u(i)) / 2
+          Point = LineStart + s * LineVec
 
-!------------------------------------------------------------------------------
-!        Basis function values & derivatives at the integration point
-!------------------------------------------------------------------------------
-          stat = ElementInfo( Element,ElementNodes,U,V,W,DetJ,Basis)
+          s = IntegStuff % s(i) * LineLen * (t1-t0) / 2
+          IF(CurrentCoordinateSystem() /= Cartesian ) s = 2._dp * PI * Point(1) * s
 
-!------------------------------------------------------------------------------
-!      Coordinatesystem dependent info
-!------------------------------------------------------------------------------
-          s = DetJ * IntegStuff % s(i)
-          IF(CurrentCoordinateSystem() /= Cartesian ) THEN
-            x = SUM( ElementNodes % x(1:n) * Basis(1:n) )
-            s = 2._dp * PI * x * s
-          END IF
-
-          Normal = NormalVector( Element,ElementNodes,U,V,.FALSE. )
-
-!------------------------------------------------------------------------------
-!      Because the intersection nodes do not really exist the field variables
-!      must be evaluated using the nodes of the parent element.
-!------------------------------------------------------------------------------
-
-          Point(1) = x
-          Point(2) = y
-          Point(3) = z
-
-          IF( .NOT. PointInElement( Parent, ParentNodes, Point, LocalCoordinates ) ) THEN
-            CALL Warn('PolylineIntegrals','The node should be in the element by construction!')
+          ! The field variables must be evaluated using the basis of the parent element.
+          IF( .NOT. PointInElement( Parent, ParentNodes, Point, uvw ) ) THEN
+            CALL Warn('PolylineIntegrals','The point should be in the element by construction!')
             CYCLE
           END IF
 
-          Up = LocalCoordinates(1)
-          Vp = LocalCoordinates(2)
-          Wp = LocalCoordinates(3)
+          stat = ElementInfo( Parent,ParentNodes,uvw(1),uvw(2),uvw(3),DetJ,ParentBasis)
 
-          stat = ElementInfo( Parent,ParentNodes,Up,Vp,Wp,DetJ,ParentBasis)
+          coeff = SUM( EnergyCoeff(1:pn) * ParentBasis(1:pn) )
+
+          k = 0
+          Vals(1:3) = 0.0_dp
 
           SELECT CASE(OperName)
 
-            CASE ('diffusive flux')
-
-              Grad = 0.0_dp
-              k = 0
-              ! This can use p-element basis etc. when evaluating the gradient in the parent element.
-              CALL EvaluateVariableAtGivenPoint(k,Grad,Mesh,Var,Element=Parent,LocalCoord=LocalCoordinates,&
-                  LocalBasis=ParentBasis,DoGrad=.TRUE.)
-
-              Flow = 0.0d0
-              DO j = 1, DIM
-                DO k = 1, DIM
-                  Flow(j) = Flow(j) + SUM( EnergyTensor(j,k,1:n) * Basis(1:n) ) * Grad(k)
-                END DO
+          CASE ('diffusive flux')
+            CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Parent,LocalCoord=uvw,&
+                DoGrad=.TRUE.)
+            Grad = 0.0_dp
+            Grad(1:DIM) = Vals(1:DIM)
+            DO j = 1, 3
+              Flow(j) = 0.0_dp
+              DO k = 1, 3
+                Flow(j) = Flow(j) + SUM( EnergyTensor(j,k,1:pn) * ParentBasis(1:pn) ) * Grad(k)
               END DO
-              fluxes(Line) = fluxes(Line) + s * SUM(Normal(1:DIM) * Flow(1:DIM))
+            END DO
+            flux = SUM( Normal * Flow )
 
-            CASE ('convective flux')
-
-              coeff = SUM( EnergyCoeff(1:pn) * ParentBasis(1:pn))
-              IF(NoDofs == 1) THEN
-                func = SUM( Var % Values(PermIndexes(1:pn)) * ParentBasis(1:pn) )
-                fluxes(Line) = fluxes(Line) + s * coeff * func
+          CASE ('convective flux')
+            Flow = 0.0_dp
+            IF(NoDofs == 1) THEN
+              CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Parent,LocalCoord=uvw)
+              flux = Vals(1)
+              k = 0
+              CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,VeloVar,Element=Parent,LocalCoord=uvw)
+              Flow(1:DIM) = flux * Vals(1:DIM)
+            ELSE
+              IF( ComponentVar ) THEN
+                CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Var2,Var3,Element=Parent,LocalCoord=uvw)
               ELSE
-                DO j=1,DIM
-                  Flow(j) = coeff * &
-                      SUM( Var % Values(NoDofs*(PermIndexes(1:pn)-1)+j) * ParentBasis(1:pn) )
-                END DO
-                fluxes(Line) = fluxes(Line) + s * coeff * SUM(Normal * Flow)
+                CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Parent,LocalCoord=uvw)
               END IF
+              Flow(1:DIM) = Vals(1:DIM)
+            END IF
+            flux = coeff * SUM( Normal * Flow )
 
-           CASE ('boundary int','boundary int mean')
-              coeff = SUM( EnergyCoeff(1:pn) * ParentBasis(1:pn))
-              IF(NoDofs == 1) THEN
-                func = SUM( Var % Values(PermIndexes(1:pn)) * ParentBasis(1:pn) )
-                fluxes(Line) = fluxes(Line) + s * coeff * func
-              ELSE
-                flux = 0.0_dp
-                DO j=1,NoDofs
-                  flux = flux + &
-                      SUM( Var % Values(NoDofs*(PermIndexes(1:pn)-1)+j) * ParentBasis(1:pn) )**2
-                END DO
-                flux = coeff * SQRT(flux)
-                fluxes(Line) = fluxes(Line) + s * flux
-              END IF
+          CASE ('boundary int','boundary int mean')
+            CALL EvaluateVariableAtGivenPoint(k,Vals,Mesh,Var,Element=Parent,LocalCoord=uvw)
+            IF(NoDofs == 1) THEN
+              flux = coeff * Vals(1)
+            ELSE
+              flux = coeff * SQRT( SUM( Vals(1:NoDofs)**2 ) )
+            END IF
 
-            CASE ('area')
-              coeff = SUM( EnergyCoeff(1:pn) * ParentBasis(1:pn))
-              fluxes(Line) = fluxes(Line) + s * coeff
+          CASE ('area')
+            flux = coeff
 
-            END SELECT
+          END SELECT
 
-            areas(Line) = areas(Line) + s * coeff
+          IF( PosOper ) flux = MAX( flux, 0.0_dp )
+          IF( NegOper ) flux = MIN( flux, 0.0_dp )
 
+          fluxes(Line) = fluxes(Line) + s * flux
+          areas(Line) = areas(Line) + s * coeff
         END DO
 
       END DO
 
     END DO
 
-    DEALLOCATE(PermIndexes, SideIndexes, OnLine)
-    DEALLOCATE( LineNodes % x, LineNodes % y, LineNodes % z, &
-                SideNodes % x, SideNodes % y, SideNodes % z )
-
   END SUBROUTINE PolylineIntegrals
-!------------------------------------------------------------------------------
 
 
-!------------------------------------------------------------------------------
-!> This subroutine tests whether the line segment goes through the current
-!> face of the element.
-!------------------------------------------------------------------------------
-  SUBROUTINE LineIntersectionCoords(Plane,Line,Inside,x0,y0,z0,frac)
+  !> Has the line already been integrated along this side? If not, mark it as done.
+  !> The nodes on a line have at most two neighbours on it.
+  FUNCTION SideAlreadyDone( OnLine, n1, n2 ) RESULT ( Done )
+    INTEGER :: OnLine(:,:), n1, n2
+    LOGICAL :: Done
+    INTEGER :: i, j
 
-    TYPE(Nodes_t) :: Plane, Line
-    LOGICAL :: Inside
-    REAL (KIND=dp) :: x0, y0, z0, frac
+    Done = ANY( OnLine(n1,:) == n2 )
+    IF( Done ) RETURN
 
-    REAL (KIND=dp) :: A(3,3),B(3),C(3),eps=1.0d-6,detA,absA
+    i = MERGE( 1, 2, OnLine(n1,1) == 0 )
+    OnLine(n1,i) = n2
+    i = MERGE( 1, 2, OnLine(n2,1) == 0 )
+    OnLine(n2,i) = n1
 
-    Inside = .FALSE.
+    ! On a partition interface the side is integrated by the partition with the lowest rank,
+    ! unless both elements are here.
+    IF( ParEnv % PEs == 1 .OR. .NOT. ParallelReduce ) RETURN
+    IF( .NOT. ASSOCIATED( Mesh % ParallelInfo % GInterface ) ) RETURN
+    IF( .NOT. ALL( Mesh % ParallelInfo % GInterface([n1,n2]) ) ) RETURN
 
-    ! In 2D the intersection is between two lines
-    A(1,1) = Line % x(2) - Line % x(1)
-    A(2,1) = Line % y(2) - Line % y(1)
-    A(1,2) = Plane % x(1) - Plane % x(2)
-    A(2,2) = Plane % y(1) - Plane % y(2)
+    DO i=1, SIZE( Mesh % ParallelInfo % NeighbourList(n1) % Neighbours )
+      j = Mesh % ParallelInfo % NeighbourList(n1) % Neighbours(i)
+      IF( j >= ParEnv % MyPe ) CYCLE
+      IF( ANY( Mesh % ParallelInfo % NeighbourList(n2) % Neighbours == j ) ) Done = .TRUE.
+    END DO
+    IF( .NOT. Done ) RETURN
 
-    detA = A(1,1)*A(2,2)-A(1,2)*A(2,1)
-    absA = SUM(ABS(A(1,1:2))) * SUM(ABS(A(2,1:2)))
+    j = 0
+    DO i=1, Mesh % NumberOfBulkElements
+      IF( Mesh % Elements(i) % PartIndex /= ParEnv % MyPe ) CYCLE
+      IF( ANY( Mesh % Elements(i) % NodeIndexes == n1 ) ) THEN
+        IF( ANY( Mesh % Elements(i) % NodeIndexes == n2 ) ) j = j + 1
+      END IF
+    END DO
+    IF( j > 1 ) Done = .FALSE.
+  END FUNCTION SideAlreadyDone
 
-    IF(ABS(detA) <= eps * absA + 1.0d-20) RETURN
 
-    B(1) = Plane % x(1) - Line % x(1)
-    B(2) = Plane % y(1) - Line % y(1)
+  !> The part [t0,t1] of the line x=LineStart+t*LineVec, 0<=t<=1, that is within a triangle or
+  !> a quadrilateral in the xy-plane. If the line goes along a side of the element
+  !> also the side is returned, otherwise it is zero.
+  !------------------------------------------------------------------------------
+  SUBROUTINE ClipLineToElement( Nodes, NoSides, LineStart, LineVec, t0, t1, OnSide )
+    TYPE(Nodes_t) :: Nodes
+    INTEGER :: NoSides, OnSide
+    REAL(KIND=dp) :: LineStart(3), LineVec(3), t0, t1
 
-    CALL InvertMatrix( A,2 )
-    C(1:2) = MATMUL(A(1:2,1:2),B(1:2))
+    REAL(KIND=dp), PARAMETER :: eps = 1.0e-8_dp
+    REAL(KIND=dp) :: x(5), y(5), area, h, d0, d1
+    INTEGER :: i
 
-    IF(ANY(C(1:2) < 0.0) .OR. ANY(C(1:2) > 1.0d0)) RETURN
+    OnSide = 0
+    t0 = 0.0_dp
+    t1 = 1.0_dp
 
-    Inside = .TRUE.
-    frac = C(1)
-    X0 = Line % x(1) + C(1) * (Line % x(2) - Line % x(1))
-    Y0 = Line % y(1) + C(1) * (Line % y(2) - Line % y(1))
-    Z0 = Line % z(1) + C(1) * (Line % z(2) - Line % z(1))
+    x(1:NoSides) = Nodes % x(1:NoSides) - LineStart(1)
+    y(1:NoSides) = Nodes % y(1:NoSides) - LineStart(2)
+    x(NoSides+1) = x(1)
+    y(NoSides+1) = y(1)
 
-  END SUBROUTINE LineIntersectionCoords
+    ! The sign tells the orientation of the element
+    area = SUM( x(1:NoSides) * y(2:NoSides+1) - x(2:NoSides+1) * y(1:NoSides) )
+
+    DO i=1,NoSides
+      h = SQRT( (x(i+1)-x(i))**2 + (y(i+1)-y(i))**2 )
+
+      ! The distances of the line ends from the side, positive being inside.
+      d0 = ( (y(i+1)-y(i)) * x(i) - (x(i+1)-x(i)) * y(i) ) * SIGN(1.0_dp,area) / h
+      d1 = d0 + ( (x(i+1)-x(i)) * LineVec(2) - (y(i+1)-y(i)) * LineVec(1) ) * &
+          SIGN(1.0_dp,area) / h
+
+      IF( ABS(d1-d0) <= eps * SQRT( SUM( LineVec(1:2)**2 ) ) ) THEN
+        ! The line is parallel to the side
+        IF( ABS(d0) <= eps * h ) THEN
+          OnSide = i
+        ELSE IF( d0 < 0.0_dp ) THEN
+          t1 = t0
+          RETURN
+        END IF
+      ELSE IF( d1 > d0 ) THEN
+        t0 = MAX( t0, d0 / (d0-d1) )
+      ELSE
+        t1 = MIN( t1, d0 / (d0-d1) )
+      END IF
+    END DO
+  END SUBROUTINE ClipLineToElement
+
 
 
   SUBROUTINE SetPseudoNorm()

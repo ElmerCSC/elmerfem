@@ -146,5 +146,5 @@ Boundary Condition 6
 End
 
 Solver 1 :: Reference Norm = 1.37719121E-01
-Solver 3 :: Reference Norm = 5.08932089E+00
+Solver 3 :: Reference Norm = 5.09070416E+00
 

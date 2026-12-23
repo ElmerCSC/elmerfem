@@ -1656,6 +1656,9 @@ CONTAINS
          PDefs => Enew % PDefs
 
          IF(ASSOCIATED(PDefs)) THEN
+           ! The pointer was copied from the old element and is shared by all its
+           ! children: detach it first to get own definitions (TetraType) for each.
+           Enew % PDefs => NULL()
            CALL AllocatePDefinitions(Enew)
            Enew % PDefs = PDefs
 
@@ -1719,6 +1722,22 @@ CONTAINS
 !   Update structures needed for parallel execution:
 !   ------------------------------------------------
     IF( Parallel ) THEN
+!     The children were copied with the global element index of their parent.
+!     Make it unique, as the global numbers of bubble and DG dofs are based on it.
+!     The children of each element are consecutive and at most 2**dim in number:
+!     ----------------------------------------------------------------------------
+      j = 0
+      k = 0
+      DO i=1,NewMesh % NumberOfBulkElements + NewMesh % NumberOfBoundaryElements
+        Enew => NewMesh % Elements(i)
+        n = Enew % GElementIndex
+        IF( n <= 0 ) CYCLE
+        k = k + 1
+        IF( n /= j ) k = 1
+        j = n
+        Enew % GElementIndex = 2**NewMesh % MeshDim * (n-1) + k
+      END DO
+
       CALL UpdateParallelMesh( Mesh, NewMesh )
     END IF
 !
@@ -2004,8 +2023,8 @@ CONTAINS
              IF( .NOT. ( ASSOCIATED(Face % BoundaryInfo % Left) .OR. &
                   ASSOCIATED(Face % BoundaryInfo % Right) ) ) CYCLE
              IF ( ALL( Mesh % ParallelInfo % GInterface( Face % NodeIndexes ) ) ) THEN
-                NewMesh % ParallelInfo % GInterface( Mesh % NumberOfNodes &
-                     + Mesh % NumberOfEdges + i ) = .TRUE.
+                ! Only quad faces have a center node, hence FacePerm and not i
+                NewMesh % ParallelInfo % GInterface( FacePerm(i) ) = .TRUE.
                 j = j + 1
                 k = k + Face % TYPE % NumberOfNodes
              END IF
@@ -2127,6 +2146,16 @@ CONTAINS
            NewMesh % NumberOfBoundaryElements
          NewMesh % Elements(i) % NodeIndexes = &
              Reorder( NewMesh % Elements(i) % NodeIndexes )
+       END DO
+
+!      The new nodes got their final global numbers only here, so the p-tetras
+!      must be reoriented to have the same edge and face directions in all partitions:
+!      -------------------------------------------------------------------------------
+       DO i=1,NewMesh % NumberOfBulkElements
+         Element => NewMesh % Elements(i)
+         IF ( Element % TYPE % ElementCode /= 504 ) CYCLE
+         IF ( ASSOCIATED( Element % PDefs ) ) &
+             CALL ConvertToACTetra( Element, NewMesh % ParallelInfo % GlobalDOFs )
        END DO
 
 !      DEALLOCATE( IntCnts, IntArray, Reorder )
@@ -2543,6 +2572,9 @@ CONTAINS
         Enew => Mesh % Elements(i)
         PDefs => Enew % PDefs
         IF(ASSOCIATED(PDefs)) THEN
+          ! The pointer was copied from the old element and is shared by all its
+          ! children: detach it first to get own definitions (TetraType) for each.
+          Enew % PDefs => NULL()
           CALL AllocatePDefinitions(Enew)
           Enew % PDefs = PDefs
 
@@ -2551,7 +2583,8 @@ CONTAINS
 
           ! If element is of type tetrahedron and is a p element,
           ! do the Ainsworth & Coyle trick
-          IF (Enew % TYPE % ElementCode == 504) CALL ConvertToACTetra(Enew)
+          IF (Enew % TYPE % ElementCode == 504) &
+              CALL ConvertToACTetra(Enew, Mesh % ParallelInfo % GlobalDOFs)
           CALL GetRefPElementNodes( Enew % TYPE,  Enew % TYPE % NodeU, &
               Enew % TYPE % NodeV, Enew % TYPE % NodeW )
         END IF
