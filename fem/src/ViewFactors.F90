@@ -44,11 +44,6 @@
 !> \defgroup ViewFactors Program ViewFactors
 !> \{
 
-   MODULE ViewFactorGlobals
-     USE Types
-     REAL(KIND=dp), ALLOCATABLE, TARGET :: Jdiag(:), Jacobian(:,:)
-   END MODULE ViewFactorGlobals
-
 !------------------------------------------------------------------------------
 !> A separate program that computes the view factors to an external file.
 !> This file is later used within the ElmerSolver. If the view factor files
@@ -60,7 +55,6 @@
      USE ViewUtils
      USE DefUtils
      USE ParallelUtils, ONLY : ParallelInit, ParallelFinalize
-     USE ViewFactorGlobals
      USE MeshTransform, ONLY : RigidMeshMapping
      USE MainUtils, ONLY : AddEquationBasics, AddEquationSolution, SingleSolver
 
@@ -104,8 +98,8 @@
      REAL(KIND=dp) :: at, rt, at2, rt2
      INTEGER :: i,j,k,l,t,n,Ni,istat
 
-     ! MPI row-decomposition for view factor computation
-     INTEGER :: nLocal, n_global, iStart_local, myRank, nProcs, vf_comm, mpiErr
+     ! MPI distribution of the view factor computation
+     INTEGER :: nLocal, n_global, myRank, nProcs, vf_comm, mpiErr
      REAL(KIND=dp), ALLOCATABLE :: Factors_local(:)
 
      ! Radiators on/off, coordinates
@@ -149,7 +143,7 @@
         SUBROUTINE ViewFactors3D(n, Surf, Type, Coord, Normals, &
           RT_n, RT_Surf, RT_Data, RT_Perm, RT_Type, RT_Coord, &
               Factors, Feps, Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, Combine, &
-              iStart, nLocal, mpiRank, ClosedForm, ShaftStat, Clip, RayCull, RelAeps, MaxLev) BIND(C)
+              nLocal, mpiRank, nProcs, ClosedForm, ShaftStat, Clip, RayCull, RelAeps, MaxLev) BIND(C)
 
             USE, INTRINSIC :: ISO_C_BINDING
             IMPLICIT NONE
@@ -164,9 +158,25 @@
 
             REAL(KIND=dp) :: Feps, Aeps, Reps
             INTEGER :: Nr, NInteg2, NInteg3, NInteg4, Combine
-            INTEGER :: iStart, nLocal, mpiRank, ClosedForm, ShaftStat, Clip, RayCull, MaxLev
+            INTEGER :: nLocal, mpiRank, nProcs, ClosedForm, ShaftStat, Clip, RayCull, MaxLev
             REAL(KIND=dp) :: RelAeps
         END SUBROUTINE ViewFactors3D
+
+
+        ! Number of rows ViewFactors3D computes on the given MPI rank
+        FUNCTION ViewFactorsLocalRows(n, mpiRank, nProcs) RESULT(nLocal) BIND(C)
+            IMPLICIT NONE
+            INTEGER :: n, mpiRank, nProcs, nLocal
+        END FUNCTION ViewFactorsLocalRows
+
+
+        ! Expand the rows computed by the given MPI rank to the full matrix
+        SUBROUTINE ViewFactorsUnpack(n, mpiRank, nProcs, Packed, Factors) BIND(C)
+            IMPLICIT NONE
+            INTEGER, PARAMETER :: dp = 8
+            INTEGER :: n, mpiRank, nProcs
+            REAL(KIND=dp) :: Packed(*), Factors(*)
+        END SUBROUTINE ViewFactorsUnpack
 
 
         SUBROUTINE ViewFactorsAxis(n, surf, crd, vf, idiv, fast) BIND(C)
@@ -323,7 +333,6 @@
        myRank  = ParEnv % MyPE
        nProcs  = ParEnv % PEs
        vf_comm = ParEnv % ActiveComm
-       iStart_local = 0
        n_global     = 0
 
        IF( MaxRadiationBody > 1) THEN
@@ -445,20 +454,17 @@
          ! -----------------------------------------------------------------------------
          CALL ExtractMeshInfo( Mesh, n, Coord, Surf, Type )
 
-         ! --- MPI: split computation rows evenly across ranks ---
+         ! --- MPI: share the element pairs between the ranks ---
          ! All ranks have identical geometry; only the C-kernel work is distributed.
+         ! Each pair is computed once only, so a rank has n/2 entries on each of its rows.
          IF( nProcs > 1 ) THEN
-           n_global     = n
-           nLocal       = n / nProcs + MERGE(1, 0, myRank < MOD(n, nProcs))
-           iStart_local = myRank * (n / nProcs) + MIN(myRank, MOD(n, nProcs))
+           n_global = n
+           nLocal   = ViewFactorsLocalRows( n, myRank, nProcs )
            CALL Info(Caller,'MPI: '//I2S(nProcs)//' ranks, '// &
-               'local rows '//I2S(iStart_local)//'..'//I2S(iStart_local+nLocal-1)// &
-               ' of '//I2S(n_global), Level=5)
+               I2S(nLocal)//' local rows of '//I2S(n_global), Level=5)
            IF(UseSymmetry) CALL Fatal(Caller,'"Viewfactor use symmetry" not implemented in parallel!')
          ELSE
            n_global = n
-           nLocal = n
-           iStart_local = 0
            IF(UseSymmetry) THEN
              ! When we use symmetry the only compute the n/2 first rows
              nLocal = n / 2
@@ -467,8 +473,8 @@
            END IF
          END IF
 
-         ! Allocate local Factors for C kernel (nLocal rows × n_global cols)
-         ALLOCATE( Factors_local(nLocal * n_global), STAT=istat )
+         ! Allocate local Factors for C kernel: full rows in serial, half rows in parallel
+         ALLOCATE( Factors_local(nLocal * MERGE(n_global/2, n_global, nProcs>1)), STAT=istat )
          IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors_local')
          Factors_local = 0.0_dp
 
@@ -490,9 +496,8 @@
            ! Hoisted out of the two branches further down: nested BLOCKs are
            ! miscompiled by some compilers (Intel 20.0), and neither branch
            ! needed a scope of its own.
-           INTEGER :: base_n, rem_n, n2, FlattenBody, FlattenDir
-           INTEGER, ALLOCATABLE :: recvcounts(:), displs(:)
-           REAL(KIND=dp), ALLOCATABLE :: dummy_recv(:)
+           INTEGER :: n2, FlattenBody, FlattenDir
+           REAL(KIND=dp), ALLOCATABLE :: RecvBuf(:)
            !------------------------------------------------------
 
            RT_n = 0
@@ -574,7 +579,7 @@
              CALL ViewFactors3D( n, Surf, Type, Coord, Normals, RT_n, RT_Surf, &
                   RT_Data, RT_Perm, RT_Type, RT_Coord, Factors_local, FactEPS, AreaEPS, RayEPS, &
                       Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
-                      iStart_local, nLocal, myRank, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
+                      nLocal, myRank, nProcs, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
                       RelAreaEPS, MaxSubLevel )
 
              ! RayCullInt comes back resolved: the automatic setting is only
@@ -583,30 +588,30 @@
              IF ( RayCullInt == 1 ) &
                CALL Info(Caller,'Culling the rays of each pair to its shaft candidates',Level=8)
 
-             ! Gather local rows to rank 0 only — only rank 0 needs the full
-             ! matrix for normalisation and output.  Non-root ranks send their
-             ! rows but receive nothing, saving O(N²) memory and Newton work.
+             ! Assemble the full matrix on rank 0 only, where it is needed for
+             ! normalisation and output.  One rank at a time, so that only one
+             ! rank's share has to be buffered on top of the full matrix.
              IF ( nProcs > 1 ) THEN
-               ALLOCATE( recvcounts(0:nProcs-1), displs(0:nProcs-1) )
-               base_n = n_global / nProcs;  rem_n = MOD(n_global, nProcs)
-               DO i = 0, nProcs-1
-                 recvcounts(i) = (base_n + MERGE(1,0,i<rem_n)) * n_global
-               END DO
-               displs(0) = 0
-               DO i = 1, nProcs-1
-                 displs(i) = displs(i-1) + recvcounts(i-1)
-               END DO
                IF ( myRank == 0 ) THEN
                  ALLOCATE( Factors(n_global * n_global), STAT=istat )
                  IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Factors')
-                 CALL MPI_Gatherv( Factors_local, nLocal*n_global, MPI_DOUBLE_PRECISION, &
-                     Factors, recvcounts, displs, MPI_DOUBLE_PRECISION, 0, vf_comm, mpiErr )
+                 Factors = 0.0_dp
+                 CALL ViewFactorsUnpack( n_global, 0, nProcs, Factors_local, Factors )
+                 DEALLOCATE( Factors_local )
+
+                 ! No rank has more than this many rows
+                 ALLOCATE( RecvBuf((n_global/nProcs+1) * (n_global/2)), STAT=istat )
+                 IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for RecvBuf')
+                 DO i = 1, nProcs-1
+                   CALL MPI_Recv( RecvBuf, ViewFactorsLocalRows(n_global,i,nProcs)*(n_global/2), &
+                       MPI_DOUBLE_PRECISION, i, 1200, vf_comm, MPI_STATUS_IGNORE, mpiErr )
+                   CALL ViewFactorsUnpack( n_global, i, nProcs, RecvBuf, Factors )
+                 END DO
+                 DEALLOCATE( RecvBuf )
                ELSE
-                 ALLOCATE( dummy_recv(1) )  ! receive buffer ignored on non-root
-                 CALL MPI_Gatherv( Factors_local, nLocal*n_global, MPI_DOUBLE_PRECISION, &
-                     dummy_recv, recvcounts, displs, MPI_DOUBLE_PRECISION, 0, vf_comm, mpiErr )
+                 CALL MPI_Send( Factors_local, nLocal*(n_global/2), MPI_DOUBLE_PRECISION, &
+                     0, 1200, vf_comm, mpiErr )
                END IF
-               DEALLOCATE( recvcounts, displs )
              ELSE
                IF( UseSymmetry ) THEN
                  ! Do not ever create the full matrix but directly reduce the size to half.
@@ -626,10 +631,9 @@
                END IF
              END IF
              IF ( ALLOCATED(Factors_local) ) DEALLOCATE( Factors_local )
-             ! IterSolv uses ipar=0/dProc=0 → sequential BLAS dot products,
-             ! no MPI.  Non-root ranks skip the IF(myRank==0) normalisation
-             ! block below and loop back; the next body's MPI_Gatherv acts as
-             ! the natural synchronisation point, so no explicit barrier needed.
+             ! The normalisation does no MPI.  Non-root ranks skip the IF(myRank==0) normalisation
+             ! block below and loop back; the sends to rank 0 for the next body
+             ! synchronise the ranks, so no explicit barrier needed.
            END IF
 
            IF (RT_n>0) THEN
@@ -1057,12 +1061,12 @@ CONTAINS
 !------------------------------------------------------------------------------
      TYPE(Model_t) :: Model
      INTEGER :: NofRadiators, N
-     REAL(KIND=dp)  :: Factors(:)
+     REAL(KIND=dp), CONTIGUOUS :: Factors(:)
      LOGICAL :: DoRadiators, RadiationOpen
 !------------------------------------------------------------------------------
      INTEGER :: itmax,it,i,j,k
      LOGICAL :: li,lj
-     REAL(KIND=dp), ALLOCATABLE :: RHS(:),SOL(:),PSOL(:)
+     REAL(KIND=dp), ALLOCATABLE :: RHS(:),SOL(:),FS(:),Y(:)
      REAL(KIND=dp) :: cum,s,si,sj
      REAL(KIND=dp) :: at1
      REAL(KIND=dp), PARAMETER :: eps=EPSILON(1._dp)
@@ -1132,7 +1136,7 @@ CONTAINS
 !------------------------------------------------------------------------------
      IF(.NOT. RadiationOpen ) THEN
 
-       ALLOCATE( RHS(n),SOL(n),PSOL(n),Jdiag(n),Jacobian(n,n),STAT=istat )
+       ALLOCATE( RHS(n),SOL(n),FS(n),Y(n),STAT=istat )
        IF ( istat /= 0 ) THEN
          CALL Fatal( Caller,'Memory allocation error in NormalizeFactors for RHS etc.' )
        END IF
@@ -1141,16 +1145,8 @@ CONTAINS
        cum = 1.0_dp
 
        DO it=1,itmax
-!$omp parallel do private(cum,i,j)
-         DO i=1,n
-           cum = 0.0_dp
-           DO j=1,n
-             cum = cum + Factors((i-1)*n+j) * SOL(j)
-           END DO
-           cum = cum * SOL(i)
-           RHS(i) = Areas(i) - cum
-         END DO
-!$omp end parallel do
+         CALL FactorsMatVec( n,Factors,SOL,FS )
+         RHS = Areas(1:n) - SOL*FS
 
          cum = SUM( RHS*RHS/Areas(1:n) ) / n
 
@@ -1164,23 +1160,11 @@ CONTAINS
 !    The Jacobian J = diag(S)F + diag(FS) is not symmetric. With dS = diag(S)y
 !    solve instead J diag(S) y = RHS, where J diag(S) = diag(S)Fdiag(S) +
 !    diag(S*(FS)) is symmetric and diagonally dominant, i.e. suitable for CG.
+!    CG only needs products with it, so it is never formed: it would take as
+!    much memory as the factors themselves.
 !------------------------------------------------------------------------------
-!$omp parallel do private(i,j)
-         DO i=1,n
-           DO j=1,n
-             Jacobian(i,j) = Factors((i-1)*n+j) * SOL(i) * SOL(j)
-           END DO
-           DO j=1,n
-             Jacobian(i,i) = Jacobian(i,i) + Factors((i-1)*n+j) * SOL(i) * SOL(j)
-           END DO
-           Jdiag(i) = 1._dp / Jacobian(i,i)
-         END DO
-!$omp end parallel do
-
-         PSOL = SOL
-         SOL = 0.0_dp
-         CALL IterSolv( n,SOL,RHS )
-         SOL = PSOL + PSOL*SOL
+         CALL NewtonStepCG( n,Factors,SOL,FS,RHS,Y )
+         SOL = SOL + SOL*Y
        END DO
 
 !------------------------------------------------------------------------------
@@ -1193,7 +1177,7 @@ CONTAINS
          END DO
        END DO
 !$omp end parallel do
-       DEALLOCATE( SOL,RHS,PSOL,Jdiag,Jacobian )
+       DEALLOCATE( SOL,RHS,FS,Y )
      ELSE
 !$omp parallel do private(i,j)
        DO i=1,N
@@ -2284,7 +2268,6 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
      LOGICAL :: BinaryMode, SinglePrec
      REAL :: sval
      INTEGER :: i,j,k
-     LOGICAL, ALLOCATABLE :: SaveMask(:)
 !------------------------------------------------------------------------------
 
      IF ( DoRadiators ) THEN
@@ -2315,18 +2298,14 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
        OutputName = TRIM(ViewFactorsFile)
      END IF
 
-     ! Only the first Ni rows of length n are saved; Factors may still have its
-     ! pre-symmetry-reduction size.
-     ALLOCATE( SaveMask(Ni*n), STAT=istat)
-     IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for SaveMask.')
-
      ! Use loser constraint for MinFactor as the errors can't be renormalized any more
      MinFactor = MinFactor / 10.0_dp
 
      BinaryMode = ListGetLogical( Params,'Viewfactor Binary Output',Found )
      SinglePrec = getLogical( Params,'Viewfactor single precision',GotIt)
 
-     SaveMask = ( Factors(1:Ni*n) > MinFactor )
+     ! Only the first Ni rows of length n are saved; Factors may still have its
+     ! pre-symmetry-reduction size.
 
      IF( BinaryMode ) THEN
        CALL Info(Caller,'Saving view factors in binary mode',Level=5)
@@ -2337,10 +2316,10 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
        WRITE( VFUnit ) n
 
        DO i=1,Ni
-         k = COUNT( SaveMask((i-1)*n+1:i*n) )
+         k = COUNT( Factors((i-1)*n+1:i*n) > MinFactor )
          WRITE( VFUnit ) k
          DO j=1,n
-           IF( SaveMask((i-1)*N+j ) ) THEN
+           IF( Factors((i-1)*N+j) > MinFactor ) THEN
              IF(SinglePrec) THEN
                sval = Factors((i-1)*N+j)
                WRITE( VFUnit ) j,sval
@@ -2355,10 +2334,10 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
 
        OPEN( UNIT=VFUnit, FILE=TRIM(OutputName), STATUS='unknown', ACTION='write' )
        DO i=1,Ni
-         k = COUNT( SaveMask((i-1)*n+1:i*n) )
+         k = COUNT( Factors((i-1)*n+1:i*n) > MinFactor )
          WRITE( VFUnit,* ) k
          DO j=1,n
-           IF ( SaveMask((i-1)*N+j) ) THEN
+           IF ( Factors((i-1)*N+j) > MinFactor ) THEN
              IF(SinglePrec) THEN
                sval = Factors((i-1)*N+j)
                WRITE( VFUnit,* ) i,j,sval
@@ -2371,63 +2350,86 @@ FUNCTION ExtractSurfaces(Mesh,DoRadiators,RadElements,RadiationBC, &
      END IF
 
      CLOSE(VFUnit)
-     DEALLOCATE( SaveMask )
 !------------------------------------------------------------------------------
    END SUBROUTINE WriteOutputFile
 !------------------------------------------------------------------------------
 
-#include "huti_fdefs.h"
-
-!> Local handle to the iterative methods for linear systems.
+!> Product y = Fx with the symmetric matrix of area scaled view factors.
+!> Each entry is summed by one thread, so the result does not depend on the
+!> number of threads.
 !------------------------------------------------------------------------------
-    SUBROUTINE IterSolv( N,x,b )
+    SUBROUTINE FactorsMatVec( n,F,x,y )
       IMPLICIT NONE
-
-      INTEGER :: N
-      REAL(KIND=dp), DIMENSION(n) :: x,b
-
-      REAL(KIND=dp) :: dpar(50)
-      INTEGER :: ipar(50),wsize
-      REAL(KIND=dp), ALLOCATABLE :: work(:,:)
-      INTEGER(KIND=addrInt) :: iterProc, mvProc, pcondProc, dProc
-      INTEGER(KIND=AddrInt) :: AddrFunc
-      EXTERNAL :: AddrFunc
+      INTEGER :: n
+      REAL(KIND=dp) :: F(n,n),x(n),y(n)
 !------------------------------------------------------------------------------
-      HUTI_NDIM = N
-      dProc = 0
+      INTEGER :: i,j
+      REAL(KIND=dp) :: s
+!------------------------------------------------------------------------------
+!$omp parallel do private(i,j,s) schedule(static)
+      DO i=1,n
+        s = 0.0_dp
+!$omp simd reduction(+:s)
+        DO j=1,n
+          s = s + F(j,i) * x(j)
+        END DO
+        y(i) = s
+      END DO
+!$omp end parallel do
+    END SUBROUTINE FactorsMatVec
+!------------------------------------------------------------------------------
 
-      ipar = 0
-      dpar = 0.0_dp
 
-      HUTI_WRKDIM = HUTI_CG_WORKSIZE
-      wsize = HUTI_WRKDIM
+!> Solve (diag(S)F diag(S) + diag(S*(FS))) x = b, i.e. one Newton step of the
+!> view factor normalization, with diagonally preconditioned CG.
+!------------------------------------------------------------------------------
+    SUBROUTINE NewtonStepCG( n,F,S,FS,b,x )
+      IMPLICIT NONE
+      INTEGER :: n
+      REAL(KIND=dp) :: F(n,n),S(n),FS(n),b(n),x(n)
+!------------------------------------------------------------------------------
+      INTEGER, PARAMETER :: MaxIter = 100
+      REAL(KIND=dp), PARAMETER :: Tol = 1.0d-6
+      REAL(KIND=dp), ALLOCATABLE :: r(:),z(:),p(:),q(:),D(:)
+      REAL(KIND=dp) :: rz,rzold,alpha,bnorm,rnorm
+      INTEGER :: i,iter
+!------------------------------------------------------------------------------
+      ALLOCATE( r(n),z(n),p(n),q(n),D(n), STAT=istat )
+      IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error in NewtonStepCG.')
 
-      HUTI_NDIM     = N
-      HUTI_DBUGLVL  = 10
-      HUTI_MAXIT    = 100
+      DO i=1,n
+        D(i) = S(i)*F(i,i)*S(i) + S(i)*FS(i)
+      END DO
 
-      ALLOCATE( work(N, wsize), STAT=istat )
-      IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for IterSolv work.')
+      x = 0.0_dp
+      r = b
+      z = r / D
+      p = z
+      rz = SUM(r*z)
+      bnorm = SQRT(SUM(b*b))
+      rnorm = bnorm
 
+      DO iter=1,MaxIter
+        CALL FactorsMatVec( n,F,S*p,q )
+        q = S*q + S*FS*p
 
-      work = 0.0_dp
-      HUTI_TOLERANCE = 1.0d-6
-      HUTI_MAXTOLERANCE = 1.0d20
-      HUTI_INITIALX = HUTI_USERSUPPLIEDX
-      HUTI_STOPC = HUTI_TRESID_SCALED_BYB
+        alpha = rz / SUM(p*q)
+        x = x + alpha*p
+        r = r - alpha*q
 
-      iterProc  = AddrFunc(HUTI_D_CG)
+        rnorm = SQRT(SUM(r*r))
+        IF( rnorm <= Tol*bnorm ) EXIT
 
-      fm_G => Jacobian
-      mvProc    = AddrFunc(fm_MatVec)
-      fm_Diag => Jdiag
-      pcondProc = AddrFunc(fm_DiagPrec)
+        z = r / D
+        rzold = rz
+        rz = SUM(r*z)
+        p = z + (rz/rzold)*p
+      END DO
 
-      CALL IterCall( iterProc,x,b,ipar,dpar,work,mvProc,pcondProc, &
-                dProc, dProc, dProc, dProc )
-
-      DEALLOCATE( work )
-    END SUBROUTINE IterSolv
+      WRITE( Message,'(A,ES12.3)' ) 'Newton step: '//I2S(MIN(iter,MaxIter))// &
+          ' CG iterations, relative residual: ',rnorm/bnorm
+      CALL Info( Caller,Message, Level=6 )
+    END SUBROUTINE NewtonStepCG
 
 
   END PROGRAM ViewFactors

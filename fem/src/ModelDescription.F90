@@ -3032,7 +3032,9 @@ CONTAINS
           Model % Meshes => LoadMesh2( Model, MeshDir, MeshName, &
               BoundariesOnly, numprocs, mype, Def_Dofs )
         END IF
-        Model % Meshes % SingleMesh = Single
+        ! Also when the caller asked for the undivided mesh in a parallel run,
+        ! as ViewFactors does.
+        Model % Meshes % SingleMesh = Single .OR. ( numprocs == 1 .AND. ParEnv % PEs > 1 )
       END IF
 
 
@@ -3102,7 +3104,8 @@ CONTAINS
 
         IF ( iLevel >= MeshLevels-MeshKeep ) THEN
           ! Prepare mesh only for those meshes that are kept.
-          CALL PrepareMesh( Model, NewMesh, ParEnv % PEs > 1 )
+          CALL PrepareMesh( Model, NewMesh, &
+              ParEnv % PEs > 1 .AND. .NOT. NewMesh % SingleMesh )
 
           NewMesh % Next => OldMesh
           NewMesh % Parent => OldMesh
@@ -3124,7 +3127,8 @@ CONTAINS
           CALL SetMeshMaxDofs(NewMesh)
           CALL ReleaseMesh(OldMesh)
           Model % Meshes => NewMesh
-          CALL PrepareMesh( Model, NewMesh, ParEnv % PEs > 1 )
+          CALL PrepareMesh( Model, NewMesh, &
+              ParEnv % PEs > 1 .AND. .NOT. NewMesh % SingleMesh )
         END IF
       END IF
 
@@ -3338,7 +3342,7 @@ CONTAINS
             ListGetLogical( Solver % Values,'Mesh Output',GotIt)
         IF(.NOT. GotIt) Solver % Mesh % OutputActive = .TRUE.
 
-        Solver % Mesh % SingleMesh = Single
+        Solver % Mesh % SingleMesh = Single .OR. ( numprocs == 1 .AND. ParEnv % PEs > 1 )
 
         Parallel = ( ParEnv % PEs > 1 ) .AND. (.NOT. Single)
 
@@ -3387,7 +3391,8 @@ CONTAINS
 
           IF ( iLevel >= MeshLevels-MeshKeep ) THEN
             ! Prepare mesh only for those meshes that are kept.
-            CALL PrepareMesh( Model, NewMesh, ParEnv % PEs > 1 )
+            CALL PrepareMesh( Model, NewMesh, &
+              ParEnv % PEs > 1 .AND. .NOT. NewMesh % SingleMesh )
 
             NewMesh % Next => OldMesh
             NewMesh % Parent => OldMesh

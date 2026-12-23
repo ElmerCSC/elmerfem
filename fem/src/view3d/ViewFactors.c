@@ -241,17 +241,70 @@ Compute viewfactors for elements of the model
 
 *******************************************************************************/
 /*
- * iStart : global index of first source row assigned to this MPI rank (0 in serial)
- * nLocal : number of source rows assigned to this rank (= N in serial)
- * Factors: sized nLocal*N; row (i - iStart) stored at Factors[(i-iStart)*N + j]
+ * MPI distribution of the rows.
  *
- * Cross-rank symmetry is not exploited: each rank computes its own rows fully
- * (all j != i) without writing to rows owned by other ranks.  Within-rank
- * symmetry (both i and j in [iStart, iStart+nLocal)) is preserved to halve
- * within-block computation.
+ * Rows are dealt out in blocks of nProcs consecutive rows, one row of each
+ * block to each rank, in an order rotated pseudo-randomly from block to block.
+ * The cost of a row varies a lot over the model but usually smoothly with the
+ * row number, so this balances the ranks.  A plain cyclic distribution could
+ * lock on to the row length of a structured surface mesh; the rotation prevents
+ * that.
+ */
+static int RankRow( int k, int rank, int nProcs )
+{
+    int shift = (int)( splitmix64( (uint64_t)k ) % (uint64_t)nProcs );
+    return k*nProcs + ( rank + shift ) % nProcs;
+}
+
+/* Number of rows owned by a rank; only the last block may be incomplete. */
+static int RankRows( int N, int rank, int nProcs )
+{
+    int nb = N / nProcs;
+    if ( N % nProcs == 0 ) return nb;
+    return nb + ( RankRow( nb,rank,nProcs ) < N );
+}
+
+/*
+ * With several ranks each element pair is integrated exactly once, by the rank
+ * owning row i, where the pair is (i,j), j = i+1+k (cyclically), 0 <= k < N/2.
+ * This gives every row the same number of pairs.  For even N the pairs half
+ * way around (k = N/2-1) would come up twice, so only rows i < N/2 have them.
+ *
+ * Returns j, or -1 if the pair belongs to another row.
+ */
+static int PairColumn( int N, int i, int k )
+{
+    if ( N%2 == 0 && k == N/2-1 && i >= N/2 ) return -1;
+    return ( i+1+k < N ) ? i+1+k : i+1+k-N;
+}
+
+/*
+ * Integrate one element pair: Area_a * F_ab = Area_b * F_ba.  Always call with
+ * a < b.  The integration treats its two elements differently, so the order
+ * must not depend on which rank or row the pair is assigned to.
+ */
+static double PairFactor( Geometry_t *lel, int a, int b, int N )
+{
+    FreeLinks( &lel[a] );
+    FreeLinks( &lel[b] );
+
+    lel[a].Flags |= GEOMETRY_FLAG_LEAF;
+    lel[b].Flags |= GEOMETRY_FLAG_LEAF;
+
+    vrand_seed( vrand_pair_key(a,b,N) );
+    (*ViewFactorCompute[lel[a].GeometryType])( &lel[a],&lel[b],0,0 );
+    return ComputeViewFactorValue( &lel[a],0 );
+}
+
+/*
+ * nLocal : number of source rows to compute
+ * nProcs = 1: rows 0..nLocal-1, Factors is nLocal*N and gets the view factors.
+ * nProcs > 1: the rows given by RankRow, Factors is nLocal*(N/2) and gets
+ *             Area_i * F_ij for the pairs given by PairColumn.  The rows are
+ *             expanded by viewfactorsunpack.
  */
 static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int LineFlag,
-                                   int N, double *Factors, int iStart, int nLocal)
+                                   int N, double *Factors, int nLocal, int nProcs)
 {
     double T,s,F,Fmin=DBL_MAX,Fmax=-DBL_MAX,Favg=0.0,*RowSums,Fact,rx,ry,rz,nx,ny,nz,ct,realtime();
     int i,j,k,l,Imin,Imax,Ns;
@@ -275,59 +328,25 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
 
       vrand_init();
 
-      #pragma omp for private(i,j,k,l,Fact) schedule(dynamic,10)
-      for( i=iStart; i<iStart+nLocal; i++ )
-      {
-         int li = i - iStart;   /* local (rank-relative) row index */
+      if ( nProcs > 1 ) {
+      int li, Nh = N/2;
 
-         /* Zero only entries not pre-filled by within-block symmetry.
-          * Entries j in [iStart, i) are written when row j is processed
-          * (upper-triangle pass, symmetric fill) — do not zero them here.
-          *   j < iStart  : before our block, computed in lower-triangle loop
-          *   j >= i      : standard upper triangle, not yet computed        */
-         for( j=0;      j<iStart; j++ ) Factors[li*N+j] = 0.0;
-         for( j=i;      j<N;      j++ ) Factors[li*N+j] = 0.0;
+      #pragma omp for private(i,j,k,Fact) schedule(dynamic,1)
+      for( li=0; li<nLocal; li++ )
+      {
+         double *Row = &Factors[(size_t)li*Nh];
+
+         i = RankRow( li,MPIRank,nProcs );
+
+         for( k=0; k<Nh; k++ ) Row[k] = 0.0;
          if ( lel[i].Area<1.0e-10 ) continue;
 
-         /* upper triangle: j > i — store own entry, also fill symmetric
-          * entry when j is within this rank's local block               */
-         for( j=i+1; j<N; j++ )
+         for( k=0; k<Nh; k++ )
          {
-            if ( lel[j].Area<1.0e-10 ) continue;
+            j = PairColumn( N,i,k );
+            if ( j < 0 || lel[j].Area<1.0e-10 ) continue;
 
-            FreeLinks( &lel[i] );
-            FreeLinks( &lel[j] );
-
-            lel[j].Flags |= GEOMETRY_FLAG_LEAF;
-            lel[i].Flags |= GEOMETRY_FLAG_LEAF;
-
-            vrand_seed( vrand_pair_key(i,j,N) );
-            (*ViewFactorCompute[lel[i].GeometryType])( &lel[i],&lel[j],0,0 );
-            Fact = ComputeViewFactorValue( &lel[i],0 );
-            Factors[li*N+j] = Fact / lel[i].Area;
-
-            /* fill F_ji only when row j is also owned by this rank */
-            if ( j >= iStart && j < iStart+nLocal )
-               Factors[(j-iStart)*N+i] = Fact / lel[j].Area;
-         }
-
-         /* lower triangle: j < i — only needed when j is NOT in our block
-          * (those entries were already filled by symmetry above)         */
-         for( j=0; j<i; j++ )
-         {
-            if ( j >= iStart && j < iStart+nLocal ) continue; /* done via symmetry */
-            if ( lel[j].Area<1.0e-10 ) continue;
-
-            FreeLinks( &lel[i] );
-            FreeLinks( &lel[j] );
-
-            lel[j].Flags |= GEOMETRY_FLAG_LEAF;
-            lel[i].Flags |= GEOMETRY_FLAG_LEAF;
-
-            vrand_seed( vrand_pair_key(i,j,N) );
-            (*ViewFactorCompute[lel[i].GeometryType])( &lel[i],&lel[j],0,0 );
-            Fact = ComputeViewFactorValue( &lel[i],0 );
-            Factors[li*N+j] = Fact / lel[i].Area;
+            Row[k] = ( i<j ) ? PairFactor( lel,i,j,N ) : PairFactor( lel,j,i,N );
          }
 
          FreeChilds( lel[i].Left );
@@ -335,6 +354,33 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
 
          FreeChilds( lel[i].Right );
          lel[i].Right = NULL;
+      }
+      } else {
+      #pragma omp for private(i,j,k,l,Fact) schedule(dynamic,10)
+      for( i=0; i<nLocal; i++ )
+      {
+         /* Entries j < i are written when row j is processed, do not
+          * zero them here. */
+         for( j=i; j<N; j++ ) Factors[i*N+j] = 0.0;
+         if ( lel[i].Area<1.0e-10 ) continue;
+
+         for( j=i+1; j<N; j++ )
+         {
+            if ( lel[j].Area<1.0e-10 ) continue;
+
+            Fact = PairFactor( lel,i,j,N );
+            Factors[i*N+j] = Fact / lel[i].Area;
+
+            /* with "Viewfactor Use Symmetry" only the first rows are stored */
+            if ( j < nLocal ) Factors[j*N+i] = Fact / lel[j].Area;
+         }
+
+         FreeChilds( lel[i].Left );
+         lel[i].Left = NULL;
+
+         FreeChilds( lel[i].Right );
+         lel[i].Right = NULL;
+      }
       }
       free(lel);
 }
@@ -383,23 +429,31 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
       free(lel);
     }
 
+    if ( nProcs > 1 ) {
+       /* A rank has only part of each row sum; the caller reports them for the
+        * assembled matrix. */
+       fprintf( stdout, "rank %d: surfs: %d/%d, cput=%-4.2f\n",
+                        MPIRank, nLocal, N, realtime()-ct );
+       return;
+    }
+
     k = 0;
     Ns = NofRadiators;
-    if ( NofRadiators==0 ) Ns = nLocal;   /* only local rows */
+    if ( NofRadiators==0 ) Ns = nLocal;
     for(i=0; i<Ns; i++ )
     {
          s = 0.0;
-         for( j=0; j<N; j++ ) s += Factors[i*N+j];   /* Factors row i is local row i */
+         for( j=0; j<N; j++ ) s += Factors[i*N+j];
 
          if ( s < Fmin )
          {
             Fmin = s;
-            Imin = iStart + i + 1;   /* report global row number */
+            Imin = i + 1;
          }
          if ( s > Fmax )
          {
             Fmax = s;
-            Imax = iStart + i + 1;
+            Imax = i + 1;
          }
          Favg += s;
     }
@@ -803,7 +857,7 @@ void radiatorfactors3d
 
    *RayCull = ShaftRayCull;     /* tell the caller how an automatic (-1) went */
 
-   IntegrateFromGeometry(*NofRadiators,RadiatorCoords,*LineFlag,*N,Factors,0,*NofRadiators);
+   IntegrateFromGeometry(*NofRadiators,RadiatorCoords,*LineFlag,*N,Factors,*NofRadiators,1);
 
    ReportClosedForm();
    ReportShaftCull();
@@ -811,16 +865,18 @@ void radiatorfactors3d
 
 /*
  * MPI-aware entry point.
- * iStart : 0-based global index of first source row on this rank
- * nLocal : number of source rows on this rank
- * mpiRank: MPI rank (for RNG seeding; 0 in serial)
- * Factors: caller allocates nLocal*N doubles
+ * nLocal : number of source rows on this rank, from viewfactorslocalrows if
+ *          nProcs > 1
+ * mpiRank: MPI rank (0 in serial)
+ * nProcs : number of MPI ranks sharing the work
+ * Factors: caller allocates nLocal*N doubles if nProcs = 1, and nLocal*(N/2)
+ *          otherwise, see IntegrateFromGeometry
  */
 void viewfactors3d
   ( int *N,  int *Topo, int *Type, double *Coord, double *Normals, int *RT_N0, int *RT_Topo0,
        double *RT_Data, int *RT_Perm, int *RT_Type, double *RT_Coord, double *Factors, double *Feps, double *Aeps,
           double *Reps, int *Nr, int *NInteg2,int *NInteg3, int *NInteg4, int *Combine,
-          int *iStart, int *nLocal, int *mpiRank, int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull,
+          int *nLocal, int *mpiRank, int *nProcs, int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull,
             double *RelAeps, int *MaxLev )
 {
    MPIRank = *mpiRank;
@@ -830,8 +886,44 @@ void viewfactors3d
 
    *RayCull = ShaftRayCull;     /* tell the caller how an automatic (-1) went */
 
-   IntegrateFromGeometry(0,NULL,0,*N,Factors,*iStart,*nLocal);
+   IntegrateFromGeometry(0,NULL,0,*N,Factors,*nLocal,*nProcs);
 
    ReportClosedForm();
    ReportShaftCull();
+}
+
+/* Number of rows viewfactors3d computes on the given rank. */
+int viewfactorslocalrows( int *N, int *mpiRank, int *nProcs )
+{
+   return RankRows( *N,*mpiRank,*nProcs );
+}
+
+/*
+ * Expand the rows computed by the given rank to the full N*N view factor
+ * matrix.  Every pair fills both of its entries, so once this has been called
+ * for all the ranks the matrix is complete, apart from the entries that are
+ * zero by definition: those the caller must have zeroed.  Uses the element
+ * areas computed by viewfactors3d, which must have been called first.
+ */
+void viewfactorsunpack( int *N0, int *mpiRank, int *nProcs, double *Packed, double *Factors )
+{
+   int N = *N0, Nh = N/2, nLocal = RankRows( N,*mpiRank,*nProcs ), li;
+
+#pragma omp parallel for schedule(static)
+   for( li=0; li<nLocal; li++ )
+   {
+      int i = RankRow( li,*mpiRank,*nProcs ), j, k;
+      double *Row = &Packed[(size_t)li*Nh];
+
+      if ( Elements[i].Area<1.0e-10 ) continue;
+
+      for( k=0; k<Nh; k++ )
+      {
+         j = PairColumn( N,i,k );
+         if ( j < 0 || Elements[j].Area<1.0e-10 ) continue;
+
+         Factors[(size_t)i*N+j] = Row[k] / Elements[i].Area;
+         Factors[(size_t)j*N+i] = Row[k] / Elements[j].Area;
+      }
+   }
 }
