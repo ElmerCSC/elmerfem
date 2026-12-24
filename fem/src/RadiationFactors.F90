@@ -132,7 +132,14 @@
      LOGICAL, ALLOCATABLE :: ActiveNodes(:), ActiveMe(:), ActiveTasks(:)
      TYPE(ValueList_t), POINTER :: Params, BC
 
-     LOGICAL :: UseFullMatrix
+     LOGICAL :: UseFullMatrix, UseCholesky, SymmetricVF
+
+     ! For Gebhart factors with a dense factorization: the matrix, and the factors for a
+     ! block of rows solved at the same time
+     INTEGER, PARAMETER :: MaxBlock = 128
+     REAL(KIND=dp), ALLOCATABLE :: DenseG(:,:), BlockFac(:,:)
+     INTEGER, ALLOCATABLE :: Pivots(:)
+     INTEGER :: BlockRows(MaxBlock), nBlock, iBlock
      REAL(KIND=dp), ALLOCATABLE, TARGET, SAVE :: G_Full(:,:)
 
      INTEGER(KIND=AddrInt) :: mvProc, AddrFunc
@@ -2780,6 +2787,10 @@
          RETURN
        END IF
 
+       ! The dense matrix is created only when needed
+       UseCholesky = CholeskyWanted(n)
+       IF( UseCholesky ) RETURN
+
        ALLOCATE(RowSpace(n), Reorder(n))
 
        CALL Info('CreateRadiationMatrix','Creating matrix for Gebhart computation of size '//TRIM(I2S(n)),Level=12)
@@ -2838,6 +2849,35 @@
           CALL CRS_ZeroMatrix(G)
        END IF
      END SUBROUTINE CreateRadiationMatrix
+
+
+     ! The matrix for the Gebhart factors is symmetric, positive definite and often nearly
+     ! full. So by default use dense Cholesky, unless the matrix is really sparse. Any other
+     ! method may be given by "Radiation: Linear System Direct Method".
+     !--------------------------------------------------------------------------------
+     FUNCTION CholeskyWanted(n) RESULT ( Wanted )
+       INTEGER :: n
+       LOGICAL :: Wanted
+
+       CHARACTER(:), ALLOCATABLE :: Method
+       REAL(KIND=dp) :: Filling
+       INTEGER :: i
+       LOGICAL :: Found
+
+       Wanted = .FALSE.
+       IF( Radiosity .OR. IterSolveFactors ) RETURN
+
+       Method = ListGetString( Params,'Radiation: Linear System Direct Method',Found )
+       IF( Found ) THEN
+         Wanted = ( Method == 'cholesky' )
+       ELSE
+         Filling = 0.0_dp
+         DO i=1,n
+           Filling = Filling + ViewFactors(i) % NumberOfFactors
+         END DO
+         Wanted = ( Filling > 0.1_dp * n * n )
+       END IF
+     END FUNCTION CholeskyWanted
 
 
      SUBROUTINE TabulateSurfaceTemperatures(SurfT,T,Tperm)
@@ -3129,7 +3169,7 @@
          CALL CalculateGebhartFactors()
          IF (UseFullMatrix) THEN
            DEALLOCATE(G_full)
-         ELSE
+         ELSE IF (.NOT. UseCholesky) THEN
            CALL FreeMatrix(G);G => NULL()
          ENDIF
        END IF
@@ -3194,7 +3234,11 @@
        ! zero in R*AF. So black unknowns are known a priori and are moved to the RHS.
        ! Dividing the gray rows by R_i the system becomes (A/R-AF)x = e_t/R for gray,
        ! and A x = e_t for black surfaces, which is symmetric & diagonally dominant.
-       IF(.NOT. gTriv) THEN
+       nBlock = 0
+       iBlock = 0
+       IF( UseCholesky ) THEN
+         IF(.NOT. gTriv) CALL FactorizeDense(Gray,Diag)
+       ELSE IF(.NOT. gTriv) THEN
          DO i=1,RadiationSurfaces
            Vals => ViewFactors(i) % Factors
            Cols => ViewFactors(i) % Elements
@@ -3222,8 +3266,9 @@
        END IF
 
        ! Scale matrix to unit diagonals
-       Diag = SQRT(1._dp/MAX(ABS(Diag),1.0d-12))
+       IF( .NOT. UseCholesky ) Diag = SQRT(1._dp/MAX(ABS(Diag),1.0d-12))
        DO i=1,RadiationSurfaces
+         IF( UseCholesky ) EXIT
          IF ( UseFullMatrix ) THEN
            DO j=1,RadiationSurfaces
              G_full(i,j) = G_full(i,j)*Diag(i)*Diag(j)
@@ -3263,6 +3308,17 @@
              IF (s>MinFactor ) n=n+1
              RowSums(i) = RowSums(i) + s
            END DO
+
+         ELSE IF ( UseCholesky ) THEN
+           Fac = 0.0_dp
+           IF ( Element % PartIndex == ParEnv % MyPE ) THEN
+             iBlock = iBlock + 1
+             IF( iBlock > nBlock ) CALL SolveNextBlock(t,Gray,Diag)
+             Fac = BlockFac(:,iBlock)
+             DO i=1,RadiationSurfaces
+               RowSums(i) = RowSums(i) + Fac(i)*RelAreas(t)/(RelAreas(i)*Emissivity(i))
+             END DO
+           END IF
 
          ELSE
            ! RHS of the unit diagonal scaled system, see above
@@ -3488,7 +3544,175 @@
          CALL SaveGebhartFactors()
        END IF
        DEALLOCATE(RowSums)
+       IF( ALLOCATED(DenseG) ) DEALLOCATE( DenseG, BlockFac )
+       IF( ALLOCATED(Pivots) ) DEALLOCATE( Pivots )
      END SUBROUTINE CalculateGebhartFactors
+
+
+     ! Create and factorize the dense matrix scaled to unit diagonal, see above.
+     ! ---------------------------------------------------------------------------
+     SUBROUTINE FactorizeDense(Gray,Diag)
+       LOGICAL :: Gray(:)
+       REAL(KIND=dp) :: Diag(:)
+
+       REAL(KIND=dp) :: Asym, Scale
+       INTEGER :: i,j,k,n,ierr,istat
+       CHARACTER(*), PARAMETER :: Method = 'Gebhart factors using dense '
+
+       n = RadiationSurfaces
+       ALLOCATE( BlockFac(n,MaxBlock), STAT=istat )
+       IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for Gebhart factors')
+
+       WHERE( Gray )
+         Diag = SQRT( Reflectivity / RelAreas(1:n) )
+       ELSEWHERE
+         Diag = SQRT( 1.0_dp / RelAreas(1:n) )
+       END WHERE
+
+       ! The view factors might be from a file that is not symmetric. Check all of them,
+       ! also those of the black surfaces, which are not in the matrix.
+       CALL SetDenseMatrix(Gray,Diag,.TRUE.)
+       Asym = 0.0_dp
+       Scale = 0.0_dp
+!$omp parallel do private(i,j) reduction(max:Asym,Scale) schedule(dynamic,32)
+       DO j=1,n
+         DO i=1,j-1
+           Asym = MAX( Asym, ABS(DenseG(i,j)-DenseG(j,i)) )
+           Scale = MAX( Scale, ABS(DenseG(i,j)) )
+         END DO
+       END DO
+!$omp end parallel do
+
+       SymmetricVF = ( Asym <= 1.0d-8 * Scale )
+
+       CALL SetDenseMatrix(Gray,Diag,.FALSE.)
+       IF( SymmetricVF ) THEN
+         CALL DPOTRF( 'L', n, DenseG, n, ierr )
+         IF( ierr == 0 ) THEN
+           CALL Info(Caller,Method//'Cholesky factorization',Level=5)
+           RETURN
+         END IF
+         CALL SetDenseMatrix(Gray,Diag,.FALSE.)
+       END IF
+
+       CALL Info(Caller,Method//'LU factorization, as the matrix is not symmetric and positive definite',Level=5)
+       ALLOCATE( Pivots(n) )
+       CALL DGETRF( n, n, DenseG, n, Pivots, ierr )
+       IF( ierr /= 0 ) CALL Fatal(Caller,'The matrix for Gebhart factors is singular!')
+     END SUBROUTINE FactorizeDense
+
+
+     ! The dense matrix, or for all pairs also the entries that are not solved for
+     ! ---------------------------------------------------------------------------
+     SUBROUTINE SetDenseMatrix(Gray,Diag,AllPairs)
+       LOGICAL :: Gray(:), AllPairs
+       REAL(KIND=dp) :: Diag(:)
+
+       INTEGER :: i,j,k,n,istat
+
+       n = RadiationSurfaces
+       IF( .NOT. ALLOCATED(DenseG) ) THEN
+         ALLOCATE( DenseG(n,n), STAT=istat )
+         IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for the dense matrix')
+       END IF
+       DenseG = 0.0_dp
+!$omp parallel do private(i,j,k) schedule(static)
+       DO i=1,n
+         IF( Gray(i) .OR. AllPairs ) THEN
+           DO k=1,ViewFactors(i) % NumberOfFactors
+             j = ViewFactors(i) % Elements(k)
+             IF( Gray(j) .OR. AllPairs ) DenseG(i,j) = -ViewFactors(i) % Factors(k) * Diag(i) * Diag(j)
+           END DO
+         END IF
+         ! The surface may also see itself, e.g. in axisymmetric cases
+         DenseG(i,i) = DenseG(i,i) + 1.0_dp
+       END DO
+!$omp end parallel do
+     END SUBROUTINE SetDenseMatrix
+
+
+     ! Solve the factors for the next rows of this task, starting from row t0.
+     ! ---------------------------------------------------------------------------
+     SUBROUTINE SolveNextBlock(t0,Gray,Diag)
+       INTEGER :: t0
+       LOGICAL :: Gray(:)
+       REAL(KIND=dp) :: Diag(:)
+
+       ! The matrix gives the product with the view factors for a gray surface, when the
+       ! solution is known. It is not accurate for nearly black ones.
+       REAL(KIND=dp), PARAMETER :: MinRefl = 1.0d-6
+       REAL(KIND=dp), ALLOCATABLE :: X(:,:), XT(:,:)
+       REAL(KIND=dp) :: w(MaxBlock), s
+       INTEGER :: i,j,k,l,t,n,ierr
+       LOGICAL :: Direct
+
+       n = RadiationSurfaces
+       nBlock = 0
+       iBlock = 1
+       DO t=t0,n
+         IF( Mesh % Elements(ElementNumbers(t)) % PartIndex /= ParEnv % MyPE ) CYCLE
+         nBlock = nBlock + 1
+         BlockRows(nBlock) = t
+         IF( nBlock == MaxBlock ) EXIT
+       END DO
+
+       ALLOCATE( X(n,nBlock) )
+       X = 0.0_dp
+       DO l=1,nBlock
+         t = BlockRows(l)
+         IF( Gray(t) ) THEN
+           X(t,l) = Diag(t) / Reflectivity(t)
+         ELSE
+           X(t,l) = Diag(t)
+           DO k=1,ViewFactors(t) % NumberOfFactors
+             j = ViewFactors(t) % Elements(k)
+             IF( Gray(j) ) X(j,l) = X(j,l) + Diag(j) * ViewFactors(t) % Factors(k) / RelAreas(t)
+           END DO
+         END IF
+       END DO
+
+       IF( ALLOCATED( Pivots ) ) THEN
+         CALL DGETRS( 'N', n, nBlock, DenseG, n, Pivots, X, n, ierr )
+       ELSE
+         CALL DPOTRS( 'L', n, nBlock, DenseG, n, X, n, ierr )
+       END IF
+
+       ! One row for each surface
+       ALLOCATE( XT(nBlock,n) )
+       DO i=1,n
+         XT(:,i) = X(i,:) * Diag(i)
+       END DO
+       DEALLOCATE( X )
+
+!$omp parallel do private(i,j,k,l,t,s,w,Direct) schedule(dynamic,32)
+       DO i=1,n
+         Direct = SymmetricVF .AND. Gray(i) .AND. Reflectivity(i) > MinRefl
+         IF( Direct ) THEN
+           s = RelAreas(i) / Reflectivity(i)
+           w(1:nBlock) = s * XT(1:nBlock,i)
+         ELSE
+           w(1:nBlock) = 0.0_dp
+           DO k=1,ViewFactors(i) % NumberOfFactors
+             j = ViewFactors(i) % Elements(k)
+             w(1:nBlock) = w(1:nBlock) + ViewFactors(i) % Factors(k) * XT(1:nBlock,j)
+           END DO
+         END IF
+
+         DO l=1,nBlock
+           t = BlockRows(l)
+           ! This would be a difference of two almost equal numbers
+           IF( Direct .AND. i == t ) THEN
+             s = 0.0_dp
+             DO k=1,ViewFactors(i) % NumberOfFactors
+               s = s + ViewFactors(i) % Factors(k) * XT(l,ViewFactors(i) % Elements(k))
+             END DO
+             w(l) = s
+           END IF
+           BlockFac(i,l) = w(l) * Emissivity(t) * Emissivity(i)
+         END DO
+       END DO
+!$omp end parallel do
+     END SUBROUTINE SolveNextBlock
 
 
      ! When Gebhart factors may have changed also modify the matrix topology so that
@@ -4579,6 +4803,10 @@
 
        CALL ListAddNewString(Solver % Values,'Linear System Iterative Method', 'CGS')
        CALL ListAddNewString(Solver % Values,'Linear System Direct Method','Umfpack')
+       IF( Radiosity .AND. ListGetString(Solver % Values,'Linear System Direct Method') == 'cholesky' ) THEN
+         CALL Warn(Caller,'Method "Cholesky" is only for Gebhart factors, using "Umfpack" for radiosity')
+         CALL ListAddString(Solver % Values,'Linear System Direct Method','Umfpack')
+       END IF
        CALL ListAddNewInteger(Solver % Values,'Linear System Max Iterations',500)
        CALL ListAddNewInteger(Solver % Values,'Linear System Residual Output',10 )
        CALL ListAddNewString(Solver % Values,'Linear System Preconditioning','None' )
