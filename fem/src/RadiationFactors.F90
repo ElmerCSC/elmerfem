@@ -3214,7 +3214,7 @@
              Diag(i) = RelAreas(i)
            END IF
            IF (UseFullMatrix) THEN
-             G_full(i,i) = Diag(i)
+             G_full(i,i) = G_full(i,i) + Diag(i)
            ELSE
              CALL CRS_AddToMatrixElement( G,i,i,Diag(i) )
            END IF
@@ -4133,7 +4133,7 @@
          END DO
          Diag(i) = -c
          IF( UseFullMatrix ) THEN
-           G_full(i,i) = Diag(i)
+           G_full(i,i) = G_full(i,i) + Diag(i)
          ELSE
            CALL CRS_AddToMatrixElement(G,i,i,Diag(i))
          END IF
