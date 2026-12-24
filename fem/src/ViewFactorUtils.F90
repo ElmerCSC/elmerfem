@@ -54,9 +54,39 @@ MODULE ViewFactorUtils
   IMPLICIT NONE
 
   PRIVATE
-  PUBLIC :: ComputeViewFactors, ViewFactorRows, GatherRadiationMesh, FreeRadiationMesh
+  PUBLIC :: ComputeViewFactors, ViewFactorThreads, ViewFactorRows, GatherRadiationMesh, &
+      FreeRadiationMesh
 
 CONTAINS
+
+!------------------------------------------------------------------------------
+!> The number of OpenMP threads for the view factor computation: that given by the
+!> keyword "Viewfactor Number of Threads", or by default the current one.
+!------------------------------------------------------------------------------
+  FUNCTION ViewFactorThreads( Params ) RESULT( n )
+!------------------------------------------------------------------------------
+     TYPE(ValueList_t), POINTER :: Params
+     INTEGER :: n
+!------------------------------------------------------------------------------
+     LOGICAL :: Found
+     INTEGER :: nCores
+     !$ INTEGER, EXTERNAL :: omp_get_max_threads, omp_get_num_procs
+!------------------------------------------------------------------------------
+     n = ListGetInteger( Params, 'Viewfactor Number of Threads', Found, minv=1 )
+     IF ( .NOT. Found ) THEN
+       n = 1
+       !$ n = omp_get_max_threads()
+       RETURN
+     END IF
+
+     nCores = n
+     !$ nCores = omp_get_num_procs()
+     IF ( n > nCores ) CALL Warn( 'ViewFactors', 'Using '//I2S(n)//' threads, but this task may use only '//&
+         I2S(nCores)//' processors. Check how the MPI tasks are bound to the processors.' )
+!------------------------------------------------------------------------------
+  END FUNCTION ViewFactorThreads
+!------------------------------------------------------------------------------
+
 
 !------------------------------------------------------------------------------
 !> Compute the view factors, or the radiator factors, of all the radiation
@@ -65,6 +95,7 @@ CONTAINS
 !> The mesh is not modified. Every MPI task must have the whole mesh. The work
 !> is shared between the tasks of Comm, whose first task saves the files. By
 !> default these are the tasks and the number of OpenMP threads of the caller.
+!> NoThreads affects only the threaded parts of the computation.
 !>
 !> No task has the whole matrix: each computes and keeps the rows given by
 !> ViewFactorRows, and the result does not depend on the number of tasks. These
@@ -274,10 +305,7 @@ CONTAINS
      SaveCoordinates = Coordinates
      SaveElement => Model % CurrentElement
      SaveThreads = 1
-     IF ( PRESENT(NoThreads) ) THEN
-       !$ SaveThreads = omp_get_max_threads()
-       !$ CALL omp_set_num_threads( NoThreads )
-     END IF
+     !$ SaveThreads = omp_get_max_threads()
 
      ! Mirror the mesh at the symmetry planes, if any
      Mesh => InputMesh
@@ -452,7 +480,9 @@ CONTAINS
        IF(.NOT. UseSymmetry) CALL SymmetryReduction(n)
 
        CALL FindInitialMinMax(Ni,N,Factors,RadiationOpen)
+       CALL UseThreads( .TRUE. )
        CALL NormalizeFactors(Model,DoRadiators,n,Factors,RadiationOpen)
+       CALL UseThreads( .FALSE. )
        CALL FindNormalizedMinMax(Ni,n,Factors)
 
        WRITE (Message,'(A,2F8.2)') 'View factors manipulated in time (s):',&
@@ -487,15 +517,32 @@ CONTAINS
 
      Coordinates = SaveCoordinates
      Model % CurrentElement => SaveElement
-     IF ( PRESENT(NoThreads) ) THEN
-       !$ CALL omp_set_num_threads( SaveThreads )
-     END IF
 
      WRITE (Message,'(A,2F8.2)') 'View factors all done in time (s):',&
          CPUTime()-at, realtime()-rt
      CALL Info( Caller,Message, Level=3 )
 
 CONTAINS
+
+!------------------------------------------------------------------------------
+!> Take the requested number of threads in use, or restore that of the caller.
+!> The storage reserved per thread elsewhere in the code, e.g. for the integration
+!> points, may be allocated in its first use according to the current number of
+!> threads. So this must be used only around code that does not call any of that.
+!------------------------------------------------------------------------------
+   SUBROUTINE UseThreads( Own )
+!------------------------------------------------------------------------------
+     LOGICAL :: Own
+!------------------------------------------------------------------------------
+     IF ( .NOT. PRESENT(NoThreads) ) RETURN
+     IF ( Own ) THEN
+       !$ CALL omp_set_num_threads( NoThreads )
+     ELSE
+       !$ CALL omp_set_num_threads( SaveThreads )
+     END IF
+!------------------------------------------------------------------------------
+   END SUBROUTINE UseThreads
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
 !> Cartesian 2d & 3d, both view factors & radiator factors computed, as needed.
@@ -624,11 +671,13 @@ CONTAINS
        IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error for view factors')
        Packed = 0.0_dp
 
+       CALL UseThreads( .TRUE. )
        CALL ViewFactors3D( n, Surf, Type, Coord, Normals, RT_n, RT_Surf, &
             RT_Data, RT_Perm, RT_Type, RT_Coord, Packed, FactEPS, AreaEPS, RayEPS, &
                 Nrays, LineInteg, TriInteg, QuadInteg, CombineInt, &
                 nLocal, myRank, nProcs, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
                 RelAreaEPS, MaxSubLevel )
+       CALL UseThreads( .FALSE. )
 
        ! RayCullInt comes back resolved: the automatic setting is only
        ! decided in InitStuff, which is where the shadow mesh size is

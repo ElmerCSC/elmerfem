@@ -2123,34 +2123,99 @@
 
 
      ! Compute the factors to a file, sharing the work between the tasks when possible.
+     ! By default all the tasks and their threads are used, as in the solver.
      !---------------------------------------------------------------------------
      SUBROUTINE ComputeFactors( SurfMesh, DoRadiators, DirName, Suffix )
-       USE ViewFactorUtils, ONLY : ViewFactorsOfMesh => ComputeViewFactors
+       USE ViewFactorUtils, ONLY : ViewFactorThreads, ViewFactorsOfMesh => ComputeViewFactors
        TYPE(Mesh_t), POINTER :: SurfMesh
        LOGICAL :: DoRadiators
        CHARACTER(*) :: DirName, Suffix
-       INTEGER :: ierr
-
-       ! If all the factors are needed by each task, they are read from the file
-       FactorsInMemory = .NOT. DoRadiators .AND. ( ParEnv % PEs <= 1 .OR. Distributed )
+       INTEGER :: ierr, nThreads, nTasks, np, rank, VFComm, i
+       LOGICAL :: Found, Working, InMemory
 
        IF( ParEnv % PEs <= 1 ) THEN
+         nThreads = ViewFactorThreads( Params )
+         IF( .NOT. DoRadiators ) FactorsInMemory = .TRUE.
          IF( DoRadiators ) THEN
            CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE. )
          ELSE
            CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
-               Store = TSolver % Mesh % VFStore )
+               NoThreads = nThreads, Store = TSolver % Mesh % VFStore )
          END IF
-       ELSE IF( FactorsInMemory ) THEN
-         CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
-             RadComm, Store = TSolver % Mesh % VFStore )
-       ELSE
-         CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
-             RadComm )
-         ! The file is complete after this
-         CALL MPI_Barrier( RadComm, ierr )
+         RETURN
        END IF
+
+       CALL MPI_Comm_rank( RadComm, rank, ierr )
+       CALL MPI_Comm_size( RadComm, np, ierr )
+       nTasks = ListGetInteger( Params, 'Viewfactor Number of Tasks', Found, minv=1 )
+       IF( .NOT. Found ) nTasks = np
+       IF( nTasks > np ) THEN
+         CALL Info(Caller,'Only '//I2S(np)//' tasks have radiation surfaces to compute the view factors',Level=4)
+         nTasks = np
+       END IF
+
+       ! The factors are needed from a file, if each task needs all of them, or if
+       ! the rows were not computed by the same tasks that need them.
+       InMemory = .NOT. DoRadiators .AND. Distributed .AND. nTasks == np
+       IF( .NOT. DoRadiators ) FactorsInMemory = InMemory
+
+       IF( DoRadiators .OR. nTasks == np ) THEN
+         VFComm = RadComm
+         Working = .TRUE.
+       ELSE
+         ! Spread evenly: with the usual order of the tasks also over the nodes
+         Working = ANY( [((i*np)/nTasks,i=0,nTasks-1)] == rank )
+         CALL MPI_Comm_split( RadComm, MERGE(1,0,Working), rank, VFComm, ierr )
+       END IF
+
+       IF( Working ) THEN
+         nThreads = ViewFactorThreads( Params )
+         IF( .NOT. DoRadiators ) CALL Info(Caller,'Computing view factors with '//I2S(nTasks)//&
+             ' tasks and '//I2S(nThreads)//' threads in each',Level=5)
+         IF( InMemory ) THEN
+           CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
+               VFComm, nThreads, Store = TSolver % Mesh % VFStore )
+         ELSE
+           CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, Suffix, .FALSE., &
+               VFComm, nThreads )
+         END IF
+       END IF
+
+       IF( VFComm /= RadComm ) THEN
+         CALL WaitForFirst( rank, np, Working )
+         CALL MPI_Comm_free( VFComm, ierr )
+       END IF
+
+       ! The file is complete after this
+       IF( .NOT. InMemory ) CALL MPI_Barrier( RadComm, ierr )
      END SUBROUTINE ComputeFactors
+
+
+     ! The idle tasks wait until the first one, always a working one, is ready. MPI usually
+     ! waits by polling, and that would take the processors from the threads of the others.
+     !---------------------------------------------------------------------------
+     SUBROUTINE WaitForFirst( rank, np, Working )
+       INTEGER :: rank, np
+       LOGICAL :: Working
+
+       INTEGER, PARAMETER :: Tag = 12010
+       INTEGER :: i, ierr, buf(1), status(MPI_STATUS_SIZE)
+       LOGICAL :: Ready
+
+       buf = 0
+       IF( rank == 0 ) THEN
+         DO i=1,np-1
+           CALL MPI_Send( buf, 1, MPI_INTEGER, i, Tag, RadComm, ierr )
+         END DO
+       ELSE
+         Ready = Working
+         DO WHILE( .NOT. Ready )
+           CALL MPI_Iprobe( 0, Tag, RadComm, Ready, status, ierr )
+           IF( .NOT. Ready ) CALL ElmerSleep( 2 )
+         END DO
+         CALL MPI_Recv( buf, 1, MPI_INTEGER, 0, Tag, RadComm, status, ierr )
+       END IF
+     END SUBROUTINE WaitForFirst
 
 
      ! Compute the factors using an external program call.

@@ -256,6 +256,18 @@ void elmersetnompi( int *set )
 }
 
 /*--------------------------------------------------------------------------
+  Sleep for the given number of milliseconds.
+  ---------------------------------------------------------------------------*/
+void elmersleep( int *msec )
+{
+#if defined(WIN32) || defined(MINGW32)
+    Sleep( *msec );
+#else
+    usleep( 1000 * *msec );
+#endif
+}
+
+/*--------------------------------------------------------------------------
   Disable hwloc's "gl" discovery component before MPI_Init.  The component
   probes X displays via NV-CONTROL (XOpenDisplay) only to attach display
   objects to GPUs; nothing in MPI binding/mapping or Elmer uses them.  On

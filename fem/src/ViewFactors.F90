@@ -52,7 +52,7 @@
 
    PROGRAM ViewFactors
 
-     USE ViewFactorUtils, ONLY : ComputeViewFactors
+     USE ViewFactorUtils, ONLY : ComputeViewFactors, ViewFactorThreads
      USE DefUtils
      USE ParallelUtils, ONLY : ParallelInit, ParallelFinalize
      USE MeshTransform, ONLY : RigidMeshMapping
@@ -127,8 +127,16 @@
 
 !------------------------------------------------------------------------------
 
-     CALL ComputeViewFactors( Model, RadSolver % Values, Mesh, DoRadiators, &
-         MeshDirName, FactorsSuffix, DoMapping )
+     IF ( MPIInitDone ) THEN
+       ! The tasks and threads are those with which the program was started
+       CALL ComputeViewFactors( Model, RadSolver % Values, Mesh, DoRadiators, &
+           MeshDirName, FactorsSuffix, DoMapping )
+     ELSE
+       ! Started by ElmerSolver, whose number of threads we have got
+       CALL ComputeViewFactors( Model, RadSolver % Values, Mesh, DoRadiators, &
+           MeshDirName, FactorsSuffix, DoMapping, &
+           NoThreads = ViewFactorThreads( RadSolver % Values ) )
+     END IF
 
      CALL FLUSH(6)
      ! Skipped under ELMER_NO_MPI: ParEnvFinalize() opens with an
