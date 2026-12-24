@@ -3148,7 +3148,7 @@
 
        REAL(KIND=dp) :: MinFactor, MaxOmittedFactor, ConsideredSum
        INTEGER :: Colj,i,j,k,n,t, ImplicitEntries, MatrixEntries, previ
-       LOGICAL :: gTriv, ImplicitLimitIs
+       LOGICAL :: gTriv, ImplicitLimitIs, Factorized, Mine
        LOGICAL, ALLOCATABLE :: Gray(:)
        REAL(KIND=dp) :: r,s,st,PrevSelf, MinSum,MaxSum,SolSum,FactorSum,ImplicitSum,&
            ImplicitLimit, NeglectLimit
@@ -3242,6 +3242,7 @@
        ALLOCATE(RowSums(RadiationSurfaces), STAT=istat)
        IF ( istat /= 0 ) CALL Fatal(Caller,'Memory allocation error 12.')
        RowSums=0
+       Factorized = .FALSE.
 
        DO t=1,RadiationSurfaces
 
@@ -3288,7 +3289,8 @@
 
            SOL = SOL/Diag
 
-           IF ( Element % PartIndex==ParEnv % MyPE )THEN
+           Mine = ( Element % PartIndex == ParEnv % MyPE )
+           IF ( Mine ) THEN
              IF(IterSolveFactors) THEN
                Solver % Matrix => G
                IF(UseFullMatrix) THEN
@@ -3305,11 +3307,11 @@
                END IF
              !------------------------------------------------------------------------------
              ELSE
-               IF (t==1) THEN
-                 CALL ListAddLogical( Solver % Values, 'Linear System Refactorize', .TRUE. )
+               ! Factorize only for the first row of this task
+               CALL ListAddLogical( Solver % Values, 'Linear System Refactorize', .NOT. Factorized )
+               IF (.NOT. Factorized) THEN
                  CALL ListAddLogical( Solver % Values, 'Linear System Free Factorization', .FALSE. )
-               ELSE IF(t==2) THEN
-                 CALL ListAddLogical( Solver % Values, 'Linear System Refactorize', .FALSE. )
+                 Factorized = .TRUE.
                END IF
 
                CALL DirectSolver( G, SOL, RHS, Solver )
@@ -3322,7 +3324,11 @@
            END IF
 
            n = 0
+           Fac = 0.0_dp
            DO i=1,RadiationSurfaces
+             ! The factors of the other tasks are zero here
+             IF( .NOT. Mine ) EXIT
+
              Vals => ViewFactors(i) % Factors
              Cols => ViewFactors(i) % Elements
 
@@ -3445,7 +3451,8 @@
            END DO
          END IF
 
-         MaxOmittedFactor = MAX(MaxOmittedFactor,(FactorSum-ConsideredSum)/FactorSum)
+         IF( FactorSum > 0.0_dp ) &
+             MaxOmittedFactor = MAX(MaxOmittedFactor,(FactorSum-ConsideredSum)/FactorSum)
 
          IF ( RealTime() - st > 10.0 ) THEN
            WRITE(Message,'(A,I3,A)' ) '   Solution: ', &
