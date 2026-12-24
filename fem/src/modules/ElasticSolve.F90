@@ -524,7 +524,7 @@ SUBROUTINE ElasticSolver( Model, Solver, dt, TransientSimulation )
           Indices(:), FlowPerm(:), AdjacentNodes(:)
 
   INTEGER :: dim,i,j,k,l,m,n,nd,nb,ntot,t,iter,NDeg,STDOFs,LocalNodes,istat
-  INTEGER :: NonlinearIter, MinNonlinearIter, FlowNOFNodes, previ
+  INTEGER :: NonlinearIter, MinNonlinearIter, FlowNOFNodes, ParentNOFNodes, previ
   INTEGER :: EigenModes, Passes
   INTEGER :: RelIntegOrder, RelIntegOrderBC
   INTEGER :: ElemGaussNp(8)
@@ -2962,6 +2962,8 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE BoundaryAssembly()
 !------------------------------------------------------------------------------
+     LOGICAL, SAVE :: NormalWarned = .FALSE.
+!------------------------------------------------------------------------------
      DO t = 1,GetNOFBoundaryElements()
         CurrentElement =>  GetBoundaryElement(t)
         IF (.NOT. ActiveBoundaryElement()) CYCLE
@@ -3073,8 +3075,30 @@ CONTAINS
                    ParentElement => CurrentElement % BoundaryInfo % Right
            END IF
 
-           nd = GetElementDOFs(Indices, ParentElement)
-           CALL GetElementNodes( ParentNodes, ParentElement )
+           ! A mesh file may leave the parents of a boundary element out (as zeros).
+           ! The parent gives the deformation gradient on the surface and tells which
+           ! side of a fluid-structure interface is the structure, so those two cannot
+           ! do without it. A small strain load needs neither and is assembled as is.
+           IF ( ASSOCIATED( ParentElement ) ) THEN
+              nd = GetElementDOFs(Indices, ParentElement)
+              ParentNOFNodes = ParentElement % TYPE % NumberOfNodes
+              CALL GetElementNodes( ParentNodes, ParentElement )
+           ELSE
+              IF ( LargeDeflection .OR. GotFSIBC ) CALL Fatal( Caller, &
+                  'Boundary element '//I2S(CurrentElement % ElementIndex)//' has a load but '// &
+                  'no parent element in the elastic body, which "Large Deflection" and '// &
+                  '"FSI BC" need: see the parent columns of mesh.boundary' )
+              IF ( .NOT. NormalWarned ) THEN
+                 IF ( ANY( Beta(1:n) /= 0.0_dp ) ) THEN
+                    CALL Warn( Caller, 'Boundary element '//I2S(CurrentElement % ElementIndex)// &
+                        ' has a normal load but no parent element: the direction of the '// &
+                        'normal is taken from the order of its nodes' )
+                    NormalWarned = .TRUE.
+                 END IF
+              END IF
+              nd = 0
+              ParentNOFNodes = 0
+           END IF
 
            LocalDisplacement = 0.0D0
            IF( .NOT. LinearModel ) THEN
@@ -3160,7 +3184,7 @@ CONTAINS
 
            CALL LocalBoundaryMatrix( LocalStiffMatrix, LocalForce, &
                LoadVector, SpringCoeff, GotSpring, NormalSpring, Alpha, Beta, LocalDisplacement, &
-               CurrentElement, n, ntot, ParentElement, ParentElement % TYPE % NumberOfNodes, &
+               CurrentElement, n, ntot, ParentElement, ParentNOFNodes, &
                nd, ParentNodes, FlowElement, FlowNOFNodes, FlowNodes, Velocity,  &
                Pressure, Viscosity, Density, CompressibilityDefined, AxialSymmetry, &
                NormalTangential, PseudoTraction, PressureUnknown, LargeDeflection)
@@ -6221,12 +6245,14 @@ CONTAINS
 
        !     Calculate the basis functions for the parent element:
        !     -----------------------------------------------------
-       ParentU = SUM( Basis(1:n)*x(1:n) )
-       ParentV = SUM( Basis(1:n)*y(1:n) )
-       ParentW = SUM( Basis(1:n)*z(1:n) )
+       IF ( ASSOCIATED( Parent ) ) THEN
+          ParentU = SUM( Basis(1:n)*x(1:n) )
+          ParentV = SUM( Basis(1:n)*y(1:n) )
+          ParentW = SUM( Basis(1:n)*z(1:n) )
 
-       Pstat= ElementInfo( Parent,ParentNodes,ParentU,ParentV,ParentW, &
-            PSqrtElementMetric,PBasis,PdBasisdx )
+          Pstat= ElementInfo( Parent,ParentNodes,ParentU,ParentV,ParentW, &
+               PSqrtElementMetric,PBasis,PdBasisdx )
+       END IF
 
        ! Compute the cofactor matrix of the deformation gradient from the previous step:
        ! --------------------------------------------------------------------------------
