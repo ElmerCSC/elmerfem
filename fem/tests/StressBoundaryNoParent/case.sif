@@ -1,0 +1,75 @@
+! A loaded boundary whose elements do not name their parents: the parent columns of
+! wedge/mesh.boundary are zeros, as mesh writers other than ElmerGrid may leave them.
+!
+! A small strain load does not need the parent element. The boundary assembly of
+! ElasticSolve, which StressSolver delegates to, used it unchecked and crashed.
+!
+! A column of 15-node wedges, 1 x 1 x 2, is fixed at the bottom and pressed at the top.
+! With zero Poisson ratio the stress is uniform and the answer is exact:
+!
+!   u_z(top) = -p L / E = -1.0e6 * 2 / 2.0e11 = -1.0e-5
+!
+! Without a parent the normal follows the order of the nodes, outwards in this mesh.
+! "Large Deflection" does need the parent and stops with a message instead.
+
+Header
+  Mesh DB "." "wedge"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Output Intervals = 0
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Density = 7800.0
+  Youngs modulus = 2.0e11
+  Poisson ratio = 0.0
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = "Stress Analysis"
+  Procedure = "StressSolve" "StressSolver"
+  Variable = -dofs 3 Displacement
+  Displace Mesh = Logical False
+
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+End
+
+Solver 2
+  Equation = "SaveScalars"
+  Procedure = "SaveData" "SaveScalars"
+  Exec Solver = After Simulation
+  Show Norm Index = 1
+  Variable 1 = String "Displacement 3"
+  Operator 1 = String "min"
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Normal Force = Real -1.0e6
+End
+
+Boundary Condition 2
+  Target Nodes(9) = 1 2 3 4 21 22 23 48 49
+  Displacement 1 = Real 0.0
+  Displacement 2 = Real 0.0
+  Displacement 3 = Real 0.0
+End
+
+Solver 2 :: Reference Norm = Real 1.0E-05
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-6
+RUN
