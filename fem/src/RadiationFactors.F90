@@ -132,7 +132,7 @@
      LOGICAL, ALLOCATABLE :: ActiveNodes(:), ActiveMe(:), ActiveTasks(:)
      TYPE(ValueList_t), POINTER :: Params, BC
 
-     LOGICAL :: UseFullMatrix, UseCholesky, SymmetricVF
+     LOGICAL :: UseFullMatrix, UseCholesky, UseInverse, SymmetricVF
 
      ! For Gebhart factors with a dense factorization: the matrix, and the factors for a
      ! block of rows solved at the same time
@@ -2852,7 +2852,9 @@
 
 
      ! The matrix for the Gebhart factors is symmetric, positive definite and often nearly
-     ! full. So by default use dense Cholesky, unless the matrix is really sparse. Any other
+     ! full. So by default use dense Cholesky, unless the matrix is really sparse. With method
+     ! "Inverse" the factorization is used to compute the inverse matrix, instead of solving
+     ! for each row. It is faster if this task has most of the rows. Any other
      ! method may be given by "Radiation: Linear System Direct Method".
      !--------------------------------------------------------------------------------
      FUNCTION CholeskyWanted(n) RESULT ( Wanted )
@@ -2865,11 +2867,13 @@
        LOGICAL :: Found
 
        Wanted = .FALSE.
+       UseInverse = .FALSE.
        IF( Radiosity .OR. IterSolveFactors ) RETURN
 
        Method = ListGetString( Params,'Radiation: Linear System Direct Method',Found )
        IF( Found ) THEN
-         Wanted = ( Method == 'cholesky' )
+         UseInverse = ( Method == 'inverse' )
+         Wanted = ( Method == 'cholesky' .OR. UseInverse )
        ELSE
          Filling = 0.0_dp
          DO i=1,n
@@ -3589,12 +3593,19 @@
        IF( SymmetricVF ) THEN
          CALL DPOTRF( 'L', n, DenseG, n, ierr )
          IF( ierr == 0 ) THEN
-           CALL Info(Caller,Method//'Cholesky factorization',Level=5)
+           IF( UseInverse ) THEN
+             CALL Info(Caller,Method//'Cholesky factorization and inverse matrix',Level=5)
+             CALL DPOTRI( 'L', n, DenseG, n, ierr )
+             IF( ierr /= 0 ) CALL Fatal(Caller,'Could not invert the matrix for Gebhart factors!')
+           ELSE
+             CALL Info(Caller,Method//'Cholesky factorization',Level=5)
+           END IF
            RETURN
          END IF
          CALL SetDenseMatrix(Gray,Diag,.FALSE.)
        END IF
 
+       UseInverse = .FALSE.
        CALL Info(Caller,Method//'LU factorization, as the matrix is not symmetric and positive definite',Level=5)
        ALLOCATE( Pivots(n) )
        CALL DGETRF( n, n, DenseG, n, Pivots, ierr )
@@ -3671,7 +3682,9 @@
          END IF
        END DO
 
-       IF( ALLOCATED( Pivots ) ) THEN
+       IF( UseInverse ) THEN
+         CALL MultiplyByInverse(X,Gray)
+       ELSE IF( ALLOCATED( Pivots ) ) THEN
          CALL DGETRS( 'N', n, nBlock, DenseG, n, Pivots, X, n, ierr )
        ELSE
          CALL DPOTRS( 'L', n, nBlock, DenseG, n, X, n, ierr )
@@ -3713,6 +3726,50 @@
        END DO
 !$omp end parallel do
      END SUBROUTINE SolveNextBlock
+
+
+     ! Multiply the right-hand sides of the block by the inverse matrix, of which only the
+     ! lower triangle is known. For a gray surface there is just one nonzero, on its own row.
+     ! ---------------------------------------------------------------------------
+     SUBROUTINE MultiplyByInverse(X,Gray)
+       REAL(KIND=dp) :: X(:,:)
+       LOGICAL :: Gray(:)
+
+       REAL(KIND=dp), ALLOCATABLE :: B(:,:), Y(:,:)
+       REAL(KIND=dp) :: c(MaxBlock)
+       INTEGER :: Black(MaxBlock), nBlack, i,l,t,n
+
+       n = RadiationSurfaces
+       nBlack = 0
+       DO l=1,nBlock
+         IF( Gray(BlockRows(l)) ) CYCLE
+         nBlack = nBlack + 1
+         Black(nBlack) = l
+       END DO
+
+       IF( nBlack > 0 ) THEN
+         ALLOCATE( B(n,nBlack), Y(n,nBlack) )
+         B = X(:,Black(1:nBlack))
+         CALL DSYMM( 'L', 'L', n, nBlack, 1.0_dp, DenseG, n, B, n, 0.0_dp, Y, n )
+         X(:,Black(1:nBlack)) = Y
+       END IF
+
+       DO l=1,nBlock
+         t = BlockRows(l)
+         IF( .NOT. Gray(t) ) CYCLE
+         c(l) = X(t,l)
+         X(t:n,l) = c(l) * DenseG(t:n,t)
+       END DO
+
+       ! The rest are found on the rows of the lower triangle
+       DO i=1,n
+         DO l=1,nBlock
+           t = BlockRows(l)
+           IF( i >= t ) CYCLE
+           IF( Gray(t) ) X(i,l) = c(l) * DenseG(t,i)
+         END DO
+       END DO
+     END SUBROUTINE MultiplyByInverse
 
 
      ! When Gebhart factors may have changed also modify the matrix topology so that
@@ -4803,9 +4860,12 @@
 
        CALL ListAddNewString(Solver % Values,'Linear System Iterative Method', 'CGS')
        CALL ListAddNewString(Solver % Values,'Linear System Direct Method','Umfpack')
-       IF( Radiosity .AND. ListGetString(Solver % Values,'Linear System Direct Method') == 'cholesky' ) THEN
-         CALL Warn(Caller,'Method "Cholesky" is only for Gebhart factors, using "Umfpack" for radiosity')
-         CALL ListAddString(Solver % Values,'Linear System Direct Method','Umfpack')
+       IF( Radiosity ) THEN
+         SELECT CASE( ListGetString(Solver % Values,'Linear System Direct Method') )
+         CASE( 'cholesky', 'inverse' )
+           CALL Warn(Caller,'Methods "Cholesky" and "Inverse" are only for Gebhart factors, using "Umfpack" for radiosity')
+           CALL ListAddString(Solver % Values,'Linear System Direct Method','Umfpack')
+         END SELECT
        END IF
        CALL ListAddNewInteger(Solver % Values,'Linear System Max Iterations',500)
        CALL ListAddNewInteger(Solver % Values,'Linear System Residual Output',10 )
