@@ -402,6 +402,11 @@ static inline int PatchSmall( Geometry_t *G, int Level, double R2, double Frac )
 {
     double S;
 
+    /* Bisection of a regular mesh often gives exactly the tolerance.  Accept
+     * also these, otherwise rounding decides, and the factors depend on the
+     * compiler and on the last digits of the coordinates. */
+    Frac *= 1.0 + 1.0e-9;
+
     if ( RelAreaEPS <= 0.0 ) return G->Area < Frac*AreaEPS;
     if ( Level >= MaxSubLevel ) return 1;
 

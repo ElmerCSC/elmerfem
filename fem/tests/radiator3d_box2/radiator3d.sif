@@ -146,5 +146,5 @@ Body Force 1
 End
 
 
-Solver 1 :: Reference Norm = 3.08703200E+02 !3.04839716E+02
-Solver 2 :: Reference Norm = 3.48258553E+02 !3.15746441E+02
+Solver 1 :: Reference Norm = 3.08704187E+02 !3.04839716E+02
+Solver 2 :: Reference Norm = 3.48262457E+02 !3.15746441E+02
