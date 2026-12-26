@@ -1,0 +1,115 @@
+! Relative mass at density 7 on strip 1. On strip 2, d(-1-y)/dy = -1, so c = 1.
+Check Keywords Warn
+
+Header
+  Mesh DB "." "strip"
+End
+
+Constants
+  Unit Charge = Real 1.0
+  Boltzmann Constant = Real 1.0
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Body 2
+  Equation = 2
+  Body Force = 1
+  Material = 2
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+  Concentration Units = String Relative Mass
+End
+
+Equation 2
+  Active Solvers(1) = 3
+  Convection = String Constant
+  Concentration Units = String Absolute Mass
+End
+
+Solver 1
+  Equation = StatCurrent
+  Procedure = "StatCurrentSolve" "StatCurrentSolver"
+  Variable = Potential
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Steady State Convergence Tolerance = 1.0e-8
+End
+
+Solver 2
+  Equation = AdvDiffBlocking
+  Conservative Convection = Logical True
+  Bubbles = Logical False
+  Procedure = "AdvectionDiffusion" "AdvectionDiffusionSolver"
+  Variable = Cblock
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Nonlinear System Max Iterations = 1
+  Steady State Convergence Tolerance = 1.0e-8
+End
+
+Solver 3
+  Equation = AdvDiffOutflow
+  Conservative Convection = Logical True
+  Bubbles = Logical False
+  Procedure = "AdvectionDiffusion" "AdvectionDiffusionSolver"
+  Variable = Cout
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Nonlinear System Max Iterations = 1
+  Steady State Convergence Tolerance = 1.0e-8
+End
+
+Material 1
+  Density = Real 7.0
+  Electric Conductivity = Real 1.0
+  Reference Temperature = Real 0.5
+  Cblock Diffusivity = Real 1.0
+  Cblock Ion Charge = Real 1.0
+End
+
+Material 2
+  Density = Real 1.0
+  Cout Diffusivity = Real 1.0
+  Convection Velocity 1 = Real 0.0
+  Convection Velocity 2 = Variable Coordinate 2
+    Real MATC "-1.0-tx"
+End
+
+Body Force 1
+  Cout Diffusion Source = Real -1.0
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Potential = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  Outflow Boundary = Logical True
+End
+
+Boundary Condition 3
+  Target Boundaries(1) = 3
+  Potential = Real 1.0
+  Cblock = Real 1.0
+  Cout = Real 1.0
+End
+
+Solver 2 :: Reference Norm = 3.8381271315685273
+Solver 2 :: Reference Norm Tolerance = 1.0e-7
+Solver 3 :: Reference Norm = 1
+Solver 3 :: Reference Norm Tolerance = 1.0e-7
