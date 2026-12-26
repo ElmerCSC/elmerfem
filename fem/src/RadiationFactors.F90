@@ -442,6 +442,9 @@
 
 !------------------------------------------------------------------------------
 
+     ! If this is the first call the matrix does not have the radiation entries yet
+     IF( FirstTime ) TopologyFixed = .FALSE.
+
      IF(.NOT. (TopoCall .OR. TopologyTest .OR. TopologyFixed .OR. Radiosity) ) THEN
        CALL UpdateMatrixTopologyWithFactors()
      END IF

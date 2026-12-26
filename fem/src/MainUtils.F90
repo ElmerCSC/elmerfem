@@ -1732,6 +1732,16 @@ CONTAINS
         END IF
 
         IF( ListGetLogical( SolverParams,'Radiation Solver',Found ) ) THEN
+          ! By default Gebhart factors are updated if the emissivities are not constant
+          IF( .NOT. ( ListCheckPresent( SolverParams,'Update Gebhart Factors') .OR. &
+              ListGetLogical( SolverParams,'Radiosity Model',Found ) .OR. &
+              ListGetLogical( SolverParams,'Spectral Model',Found ) ) ) THEN
+            IF( VaryingEmissivity() ) THEN
+              CALL Info(Caller,'Emissivity is not constant, setting "Update Gebhart Factors" to True',Level=5)
+              CALL ListAddLogical( SolverParams,'Update Gebhart Factors',.TRUE.)
+            END IF
+          END IF
+
           ! We need to precompute view factors if they are included in CRS matrix
           ! Benefit of doing it at later stage is that we may modify the geometry, for example.
           IF( .NOT. (ListGetLogical( SolverParams,'Radiosity Model',Found ) .OR. &
@@ -2218,6 +2228,67 @@ CONTAINS
     END IF
 
   END SUBROUTINE AddEquationBasics
+
+
+!------------------------------------------------------------------------------
+!> Check if the emissivity, or other radiation property, of some diffuse gray
+!> boundary is something else than a constant. It is given in the boundary
+!> condition or in some material.
+!------------------------------------------------------------------------------
+  FUNCTION VaryingEmissivity() RESULT ( Varying )
+!------------------------------------------------------------------------------
+    LOGICAL :: Varying
+!------------------------------------------------------------------------------
+    TYPE(ValueList_t), POINTER :: List
+    CHARACTER(:), ALLOCATABLE :: str
+    LOGICAL :: Found, InMaterial
+    INTEGER :: i
+!------------------------------------------------------------------------------
+    Varying = .FALSE.
+    InMaterial = .FALSE.
+
+    DO i=1,CurrentModel % NumberOfBCs
+      List => CurrentModel % BCs(i) % Values
+      str = ListGetString( List,'Radiation',Found )
+      IF( .NOT. Found ) CYCLE
+      IF( str /= 'diffuse gray' ) CYCLE
+      IF( ListCheckPresent( List,'Emissivity') ) THEN
+        IF( ListVaries( List ) ) Varying = .TRUE.
+      ELSE
+        InMaterial = .TRUE.
+      END IF
+    END DO
+
+    IF( InMaterial ) THEN
+      DO i=1,CurrentModel % NumberOfMaterials
+        List => CurrentModel % Materials(i) % Values
+        IF( .NOT. ListCheckPresent( List,'Emissivity') ) CYCLE
+        IF( ListVaries( List ) ) Varying = .TRUE.
+      END DO
+    END IF
+
+  CONTAINS
+
+    FUNCTION ListVaries( List ) RESULT ( Varies )
+      TYPE(ValueList_t), POINTER :: List
+      LOGICAL :: Varies
+
+      Varies = KeywordVaries( List,'Emissivity')
+      IF( KeywordVaries( List,'Absorptivity') ) Varies = .TRUE.
+      IF( KeywordVaries( List,'Transmissivity') ) Varies = .TRUE.
+    END FUNCTION ListVaries
+
+    FUNCTION KeywordVaries( List, Name ) RESULT ( Varies )
+      TYPE(ValueList_t), POINTER :: List
+      CHARACTER(LEN=*) :: Name
+      LOGICAL :: Varies
+
+      Varies = ListCheckPresent( List, Name )
+      IF( Varies ) Varies = .NOT. ListCheckIsConstant( List, Name )
+    END FUNCTION KeywordVaries
+!------------------------------------------------------------------------------
+  END FUNCTION VaryingEmissivity
+!------------------------------------------------------------------------------
 
 
 

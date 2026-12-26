@@ -120,7 +120,7 @@ of the heat equation remains sparse.
 | | Gebhart factors | Radiosity |
 |---|---|---|
 | Heat equation matrix | nearly full on radiating surfaces | sparse |
-| Emissivity depending on temperature, time or place | needs `Update Gebhart Factors` | always up to date |
+| Emissivity depending on temperature, time or place | updated once for each call of the heat solver | always up to date |
 | Open enclosures | yes | no |
 | Spectral radiation | no | yes |
 | Coarser mesh for radiation | no | yes |
@@ -198,21 +198,26 @@ Tolerance` and `Radiation Mesh Mapping Normal Tolerance` (both 0.5 by default).
 
 ## Gebhart factors
 
-**Changing emissivity.** The factors are computed once, before the temperature is
-known. If the emissivity is not a constant, *the factors are then computed with
-emissivity 0.5*, with only a warning "Gebhart factors should be updated for
-non-constant emissivities!". This applies also when it depends only on coordinates.
-Give
+**Changing emissivity.** If the emissivities, absorptivities and transmissivities are
+constants, the factors are computed only once. If any of them is not a constant, the
+factors are computed again each time the heat equation is solved, but not at each
+nonlinear iteration. If the emissivity depends on temperature, several steady state
+iterations are thus needed (`Steady State Max Iterations`), also when the heat
+equation is the only one. In transient cases the emissivity otherwise lags behind by
+one timestep.
 
-    Update Gebhart Factors = Logical True
-
-to compute them with the real emissivities, again each time the heat equation
-is solved. Without updating, another constant instead of 0.5 may be given by
+This may be changed with `Update Gebhart Factors`. With `False` the factors are
+computed only once, before the temperature is known, and *with emissivity 0.5 where
+the emissivity is not a constant*. There is then a warning "Gebhart factors should be
+updated for non-constant emissivities!". Another value instead of 0.5 may be given by
 `Initial Emissivity` (in the same section as the emissivity) or `Constant Emissivity`
-(in the solver section).
+(in the solver section). If the emissivity depends only on coordinates, computing the
+factors once with the real values is enough: give `Gebhart Factors Fixed After
+Iterations = Integer 1`.
 
 | Keyword | Default | Description |
 |---|---|---|
+| `Update Gebhart Factors` | True, if the emissivity is not a constant | Compute the factors again each time the heat equation is solved. |
 | `Gebhart Factors Fixed After Iterations` | | Stop updating after so many calls of the solver. |
 | `Gebhart Factors Fixed Tolerance` | | Stop updating when the steady state change is smaller. |
 | `Minimum Gebhart Factor` | 1.0e-20 | Smaller factors are neglected. |
@@ -474,6 +479,7 @@ The directory `fem/tests` has examples of most features:
 | `radiation2d_spectral`, `radiator3d_spectral` | Spectral radiation |
 | `radiator3d_box`, `radiator3d_open` | Radiators, closed and open |
 | `radiator3d_symm` | Symmetry planes |
+| `radiation_varying_emissivity` | Gebhart factors with emissivity depending on coordinates |
 | `radiation_viewfactor_relative_area` | Relative area tolerance |
 | `radiation_viewfactor_methods` | Integration and shadowing options |
 | `radiation_viewfactor_distributed` | Distributed view factors |
