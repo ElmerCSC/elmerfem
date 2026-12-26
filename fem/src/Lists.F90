@@ -2537,6 +2537,53 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
+!> Replace a word in the names of all the keywords of the list, to have another
+!> spelling as a synonym. A keyword given with the new spelling too is not changed.
+!> The words must be in lower case, as the names in the list.
+!------------------------------------------------------------------------------
+   SUBROUTINE ListRenameWord( List, OldWord, NewWord )
+!------------------------------------------------------------------------------
+     TYPE(ValueList_t), POINTER :: List
+     CHARACTER(LEN=*) :: OldWord, NewWord
+!------------------------------------------------------------------------------
+     TYPE(ValueListEntry_t), POINTER :: ptr, ptr2
+     CHARACTER(:), ALLOCATABLE :: NewName
+     INTEGER :: i
+     LOGICAL :: Exists
+!------------------------------------------------------------------------------
+     IF(.NOT.ASSOCIATED(List)) RETURN
+
+     ptr => List % Head
+     DO WHILE( ASSOCIATED(ptr) )
+       i = INDEX( ptr % Name(1:ptr % NameLen), OldWord )
+       IF( i > 0 ) THEN
+         NewName = ptr % Name(1:i-1)//NewWord//ptr % Name(i+LEN(OldWord):ptr % NameLen)
+
+         Exists = .FALSE.
+         ptr2 => List % Head
+         DO WHILE( ASSOCIATED(ptr2) )
+           IF( ptr2 % Name(1:ptr2 % NameLen) == NewName ) Exists = .TRUE.
+           ptr2 => ptr2 % Next
+         END DO
+
+         IF( Exists ) THEN
+           CALL Warn('ListRenameWord','Ignoring "'//ptr % Name(1:ptr % NameLen)//&
+               '", since "'//NewName//'" is given too')
+         ELSE
+           CALL Info('ListRenameWord','Keyword "'//ptr % Name(1:ptr % NameLen)//&
+               '" is a synonym for "'//NewName//'"',Level=6)
+           ptr % Name = NewName
+           ptr % NameLen = LEN(NewName)
+         END IF
+       END IF
+       ptr => ptr % Next
+     END DO
+!------------------------------------------------------------------------------
+   END SUBROUTINE ListRenameWord
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> Rename all given keywords in BC section.
 !------------------------------------------------------------------------------
    SUBROUTINE ListRenameAllBC( Model, Name, Name2 )

@@ -38,7 +38,7 @@
 !> \{
 
 !---------------------------------------------------------------
-!> Subroutine for solving either gebhardt factors or radiosities.
+!> Subroutine for solving either Gebhart factors or radiosities.
 !> The radiation may be resolved on a coarser level of the mesh
 !> hierarchy, hence restore the current mesh when done.
 !---------------------------------------------------------------
@@ -248,14 +248,10 @@
      FullMatrix = GetLogical( Params, 'Radiation Factors Solver Full',Found)
      IF(.NOT.Found) &
        FullMatrix = GetLogical( Params, 'Gebhart Factors Solver Full',Found)
-     IF(.NOT.Found) &
-       FullMatrix = GetLogical( Params, 'Gebhardt Factors Solver Full',Found)
 
      IterSolveFactors = GetLogical( Params, 'Radiation Factors Solver Iterative',Found)
      IF(.NOT.Found) &
        IterSolveFactors  =  GetLogical( Params, 'Gebhart Factors Solver Iterative',Found)
-     IF(.NOT.Found) &
-        IterSolveFactors =  GetLogical( Params, 'Gebhardt Factors Solver Iterative',Found)
      IF(.NOT. Found) THEN
        SolverType = GetString( Params, 'radiation: Linear System Solver', Found )
        IF( Found ) THEN
@@ -407,8 +403,6 @@
 
      TopologyFixed = GetLogical( Params, 'Matrix Topology Fixed',Found)
      SaveFactors = ListGetLogical( Params, 'Save Gebhart Factors',Found )
-     IF(.NOT. Found) &
-       SaveFactors = ListGetLogical( Params, 'Save Gebhardt Factors',Found )
 
      TopologyTest = .NOT. TopoCall
 
@@ -1767,16 +1761,10 @@
        REAL(KIND=dp) :: TOL, SteadyChange
 
        UpdateGebhartFactors = GetLogical( Params, 'Update Gebhart Factors',Found )
-       IF(.NOT.Found ) &
-           UpdateGebhartFactors = GetLogical( Params, 'Update Gebhardt Factors',Found )
 
        IF( UpdateGebhartFactors ) THEN
          FactorsFixedAfter = GetInteger( Params, &
            'Gebhart Factors Fixed After Iterations',Found)
-
-         IF(.NOT.Found) &
-           FactorsFixedAfter = GetInteger( Params, &
-             'Gebhardt Factors Fixed After Iterations',Found)
 
          IF( Found ) THEN
            IF(FactorsFixedAfter < TimesVisited) UpdateGebhartFactors = .FALSE.
@@ -1784,9 +1772,6 @@
 
          FactorsFixedAfter = GetInteger( Params, &
            'Gebhart Factors Fixed After Nonlinear Iterations',Found)
-         IF (.NOT. Found) &
-            FactorsFixedAfter = GetInteger( Params, &
-               'Gebhardt Factors Fixed After Nonlinear Iterations',Found)
 
          IF( Found ) THEN
            Var => VariableGet( Mesh % Variables, 'nonlin iter' )
@@ -1798,10 +1783,6 @@
 
          Tol = ListGetConstReal(TSolver % Values, &
              'Gebhart Factors Fixed Tolerance',Found)
-
-         IF (.NOT. Found) &
-           Tol = ListGetConstReal(TSolver % Values, &
-               'Gebhardt Factors Fixed Tolerance',Found)
 
          IF( Found ) THEN
            IF(TimesVisited > 1 ) THEN
@@ -2800,7 +2781,7 @@
        END IF
 
        ! Check whether the element already sees itself, it will when
-       ! gebhardt factors are computed. Also compute matrix size.
+       ! Gebhart factors are computed. Also compute matrix size.
        RowSpace = 0
        DO i=1,n
          j = ViewFactors(i) % NumberOfFactors
@@ -3169,7 +3150,7 @@
        IF( Radiosity ) THEN
          CALL CalculateRadiosity()
        ELSE
-         ! Fill the matrix for gebhardt factors
+         ! Fill the matrix for Gebhart factors
          CALL CalculateGebhartFactors()
          IF (UseFullMatrix) THEN
            DEALLOCATE(G_full)
@@ -3213,8 +3194,6 @@
        ImplicitEntries = 0
 
        MinFactor = GetConstReal( Params, 'Minimum Gebhart Factor',Found )
-       IF (.NOT. Found) &
-           MinFactor = GetConstReal( Params, 'Minimum Gebhardt Factor',Found )
        IF(.NOT. Found) MinFactor = 1.0d-20
 
        ! If all surfaces are black the Gebhart factors are directly given by the view factors
@@ -3224,12 +3203,8 @@
 
 
        ImplicitLimit = GetConstReal( Params, 'Implicit Gebhart Factor Fraction', ImplicitLimitIs)
-       IF  (.NOT. ImplicitLimitIs) &
-           ImplicitLimit = GetConstReal( Params, 'Implicit Gebhardt Factor Fraction', ImplicitLimitIs)
 
        NeglectLimit  = GetConstReal( Params, 'Neglected Gebhart Factor Fraction', Found)
-       IF(.NOT.Found) &
-           NeglectLimit  = GetConstReal( Params, 'Neglected Gebhardt Factor Fraction', Found)
        IF(.NOT. Found) NeglectLimit = 1.0d-6
 
        ! The equation for the Gebhart factors from surface t is (A-R*AF)x = e_t, with
@@ -4801,8 +4776,6 @@
        TYPE(Factors_t), POINTER :: GebhartFactors
 
        GebhartFactorsFile = GetString(Model % Simulation, 'Gebhart Factors',Found )
-       IF (.NOT.Found) &
-         GebhartFactorsFile = GetString(Model % Simulation, 'Gebhardt Factors',Found )
 
        IF ( .NOT.Found ) THEN
          GebhartFactorsFile = 'GebhartFactors.dat'
@@ -4819,7 +4792,7 @@
 
        OPEN( VFUnit,File=OutputName )
 
-       WRITE (Message,'(A,A)') 'Writing Gephardt Factors to file: ',OutputName
+       WRITE (Message,'(A,A)') 'Writing Gebhart Factors to file: ',OutputName
        CALL Info(Caller,Message,Level=5)
 
        WRITE( VFUnit,* ) RadiationSurfaces

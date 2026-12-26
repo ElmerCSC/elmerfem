@@ -3811,6 +3811,11 @@ CONTAINS
       CALL ListObsoleteFatal( List,'Transmittivity','Transmissivity')
     END DO
 
+    ! The code knows only the spelling "Gebhart", the historical one is a synonym
+    CALL ListRenameWord( Model % Simulation,'gebhardt','gebhart')
+    DO i=1,Model % NumberOfSolvers
+      CALL ListRenameWord( Model % Solvers(i) % Values,'gebhardt','gebhart')
+    END DO
 
   END SUBROUTINE CompleteModelKeywords
 
