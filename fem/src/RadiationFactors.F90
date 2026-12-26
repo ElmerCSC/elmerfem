@@ -4578,10 +4578,13 @@
            IF(IterSolveFactors) THEN
              IF(.NOT. MatrixFree) Solver % Matrix => A
 
-             eps = ListGetCReal( Params,'Linear System Convergence Tolerance', Found)
-             IF  (.NOT. Found ) eps = 1.0d-8
-             maxiter = ListGetInteger( Params,'Linear System Max Iterations', Found)
-             IF  (.NOT. Found ) maxiter = 100
+             ! If not given for radiation, use the ones of the heat equation
+             eps = ListGetCReal( Params,'Radiation: Linear System Convergence Tolerance', Found)
+             IF (.NOT. Found ) eps = ListGetCReal( Params,'Linear System Convergence Tolerance', Found)
+             IF (.NOT. Found ) eps = 1.0d-8
+             maxiter = ListGetInteger( Params,'Radiation: Linear System Max Iterations', Found)
+             IF (.NOT. Found ) maxiter = ListGetInteger( Params,'Linear System Max Iterations', Found)
+             IF (.NOT. Found ) maxiter = 100
 
              IF (UseFullMatrix) THEN
                BLOCK

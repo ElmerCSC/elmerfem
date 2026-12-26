@@ -141,10 +141,10 @@ second line a sparse direct solver is used (UMFPACK by default), which is slow a
 needs much memory, as the matrix is nearly full.
 
 **Tolerance.** The conjugate gradient iteration uses the keywords
-`Linear System Convergence Tolerance` and `Linear System Max Iterations` of the
-heat equation itself (defaults 1.0e-8 and 100). The same keywords with the
-prefix `Radiation:` have no effect on it. If the iteration does not converge, there
-is a warning "Radiosity CG not converged".
+`Radiation: Linear System Convergence Tolerance` and `Radiation: Linear System Max
+Iterations`. If these are not given, the ones without the prefix are used, i.e. those
+of the heat equation itself (defaults 1.0e-8 and 100). If the iteration does not
+converge, there is a warning "Radiosity CG not converged".
 
 **Newton iteration.** When Newton iteration is active
 (`Nonlinear System Newton After Iterations` or `... Tolerance`), the dependence of
