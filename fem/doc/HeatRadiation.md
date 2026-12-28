@@ -303,9 +303,12 @@ view factors.
 The view factors are saved to the file `ViewFactors.dat` in the mesh directory
 (radiator factors to `RadiatorFactors.dat`), and **read from there on the next run
 if the file exists**. If it does not exist, there is a message (a warning, if the name
-of the file was given), and the factors are computed. The solver does not know if the
-file is out of date. After changing the mesh, the radiating boundaries or any of the
-accuracy options, remove the file or give
+of the file was given), and the factors are computed. They are computed again also if the
+number of surfaces in the file is not that of the mesh, or if the file is incomplete or in
+another format. There is then a warning, and the old file is overwritten.
+
+Otherwise the solver does not know if the file is out of date. After moving nodes of
+the mesh or radiators, or changing any of the accuracy options, remove the file or give
 
     Compute View Factors = Logical True
 
@@ -319,8 +322,13 @@ accuracy options, remove the file or give
 | `Viewfactor Single Precision` | False | Halves the size of the values in a binary file. |
 | `View Factors` (`Simulation`) | `ViewFactors.dat` | Name of the file. `Radiator Factors` for the radiators. |
 
-The format is not detected from the file: remove the old file when changing
-`Viewfactor Binary Output` or `Viewfactor Single Precision`.
+If `Viewfactor Binary Output` or `Viewfactor Single Precision` is changed, the old file
+cannot be read, and the factors are computed again.
+
+The text file starts with the line `# n surfaces`. For each surface there is then the
+number of its nonzero factors, and a line `i j F` for each of them. Files without the first
+line, from older versions, can be read too. Older versions cannot read the new text files:
+remove the first line, if that is needed.
 
 ### Moving geometry
 

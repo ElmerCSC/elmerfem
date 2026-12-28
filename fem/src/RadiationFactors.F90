@@ -2239,6 +2239,15 @@
        INTEGER :: RadiationBody
        CHARACTER(:), ALLOCATABLE :: ViewFactorsFile, RadiatorFactorsFile, &
             OutputName, Missing
+       INTEGER, ALLOCATABLE :: FineNums(:)
+       INTEGER :: n, rank, ierr
+       LOGICAL :: CheckSize
+
+       ! An existing file may be for some other mesh. One task checks it, the others are
+       ! told at the end.
+       rank = 0
+       IF( ParEnv % PEs > 1 ) CALL MPI_Comm_rank( RadComm, rank, ierr )
+       CheckSize = FirstTime .AND. rank == 0
 
        IF( DiffuseGrayRadiationFound ) THEN
          FilesExist = .TRUE.
@@ -2258,6 +2267,15 @@
            IF(.NOT. Found) THEN
              IF( FilesExist ) Missing = OutputName
              FilesExist = .FALSE.
+           ELSE IF( CheckSize .AND. .NOT. ComputeViewFactors ) THEN
+             IF( .NOT. ViewFactorsFileFits( OutputName, BodySurfaces(RadiationBody) ) ) THEN
+               CALL Warn(Caller,'Computing the view factors again!')
+               ComputeViewFactors = .TRUE.
+               IF( RadiatorsFound .AND. .NOT. ComputeRadiatorFactors ) THEN
+                 CALL Warn(Caller,'Computing also the radiator factors again!')
+                 ComputeRadiatorFactors = .TRUE.
+               END IF
+             END IF
            END IF
          END DO
          IF(.NOT. FilesExist) THEN
@@ -2268,6 +2286,11 @@
 
        IF( RadiatorsFound ) THEN
          FilesExist = .TRUE.
+         n = RadiationSurfaces
+         IF( CheckSize .AND. Hybrid ) THEN
+           CALL NumberFineRadiatorElements( FineNums )
+           n = SIZE( FineNums )
+         END IF
          DO RadiationBody = 1, MaxRadiationBody
            RadiatorFactorsFile = GetString(Model % Simulation,'Radiator Factors',Given)
            IF ( .NOT.Given ) RadiatorFactorsFile = 'RadiatorFactors.dat'
@@ -2284,6 +2307,11 @@
            IF(.NOT. Found) THEN
              IF( FilesExist ) Missing = OutputName
              FilesExist = .FALSE.
+           ELSE IF( CheckSize .AND. MaxRadiationBody == 1 .AND. .NOT. ComputeRadiatorFactors ) THEN
+             IF( .NOT. RadiatorFactorsFileFits( OutputName, n ) ) THEN
+               CALL Warn(Caller,'Computing the radiator factors again!')
+               ComputeRadiatorFactors = .TRUE.
+             END IF
            END IF
          END DO
          IF(.NOT. FilesExist) THEN
@@ -2298,6 +2326,247 @@
        IF( ParallelScalar( MERGE(1.0_dp,0.0_dp,ComputeRadiatorFactors),'max') > 0.5_dp ) &
            ComputeRadiatorFactors = .TRUE.
      END SUBROUTINE CheckFactorsFilesExist
+
+
+     ! Number of the radiation surfaces belonging to the given radiation boundary
+     !---------------------------------------------------------------------------
+     FUNCTION BodySurfaces( RadiationBody ) RESULT ( n )
+       INTEGER :: RadiationBody, n, i
+       LOGICAL :: Found
+
+       n = 0
+       DO i=1,RadiationSurfaces
+         Element => Mesh % Elements(ElementNumbers(i))
+         IF( MAX(1,GetInteger(GetBC(Element),'Radiation Boundary',Found)) == RadiationBody ) n = n + 1
+       END DO
+     END FUNCTION BodySurfaces
+
+
+     ! Check that the view factor file has a row for each of the n surfaces.
+     !---------------------------------------------------------------------------
+     FUNCTION ViewFactorsFileFits( FileName, n ) RESULT ( Fits )
+       CHARACTER(*) :: FileName
+       INTEGER :: n
+       LOGICAL :: Fits
+
+       LOGICAL :: Found
+       INTEGER :: Rows
+
+       IF( ListGetLogical( Params,'Viewfactor Binary Output',Found ) ) THEN
+         Rows = BinaryFileRows( FileName, &
+             ListGetLogical( Params,'Viewfactor Single Precision',Found ) )
+       ELSE
+         Rows = AsciiFileRows( FileName )
+       END IF
+
+       Fits = ( Rows == n )
+       IF( Rows < 0 ) THEN
+         CALL Warn(Caller,'View factors file is incomplete or in another format: '//FileName)
+       ELSE IF( .NOT. Fits ) THEN
+         CALL Warn(Caller,'View factors file is for '//I2S(Rows)//' surfaces, but the mesh has '//&
+             I2S(n)//': '//FileName)
+       END IF
+     END FUNCTION ViewFactorsFileFits
+
+
+     ! Number of rows in a binary view factor file, -1 if the size of the file is not
+     ! what the numbers of factors on the rows tell.
+     !---------------------------------------------------------------------------
+     FUNCTION BinaryFileRows( FileName, SinglePrec ) RESULT ( Rows )
+       CHARACTER(*) :: FileName
+       LOGICAL :: SinglePrec
+       INTEGER :: Rows
+
+       INTEGER :: i,k,n,stat
+       INTEGER(KIND=8) :: FilePos, FileSize
+
+       Rows = -1
+       OPEN( UNIT=VFUnit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
+           STATUS='old', ACTION='read', IOSTAT=stat )
+       IF( stat /= 0 ) RETURN
+       INQUIRE( UNIT=VFUnit, SIZE=FileSize )
+
+       READ( VFUnit, IOSTAT=stat ) n
+       FilePos = 5
+       IF( stat == 0 ) THEN
+         DO i=1,n
+           READ( VFUnit, POS=FilePos, IOSTAT=stat ) k
+           IF( stat /= 0 ) EXIT
+           IF( k < 0 .OR. k > n ) EXIT
+           FilePos = FilePos + 4 + INT(k,8) * MERGE( 8, 12, SinglePrec )
+         END DO
+         IF( i > n .AND. n > 0 .AND. FilePos == FileSize+1 ) Rows = n
+       END IF
+       CLOSE( VFUnit )
+     END FUNCTION BinaryFileRows
+
+
+     ! Number of surfaces from the first line "# n surfaces" of the open ascii file, -1 if there
+     ! is no such line, as in the files of older versions. Continue from the first row.
+     !---------------------------------------------------------------------------
+     FUNCTION AsciiFileHeader() RESULT ( n )
+       INTEGER :: n
+
+       CHARACTER(LEN=64) :: Line
+       INTEGER :: stat
+
+       n = -1
+       READ( VFUnit, '(A)', IOSTAT=stat ) Line
+       IF( stat == 0 .AND. Line(1:1) == '#' ) THEN
+         READ( Line(2:), *, IOSTAT=stat ) n
+         IF( stat /= 0 ) n = -1
+       ELSE
+         REWIND( VFUnit )
+       END IF
+     END FUNCTION AsciiFileHeader
+
+
+     ! Number of rows in an ascii view factor file, -1 if it is not known. The number of
+     ! the row is on each line, so only the end of the file is read. The last rows may be
+     ! without factors, having just a line with zero. If the number is given at the top of
+     ! the file too, they must be the same.
+     !---------------------------------------------------------------------------
+     FUNCTION AsciiFileRows( FileName ) RESULT ( Rows )
+       CHARACTER(*) :: FileName
+       INTEGER :: Rows
+
+       CHARACTER(:), ALLOCATABLE :: Buf
+       INTEGER :: i,j,k,first,last,Zeros,Header,stat
+       LOGICAL :: OnlyZeros
+       INTEGER(KIND=8) :: FileSize, BufSize
+       REAL(KIND=dp) :: val
+
+       Rows = -1
+       OPEN( UNIT=VFUnit, FILE=FileName, STATUS='old', ACTION='read', IOSTAT=stat )
+       IF( stat /= 0 ) RETURN
+       Header = AsciiFileHeader()
+       CLOSE( VFUnit )
+
+       OPEN( UNIT=VFUnit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
+           STATUS='old', ACTION='read', IOSTAT=stat )
+       IF( stat /= 0 ) RETURN
+       INQUIRE( UNIT=VFUnit, SIZE=FileSize )
+
+       BufSize = 4096
+       DO WHILE( FileSize > 0 )
+         BufSize = MIN( BufSize, FileSize )
+         IF( ALLOCATED(Buf) ) DEALLOCATE( Buf )
+         ALLOCATE( CHARACTER(LEN=BufSize) :: Buf )
+         READ( VFUnit, POS=FileSize-BufSize+1, IOSTAT=stat ) Buf
+         IF( stat /= 0 ) EXIT
+
+         ! A complete file ends with a newline
+         last = LEN(Buf)
+         IF( Buf(last:last) /= CHAR(10) ) EXIT
+
+         Zeros = 0
+         OnlyZeros = .TRUE.
+         DO WHILE( last > 1 )
+           first = INDEX( Buf(1:last-1), CHAR(10), BACK=.TRUE. ) + 1
+           ! The first line may be only partly in the buffer
+           IF( first == 1 .AND. BufSize < FileSize ) EXIT
+
+           IF( Buf(first:first) == '#' ) EXIT
+
+           i = -1; k = -1
+           READ( Buf(first:last-1), *, IOSTAT=stat ) i,j,val
+           IF( stat == 0 ) THEN
+             IF( i > 0 ) Rows = i + Zeros
+             OnlyZeros = .FALSE.
+             EXIT
+           END IF
+           READ( Buf(first:last-1), *, IOSTAT=stat ) k
+           IF( stat /= 0 .OR. k /= 0 ) OnlyZeros = .FALSE.
+           IF( .NOT. OnlyZeros ) EXIT
+           Zeros = Zeros + 1
+           last = first - 1
+         END DO
+
+         IF( .NOT. OnlyZeros ) EXIT
+         IF( BufSize == FileSize ) THEN
+           Rows = Zeros
+           EXIT
+         END IF
+         BufSize = 8*BufSize
+       END DO
+       CLOSE( VFUnit )
+
+       IF( Header >= 0 .AND. Header /= Rows ) Rows = -1
+     END FUNCTION AsciiFileRows
+
+
+     ! Check that the radiator factor file has a row for each radiator, and is not for
+     ! other than n surfaces. In old ascii files the number of surfaces is not given.
+     !---------------------------------------------------------------------------
+     FUNCTION RadiatorFactorsFileFits( FileName, n ) RESULT ( Fits )
+       CHARACTER(*) :: FileName
+       INTEGER :: n
+       LOGICAL :: Fits
+
+       LOGICAL :: BinaryMode, SinglePrec, Found
+       INTEGER :: i,j,k,t,col,stat
+       REAL :: sval
+       REAL(KIND=dp) :: val
+       REAL(KIND=dp), POINTER :: Radiators(:,:)
+       TYPE(ValueList_t), POINTER :: RadList
+
+       Fits = .TRUE.
+       IF( .NOT. ListCheckPresentAnyBodyForce( Model,'Radiator Coordinates',RadList ) ) &
+           RadList => Params
+       CALL GetConstRealArray( RadList, Radiators, 'Radiator Coordinates', Found )
+       IF( .NOT. Found ) RETURN
+
+       BinaryMode = ListGetLogical( Params,'Radiatorfactor Binary Output',Found )
+       IF(.NOT. Found) BinaryMode = ListGetLogical( Params,'Viewfactor Binary Output',Found )
+       SinglePrec = ListGetLogical( Params,'Viewfactor Single Precision',Found ) .AND. BinaryMode
+
+       Fits = .FALSE.
+       IF( BinaryMode ) THEN
+         OPEN( UNIT=VFUnit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
+             STATUS='old', ACTION='read', IOSTAT=stat )
+         IF( stat == 0 ) READ( VFUnit, IOSTAT=stat ) k
+         IF( stat == 0 .AND. k /= n ) stat = 1
+       ELSE
+         OPEN( UNIT=VFUnit, FILE=FileName, STATUS='old', ACTION='read', IOSTAT=stat )
+         IF( stat == 0 ) THEN
+           k = AsciiFileHeader()
+           IF( k >= 0 .AND. k /= n ) stat = 1
+         END IF
+       END IF
+
+       IF( stat == 0 ) THEN
+         ! One row more to see that the file ends
+         Rows: DO i=1,SIZE(Radiators,1)+1
+           IF( BinaryMode ) THEN
+             READ( VFUnit, IOSTAT=stat ) k
+           ELSE
+             READ( VFUnit, *, IOSTAT=stat ) k
+           END IF
+           IF( i > SIZE(Radiators,1) ) THEN
+             Fits = ( stat < 0 )
+             EXIT Rows
+           END IF
+           IF( stat /= 0 ) EXIT Rows
+           IF( k < 0 .OR. k > n ) EXIT Rows
+
+           DO j=1,k
+             IF( SinglePrec ) THEN
+               READ( VFUnit, IOSTAT=stat ) col,sval
+             ELSE IF( BinaryMode ) THEN
+               READ( VFUnit, IOSTAT=stat ) col,val
+             ELSE
+               READ( VFUnit, *, IOSTAT=stat ) t,col,val
+             END IF
+             IF( stat /= 0 ) EXIT Rows
+             IF( col < 1 .OR. col > n ) EXIT Rows
+           END DO
+         END DO Rows
+       END IF
+       CLOSE( VFUnit )
+
+       IF( .NOT. Fits ) CALL Warn(Caller,'Radiator factors file does not match the '//&
+           I2S(SIZE(Radiators,1))//' radiators and '//I2S(n)//' surfaces: '//FileName)
+     END FUNCTION RadiatorFactorsFileFits
 
 
      ! Tell that the factors are computed, as there is no file. If the name of the file
@@ -2378,6 +2647,7 @@
        ELSE
          CALL Info(Caller,'Loading radiator factors from ascii file: '//OutputName,Level=5)
          OPEN( VFUnit,File=OutputName )
+         n = AsciiFileHeader()
        END IF
 
        IF( .NOT. ListCheckPresentAnyBodyForce( Model,'Radiator Coordinates',RadList ) ) &
@@ -2635,6 +2905,9 @@
          RETURN
        END IF
 
+       IF( .NOT. ViewFactorsFileFits( OutputName, RadiationSurfaces ) ) &
+           CALL Fatal(Caller,'View factors file does not fit the mesh, cannot continue!')
+
        BinaryMode = ListGetLogical( Params,'Viewfactor Binary Output',Found )
        IF(BinaryMode ) THEN
          SinglePrec = ListGetLogical( Params,'Viewfactor Single Precision',Found )
@@ -2648,15 +2921,10 @@
          OPEN( UNIT=VFUnit, FILE=OutputName, FORM = 'unformatted', &
              ACCESS = 'stream', STATUS='old', ACTION='read' )
          READ( VFUnit ) n
-         IF( n /= RadiationSurfaces ) THEN
-           CALL Fatal(Caller,'Mismatch in viewfactor file size: '&
-               //I2S(n)//' vs. '//I2S(RadiationSurfaces))
-           Success = .FALSE.
-           RETURN
-         END IF
        ELSE
          CALL Info(Caller,'Loading view factors from ascii file: '//OutputName,Level=5)
          OPEN( VFUnit,File=OutputName )
+         n = AsciiFileHeader()
        END IF
 
        ! Read in the ViewFactors

@@ -2490,6 +2490,7 @@ CONTAINS
        CALL Info(Caller,'Saving view factors in ascii mode',Level=5)
 
        OPEN( NEWUNIT=VFUnit, FILE=TRIM(OutputName), STATUS='unknown', ACTION='write' )
+       WRITE( VFUnit,'(A)' ) '# '//I2S(n)//' surfaces'
      END IF
 
      CALL WriteRows( n, FirstRow, LastRow, Factors, VFUnit, BinaryMode, SinglePrec, Eps )
