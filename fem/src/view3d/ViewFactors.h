@@ -43,6 +43,7 @@
 
 double vrand();
 void vrand_seed( uint64_t key );
+void vrand_skip_rays( void );
 uint64_t vrand_pair_key( int a, int b, int n );
 
 #include <sys/types.h>
@@ -296,7 +297,9 @@ double BiCubicLength(Geometry_t *,int);
 double BiCubicIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void BiCubicSubdivide(Geometry_t *,int,int);
 int BiCubicIsAPlane(double *,double *,double *);
-void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int );
+struct ShaftList;   /* candidate blockers of a patch pair, see below */
+
+void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int,struct ShaftList * );
 
 void BiQuadraticMonomialToBezier(double *MonomialFactors,double *BezierFactors);
 void BiQuadraticBezierToMonomial(double *MonomialFactors,double *BezierFactors);
@@ -311,7 +314,7 @@ double BiQuadraticLength(Geometry_t *,int);
 double BiQuadraticIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void BiQuadraticSubdivide(Geometry_t *,int,int);
 int BiQuadraticIsAPlane(double *,double *,double *);
-void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int );
+void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int Level,int,struct ShaftList * );
 
 #define BiLinearValue(u,v,N) ((N[3]*u+N[2])*v+N[1]*u+N[0])
 #define BiLinearPartialU(u,v,N) (N[3]*v+N[1])
@@ -322,7 +325,7 @@ double BiLinearArea(Geometry_t *);
 double BiLinearLength(Geometry_t *,int);
 double BiLinearIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void BiLinearSubdivide(Geometry_t *,int,int);
-void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
+void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int,struct ShaftList * );
 
 #define TriangleValue(u,v,N) (N[2]*v+N[1]*u+N[0])
 #define TrianglePartialU(u,v,N) (N[1])
@@ -333,7 +336,7 @@ double TriangleArea(Geometry_t *);
 double TriangleLength(Geometry_t *,int);
 double TriangleIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void TriangleSubdivide(Geometry_t *,int,int);
-void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
+void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int,struct ShaftList * );
 
 #define LinearValue(u,N) (N[1]*u+N[0])
 #define LinearPartialU(u,N) (N[1])
@@ -343,7 +346,7 @@ double LinearArea(Geometry_t *);
 double LinearLength(Geometry_t *,int);
 double LinearIntegrateDiffToArea(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
 void LinearSubdivide(Geometry_t *,int,int);
-void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int );
+void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int,int,struct ShaftList * );
 void LinearComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
 void BiLinearComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
 void TriangleComputeRadiatorFactors(Geometry_t *GA,int,double, double, double, double, double, double, int );
@@ -375,7 +378,7 @@ static double FunctionValue( Geometry_t *Geom,double U,double V,int N )
 }
 
 EXT double (*AreaCompute[MAX_GEOMETRY_TYPES])(Geometry_t *);
-EXT void (*ViewFactorCompute[MAX_GEOMETRY_TYPES])(Geometry_t *,Geometry_t *,int, int);
+EXT void (*ViewFactorCompute[MAX_GEOMETRY_TYPES])(Geometry_t *,Geometry_t *,int, int, struct ShaftList *);
 EXT void (*RadiatorFactorsCompute[MAX_GEOMETRY_TYPES])(Geometry_t *,int,double,double,double,double,double,double,int);
 EXT void (*Subdivide[MAX_GEOMETRY_TYPES])(Geometry_t *,int,int);
 EXT double (*IntegrateDiffToArea[MAX_GEOMETRY_TYPES])(Geometry_t *,Cylinder_t *,double,double,double,double,double,double);
@@ -516,9 +519,28 @@ typedef struct
 EXT BBox_t *RTElementBBox;  /* per shadow element boxes, built once    */
 EXT int     RTElementNof;
 
+/* A shadow mesh element as a convex polygon.  Prepared once, read only
+ * afterwards.  Ok is FALSE when the element is not a planar polygon. */
+typedef struct
+{
+    int    Ok;
+    ContourTarget_t T;
+    double C[3];            /* centroid */
+    double D;               /* the plane is N.p = D                       */
+    double E[4][3],F[4];    /* inside is E_i.p >= F_i, one for every edge */
+} Occluder_t;
+
+EXT Occluder_t *RTOccluder;
+
+struct ShaftList;
+
 void ShaftInitBoxes( int, Geometry_t * );
 int  ShaftInit( Shaft_t *, ContourTarget_t *, ContourTarget_t * );
-int  ShaftCandidates( Shaft_t *, int *, int );
+int  ShaftCandidates( Shaft_t *, struct ShaftList *, int *, int );
+int  ShaftPair( Geometry_t *, Geometry_t *, struct ShaftList *,
+                    int *, ContourTarget_t *, ContourTarget_t * );
+struct ShaftList *ShaftNarrow( Geometry_t *, Geometry_t *,
+                    struct ShaftList *, struct ShaftList *, int * );
 int  RayHitCandidates( int *, int, double,double,double, double,double,double );
 
 /* Diagnostics for the shaft cull: how many pairs need no visibility work at
@@ -526,7 +548,18 @@ int  RayHitCandidates( int *, int, double,double,double, double,double,double );
  * tree walk per pair on top of the normal ray casting. */
 #define SC_MAXCAND 256
 #define SC_NBUCKET 9
-EXT int   ShaftRayCull;   /* cull the rays of a pair to its candidates */
+
+/* The candidates of a patch pair.  The shaft of two subpatches is inside the
+ * shaft of their parents, so the recursion hands the list down and only ever
+ * filters it.  A NULL list means "not known", not "empty". */
+typedef struct ShaftList
+{
+    int n;
+    int List[SC_MAXCAND];
+} ShaftList_t;
+
+EXT int   ShaftRayCull;   /* cull the rays of a pair to its candidates:
+                             0 never, 1 always, 2 when it seems to pay  */
 EXT int   ShaftStats;
 EXT long *ShaftCount;       /* SC_NBUCKET padded slots per thread      */
 EXT int   ShaftNThreads;
@@ -545,6 +578,8 @@ typedef struct
 EXT int ClipShadows;
 
 int ClipVisible( ContourTarget_t *, int *, int, double *, double *, double * );
+int ClipBlocked( ContourTarget_t *, ContourTarget_t *, int *, int );
+int OccluderPrepare( Geometry_t *, Occluder_t * );
 
 void ShaftCountInit( void );
 void ShaftCountAdd( int );

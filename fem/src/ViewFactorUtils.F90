@@ -679,9 +679,7 @@ CONTAINS
                 RelAreaEPS, MaxSubLevel )
        CALL UseThreads( .FALSE. )
 
-       ! RayCullInt comes back resolved: the automatic setting is only
-       ! decided in InitStuff, which is where the shadow mesh size is
-       ! finally known.
+       ! RayCullInt comes back as 0: never, 1: always, 2: decided pair by pair
        IF ( RayCullInt == 1 ) &
          CALL Info(Caller,'Culling the rays of each pair to its shaft candidates',Level=8)
 
@@ -2368,8 +2366,7 @@ CONTAINS
      ! of walking the whole element tree once per ray.  The answer is bit for
      ! bit the same; it just replaces one tree traversal per ray by one per
      ! pair.  Whether that pays depends on the size of the shadow mesh as
-     ! much as on the ray count, and the shadow mesh is only known once the
-     ! element combining has run, so -1 asks InitStuff to decide.
+     ! much as on the ray count, so by default (-1) it is decided pair by pair.
      RayCull = -1
      IF ( ListCheckPresent( Params, 'Viewfactor Shaft Cull' ) ) THEN
        RayCull = 0

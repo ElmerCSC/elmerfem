@@ -104,6 +104,33 @@ void vrand_seed( uint64_t key )
     rbuf[tid]->inc   = splitmix64( key + 0xda3e39cb94b95bdbULL );
 }
 
+/* Jump over the 4*Nrays numbers one patch pair takes for its rays, for a pair
+ * known to be unobstructed.  The generator is x -> M*x + c, so n steps are
+ * x -> M^n*x + c*(1+M+...+M^(n-1)).  The pairs that follow then get the very
+ * same rays as if these had been cast. */
+static uint64_t SkipMul = 1, SkipSum = 0;
+
+static void vrand_skip_init( int n )
+{
+    int i;
+    SkipMul = 1; SkipSum = 0;
+    for( i=0; i<n; i++ )
+    {
+        SkipSum = SkipSum * 6364136223846793005ULL + 1;
+        SkipMul = SkipMul * 6364136223846793005ULL;
+    }
+}
+
+void vrand_skip_rays( void )
+{
+#ifdef _OPENMP
+    int tid = omp_get_thread_num();
+#else
+    int tid = 0;
+#endif
+    rbuf[tid]->state = rbuf[tid]->state*SkipMul + (rbuf[tid]->inc | 1)*SkipSum;
+}
+
 /* Key for the element pair (a,b), symmetric so that the same physical pair
  * draws the same rays whichever of the two rows drives the integration. */
 uint64_t vrand_pair_key( int a, int b, int n )
@@ -314,7 +341,7 @@ static double PairFactor( Geometry_t *lel, int a, int b, int N )
     lel[b].Flags |= GEOMETRY_FLAG_LEAF;
 
     vrand_seed( vrand_pair_key(a,b,N) );
-    (*ViewFactorCompute[lel[a].GeometryType])( &lel[a],&lel[b],0,0 );
+    (*ViewFactorCompute[lel[a].GeometryType])( &lel[a],&lel[b],0,0,NULL );
     return ComputeViewFactorValue( &lel[a],0 );
 }
 
@@ -790,6 +817,7 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    RayEPS    = Reps;
    FactorEPS = Feps;
    Nrays     = Nr;
+   vrand_skip_init( 4*Nrays );
 
    ClosedFormInteg = ClosedForm;
    ContourCountInit();
@@ -838,35 +866,8 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    InitVolumeBounds(2,NOFRayElements,RTElements);
    ShaftInitBoxes(NOFRayElements,RTElements);
 
-   /*
-    * Should the rays of a pair be culled to that pair's shaft candidates?
-    *
-    * The cull replaces Nrays tree traversals by one shaft build per pair, so
-    * it pays when the traversals it saves cost more than the shaft does.  A
-    * traversal is not O(1): the tree is built over a surface, so a ray meets
-    * on the order of sqrt(NOFRayElements) cells on its way through, while
-    * the shaft costs the same whatever the mesh.  Hence the product below
-    * rather than a ray count alone -- a ray count alone gets it backwards on
-    * a small shadow mesh, where the traversal is nearly free.
-    *
-    * Calibrated on the two ends of that range at one thread, timing the view
-    * factor stage with the cull forced on and off:
-    *
-    *   shadow mesh   rays   Nrays*sqrt(N)   cull on / cull off
-    *     6 (box_in_box)   8       20            0.62x   (a real loss)
-    *     6               40       98            1.07x
-    *   536 (radiation3d)  1       23            0.78x   (a real loss)
-    *   536               4        93            1.16x
-    *   536               8       185            1.98x
-    *   536             100      2315            7.77x
-    *
-    * Both meshes break even near 70 despite being 89x apart in size, which
-    * is what the sqrt scaling buys.  Near the threshold it is a wash either
-    * way; well past it the win grows without bound, so a late switch costs
-    * little and an early one costs 40%.
-    */
-   if ( ShaftRayCull < 0 )
-      ShaftRayCull = ( Nrays*sqrt((double)NOFRayElements) >= 70.0 );
+   /* by default decide pair by pair, see ShaftPair and ShaftNarrow */
+   if ( ShaftRayCull < 0 ) ShaftRayCull = 2;
 }
 
 /* Fortran callable interface routines */
@@ -996,6 +997,8 @@ void viewfactorsfree( void )
 
    free( RTElementBBox );
    RTElementBBox = NULL;
+   free( RTOccluder );
+   RTOccluder    = NULL;
    RTElementNof  = 0;
 
    free( U_Integ1d ); free( S_Integ1d );

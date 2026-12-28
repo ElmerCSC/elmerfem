@@ -491,6 +491,7 @@ The directory `fem/tests` has examples of most features:
 | `radiation_varying_emissivity` | Gebhart factors with emissivity depending on coordinates |
 | `radiation_viewfactor_relative_area` | Relative area tolerance |
 | `radiation_viewfactor_methods` | Integration and shadowing options |
+| `radiation_viewfactor_blocking` | Blocking of the view, independent of model size and ray direction |
 | `radiation_viewfactor_distributed` | Distributed view factors |
 | `radiation_viewfactor_tasks` | Number of tasks and threads |
 

@@ -387,7 +387,8 @@ view between the elements is resolved by ray tracing.
 24 Aug 1995
 
 *******************************************************************************/
-void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB)
+void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB,
+                   struct ShaftList *Cands)
 {
     double R,FX,FY,FZ,DX,DY,DZ,U,V,W,Hit;
     double F,Fa,Fb,EA,PI=2*acos(0.0);
@@ -472,16 +473,11 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
         int Clipped = FALSE, HaveShaft = FALSE, nc = -1;
         int Cand[SC_MAXCAND];
         ContourTarget_t TA,TB;
-        Shaft_t Sh;
 
         if ( (ShaftRayCull || ShaftStats || ClipShadows) && GA != GB )
         {
-            if ( ContourPrepare(GA,&TA) && ContourPrepare(GB,&TB) &&
-                    ShaftInit(&Sh,&TA,&TB) )
-            {
-                nc = ShaftCandidates( &Sh,Cand,SC_MAXCAND );
-                HaveShaft = ( nc >= 0 );
-            }
+            nc = ShaftPair( GA,GB,Cands,Cand,&TA,&TB );
+            HaveShaft = ( nc >= 0 );
         }
 
         if ( ShaftStats ) ShaftCountAdd( HaveShaft ? nc : -3 );
@@ -505,6 +501,9 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
                 if ( nc > 0 && !((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
                                  (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5))) )
                     goto subdivide;
+
+                /* one blocker hides it all: a common case, and cheap to see */
+                if ( ClipBlocked( &TA,&TB,Cand,nc ) ) return;
 
                 F = 0.0;
                 Clipped = TRUE;
@@ -545,7 +544,9 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
         }
 
         Hit = Nrays;
-        for( i=0; i<Nrays; i++ )
+        if ( ShaftRayCull && HaveShaft && nc == 0 && !ShaftStats )
+            vrand_skip_rays();                       /* nothing to hit */
+        else for( i=0; i<Nrays; i++ )
         {
             U = vrand();
 	    V = vrand();
@@ -553,8 +554,9 @@ void BiLinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Lev
             FY = BiLinearValue(U,V,Y);
             FZ = BiLinearValue(U,V,Z);
 
-	    W = U;
-	    U=1-V; V=1-W;
+            /* the other end independently: tied to the first one the rays would
+               sample only a part of the paths between the patches */
+            U = vrand(); V = vrand();
             if ( GB->GeometryType == GEOMETRY_TRIANGLE )
                 while( U+V>1 ) { U=1-U; V=1-V; }
 
@@ -643,6 +645,17 @@ store:
 
 subdivide:
 
+    /* the subpatches can only be blocked by what may block their parents */
+    ShaftList_t Own, *Sub = Cands;
+
+    if ( GA != GB && (ClipShadows || ShaftRayCull) )
+    {
+        int Blocked;
+
+        Sub = ShaftNarrow( GA,GB,Cands,&Own,&Blocked );
+        if ( Blocked ) return;
+    }
+
     if ( GA == GB )
     {
         if ( !GB->Left ) BiLinearSubdivide( GB, LevelB,1 );
@@ -661,9 +674,9 @@ subdivide:
             }
         }
 
-        BiLinearComputeViewFactors( GB->Left, GB->Left, LevelA+1,LevelB+1 );
-        BiLinearComputeViewFactors( GB->Right,GB->Right,LevelA+1,LevelB+1 );
-        BiLinearComputeViewFactors( GB->Left, GB->Right,LevelA+1,LevelB+1 );
+        BiLinearComputeViewFactors( GB->Left, GB->Left, LevelA+1,LevelB+1,Cands );
+        BiLinearComputeViewFactors( GB->Right,GB->Right,LevelA+1,LevelB+1,Cands );
+        BiLinearComputeViewFactors( GB->Left, GB->Right,LevelA+1,LevelB+1,Cands );
     }
     else if ( Fa > Fb )
     {
@@ -683,8 +696,8 @@ subdivide:
             }
         }
 
-        BiLinearComputeViewFactors( GA,GB->Left,LevelA,LevelB+1 );
-        BiLinearComputeViewFactors( GA,GB->Right,LevelA,LevelB+1 );
+        BiLinearComputeViewFactors( GA,GB->Left,LevelA,LevelB+1,Sub );
+        BiLinearComputeViewFactors( GA,GB->Right,LevelA,LevelB+1,Sub );
     } else
     {
         if ( !GA->Left ) BiLinearSubdivide( GA, LevelA,1 );
@@ -702,8 +715,8 @@ subdivide:
             }
         }
 
-        BiLinearComputeViewFactors( GA->Left,GB,LevelA+1,LevelB );
-        BiLinearComputeViewFactors( GA->Right,GB,LevelA+1,LevelB );
+        BiLinearComputeViewFactors( GA->Left,GB,LevelA+1,LevelB,Sub );
+        BiLinearComputeViewFactors( GA->Right,GB,LevelA+1,LevelB,Sub );
     }
 }
 
@@ -791,7 +804,7 @@ BiLinearComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double
           GY = dy - FY;
           GZ = dz - FZ;
 	  if ( Cyl ) {
-            U = 1-V;
+            U = vrand();
 	    GX += U*nx;
 	    GY += U*ny;
 	    GZ += U*nz;

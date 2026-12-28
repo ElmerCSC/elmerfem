@@ -368,11 +368,39 @@ int RayHitBiLinear(
        )
 {
     double A0,B0,C0,D0,A1,B1,C1,D1,A,B,C,D,E,AC4,U,V,T,*X,*Y,*Z;
-    double EPS=REPS,TF,TD,*TX;
+    double EPS=REPS,TF,TD,*TX,E1,E2;
+    int i;
 
     X = Geometry->BiLinear->PolyFactors[0];
     Y = Geometry->BiLinear->PolyFactors[1];
     Z = Geometry->BiLinear->PolyFactors[2];
+
+    /* the ray parameter is eliminated by the Y equation: name the axes so that
+       it has the largest component of the ray.  With DY = 0 the two equations
+       below would be the same one, and the element never hit. */
+    if ( ABS(DX)>ABS(DY) && ABS(DX)>=ABS(DZ) )
+    {
+       TX = X;  X  = Y;  Y  = TX;
+       TD = DX; DX = DY; DY = TD;
+       TF = FX; FX = FY; FY = TF;
+    } else if ( ABS(DZ)>ABS(DY) )
+    {
+       TX = Z;  Z  = Y;  Y  = TX;
+       TD = DZ; DZ = DY; DY = TD;
+       TF = FZ; FZ = FY; FY = TF;
+    }
+    TD = DY; TF = FY; TX = Y;
+
+    /* the coefficients are products of the ray and the element size, and A, B
+       and C below products of two of these: scale the tolerances likewise */
+    E1 = 0.0;
+    for( i=1; i<4; i++ )
+    {
+       E1 = MAX( E1,ABS(X[i]) ); E1 = MAX( E1,ABS(Y[i]) ); E1 = MAX( E1,ABS(Z[i]) );
+    }
+    E1 *= ABS(DY);
+    E2  = 1.0e-12*E1*E1;
+    E1  = 1.0e-12*E1;
 
     A0 = -DY*X[1] + DX*Y[1];
     B0 = -DY*X[2] + DX*Y[2];
@@ -384,22 +412,11 @@ int RayHitBiLinear(
     C1 = -DY*Z[3] + DZ*Y[3];
     D1 = -DY*(FZ-Z[0]) + DZ*(FY-Y[0]);
 
-    if ( ABS(DX)>ABS(DY) && ABS(DX)>ABS(DZ) )
-    {
-       TD = DX; TF = FX; TX=X;
-    } else if ( ABS(DY)>ABS(DZ) )
-    {
-       TD = DY; TF = FY; TX=Y;
-    } else
-    {
-       TD = DZ; TF = FZ; TX=Z;
-    }
-
-    if ( ABS(C0)<1.0e-12 && ABS(C1)<1.0e-12 )
+    if ( ABS(C0)<E1 && ABS(C1)<E1 )
     {
        A = A0*B1 - A1*B0;
 
-       if ( ABS(A)<1.0e-12 ) return FALSE;
+       if ( ABS(A)<E2 ) return FALSE;
        A = 1.0 / A;
 
        U =  A * (B1*D0 - B0*D1);
@@ -415,7 +432,7 @@ int RayHitBiLinear(
        return FALSE;
     }
 
-    if ( ABS(C0)<1.0e-12 && ABS(A0)<1.0e-12 )
+    if ( ABS(C0)<E1 && ABS(A0)<E1 )
     {
        V = D0 / B0;
        if ( V>=0.0 && V<=1.0 )
@@ -430,7 +447,7 @@ int RayHitBiLinear(
        return FALSE;
     }
 
-    if ( ABS(C1) < 1.0e-12 && ABS(A1) < 1.0e-12 )
+    if ( ABS(C1)<E1 && ABS(A1)<E1 )
     {
        V = D1 / B1;
        if ( V>=0.0 && V<=1.0 )
@@ -445,7 +462,7 @@ int RayHitBiLinear(
        return FALSE;
     }
 
-    if ( ABS(C0)<1.0e-12 && ABS(B0)<1.0e-12 )
+    if ( ABS(C0)<E1 && ABS(B0)<E1 )
     {
        U = D0 / A0;
        if ( U>=0.0 && U<=1.0 )
@@ -460,7 +477,7 @@ int RayHitBiLinear(
        return FALSE;
     }
 
-    if ( ABS(C1)<1.0e-12 && ABS(B1)<1.0e-12 )
+    if ( ABS(C1)<E1 && ABS(B1)<E1 )
     {
        U = D1 / A1;
        if ( U>=0.0 && U<=1.0 )
@@ -479,14 +496,14 @@ int RayHitBiLinear(
     B = D0*C1 - B0*A1 + A0*B1 - C0*D1;
     C = D0*A1 - A0*D1;
 
-    if ( ABS(A)<1.0E-12 )
+    if ( ABS(A)<E2 )
     {
-        if ( ABS(B) < 1.0e-12 ) return FALSE;
+        if ( ABS(B)<E2 ) return FALSE;
 
         V = -C/B;
         if ( V<0.0 || V>1.0 ) return FALSE;
 
-        if ( ABS(A0+C0*V) < 1.0e-12 )
+        if ( ABS(A0+C0*V)<E1 )
           U = (D1 - B1*V) / (A1 + C1*V);
         else
           U = (D0 - B0*V) / (A0 + C0*V);
@@ -508,7 +525,7 @@ int RayHitBiLinear(
     }
     if ( V>=0.0 && V<=1.0 )
     {
-        if ( ABS(A0+C0*V) < 1.0e-12 )
+        if ( ABS(A0+C0*V)<E1 )
           U = (D1 - B1*V) / (A1 + C1*V);
         else
           U = (D0 - B0*V) / (A0 + C0*V);
@@ -527,7 +544,7 @@ int RayHitBiLinear(
     }
     if ( V>=0.0 && V<=1.0 )
     {
-        if ( ABS(A0+C0*V) < 1.0e-12 )
+        if ( ABS(A0+C0*V)<E1 )
           U = (D1 - B1*V) / (A1 + C1*V);
         else
           U = (D0 - B0*V) / (A0 + C0*V);
@@ -566,7 +583,8 @@ int RayHitLine(
     A22 = -Y[1];
     detA = A11*A22 - A12*A21;
 
-    if ( ABS(detA) < 1e-9 ) return FALSE;
+    /* parallel: relative, or short elements would never be hit */
+    if ( detA*detA <= 1.0e-24*(DX*DX+DY*DY)*(X[1]*X[1]+Y[1]*Y[1]) ) return FALSE;
 
     U = ( A22 * (X[0]-FX) - A12*(Y[0]-FY)) / detA;
     if ( U<EPS || U>1-EPS ) return FALSE;
@@ -617,7 +635,7 @@ int RayHitTriangle(
            A12 * ( A31*A23 - A21*A33 ) +
            A13 * ( A21*A32 - A31*A22 );
 
-    if ( ABS(detA)<1.0e-9 ) return FALSE;
+    if ( detA == 0.0 ) return FALSE;    /* no absolute tolerance: this is a volume */
 
     detA = 1.0 / detA;
 
@@ -1029,10 +1047,45 @@ LAST Modified: 2 Sep 1997
 
 *******************************************************************************/
 
+/*
+ * The ray segment against a planar convex polygon, prepared by OccluderPrepare.
+ * Everything is compared to quantities of the same dimension, so there is no
+ * tolerance that would depend on the size of the model.
+ */
+static inline int RayHitOccluder( Occluder_t *O, double FX,double FY,double FZ,
+                                    double DX,double DY,double DZ )
+{
+    double *N = O->T.N, Den,Num,PX,PY,PZ;
+    int i;
+
+    Den = N[0]*DX + N[1]*DY + N[2]*DZ;
+    Num = O->D - (N[0]*FX + N[1]*FY + N[2]*FZ);
+    if ( Den < 0.0 ) { Den = -Den; Num = -Num; }
+
+    /* negated, so that a ray in the plane (0/0) is a miss */
+    if ( !( Num > REPS*Den && Num < (1.0-REPS)*Den ) ) return FALSE;
+
+    Num /= Den;
+    PX = FX + Num*DX; PY = FY + Num*DY; PZ = FZ + Num*DZ;
+
+    for( i=0; i<O->T.NV; i++ )
+       if ( O->E[i][0]*PX + O->E[i][1]*PY + O->E[i][2]*PZ < O->F[i] ) return FALSE;
+
+    return TRUE;
+}
+
+static inline int RayHitElement( int j, double FX,double FY,double FZ,
+                      double DX,double DY,double DZ,double L )
+{
+    if ( RTOccluder[j].Ok )
+       return RayHitOccluder( &RTOccluder[j],FX,FY,FZ,DX,DY,DZ );
+    return (*RayHit[RTElements[j].GeometryType])( &RTElements[j],FX,FY,FZ,DX,DY,DZ,L );
+}
+
 int RayHitVolumeBounds( VolumeBounds_t *Volume,double FX,double FY,double FZ,
            double DX,double DY,double DZ,double L)
 {
-  int i,j,n;
+  int i;
 
   if ( !RayHitBBox( &Volume->BBox,FX,FY,FZ,DX,DY,DZ ) ) return FALSE;
 
@@ -1044,9 +1097,7 @@ int RayHitVolumeBounds( VolumeBounds_t *Volume,double FX,double FY,double FZ,
 
   for( i=0; i<Volume->n; i++ )
   {
-     j = Volume->Elements[i];
-     n = RTElements[j].GeometryType;
-     if ( (*RayHit[n] )( &RTElements[j],FX,FY,FZ,DX,DY,DZ,L) ) return TRUE;
+     if ( RayHitElement( Volume->Elements[i],FX,FY,FZ,DX,DY,DZ,L ) ) return TRUE;
   }
 
   return FALSE;
@@ -1077,18 +1128,24 @@ ever meet that pair's shaft candidates.  Culling once per pair and then
 testing the handful of survivors replaces one tree traversal per *ray* with
 one per *pair*, which is what makes a larger ray count affordable.
 
+The element hit is moved first in the list: it is the most likely one to stop
+the next ray too, and the answer does not depend on the order.
+
 *******************************************************************************/
 int RayHitCandidates( int *Cand, int nc, double FX,double FY,double FZ,
                         double DX,double DY,double DZ )
 {
     double L = sqrt(DX*DX + DY*DY + DZ*DZ);
-    int i,j,n;
+    int i,j;
 
     for( i=0; i<nc; i++ )
     {
         j = Cand[i];
-        n = RTElements[j].GeometryType;
-        if ( (*RayHit[n])( &RTElements[j],FX,FY,FZ,DX,DY,DZ,L ) ) return TRUE;
+        if ( RayHitElement( j,FX,FY,FZ,DX,DY,DZ,L ) )
+        {
+            Cand[i] = Cand[0]; Cand[0] = j;
+            return TRUE;
+        }
     }
     return FALSE;
 }
