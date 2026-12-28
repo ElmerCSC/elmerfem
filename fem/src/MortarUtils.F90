@@ -3547,10 +3547,11 @@ CONTAINS
       CALL Info(Caller,'Initial number of slave dofs: '//I2S(n), Level = 10 )
 
       ! Eliminate the redundant nodes by default.
-      ! These are noded that depend on themselves.
+      ! These are nodes that depend on themselves. If the sign changes they are not redundant:
+      ! x=-x means that they are zero, e.g. on the rotation axis.
       EliminateUnneeded = ListGetLogical( BC,&
           'Level Projector Eliminate Redundant Nodes',Found )
-      IF(.NOT. Found ) EliminateUnneeded = .TRUE.
+      IF(.NOT. Found ) EliminateUnneeded = ( NodeScale > 0.0_dp )
 
       IF( EliminateUnneeded ) THEN
         m = 0
@@ -3705,9 +3706,10 @@ CONTAINS
         END DO
       END DO
 
+      ! As for the nodes, the common edges are not redundant if the sign changes.
       EliminateUnneeded = ListGetLogical( BC,&
           'Level Projector Eliminate Redundant Edges',Found )
-      IF(.NOT. Found ) EliminateUnneeded = .TRUE.
+      IF(.NOT. Found ) EliminateUnneeded = ( EdgeScale > 0.0_dp )
 
       IF( EliminateUnneeded ) THEN
         n = SUM( EdgePerm )
@@ -8434,7 +8436,7 @@ CONTAINS
     LOGICAL :: GotIt, UseQuadrantTree, Success, WeakProjector, &
         Rotational, AntiRotational, Sliding, AntiSliding, Repeating, AntiRepeating, &
         NodalJump, Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
-        Flat, Plane, AntiPlane, LevelProj, FullCircle, Cylindrical, &
+        Flat, Plane, AntiPlane, LevelProj, ReduceDim, FullCircle, Cylindrical, &
         ParallelNumbering, TimestepNumbering, EnforceOverlay, NormalProj
     TYPE(Mesh_t), POINTER ::  BMesh1, BMesh2, PMesh
     REAL(KIND=dp) :: NodeScale, EdgeScale, Radius, Coeff
@@ -8590,17 +8592,21 @@ CONTAINS
     END IF
 
     LevelProj = ListGetLogical( BC,'Level Projector',GotIt)
-    IF( Rotational .OR. Cylindrical .OR. Radial .OR. Flat .OR. Plane .OR. Axial ) THEN
-      IF(.NOT. GotIt ) THEN
-        CALL Info(Caller,'Enforcing > Level Projector = True < with dimensional reduction',&
-            Level = 7 )
-        LevelProj = .TRUE.
-      ELSE IF(.NOT. LevelProj ) THEN
-        ! If we have dimensionally reduced projector but don't use LevelProjector
-        ! to integrate over it, then ensure that the 3rd coordinate is set to zero.
-        BMesh1 % Nodes % z = 0.0_dp
-        BMesh2 % Nodes % z = 0.0_dp
+    ReduceDim = Rotational .OR. Cylindrical .OR. Radial .OR. Flat .OR. Plane .OR. Axial
+    IF( .NOT. PRESENT( Galerkin ) ) THEN
+      ! This is for "Periodic BC" that needs the projector P in x=Px, whereas the level
+      ! projector is of type [Q-P]. Hence use the nodal projector on the mapped meshes.
+      IF( LevelProj ) CALL Info(Caller,&
+          'Ignoring > Level Projector < as it is not applicable to > Periodic BC <',Level=5)
+      LevelProj = .FALSE.
+      IF( ( AntiRadial .OR. AntiPlane ) .AND. .NOT. ( ListCheckPrefix( BC,'Anti Periodic BC' ) &
+          .OR. ListGetLogical( BC,'Antisymmetric BC',GotIt ) ) ) THEN
+        CALL Warn(Caller,'With > Periodic BC < the sign is changed only by > Anti Periodic BC "var" <')
       END IF
+    ELSE IF( ReduceDim .AND. .NOT. GotIt ) THEN
+      CALL Info(Caller,'Enforcing > Level Projector = True < with dimensional reduction',&
+          Level = 7 )
+      LevelProj = .TRUE.
     END IF
 
 
@@ -8673,6 +8679,14 @@ CONTAINS
 
     IF( EnforceOverlay ) THEN
       CALL OverlayInterfaceMeshes( BMesh1, BMesh2, BC )
+    END IF
+
+    ! If we have dimensionally reduced projector but don't use LevelProjector
+    ! to integrate over it, then ensure that the 3rd coordinate is set to zero.
+    ! This is done after the mapping since that may need the coordinate.
+    IF( ReduceDim .AND. .NOT. LevelProj ) THEN
+      BMesh1 % Nodes % z = 0.0_dp
+      BMesh2 % Nodes % z = 0.0_dp
     END IF
 
     Repeating = ( Rotational .OR. Sliding .OR. Axial ) .AND. .NOT. FullCircle

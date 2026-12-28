@@ -6517,6 +6517,8 @@ CONTAINS
        x => Solver % Variable
      END IF
 
+     CALL CheckPeriodicEdgeBCs()
+
      IF(.NOT.ALLOCATED(A % ConstrainedDOF)) THEN
        ALLOCATE(A % ConstrainedDOF(A % NumberOfRows))
        A % ConstrainedDOF = .FALSE.
@@ -7443,6 +7445,44 @@ CONTAINS
      CALL Info('DefUtils::DefaultDirichletBCs','Dirichlet boundary conditions set', Level=12)
 
   CONTAINS
+
+!------------------------------------------------------------------------------
+!> "Periodic BC" ties only the nodal DOFs. Stop if it is requested for a field
+!> that has edge DOFs, since these would silently be left without the condition.
+!------------------------------------------------------------------------------
+     SUBROUTINE CheckPeriodicEdgeBCs()
+       INTEGER :: bc_id, comp
+       LOGICAL :: Found, Hit
+       CHARACTER(:), ALLOCATABLE :: str
+
+       IF( .NOT. ListCheckPresentAnyBC( CurrentModel,'Periodic BC' ) ) RETURN
+       IF( .NOT. ListGetLogical( Params,'Hcurl Basis',Found ) ) THEN
+         IF( .NOT. ALLOCATED( Solver % Def_Dofs ) ) RETURN
+         IF( ALL( Solver % Def_Dofs(:,:,2) <= 0 ) ) RETURN
+       END IF
+
+       DO bc_id = 1, CurrentModel % NumberOfBCs
+         BC => CurrentModel % BCs(bc_id) % Values
+         IF( .NOT. ListCheckPresent( BC,'Periodic BC' ) ) CYCLE
+         DO comp = 0, x % DOFs
+           IF( comp == 0 ) THEN
+             str = TRIM( x % Name )
+           ELSE
+             str = ComponentName( x % Name, comp )
+           END IF
+           Hit = ListCheckPresent( BC,'Periodic BC '//str ) .OR. &
+               ListCheckPresent( BC,'Anti Periodic BC '//str ) .OR. &
+               ListCheckPresent( BC,'Periodic BC Scale '//str ) .OR. &
+               ListCheckPresent( BC,'Periodic BC '//str//' {e}' ) .OR. &
+               ListCheckPresent( BC,'Anti Periodic BC '//str//' {e}' ) .OR. &
+               ListCheckPresent( BC,'Periodic BC Scale '//str//' {e}' )
+           IF( Hit ) CALL Fatal('DefaultDirichletBCs','> Periodic BC < in boundary condition '// &
+               I2S(bc_id)//' cannot be used for "'//str//'" that has edge dofs, use > Conforming BC < '// &
+               'or > Mortar BC < instead!')
+         END DO
+       END DO
+     END SUBROUTINE CheckPeriodicEdgeBCs
+
 
 !------------------------------------------------------------------------------
 !> When conforming BCs are eliminated with a change of sign, the DOFs that are
