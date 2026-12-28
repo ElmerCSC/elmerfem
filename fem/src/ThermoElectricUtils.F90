@@ -41,8 +41,11 @@ MODULE ThermoElectricUtils
     REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), B(:)
     REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:), FORCE(:), Zero(:), MASS(:,:)
     REAL(KIND=dp), ALLOCATABLE :: EFV_n(:,:), ETC_n(:,:,:)
-    TYPE(ValueHandle_t) :: HF_h, HT_h, ET_h, EF_h, EP_h
   END TYPE ThermoElectricBoundaryWork_t
+
+  TYPE, PUBLIC :: ThermoElectricBoundaryHandles_t
+    TYPE(ValueHandle_t) :: HF_h, HT_h, ET_h, EF_h, EP_h
+  END TYPE ThermoElectricBoundaryHandles_t
 
 CONTAINS
 
@@ -122,77 +125,29 @@ CONTAINS
   END SUBROUTINE GetThermoElectricTensor
 
 !------------------------------------------------------------------------------
-!> Initialize the scalar boundary condition handles for one thread.
+!> Initialize the scalar boundary condition handles.
 !------------------------------------------------------------------------------
-  SUBROUTINE InitThermoElectricBoundaryHandles( Work )
+  SUBROUTINE InitThermoElectricBoundaryHandles( Handles )
 !------------------------------------------------------------------------------
-    TYPE(ThermoElectricBoundaryWork_t), INTENT(INOUT) :: Work
+    TYPE(ThermoElectricBoundaryHandles_t), INTENT(INOUT) :: Handles
 !------------------------------------------------------------------------------
-    CALL ListInitElementKeyword( Work % HF_h, 'Boundary Condition', 'Heat Flux' )
-    CALL ListInitElementKeyword( Work % HT_h, 'Boundary Condition', 'Heat Transfer Coefficient' )
-    CALL ListInitElementKeyword( Work % ET_h, 'Boundary Condition', 'External Temperature' )
-    CALL ListInitElementKeyword( Work % EF_h, 'Boundary Condition', 'Electric Flux' )
-    CALL ListInitElementKeyword( Work % EP_h, 'Boundary Condition', 'External Potential' )
+    CALL ListInitElementKeyword( Handles % HF_h, 'Boundary Condition', 'Heat Flux' )
+    CALL ListInitElementKeyword( Handles % HT_h, 'Boundary Condition', 'Heat Transfer Coefficient' )
+    CALL ListInitElementKeyword( Handles % ET_h, 'Boundary Condition', 'External Temperature' )
+    CALL ListInitElementKeyword( Handles % EF_h, 'Boundary Condition', 'Electric Flux' )
+    CALL ListInitElementKeyword( Handles % EP_h, 'Boundary Condition', 'External Potential' )
 !------------------------------------------------------------------------------
   END SUBROUTINE InitThermoElectricBoundaryHandles
 
 !------------------------------------------------------------------------------
-!> Release allocations owned by a value handle before reusing it.
-!------------------------------------------------------------------------------
-  RECURSIVE SUBROUTINE ResetThermoElectricHandle( Handle )
-!------------------------------------------------------------------------------
-    TYPE(ValueHandle_t), INTENT(INOUT) :: Handle
-!------------------------------------------------------------------------------
-    IF (ASSOCIATED(Handle % Ptr)) DEALLOCATE(Handle % Ptr)
-    IF (ALLOCATED(Handle % CValue)) DEALLOCATE(Handle % CValue)
-    IF (ASSOCIATED(Handle % ValuesVec)) DEALLOCATE(Handle % ValuesVec)
-    IF (ASSOCIATED(Handle % Values)) DEALLOCATE(Handle % Values)
-    IF (ASSOCIATED(Handle % ParValues)) DEALLOCATE(Handle % ParValues)
-    IF (ASSOCIATED(Handle % ParUsed)) THEN
-      DEALLOCATE(Handle % ParUsed)
-      NULLIFY(Handle % ParUsed)
-    END IF
-    IF (ASSOCIATED(Handle % RTensor)) DEALLOCATE(Handle % RTensor)
-    IF (ASSOCIATED(Handle % RTensorValues)) DEALLOCATE(Handle % RTensorValues)
-    IF (ASSOCIATED(Handle % HandleIm)) THEN
-      CALL ResetThermoElectricHandle( Handle % HandleIm )
-      DEALLOCATE(Handle % HandleIm)
-    END IF
-    IF (ASSOCIATED(Handle % Handle2)) THEN
-      CALL ResetThermoElectricHandle( Handle % Handle2 )
-      DEALLOCATE(Handle % Handle2)
-    END IF
-    IF (ASSOCIATED(Handle % Handle3)) THEN
-      CALL ResetThermoElectricHandle( Handle % Handle3 )
-      DEALLOCATE(Handle % Handle3)
-    END IF
-    CALL ListInitHandle( Handle )
-!------------------------------------------------------------------------------
-  END SUBROUTINE ResetThermoElectricHandle
-
-!------------------------------------------------------------------------------
-!> Release the boundary handles in one per-thread work area.
-!------------------------------------------------------------------------------
-  SUBROUTINE ResetThermoElectricBoundaryHandles( Work )
-!------------------------------------------------------------------------------
-    TYPE(ThermoElectricBoundaryWork_t), INTENT(INOUT) :: Work
-!------------------------------------------------------------------------------
-    CALL ResetThermoElectricHandle( Work % HF_h )
-    CALL ResetThermoElectricHandle( Work % HT_h )
-    CALL ResetThermoElectricHandle( Work % ET_h )
-    CALL ResetThermoElectricHandle( Work % EF_h )
-    CALL ResetThermoElectricHandle( Work % EP_h )
-!------------------------------------------------------------------------------
-  END SUBROUTINE ResetThermoElectricBoundaryHandles
-
-!------------------------------------------------------------------------------
 !> Assemble the coupled thermal and electric Robin and flux boundary terms.
 !------------------------------------------------------------------------------
-  SUBROUTINE AssembleThermoElectricBoundary( Element, n, nd, Work, VecAsm, Metric, TimeDerivative )
+  SUBROUTINE AssembleThermoElectricBoundary( Element, n, nd, Work, Handles, VecAsm, Metric, TimeDerivative )
 !------------------------------------------------------------------------------
     TYPE(Element_t), POINTER, INTENT(IN) :: Element
     INTEGER, INTENT(IN) :: n, nd
     TYPE(ThermoElectricBoundaryWork_t), TARGET, INTENT(INOUT) :: Work
+    TYPE(ThermoElectricBoundaryHandles_t), INTENT(INOUT) :: Handles
     LOGICAL, INTENT(IN), OPTIONAL :: VecAsm
     LOGICAL, INTENT(IN), OPTIONAL :: Metric
     LOGICAL, INTENT(IN), OPTIONAL :: TimeDerivative
@@ -248,15 +203,15 @@ CONTAINS
       RETURN
     END IF
 
-    HFPtr => ListGetElementRealVec( Work % HF_h, ngp, Work % Basis, Element, FoundHf )
+    HFPtr => ListGetElementRealVec( Handles % HF_h, ngp, Work % Basis, Element, FoundHf )
     IF (.NOT. FoundHf) HFPtr => Work % Zero
-    HTPtr => ListGetElementRealVec( Work % HT_h, ngp, Work % Basis, Element, FoundHt )
+    HTPtr => ListGetElementRealVec( Handles % HT_h, ngp, Work % Basis, Element, FoundHt )
     IF (.NOT. FoundHt) HTPtr => Work % Zero
-    ETPtr => ListGetElementRealVec( Work % ET_h, ngp, Work % Basis, Element, FoundEt )
+    ETPtr => ListGetElementRealVec( Handles % ET_h, ngp, Work % Basis, Element, FoundEt )
     IF (.NOT. FoundEt) ETPtr => Work % Zero
-    EFPtr => ListGetElementRealVec( Work % EF_h, ngp, Work % Basis, Element, FoundEf )
+    EFPtr => ListGetElementRealVec( Handles % EF_h, ngp, Work % Basis, Element, FoundEf )
     IF (.NOT. FoundEf) EFPtr => Work % Zero
-    EPPtr => ListGetElementRealVec( Work % EP_h, ngp, Work % Basis, Element, FoundEp )
+    EPPtr => ListGetElementRealVec( Handles % EP_h, ngp, Work % Basis, Element, FoundEp )
     IF (.NOT. FoundEp) EPPtr => Work % Zero
 
     CALL GetRealVector( BC, Work % EFV_n, 'Electric Flux Vector', EFVFound, Element )

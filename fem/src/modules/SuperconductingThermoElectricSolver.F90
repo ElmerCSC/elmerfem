@@ -95,7 +95,7 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
   TYPE(Element_t), POINTER :: Element
   TYPE(Mesh_t), POINTER :: Mesh
   TYPE(ValueList_t), POINTER :: Params
-  LOGICAL :: Found, Converged, Diverged, NonCartesian, VecAsm, InitHandles, &
+  LOGICAL :: Found, Converged, Diverged, NonCartesian, VecAsm, &
       HasTransition, HasSubstrate, HasRadiation, HasHeatSource, HasVolumetricSource, &
       HasBoundaryLoad, HasThermalCond, HasHeatCond, HasNormalCond, HasElectricCond, &
       NodalOnly, UseResistivity
@@ -118,10 +118,11 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
   END TYPE ElectrothermalWork_t
   TYPE(ElectrothermalWork_t), ALLOCATABLE, TARGET, SAVE :: Work(:)
   TYPE(ThermoElectricBoundaryWork_t), ALLOCATABLE, SAVE :: BWork(:)
+  TYPE(ThermoElectricBoundaryHandles_t), SAVE :: BHandles
 
-  TYPE(ValueHandle_t), ALLOCATABLE, SAVE :: &
-      TK_h(:), TK_ALT_h(:), CP_h(:), RHO_h(:), SIG_N_h(:), SIG_ALT_h(:), &
-      SIG_S_h(:), TC_h(:), W_h(:), HV_h(:), TB_h(:), HS_h(:), VOLHS_h(:), RAD_h(:)
+  TYPE(ValueHandle_t), SAVE :: &
+      TK_h, TK_ALT_h, CP_h, RHO_h, SIG_N_h, SIG_ALT_h, &
+      SIG_S_h, TC_h, W_h, HV_h, TB_h, HS_h, VOLHS_h, RAD_h
 !------------------------------------------------------------------------------
 
   Mesh => Solver % Mesh
@@ -171,21 +172,23 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
 
   nthr = 1
   !$ nthr = omp_get_max_threads()
-  IF (ALLOCATED(TK_h)) THEN
-    IF (SIZE(TK_h) /= nthr) THEN
-      CALL ResetHandleArrays()
-      DEALLOCATE(TK_h, TK_ALT_h, CP_h, RHO_h, SIG_N_h, SIG_ALT_h, SIG_S_h, &
-          TC_h, W_h, HV_h, TB_h, HS_h, VOLHS_h, RAD_h, Work, BWork)
+  IF (ALLOCATED(Work)) THEN
+    IF (SIZE(Work) /= nthr) THEN
+      DO t = 1, SIZE(Work)
+        IF (ASSOCIATED(Work(t) % IPu)) DEALLOCATE(Work(t) % IPu, Work(t) % IPv, Work(t) % IPw, Work(t) % IPs)
+      END DO
+      DEALLOCATE(Work, BWork)
     END IF
   END IF
-  IF (.NOT. ALLOCATED(TK_h)) THEN
-    ALLOCATE(TK_h(nthr), TK_ALT_h(nthr), CP_h(nthr), RHO_h(nthr), &
-        SIG_N_h(nthr), SIG_ALT_h(nthr), SIG_S_h(nthr), TC_h(nthr), W_h(nthr), &
-        HV_h(nthr), TB_h(nthr), HS_h(nthr), VOLHS_h(nthr), RAD_h(nthr), &
-        Work(nthr), BWork(nthr), STAT=allocstat)
-    IF (allocstat /= 0) CALL Fatal(Caller, 'Handler allocation failed')
+  IF (.NOT. ALLOCATED(Work)) THEN
+    ALLOCATE(Work(nthr), BWork(nthr), STAT=allocstat)
+    IF (allocstat /= 0) CALL Fatal(Caller, 'Workspace allocation failed')
   END IF
-  IF (Solver % MeshChanged) CALL ResetHandleArrays()
+  IF (Solver % MeshChanged) THEN
+    DO t = 1, SIZE(Work)
+      NULLIFY(Work(t) % IPType)
+    END DO
+  END IF
 
   TimeOrder = ListGetInteger( Params, 'Time derivative order', Found, minv=1 )
   IF (Found .AND. TimeOrder /= 1) CALL Fatal(Caller, &
@@ -203,6 +206,21 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
   DO iter = 1, NonlinIter
     CALL DefaultInitialize()
 
+    CALL ListInitElementKeyword( TK_h, 'Material', 'Thermal Conductivity' )
+    CALL ListInitElementKeyword( TK_ALT_h, 'Material', 'Heat Conductivity' )
+    CALL ListInitElementKeyword( CP_h, 'Material', 'Heat Capacity' )
+    CALL ListInitElementKeyword( RHO_h, 'Material', 'Density' )
+    CALL ListInitElementKeyword( SIG_N_h, 'Material', 'Normal Electric Conductivity' )
+    CALL ListInitElementKeyword( SIG_ALT_h, 'Material', 'Electric Conductivity' )
+    CALL ListInitElementKeyword( SIG_S_h, 'Material', 'Superconducting Electric Conductivity' )
+    CALL ListInitElementKeyword( TC_h, 'Material', 'Critical Temperature' )
+    CALL ListInitElementKeyword( W_h, 'Material', 'Transition Width' )
+    CALL ListInitElementKeyword( HV_h, 'Material', 'Substrate Thermal Conductance' )
+    CALL ListInitElementKeyword( TB_h, 'Material', 'Bath Temperature' )
+    CALL ListInitElementKeyword( HS_h, 'Body Force', 'Heat Source' )
+    CALL ListInitElementKeyword( VOLHS_h, 'Body Force', 'Volumetric Heat Source' )
+    CALL ListInitElementKeyword( RAD_h, 'Material', 'Substrate Radiation Coefficient' )
+
     nColours = GetNOFColours(Solver)
     !$OMP PARALLEL SHARED(Solver, active, nColours, VecAsm, TransientSimulation, &
     !$OMP   NonCartesian, Work, TK_h, TK_ALT_h, CP_h, RHO_h, SIG_N_h, SIG_ALT_h, &
@@ -210,9 +228,7 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
     !$OMP   HasSubstrate, HasHeatSource, HasVolumetricSource, HasThermalCond, &
     !$OMP   HasHeatCond, HasNormalCond, HasElectricCond, NodalOnly, &
     !$OMP   HasRadiation, UseResistivity, RAD_h) &
-    !$OMP PRIVATE(t, Element, n, nd, col, InitHandles) DEFAULT(NONE)
-    ! Reinitialize once per iteration for handles that change between iterations.
-    InitHandles = .TRUE.
+    !$OMP PRIVATE(t, Element, n, nd, col) DEFAULT(NONE)
     DO col = 1, nColours
       !$OMP SINGLE
       active = GetNOFActive(Solver)
@@ -221,7 +237,7 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
       DO t = 1, active
         Element => GetActiveElement(t)
         n = GetElementNOFNodes(Element)
-        CALL LocalMatrix( Element, n, VecAsm, InitHandles )
+        CALL LocalMatrix( Element, n, VecAsm )
       END DO
       !$OMP END DO
     END DO
@@ -229,13 +245,13 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
     CALL DefaultFinishBulkAssembly()
 
     IF (HasBoundaryLoad) THEN
+      CALL InitThermoElectricBoundaryHandles( BHandles )
       nColours = GetNOFBoundaryColours(Solver)
-      !$OMP PARALLEL SHARED(Solver, BWork, active, nColours, VecAsm, NonCartesian, &
+      !$OMP PARALLEL SHARED(Solver, BWork, BHandles, active, nColours, VecAsm, NonCartesian, &
       !$OMP   TransientSimulation) &
       !$OMP PRIVATE(t, Element, n, nd, col, tid) DEFAULT(NONE)
       tid = 1
       !$ tid = omp_get_thread_num() + 1
-      CALL InitThermoElectricBoundaryHandles( BWork(tid) )
       DO col = 1, nColours
         !$OMP SINGLE
         active = GetNOFBoundaryActive(Solver)
@@ -246,7 +262,7 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
           IF (ActiveBoundaryElement(Element)) THEN
             n = GetElementNOFNodes(Element)
             nd = GetElementNOFDOFs(Element)
-            CALL AssembleThermoElectricBoundary( Element, n, nd, BWork(tid), &
+            CALL AssembleThermoElectricBoundary( Element, n, nd, BWork(tid), BHandles, &
                 VecAsm=VecAsm, Metric=NonCartesian, &
                 TimeDerivative=TransientSimulation )
           END IF
@@ -285,12 +301,11 @@ SUBROUTINE SuperconductingThermoElectricSolver( Model, Solver, dt, TransientSimu
 CONTAINS
 
 !------------------------------------------------------------------------------
-  SUBROUTINE LocalMatrix( Element, n, VecAsm, InitHandles )
+  SUBROUTINE LocalMatrix( Element, n, VecAsm )
 !------------------------------------------------------------------------------
     TYPE(Element_t), POINTER :: Element
     INTEGER, INTENT(IN) :: n
     LOGICAL, INTENT(IN) :: VecAsm
-    LOGICAL, INTENT(INOUT) :: InitHandles
 !------------------------------------------------------------------------------
     TYPE(ElectrothermalWork_t), POINTER :: WS
     TYPE(Nodes_t) :: Nodes
@@ -315,31 +330,6 @@ CONTAINS
     tid = 1
     !$ tid = omp_get_thread_num() + 1
     WS => Work(tid)
-
-    ASSOCIATE( &
-        TK_h => TK_h(tid), TK_ALT_h => TK_ALT_h(tid), CP_h => CP_h(tid), &
-        RHO_h => RHO_h(tid), SIG_N_h => SIG_N_h(tid), SIG_ALT_h => SIG_ALT_h(tid), &
-        SIG_S_h => SIG_S_h(tid), TC_h => TC_h(tid), W_h => W_h(tid), &
-        HV_h => HV_h(tid), TB_h => TB_h(tid), HS_h => HS_h(tid), VOLHS_h => VOLHS_h(tid), &
-        RAD_h => RAD_h(tid) )
-
-    IF (InitHandles) THEN
-      CALL ListInitElementKeyword( TK_h, 'Material', 'Thermal Conductivity' )
-      CALL ListInitElementKeyword( TK_ALT_h, 'Material', 'Heat Conductivity' )
-      CALL ListInitElementKeyword( CP_h, 'Material', 'Heat Capacity' )
-      CALL ListInitElementKeyword( RHO_h, 'Material', 'Density' )
-      CALL ListInitElementKeyword( SIG_N_h, 'Material', 'Normal Electric Conductivity' )
-      CALL ListInitElementKeyword( SIG_ALT_h, 'Material', 'Electric Conductivity' )
-      CALL ListInitElementKeyword( SIG_S_h, 'Material', 'Superconducting Electric Conductivity' )
-      CALL ListInitElementKeyword( TC_h, 'Material', 'Critical Temperature' )
-      CALL ListInitElementKeyword( W_h, 'Material', 'Transition Width' )
-      CALL ListInitElementKeyword( HV_h, 'Material', 'Substrate Thermal Conductance' )
-      CALL ListInitElementKeyword( TB_h, 'Material', 'Bath Temperature' )
-      CALL ListInitElementKeyword( HS_h, 'Body Force', 'Heat Source' )
-      CALL ListInitElementKeyword( VOLHS_h, 'Body Force', 'Volumetric Heat Source' )
-      CALL ListInitElementKeyword( RAD_h, 'Material', 'Substrate Radiation Coefficient' )
-      InitHandles = .FALSE.
-    END IF
 
     CALL GetElementNodesVec( Nodes, UElement=Element )
     IF (ASSOCIATED(Element % PDefs)) THEN
@@ -610,42 +600,8 @@ CONTAINS
         UElement=Element )
     CALL DefaultUpdateEquations( WS % STIFF, WS % FORCE, UElement=Element, &
         VecAssembly=VecAsm )
-    END ASSOCIATE
 !------------------------------------------------------------------------------
   END SUBROUTINE LocalMatrix
 
 !------------------------------------------------------------------------------
-  SUBROUTINE ResetHandleArrays()
-!------------------------------------------------------------------------------
-    INTEGER :: k
-!------------------------------------------------------------------------------
-    DO k = 1, SIZE(TK_h)
-      CALL ResetThermoElectricHandle(TK_h(k))
-      CALL ResetThermoElectricHandle(TK_ALT_h(k))
-      CALL ResetThermoElectricHandle(CP_h(k))
-      CALL ResetThermoElectricHandle(RHO_h(k))
-      CALL ResetThermoElectricHandle(SIG_N_h(k))
-      CALL ResetThermoElectricHandle(SIG_ALT_h(k))
-      CALL ResetThermoElectricHandle(SIG_S_h(k))
-      CALL ResetThermoElectricHandle(TC_h(k))
-      CALL ResetThermoElectricHandle(W_h(k))
-      CALL ResetThermoElectricHandle(HV_h(k))
-      CALL ResetThermoElectricHandle(TB_h(k))
-      CALL ResetThermoElectricHandle(HS_h(k))
-      CALL ResetThermoElectricHandle(VOLHS_h(k))
-      CALL ResetThermoElectricHandle(RAD_h(k))
-    END DO
-    DO k = 1, SIZE(BWork)
-      CALL ResetThermoElectricBoundaryHandles(BWork(k))
-    END DO
-    IF (ALLOCATED(Work)) THEN
-      DO k = 1, SIZE(Work)
-        NULLIFY(Work(k) % IPType)
-      END DO
-    END IF
-!------------------------------------------------------------------------------
-  END SUBROUTINE ResetHandleArrays
-
-!------------------------------------------------------------------------------
 END SUBROUTINE SuperconductingThermoElectricSolver
-!------------------------------------------------------------------------------

@@ -104,6 +104,7 @@ SUBROUTINE ThermoElectricSolver( Model,Solver,dt,Transient)
   TYPE(Mesh_t), POINTER :: Mesh
 
   TYPE(ThermoElectricBoundaryWork_t), ALLOCATABLE, SAVE :: BWork(:)
+  TYPE(ThermoElectricBoundaryHandles_t), SAVE :: BHandles
 
   INTEGER :: NewtonIter,  NonlinIter
   REAL(KIND=dp):: NewtonTol, NonlinTol, RelativeChange
@@ -482,16 +483,7 @@ CONTAINS
     nthr = 1
     !$ nthr = omp_get_max_threads()
     IF (ALLOCATED(BWork)) THEN
-      IF (SIZE(BWork) /= nthr) THEN
-        DO t = 1, SIZE(BWork)
-          CALL ResetThermoElectricBoundaryHandles(BWork(t))
-        END DO
-        DEALLOCATE(BWork)
-      ELSE IF (Solver % MeshChanged) THEN
-        DO t = 1, SIZE(BWork)
-          CALL ResetThermoElectricBoundaryHandles(BWork(t))
-        END DO
-      END IF
+      IF (SIZE(BWork) /= nthr) DEALLOCATE(BWork)
     END IF
     IF (.NOT. ALLOCATED(BWork)) THEN
       ALLOCATE(BWork(nthr), STAT=allocstat)
@@ -499,10 +491,10 @@ CONTAINS
           'Boundary workspace allocation failed')
     END IF
 
-!$omp parallel shared(Solver,BWork,Transient,nColours,active) private(t,Element,n,nd,tid,col) default(none)
+    CALL InitThermoElectricBoundaryHandles(BHandles)
+!$omp parallel shared(Solver,BWork,BHandles,Transient,nColours,active) private(t,Element,n,nd,tid,col) default(none)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
-    CALL InitThermoElectricBoundaryHandles(BWork(tid))
 
     DO col=1,nColours
       !$omp single
@@ -515,7 +507,7 @@ CONTAINS
 
         n  = GetElementNOFNodes(Element)
         nd = GetElementNOFDOFs(Element)
-        CALL AssembleThermoElectricBoundary(Element, n, nd, BWork(tid), &
+        CALL AssembleThermoElectricBoundary(Element, n, nd, BWork(tid), BHandles, &
             TimeDerivative=Transient)
       END DO
       !$omp end do
