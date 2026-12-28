@@ -1,0 +1,159 @@
+! Forces and torque on two permanent magnets from the nodal forces, in parallel (issue #1070).
+!
+! The nodal forces of a partition include only the contributions of its own elements. Around
+! the surface of a magnet there are partitions that have only air elements at some node of
+! the magnet, and these contributions must be included in the sum too. The result must not
+! depend on the number of partitions.
+!
+! The component "Fluxes" takes the "force" of a field that is complete in each partition
+! (magnetic flux density). There the shared nodes must be counted only once: it is the same
+! as with the operator "sum". Also the nodal operators "sum", "range" etc. must not depend on
+! the number of partitions.
+!
+! The torque groups 1 and 3 give the same torques as the components 1 and 2.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "magnets"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 3D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Name = "Left magnet"
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Torque Groups(1) = Integer 1
+End
+
+Body 2
+  Name = "Right magnet"
+  Equation = 1
+  Material = 1
+  Body Force = 2
+  Torque Groups(1) = Integer 3
+End
+
+Body 3
+  Name = "Air"
+  Equation = 1
+  Material = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Material 1
+  Relative Permeability = Real 1.0
+End
+
+! Different directions, to have both force and torque
+Body Force 1
+  Magnetization 1 = Real 1.0e6
+End
+
+Body Force 2
+  Magnetization 1 = Real 1.0e6
+  Magnetization 2 = Real 0.5e6
+End
+
+Solver 1
+  Equation = "MGDynamics"
+  Procedure = "MagnetoDynamics" "WhitneyAVSolver"
+  Variable = "AV"
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStabl
+  BiCGStabl Polynomial Degree = Integer 4
+  Linear System Preconditioning = None
+  Linear System Max Iterations = 3000
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Residual Output = 50
+End
+
+Solver 2
+  Equation = "CalcFields"
+  Procedure = "MagnetoDynamics" "MagnetoDynamicsCalcFields"
+  Potential Variable = String "AV"
+  Calculate Magnetic Flux Density = Logical True
+  Calculate Nodal Forces = Logical True
+  Update Components(1) = Integer 3
+  ! Row for each group, the same as for the components
+  Torque Group Origins(3,3) = Real \
+    -0.01 0.0 0.0 \
+     0.0  0.0 0.0 \
+     0.01 0.0 0.0
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = Diagonal
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-12
+  Linear System Residual Output = 0
+End
+
+Solver 3
+  Exec Solver = After All
+  Equation = "Scalars"
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "scalars.dat"
+  Save Component Results = Logical True
+  Parallel Reduce = Logical True
+
+  ! From the serial run. Zero, energy, the torques of the groups, the operators of component 3,
+  ! force and torque of components 1 and 2, and component 3 again.
+  Reference Values(23) = Real \
+    0.0 0.908446223 -0.00734843497 -0.00934115467 26.3043995 \
+    1.08358978 7.64489941 -0.356609793 3.40774852 -0.924550128 \
+    0.0 -0.00734843497 -3.42659676 0.911521937 0.0 \
+    -0.00934115467 26.3043995 -0.4922828 0.0 26.3043995 \
+    1.08358978 7.64489941 -0.356609793
+  Reference Norm = Real 1.0
+  Reference Norm Tolerance = Real 1.0e-6
+End
+
+Component 1
+  Name = String "Left"
+  Master Bodies(1) = Integer 1
+  Calculate Magnetic Force = Logical True
+  Calculate Magnetic Torque = Logical True
+  Torque Origin(3) = Real -0.01 0.0 0.0
+  Torque Axis(3) = Real 0.0 0.0 1.0
+End
+
+Component 2
+  Name = String "Right"
+  Master Bodies(1) = Integer 2
+  Calculate Magnetic Force = Logical True
+  Calculate Magnetic Torque = Logical True
+  Torque Origin(3) = Real 0.01 0.0 0.0
+  Torque Axis(3) = Real 0.0 0.0 1.0
+End
+
+Component 3
+  Name = String "Fluxes"
+  Master Bodies(1) = Integer 1
+  Variable 1 = String "Magnetic Flux Density"
+  Operator 1 = String "force"
+  Variable 2 = String "Magnetic Flux Density 1"
+  Operator 2 = String "sum"
+  Variable 3 = String "Magnetic Flux Density 1"
+  Operator 3 = String "range"
+  Variable 4 = String "Magnetic Flux Density 2"
+  Operator 4 = String "sum abs"
+  Variable 5 = String "Magnetic Flux Density 2"
+  Operator 5 = String "max abs"
+End
+
+Boundary Condition 1
+  Target Boundaries(3) = 1 2 7
+  AV {e} = Real 0.0
+End
