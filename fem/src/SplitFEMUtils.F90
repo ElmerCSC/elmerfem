@@ -539,10 +539,8 @@ CONTAINS
         Element => Mesh % Elements(k+i)
         NodeIndexes => Element % NodeIndexes      
 
-        DO bc_id=1,CurrentModel % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-        END DO
-        IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE     
+        bc_id = ElementBCIndex( Element )
+        IF ( bc_id <= 0 ) CYCLE     
 
         BC => CurrentModel % BCs(bc_id) % Values        
         IF(ListGetLogical(BC,'SplitFem Forbidden Boundary',Found ) ) THEN
@@ -3075,14 +3073,14 @@ CONTAINS
             DO i=1,NNeighbours
               j = Neighbours(i)
 
-              CALL MPI_BSEND( nSend(i), 1, MPI_INTEGER,j-1, &
+              CALL ElmerBsend( nSend(i), 1, MPI_INTEGER,j-1, &
                 1001, comm, ierr )
 
               IF(nSend(i) == 0) CYCLE
 
-              CALL MPI_BSEND( Mesh % ParallelInfo % GlobalDOFS(SendIndices(i, : nSend(i))), nSend(i), MPI_INTEGER,j-1, &
+              CALL ElmerBsend( Mesh % ParallelInfo % GlobalDOFS(SendIndices(i, : nSend(i))), nSend(i), MPI_INTEGER,j-1, &
                 1002, comm, ierr )
-              CALL MPI_BSEND( PhiVar2D % Values(PhiVar2D % Perm(SendIndices(i, : nSend(i)))), nSend(i), MPI_DOUBLE_PRECISION,j-1, &
+              CALL ElmerBsend( PhiVar2D % Values(PhiVar2D % Perm(SendIndices(i, : nSend(i)))), nSend(i), MPI_DOUBLE_PRECISION,j-1, &
                 1003, comm, ierr )
 
             END DO
@@ -3626,12 +3624,12 @@ CONTAINS
 
             ! Sent data from partition MyPe to i           
             k = PolylineData(MyPe) % nLines * nCol
-            CALL MPI_BSEND( PolylineData(MyPe) % Vals, k, MPI_DOUBLE_PRECISION,i-1, &
+            CALL ElmerBsend( PolylineData(MyPe) % Vals, k, MPI_DOUBLE_PRECISION,i-1, &
                 1001, comm, ierr )
             k = PolylineData(MyPe) % nLines * 2
-            CALL MPI_BSEND( PolylineData(MyPe) % Next, k, MPI_INTEGER,i-1, &
+            CALL ElmerBsend( PolylineData(MyPe) % Next, k, MPI_INTEGER,i-1, &
                 1002, comm, ierr )
-            CALL MPI_BSEND( PolylineData(MyPe) % Prev, k, MPI_INTEGER,i-1, &
+            CALL ElmerBsend( PolylineData(MyPe) % Prev, k, MPI_INTEGER,i-1, &
                 1003, comm, ierr )
           END DO
             
@@ -3803,15 +3801,15 @@ CONTAINS
 
             ! Sent data from partition MyPe to i
             k = Intersects(MyPe) % nIntersects * 2
-            CALL MPI_BSEND( Intersects(MyPe) % Intersection, k, MPI_DOUBLE_PRECISION,i-1, &
+            CALL ElmerBsend( Intersects(MyPe) % Intersection, k, MPI_DOUBLE_PRECISION,i-1, &
                 1004, comm, ierr )
 
             k = Intersects(MyPe) % nIntersects * 4
-            CALL MPI_BSEND( Intersects(MyPe) % Elements, k, MPI_INTEGER,i-1, &
+            CALL ElmerBsend( Intersects(MyPe) % Elements, k, MPI_INTEGER,i-1, &
                 1005, comm, ierr )
-            CALL MPI_BSEND( Intersects(MyPe) % Found, k, MPI_LOGICAL,i-1, &
+            CALL ElmerBsend( Intersects(MyPe) % Found, k, MPI_LOGICAL,i-1, &
                 1006, comm, ierr )
-            CALL MPI_BSEND( Intersects(MyPe) % LS, k, MPI_DOUBLE_PRECISION,i-1, &
+            CALL ElmerBsend( Intersects(MyPe) % LS, k, MPI_DOUBLE_PRECISION,i-1, &
                 1007, comm, ierr )
           END DO
 

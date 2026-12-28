@@ -538,7 +538,8 @@ view between the elements is resolved by ray traceing.
 24 Aug 1995
 
 *******************************************************************************/
-void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB)
+void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB,
+                   struct ShaftList *Cands)
 {
     double FX,FY,FZ,DX,DY,DZ,U,V,Hit,W;
     double F,Fa,Fb,EA,PI=2*acos(0.0);
@@ -591,7 +592,9 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int 
             FY = BiQuadraticValue(U,V,AY);
             FZ = BiQuadraticValue(U,V,AZ);
 
-	    W = U; U = 1-V; V = 1-W;
+            /* the other end independently: tied to the first one the rays would
+               sample only a part of the paths between the patches */
+            U = vrand(); V = vrand();
 
             DX = BiQuadraticValue(U,V,BX) - FX;
             DY = BiQuadraticValue(U,V,BY) - FY;
@@ -659,9 +662,9 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int 
             }
         }
 
-        BiQuadraticComputeViewFactors( GB->Left, GB->Left, LevelB+1,LevelB+1 );
-        BiQuadraticComputeViewFactors( GB->Right,GB->Right,LevelB+1,LevelB+1 );
-        BiQuadraticComputeViewFactors( GB->Left, GB->Right,LevelB+1,LevelB+1 );
+        BiQuadraticComputeViewFactors( GB->Left, GB->Left, LevelB+1,LevelB+1,Cands );
+        BiQuadraticComputeViewFactors( GB->Right,GB->Right,LevelB+1,LevelB+1,Cands );
+        BiQuadraticComputeViewFactors( GB->Left, GB->Right,LevelB+1,LevelB+1,Cands );
     }
     else if ( Fa > Fb )
     {
@@ -680,8 +683,8 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int 
             }
         }
 
-        BiQuadraticComputeViewFactors( GA,GB->Left,LevelA,LevelB+1 );
-        BiQuadraticComputeViewFactors( GA,GB->Right,LevelA,LevelB+1 );
+        BiQuadraticComputeViewFactors( GA,GB->Left,LevelA,LevelB+1,Cands );
+        BiQuadraticComputeViewFactors( GA,GB->Right,LevelA,LevelB+1,Cands );
     } else
     {
         if ( !GA->Left ) BiQuadraticSubdivide( GA, LevelA,1 );
@@ -699,8 +702,8 @@ void BiQuadraticComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int 
             }
         }
 
-        BiQuadraticComputeViewFactors( GA->Left,GB,LevelA+1,LevelB );
-        BiQuadraticComputeViewFactors( GA->Right,GB,LevelA+1,LevelB );
+        BiQuadraticComputeViewFactors( GA->Left,GB,LevelA+1,LevelB,Cands );
+        BiQuadraticComputeViewFactors( GA->Right,GB,LevelA+1,LevelB,Cands );
     }
 }
 

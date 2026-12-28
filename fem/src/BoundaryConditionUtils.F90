@@ -3113,10 +3113,8 @@ CONTAINS
 
       Model % CurrentElement => Element
 
-      DO bc_id = 1,Model % NumberOfBCs
-        IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) EXIT
-      END DO
-      IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+      bc_id = ElementBCIndex( Element )
+      IF ( bc_id <= 0 ) CYCLE
       BC => Model % BCs(bc_id) % Values
 
       IF( .NOT. ListGetLogical( BC,&
@@ -3584,10 +3582,8 @@ CONTAINS
 
       ModeDir = 1.0_dp
       IF( BCMode ) THEN
-        DO ent_id = 1,Model % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == Model % BCs(ent_id) % Tag ) EXIT
-        END DO
-        IF( ent_id > Model % NumberOfBCs ) CYCLE
+        ent_id = ElementBCIndex( Element )
+        IF( ent_id <= 0 ) CYCLE
         HelperArray => ListGetConstRealArray( Model % BCs(ent_id) % Values,'Constraint Mode Direction',Found)
         IF(Found) ModeDir(1:ndofs) = HelperArray(1:ndofs,1)
       ELSE IF( BFMode ) THEN
@@ -3826,7 +3822,6 @@ CONTAINS
      ALLOCATE( s_e(n, nn ), r_e(n) )
      ALLOCATE( d_e(n, nn ), g_e(n) )
 
-     CALL CheckBuffer( nn*3*n )
 
      ii = 0
      DO i=1, A % NumberOfRows
@@ -3848,10 +3843,10 @@ CONTAINS
      DO i=1, nn
        j = fneigh(i)
 
-       CALL MPI_BSEND( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
        IF( ii(i) > 0 ) THEN
-         CALL MPI_BSEND( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
-         CALL MPI_BSEND( d_e(1:ii(i),i),ii(i),MPI_DOUBLE_PRECISION,j-1,112,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( d_e(1:ii(i),i),ii(i),MPI_DOUBLE_PRECISION,j-1,112,ELMER_COMM_WORLD,ierr )
        END IF
      END DO
 
@@ -3880,6 +3875,388 @@ CONTAINS
      DEALLOCATE(s_e, r_e, d_e, g_e)
   !-------------------------------------------------------------------------------
   END SUBROUTINE CommunicateDirichletBCs
+  !-------------------------------------------------------------------------------
+
+
+  !-------------------------------------------------------------------------------
+  !> Map an index of the Perm vector of a variable to the mesh entity that holds
+  !> the DOF: Kind = 1 (node), 2 (edge) or 3 (face), the local entity index Ind
+  !> and the position Sub of the DOF within the entity. Kind = 0 is returned for
+  !> other DOFs (bubbles, extra DOFs). The layout is the one of mGetElementDOFs,
+  !> which MatrixParallelInfoDefault follows too.
+  !-------------------------------------------------------------------------------
+  SUBROUTINE PermIndexToMeshEntity( Mesh, PermSize, q, Kind, Ind, Sub )
+  !-------------------------------------------------------------------------------
+    TYPE(Mesh_t) :: Mesh
+    INTEGER, INTENT(IN) :: PermSize, q
+    INTEGER, INTENT(OUT) :: Kind, Ind, Sub
+
+    INTEGER :: ndofs, edofs, fdofs, r
+
+    Kind = 0; Ind = 0; Sub = 0
+    IF (q < 1) RETURN
+
+    ndofs = MAX(1, Mesh % MaxNDOFs)
+    IF (PermSize < ndofs * Mesh % NumberOfNodes) ndofs = 1
+
+    r = q
+    IF (r <= ndofs * Mesh % NumberOfNodes) THEN
+      Kind = 1
+      Ind = (r-1) / ndofs + 1
+      Sub = MOD(r-1, ndofs) + 1
+      RETURN
+    END IF
+    r = r - ndofs * Mesh % NumberOfNodes
+
+    edofs = Mesh % MaxEdgeDOFs
+    IF (edofs > 0 .AND. r <= edofs * Mesh % NumberOfEdges) THEN
+      IF (.NOT. ASSOCIATED(Mesh % Edges)) RETURN
+      Kind = 2
+      Ind = (r-1) / edofs + 1
+      Sub = MOD(r-1, edofs) + 1
+      RETURN
+    END IF
+    r = r - MAX(edofs,0) * Mesh % NumberOfEdges
+
+    fdofs = Mesh % MaxFaceDOFs
+    IF (fdofs > 0 .AND. r <= fdofs * Mesh % NumberOfFaces) THEN
+      IF (.NOT. ASSOCIATED(Mesh % Faces)) RETURN
+      Kind = 3
+      Ind = (r-1) / fdofs + 1
+      Sub = MOD(r-1, fdofs) + 1
+    END IF
+  !-------------------------------------------------------------------------------
+  END SUBROUTINE PermIndexToMeshEntity
+  !-------------------------------------------------------------------------------
+
+
+  !-------------------------------------------------------------------------------
+  !> The inverse of PermIndexToMeshEntity. Returns 0 if the entity has no such DOF
+  !> in the local layout.
+  !-------------------------------------------------------------------------------
+  FUNCTION MeshEntityToPermIndex( Mesh, PermSize, Kind, Ind, Sub ) RESULT ( q )
+  !-------------------------------------------------------------------------------
+    TYPE(Mesh_t) :: Mesh
+    INTEGER, INTENT(IN) :: PermSize, Kind, Ind, Sub
+    INTEGER :: q
+
+    INTEGER :: ndofs, edofs, fdofs
+
+    q = 0
+    IF (Sub < 1) RETURN
+
+    ndofs = MAX(1, Mesh % MaxNDOFs)
+    IF (PermSize < ndofs * Mesh % NumberOfNodes) ndofs = 1
+    edofs = MAX(Mesh % MaxEdgeDOFs, 0)
+    fdofs = MAX(Mesh % MaxFaceDOFs, 0)
+
+    SELECT CASE (Kind)
+    CASE (1)
+      IF (Sub > ndofs) RETURN
+      q = ndofs * (Ind-1) + Sub
+    CASE (2)
+      IF (Sub > edofs) RETURN
+      q = ndofs * Mesh % NumberOfNodes + edofs * (Ind-1) + Sub
+    CASE (3)
+      IF (Sub > fdofs) RETURN
+      q = ndofs * Mesh % NumberOfNodes + edofs * Mesh % NumberOfEdges + &
+          fdofs * (Ind-1) + Sub
+    END SELECT
+    IF (q > PermSize) q = 0
+  !-------------------------------------------------------------------------------
+  END FUNCTION MeshEntityToPermIndex
+  !-------------------------------------------------------------------------------
+
+
+  !-------------------------------------------------------------------------------
+  !> Pass on Dirichlet constraints that could not be set locally because the DOF
+  !> is not part of the local system (Perm = 0), but that lie on a mesh entity
+  !> shared with other partitions. This happens when the system is assembled only
+  !> over a subset of the elements (e.g. a matrix created with BcMode or a mask),
+  !> and the boundary element carrying the BC and the elements of the system
+  !> that contain the DOF lie in different partitions. CommunicateDirichletBCs
+  !> cannot handle this, since it only sends constrained rows of the matrix.
+  !>
+  !> The orphan constraints are given as Perm indexes OrphanPerm with component
+  !> OrphanComp (1..NDOFs) and value OrphanVal. They are identified between the
+  !> partitions by the global index of the mesh entity (node, edge or face) and
+  !> set on the receiving side if the DOF belongs to the local system and is not
+  !> constrained already.
+  !>
+  !> This must be called on every active partition of the solver.
+  !-------------------------------------------------------------------------------
+  SUBROUTINE CommunicateOrphanDirichletBCs( Mesh, A, Perm, NDOFs, Offset, &
+      NoOrphans, OrphanPerm, OrphanComp, OrphanVal )
+  !-------------------------------------------------------------------------------
+    TYPE(Mesh_t), TARGET :: Mesh
+    TYPE(Matrix_t) :: A
+    INTEGER, POINTER :: Perm(:)
+    INTEGER, INTENT(IN) :: NDOFs, Offset, NoOrphans
+    INTEGER, INTENT(IN) :: OrphanPerm(:), OrphanComp(:)
+    REAL(KIND=dp), INTENT(IN) :: OrphanVal(:)
+
+    TYPE(ParallelInfo_t), POINTER :: PI
+    LOGICAL, ALLOCATABLE :: IsPartner(:)
+    INTEGER, ALLOCATABLE :: Partners(:), PartnerInd(:), SendCnt(:), RecvCnt(:), &
+        SendPos(:), Requests(:), IBuf(:,:), RBufI(:,:)
+    REAL(KIND=dp), ALLOCATABLE :: RBuf(:,:), RBufR(:,:)
+    INTEGER, POINTER :: Nbrs(:)
+    INTEGER :: TotOrphans, nPart, i, j, k, l, p, nreq, ierr, MaxRecv, NoSet
+    INTEGER :: Kind, Ind, Sub, q, nb, row
+    LOGICAL :: Iface
+    TYPE EntityTable_t
+      INTEGER :: n = 0
+      INTEGER, ALLOCATABLE :: Keys(:), Loc(:)
+    END TYPE EntityTable_t
+    TYPE(EntityTable_t) :: Tables(3)
+    LOGICAL :: Built(3)
+    CHARACTER(*), PARAMETER :: Caller = 'CommunicateOrphanDirichletBCs'
+
+    TotOrphans = ParallelReduction(NoOrphans)
+    IF (TotOrphans == 0) RETURN
+
+    CALL Info(Caller,'Communicating '//I2S(TotOrphans)//&
+        ' Dirichlet conditions of DOFs outside the local system',Level=10)
+
+    PI => Mesh % ParallelInfo
+
+    ! The partners are the active partitions that share nodes with this one.
+    ! The relation is symmetric, so every partner expects our messages.
+    !------------------------------------------------------------------------
+    ALLOCATE(IsPartner(ParEnv % PEs), PartnerInd(ParEnv % PEs))
+    IsPartner = .FALSE.
+    IF (ASSOCIATED(PI % GInterface)) THEN
+      DO i=1,Mesh % NumberOfNodes
+        IF (.NOT. PI % GInterface(i)) CYCLE
+        IF (.NOT. ASSOCIATED(PI % NeighbourList(i) % Neighbours)) CYCLE
+        DO j=1,SIZE(PI % NeighbourList(i) % Neighbours)
+          IsPartner(PI % NeighbourList(i) % Neighbours(j)+1) = .TRUE.
+        END DO
+      END DO
+    END IF
+    IsPartner(ParEnv % MyPE+1) = .FALSE.
+    IF (ASSOCIATED(ParEnv % Active)) IsPartner = IsPartner .AND. ParEnv % Active
+
+    nPart = COUNT(IsPartner)
+    ALLOCATE(Partners(nPart))
+    PartnerInd = 0
+    nPart = 0
+    DO i=1,ParEnv % PEs
+      IF (IsPartner(i)) THEN
+        nPart = nPart + 1
+        Partners(nPart) = i-1
+        PartnerInd(i) = nPart
+      END IF
+    END DO
+
+    ! Pack the orphan constraints for the partitions sharing the entity.
+    ! Each item is (kind, global entity index, position in entity, component).
+    !------------------------------------------------------------------------
+    ALLOCATE(SendCnt(nPart), RecvCnt(nPart), SendPos(nPart))
+    SendCnt = 0
+    DO l=1,2
+      IF (l == 2) THEN
+        ALLOCATE(IBuf(4,SUM(SendCnt)), RBuf(1,SUM(SendCnt)))
+        SendPos(1) = 0
+        DO i=2,nPart
+          SendPos(i) = SendPos(i-1) + SendCnt(i-1)
+        END DO
+        SendCnt = 0
+      END IF
+
+      DO i=1,NoOrphans
+        CALL GetEntity(OrphanPerm(i), Kind, Ind, Sub, Iface, Nbrs, k)
+        IF (.NOT. Iface) CYCLE
+        DO j=1,SIZE(Nbrs)
+          p = Nbrs(j)+1
+          IF (p == ParEnv % MyPE+1) CYCLE
+          IF (.NOT. IsPartner(p)) CYCLE
+          p = PartnerInd(p)
+          SendCnt(p) = SendCnt(p) + 1
+          IF (l == 2) THEN
+            IBuf(1:4, SendPos(p)+SendCnt(p)) = [Kind, k, Sub, OrphanComp(i)]
+            RBuf(1, SendPos(p)+SendCnt(p)) = OrphanVal(i)
+          END IF
+        END DO
+      END DO
+    END DO
+
+    ! Exchange the counts, then the data.
+    !------------------------------------------------------------------------
+    ALLOCATE(Requests(4*nPart))
+    nreq = 0
+    DO i=1,nPart
+      nreq = nreq + 1
+      CALL MPI_IRECV(RecvCnt(i), 1, MPI_INTEGER, Partners(i), 1130, &
+          ELMER_COMM_WORLD, Requests(nreq), ierr)
+    END DO
+    DO i=1,nPart
+      nreq = nreq + 1
+      CALL MPI_ISEND(SendCnt(i), 1, MPI_INTEGER, Partners(i), 1130, &
+          ELMER_COMM_WORLD, Requests(nreq), ierr)
+    END DO
+    CALL MPI_WAITALL(nreq, Requests, MPI_STATUSES_IGNORE, ierr)
+
+    MaxRecv = 0
+    IF (nPart > 0) MaxRecv = MAXVAL(RecvCnt)
+    ALLOCATE(RBufI(4,MaxRecv*nPart), RBufR(1,MaxRecv*nPart))
+
+    nreq = 0
+    DO i=1,nPart
+      IF (RecvCnt(i) > 0) THEN
+        nreq = nreq + 1
+        CALL MPI_IRECV(RBufI(1,(i-1)*MaxRecv+1), 4*RecvCnt(i), MPI_INTEGER, &
+            Partners(i), 1131, ELMER_COMM_WORLD, Requests(nreq), ierr)
+        nreq = nreq + 1
+        CALL MPI_IRECV(RBufR(1,(i-1)*MaxRecv+1), RecvCnt(i), MPI_DOUBLE_PRECISION, &
+            Partners(i), 1132, ELMER_COMM_WORLD, Requests(nreq), ierr)
+      END IF
+    END DO
+    DO i=1,nPart
+      IF (SendCnt(i) > 0) THEN
+        nreq = nreq + 1
+        CALL MPI_ISEND(IBuf(1,SendPos(i)+1), 4*SendCnt(i), MPI_INTEGER, &
+            Partners(i), 1131, ELMER_COMM_WORLD, Requests(nreq), ierr)
+        nreq = nreq + 1
+        CALL MPI_ISEND(RBuf(1,SendPos(i)+1), SendCnt(i), MPI_DOUBLE_PRECISION, &
+            Partners(i), 1132, ELMER_COMM_WORLD, Requests(nreq), ierr)
+      END IF
+    END DO
+    CALL MPI_WAITALL(nreq, Requests, MPI_STATUSES_IGNORE, ierr)
+
+    ! Set the received constraints where the DOF is in the local system.
+    !------------------------------------------------------------------------
+    Built = .FALSE.
+    NoSet = 0
+    DO i=1,nPart
+      DO j=(i-1)*MaxRecv+1,(i-1)*MaxRecv+RecvCnt(i)
+        Kind = RBufI(1,j)
+        Ind = FindLocalEntity(Kind, RBufI(2,j))
+        IF (Ind <= 0) CYCLE
+        q = MeshEntityToPermIndex(Mesh, SIZE(Perm), Kind, Ind, RBufI(3,j))
+        IF (q <= 0) CYCLE
+        nb = Perm(q)
+        IF (nb <= 0) CYCLE
+        row = Offset + NDOFs*(nb-1) + RBufI(4,j)
+        IF (row > SIZE(A % ConstrainedDOF)) CYCLE
+        IF (A % ConstrainedDOF(row)) CYCLE
+        A % ConstrainedDOF(row) = .TRUE.
+        A % Dvalues(row) = RBufR(1,j)
+        NoSet = NoSet + 1
+      END DO
+    END DO
+
+    IF (NoSet > 0) THEN
+      CALL Info(Caller,'Set '//I2S(NoSet)//' Dirichlet conditions given by other partitions',Level=8)
+    END IF
+
+  CONTAINS
+
+    !-----------------------------------------------------------------------------
+    ! Entity of a Perm index, with its interface flag, neighbours and global index.
+    !-----------------------------------------------------------------------------
+    SUBROUTINE GetEntity(q, Kind, Ind, Sub, Iface, Nbrs, GInd)
+      INTEGER :: q, Kind, Ind, Sub, GInd
+      LOGICAL :: Iface
+      INTEGER, POINTER :: Nbrs(:)
+
+      Iface = .FALSE.
+      Nbrs => NULL()
+      GInd = 0
+      CALL PermIndexToMeshEntity(Mesh, SIZE(Perm), q, Kind, Ind, Sub)
+
+      SELECT CASE (Kind)
+      CASE (1)
+        IF (.NOT. ASSOCIATED(PI % GInterface)) RETURN
+        Iface = PI % GInterface(Ind)
+        IF (Iface) THEN
+          Nbrs => PI % NeighbourList(Ind) % Neighbours
+          GInd = PI % GlobalDOFs(Ind)
+        END IF
+      CASE (2)
+        IF (.NOT. ASSOCIATED(PI % EdgeInterface)) RETURN
+        Iface = PI % EdgeInterface(Ind)
+        IF (Iface) THEN
+          Nbrs => PI % EdgeNeighbourList(Ind) % Neighbours
+          GInd = Mesh % Edges(Ind) % GElementIndex
+        END IF
+      CASE (3)
+        IF (.NOT. ASSOCIATED(PI % FaceInterface)) RETURN
+        Iface = PI % FaceInterface(Ind)
+        IF (Iface) THEN
+          Nbrs => PI % FaceNeighbourList(Ind) % Neighbours
+          GInd = Mesh % Faces(Ind) % GElementIndex
+        END IF
+      END SELECT
+      IF (.NOT. ASSOCIATED(Nbrs)) Iface = .FALSE.
+    END SUBROUTINE GetEntity
+
+    !-----------------------------------------------------------------------------
+    ! Local index of an interface entity with the given global index, 0 if none.
+    ! The sorted lookup table of each entity kind is built when first needed.
+    !-----------------------------------------------------------------------------
+    FUNCTION FindLocalEntity(Kind, GInd) RESULT(Ind)
+      INTEGER :: Kind, GInd, Ind
+
+      INTEGER :: lo, hi, mid, n, m
+      LOGICAL :: IfFlag
+
+      Ind = 0
+      IF (Kind < 1 .OR. Kind > 3) RETURN
+
+      IF (.NOT. Built(Kind)) THEN
+        Built(Kind) = .TRUE.
+        SELECT CASE (Kind)
+        CASE (1)
+          n = Mesh % NumberOfNodes
+        CASE (2)
+          n = Mesh % NumberOfEdges
+          IF (.NOT. ASSOCIATED(PI % EdgeInterface)) n = 0
+        CASE (3)
+          n = Mesh % NumberOfFaces
+          IF (.NOT. ASSOCIATED(PI % FaceInterface)) n = 0
+        END SELECT
+        IF (Kind == 1 .AND. .NOT. ASSOCIATED(PI % GInterface)) n = 0
+
+        ALLOCATE(Tables(Kind) % Keys(n), Tables(Kind) % Loc(n))
+        m = 0
+        DO lo=1,n
+          SELECT CASE (Kind)
+          CASE (1)
+            IfFlag = PI % GInterface(lo)
+            IF (IfFlag) mid = PI % GlobalDOFs(lo)
+          CASE (2)
+            IfFlag = PI % EdgeInterface(lo)
+            IF (IfFlag) mid = Mesh % Edges(lo) % GElementIndex
+          CASE (3)
+            IfFlag = PI % FaceInterface(lo)
+            IF (IfFlag) mid = Mesh % Faces(lo) % GElementIndex
+          END SELECT
+          IF (.NOT. IfFlag) CYCLE
+          m = m + 1
+          Tables(Kind) % Keys(m) = mid
+          Tables(Kind) % Loc(m) = lo
+        END DO
+        Tables(Kind) % n = m
+        CALL SortI(m, Tables(Kind) % Keys, Tables(Kind) % Loc)
+      END IF
+
+      lo = 1; hi = Tables(Kind) % n
+      DO WHILE (lo <= hi)
+        mid = (lo+hi)/2
+        IF (Tables(Kind) % Keys(mid) == GInd) THEN
+          Ind = Tables(Kind) % Loc(mid)
+          RETURN
+        ELSE IF (Tables(Kind) % Keys(mid) < GInd) THEN
+          lo = mid+1
+        ELSE
+          hi = mid-1
+        END IF
+      END DO
+    END FUNCTION FindLocalEntity
+
+  !-------------------------------------------------------------------------------
+  END SUBROUTINE CommunicateOrphanDirichletBCs
   !-------------------------------------------------------------------------------
 
 
@@ -4136,8 +4513,8 @@ CONTAINS
       n = Element % TYPE % NumberOfNodes
       ALLOCATE( Condition(n)  )
 
-      DO i=1,Model % NumberOfBCs
-        IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
+        i = ElementBCIndex( Element )
+        IF ( i > 0 ) THEN
           IF ( ListGetLogical( Model % BCs(i) % Values,VariableName, gotIt) ) THEN
             Found = ListGetLogical( Model % BCs(i) % Values, &
                 TRIM(VariableName) // ' Rotate',gotIt)
@@ -4164,7 +4541,6 @@ CONTAINS
             END IF
           END IF
         END IF
-      END DO
       DEALLOCATE( Condition )
     END DO
 
@@ -4208,10 +4584,10 @@ CONTAINS
 
       DO i=1,ParEnv % PEs
         IF ( ParEnv % Active(i) .AND. ParEnv % IsNeighbour(i) ) THEN
-           CALL MPI_BSEND( n_count(i), 1, MPI_INTEGER, i-1, &
+           CALL ElmerBsend( n_count(i), 1, MPI_INTEGER, i-1, &
                 800, ELMER_COMM_WORLD, ierr )
            IF ( n_count(i)>0 ) &
-             CALL MPI_BSEND( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
+             CALL ElmerBsend( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
                  801, ELMER_COMM_WORLD, ierr )
         END IF
       END DO
@@ -4402,13 +4778,11 @@ CONTAINS
       DO t=Mesh % NumberOfBulkElements + 1, Mesh % NumberOfBulkElements + &
           Mesh % NumberOfBoundaryElements
         Element => Model % Elements(t)
-        DO i=1,Model % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
-            ThisBoss = ListGetLogical( Model % BCs(i) % Values,'Normal-Tangential Priority', gotIt)
-            IF( ThisBoss ) NtBossTag(Element % NodeIndexes) = .TRUE.
-            EXIT
-          END IF
-        END DO
+        i = ElementBCIndex( Element )
+        IF ( i > 0 ) THEN
+          ThisBoss = ListGetLogical( Model % BCs(i) % Values,'Normal-Tangential Priority', gotIt)
+          IF( ThisBoss ) NtBossTag(Element % NodeIndexes) = .TRUE.
+        END IF
       END DO
       n = COUNT( NtBossTag )
       CALL Info(Caller,'Number of nodes on with normal-tangential priority is: '//I2S(n),Level=10)
@@ -4467,8 +4841,8 @@ CONTAINS
 
           ALLOCATE(Condition(n))
 
-          DO i=1,Model % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
+            i = ElementBCIndex( Element )
+            IF ( i > 0 ) THEN
               BC => Model % BCs(i) % Values
 
               IF ( ListGetLogical( BC, VariableName, gotIt) ) THEN
@@ -4564,7 +4938,6 @@ CONTAINS
                 END IF
               END IF
             END IF
-          END DO
           DEALLOCATE(Condition)
         END DO
 
@@ -4742,12 +5115,12 @@ CONTAINS
 
         DO i=1,ParEnv % PEs
           IF ( ParEnv % Active(i) .AND. ParEnv % IsNeighbour(i) ) THEN
-            CALL MPI_BSEND( n_count(i), 1, MPI_INTEGER, i-1, &
+            CALL ElmerBsend( n_count(i), 1, MPI_INTEGER, i-1, &
                 900, ELMER_COMM_WORLD, ierr )
             IF ( n_count(i)>0 ) THEN
-              CALL MPI_BSEND( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
+              CALL ElmerBsend( n_index(i) % buff, n_count(i), MPI_INTEGER, i-1, &
                   901, ELMER_COMM_WORLD, ierr )
-              CALL MPI_BSEND( n_index(i) % normals, 3*n_count(i), MPI_DOUBLE_PRECISION, &
+              CALL ElmerBsend( n_index(i) % normals, 3*n_count(i), MPI_DOUBLE_PRECISION, &
                     i-1,  902, ELMER_COMM_WORLD, ierr )
             END IF
           END IF
@@ -4836,13 +5209,11 @@ CONTAINS
           n = Element % TYPE % NumberOfNodes
           Indexes => Element % NodeIndexes
 
-          DO i=1,Model % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == Model % BCs(i) % Tag ) THEN
-              IF( NtMasterBC(i) ) LhsTangent( Indexes ) = .TRUE.
-              IF( NtSlaveBC(i) ) RhsTangent( Indexes ) = .TRUE.
-              EXIT
-            END IF
-          END DO
+          i = ElementBCIndex( Element )
+          IF ( i > 0 ) THEN
+            IF( NtMasterBC(i) ) LhsTangent( Indexes ) = .TRUE.
+            IF( NtSlaveBC(i) ) RhsTangent( Indexes ) = .TRUE.
+          END IF
         END DO
 
         LhsConflicts = COUNT( LhsTangent .AND. RhsTangent )

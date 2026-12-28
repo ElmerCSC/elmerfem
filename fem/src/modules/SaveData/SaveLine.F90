@@ -115,7 +115,7 @@ SUBROUTINE SaveLine( Model,Solver,dt,TransientSimulation )
   USE SaveUtils
   USE BandwidthOptimize
   USE DefUtils
-
+  USE SParIterComm, ONLY : SParNumberSharedEntities, MeshNeighbours
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -567,6 +567,10 @@ CONTAINS
 
     IF(.NOT. Inside) RETURN
 
+    ! The coordinates found above refer to the nodal reference element
+    IF( isActivePElement(Element) ) &
+        CALL ConvertToPReference( Element % TYPE % ElementCode, U, V, W )
+
     stat = ElementInfo( Element, Plane, U, V, W, SqrtElementMetric, &
         Basis, dBasisdx )
 
@@ -668,6 +672,10 @@ CONTAINS
     ! Ok, we are this far so we must be inside
     Inside = .TRUE.
     u = -1.0d0 + 2.0d0 * C(2)
+
+    ! The coordinates found above refer to the nodal reference element
+    IF( isActivePElement(Element) ) &
+        CALL ConvertToPReference( Element % TYPE % ElementCode, U, V, W )
 
     stat = ElementInfo( Element, Plane, U, V, W, SqrtElementMetric, &
         Basis, dBasisdx )
@@ -806,7 +814,7 @@ CONTAINS
                   1000, ELMER_COMM_WORLD, status, ierr )
             END DO
           ELSE
-            CALL MPI_BSEND( NoData, 1, MPI_INTEGER, SavePart, &
+            CALL ElmerBsend( NoData, 1, MPI_INTEGER, SavePart, &
                 1000, ELMER_COMM_WORLD, ierr )
           END IF
           CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
@@ -860,11 +868,11 @@ CONTAINS
             tmpLabelData(1:j,1:NoLabels) = LabelData(1:j,1:NoLabels)
             tmpResultData(1:j,1:NoResults) = ResultData(1:j,1:NoResults)
 
-            CALL MPI_BSEND( tmpPosData, j, MPI_DOUBLE_PRECISION, SavePart, &
+            CALL ElmerBsend( tmpPosData, j, MPI_DOUBLE_PRECISION, SavePart, &
                 1001, ELMER_COMM_WORLD, ierr )
-            CALL MPI_BSEND( tmpLabelData, j*NoLabels, MPI_INTEGER, SavePart, &
+            CALL ElmerBsend( tmpLabelData, j*NoLabels, MPI_INTEGER, SavePart, &
                 1002, ELMER_COMM_WORLD, ierr )
-            CALL MPI_BSEND( tmpResultData, j*NoResults, MPI_DOUBLE_PRECISION, SavePart, &
+            CALL ElmerBsend( tmpResultData, j*NoResults, MPI_DOUBLE_PRECISION, SavePart, &
                 1003, ELMER_COMM_WORLD, ierr )
             DEALLOCATE(tmpPosData, tmpLabelData, tmpResultData,STAT=istat)
             IF( istat /= 0 ) THEN
@@ -1608,6 +1616,7 @@ CONTAINS
   SUBROUTINE SavePolyLines()
 
     TYPE(Solver_t), POINTER :: pSolver
+    LOGICAL, ALLOCATABLE :: FaceOwned(:)
     REAL(KIND=dp) :: linepos = 0, tanprod(2), s, eps
 
     pSolver => Solver
@@ -1662,6 +1671,20 @@ CONTAINS
           NoFaces = Mesh % NumberOfEdges
         ELSE
           NoFaces = Mesh % NumberOfFaces
+        END IF
+
+        ! The faces at the partition interfaces exist in several partitions.
+        ! Let only the owner save the intersection.
+        ALLOCATE( FaceOwned(NoFaces) )
+        FaceOwned = .TRUE.
+        IF( ParEnv % PEs > 1 .AND. .NOT. Mesh % SingleMesh ) THEN
+          IF( FieldsEverywhere() ) THEN
+            IF(DIM == 2 .OR. IntersectEdge) THEN
+              CALL FindOwnedFaces( Mesh % Edges, NoFaces, FaceOwned )
+            ELSE
+              CALL FindOwnedFaces( Mesh % Faces, NoFaces, FaceOwned )
+            END IF
+          END IF
         END IF
       END IF
 
@@ -1752,6 +1775,10 @@ CONTAINS
               IF( ANY( Solver % Variable % Perm( NodeIndexes) == 0 ) ) CYCLE
             END IF
 
+            ! With active p-elements ElementInfo uses all entries, so do not leave old ones
+            ElementNodes % x(n+1:) = 0.0_dp
+            ElementNodes % y(n+1:) = 0.0_dp
+            ElementNodes % z(n+1:) = 0.0_dp
             ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
             ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
             ElementNodes % z(1:n) = Mesh % Nodes % z(NodeIndexes)
@@ -1821,9 +1848,14 @@ CONTAINS
               CurrentElement => Mesh % Faces(t)
             END IF
 
+            IF( .NOT. FaceOwned(t) ) CYCLE
+
             n = CurrentElement % TYPE % NumberOfNodes
             NodeIndexes => CurrentElement % NodeIndexes
 
+            ElementNodes % x(n+1:) = 0.0_dp
+            ElementNodes % y(n+1:) = 0.0_dp
+            ElementNodes % z(n+1:) = 0.0_dp
             ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
             ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
             IF(DIM == 3) THEN
@@ -1868,6 +1900,76 @@ CONTAINS
     END IF
 
   END SUBROUTINE SavePolyLines
+
+
+  ! Are the variables to be saved defined at all nodes in all partitions? If not, the
+  ! owner of a face might not have the values that another partition has.
+  !-----------------------------------------------------------------------------------
+  FUNCTION FieldsEverywhere() RESULT( Everywhere )
+    LOGICAL :: Everywhere
+    TYPE(Variable_t), POINTER :: pVar
+    INTEGER :: iv, nc, np
+
+    ! All partitions are needed for finding the owners
+    IF( ASSOCIATED( ParEnv % Active ) ) THEN
+      Everywhere = ALL( ParEnv % Active )
+      IF( .NOT. Everywhere ) RETURN
+    END IF
+
+    np = 0
+    DO iv = 1, NoVar
+      pVar => VariableGetN( iv, nc )
+      IF( .NOT. ASSOCIATED( pVar ) ) CYCLE
+      IF( .NOT. ASSOCIATED( pVar % Perm ) ) CYCLE
+      IF( ANY( pVar % Perm(1:MIN(SIZE(pVar % Perm),Mesh % NumberOfNodes)) == 0 ) ) np = 1
+    END DO
+    Everywhere = ( ParallelReduction(np) == 0 )
+  END FUNCTION FieldsEverywhere
+
+
+  ! Find which of the faces (or edges) are owned by this partition. Does not require that
+  ! the parallel numbering of the faces exists, as is the case for nodal elements.
+  !--------------------------------------------------------------------------------------
+  SUBROUTINE FindOwnedFaces( Faces, NoFaces, Owned )
+    TYPE(Element_t), POINTER :: Faces(:)
+    INTEGER :: NoFaces
+    LOGICAL :: Owned(:)
+
+    TYPE(NeighbourList_t), ALLOCATABLE :: Neighbours(:)
+    INTEGER, ALLOCATABLE :: FaceInd(:), Corners(:,:), NoCorners(:), GlobalInd(:)
+    LOGICAL, ALLOCATABLE :: IsNeighbour(:)
+    INTEGER :: iface, nc, cnt, sweep
+
+    ! Only the faces with all corners at the interface may be shared
+    DO sweep = 1, 2
+      cnt = 0
+      DO iface = 1, NoFaces
+        nc = Faces(iface) % TYPE % ElementCode / 100
+        IF( nc < 2 .OR. nc > 4 ) CYCLE
+        IF( .NOT. ALL( Mesh % ParallelInfo % GInterface( &
+            Faces(iface) % NodeIndexes(1:nc) ) ) ) CYCLE
+        cnt = cnt + 1
+        IF( sweep == 1 ) CYCLE
+        FaceInd(cnt) = iface
+        NoCorners(cnt) = nc
+        Corners(1:nc,cnt) = Faces(iface) % NodeIndexes(1:nc)
+      END DO
+      IF( sweep == 1 ) THEN
+        ALLOCATE( FaceInd(cnt), NoCorners(cnt), Corners(4,cnt), GlobalInd(cnt), &
+            Neighbours(cnt), IsNeighbour(ParEnv % PEs) )
+        Corners = 0
+      END IF
+    END DO
+
+    nc = MeshNeighbours( Mesh, IsNeighbour )
+    CALL SParNumberSharedEntities( Neighbours, GlobalInd, Mesh, NoCorners, Corners, &
+        IsNeighbour, 1490, Caller )
+
+    DO iface = 1, cnt
+      Owned(FaceInd(iface)) = ( Neighbours(iface) % Neighbours(1) == ParEnv % MyPe )
+      DEALLOCATE( Neighbours(iface) % Neighbours )
+    END DO
+  END SUBROUTINE FindOwnedFaces
 
 
 
@@ -1952,6 +2054,9 @@ CONTAINS
           IF( ANY( Solver % Variable % Perm( NodeIndexes) == 0 ) ) CYCLE
         END IF
 
+        ElementNodes % x(n+1:) = 0.0_dp
+        ElementNodes % y(n+1:) = 0.0_dp
+        ElementNodes % z(n+1:) = 0.0_dp
         ElementNodes % x(1:n) = Mesh % Nodes % x(NodeIndexes)
         ElementNodes % y(1:n) = Mesh % Nodes % y(NodeIndexes)
         ElementNodes % z(1:n) = Mesh % Nodes % z(NodeIndexes)

@@ -85,6 +85,11 @@ SUBROUTINE mpi_send
   RETURN
 END SUBROUTINE mpi_send
 
+SUBROUTINE mpi_iprobe
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_iprobe
+
 SUBROUTINE mpi_barrier
   IMPLICIT NONE
   RETURN
@@ -125,6 +130,16 @@ SUBROUTINE mpi_group_incl
   RETURN
 END SUBROUTINE mpi_group_incl
 
+SUBROUTINE mpi_group_free
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_group_free
+
+SUBROUTINE mpi_group_translate_ranks
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_group_translate_ranks
+
 SUBROUTINE mpi_comm_create
   IMPLICIT NONE
   RETURN
@@ -144,6 +159,11 @@ SUBROUTINE mpi_bcast
   IMPLICIT NONE
   RETURN
 END SUBROUTINE mpi_bcast
+
+SUBROUTINE mpi_sendrecv
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_sendrecv
 
 SUBROUTINE mpi_allgather
   IMPLICIT NONE
@@ -217,3 +237,33 @@ SUBROUTINE pznaupd
 END SUBROUTINE pznaupd
 
 
+
+SUBROUTINE mpi_testsome
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_testsome
+
+SUBROUTINE mpi_type_get_extent
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_type_get_extent
+
+SUBROUTINE mpi_iallreduce
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_iallreduce
+
+SUBROUTINE mpi_igatherv
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_igatherv
+
+SUBROUTINE mpi_scatterv
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_scatterv
+
+SUBROUTINE mpi_request_free
+  IMPLICIT NONE
+  RETURN
+END SUBROUTINE mpi_request_free

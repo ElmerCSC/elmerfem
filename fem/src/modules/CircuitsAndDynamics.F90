@@ -845,7 +845,7 @@ CONTAINS
     TYPE(GaussIntegrationPoints_t) :: IP
     LOGICAL :: CSymmetry
     INTEGER :: MyGen = -1
-    LOGICAL :: LondonEquations
+    LOGICAL :: LondonEquations, LondonFound
     TYPE(ValueList_t), POINTER :: Material
 
     REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3)
@@ -929,7 +929,17 @@ CONTAINS
       ncdofs=nd-nn
     END IF
 
-    LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
+    ! London equations only when the component asks for them (default False):
+    ! the same keyword decides in Circuits_Init whether phi_component replaces
+    ! v_component, so the presence of "London Lambda" alone must not switch them on.
+    LondonEquations = ListGetLogical( CurrentModel % Components(Comp % ComponentId) % Values, &
+        'London Equations', LondonFound )
+    LondonLambda = 0.0_dp
+    IF ( LondonEquations ) THEN
+      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonFound, Element)
+      IF ( .NOT. LondonFound ) CALL Fatal('Add_massive', &
+          '"London Equations" requested but "London Lambda" not given in material!')
+    END IF
 
     ! Numerical integration:
     ! ----------------------
@@ -2276,7 +2286,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
     COMPLEX(KIND=dp), PARAMETER :: im = (0._dp,1._dp)
     LOGICAL :: CSymmetry
     INTEGER :: MyGen = -1
-    LOGICAL :: LondonEquations, SkinBc=.False., ElectroDynamics
+    LOGICAL :: LondonEquations, LondonFound, SkinBc=.False., ElectroDynamics
     TYPE(ValueList_t), POINTER :: Material
 
     REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3)
@@ -2330,7 +2340,17 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
       CALL GetPermittivity(Material, Permittivity, nn)
     END IF
 
-    LondonLambda(:) = GetReal( Material, 'London Lambda', LondonEquations, Element)
+    ! London equations only when the component asks for them (default False):
+    ! the same keyword decides in Circuits_Init whether phi_component replaces
+    ! v_component, so the presence of "London Lambda" alone must not switch them on.
+    LondonEquations = ListGetLogical( CurrentModel % Components(Comp % ComponentId) % Values, &
+        'London Equations', LondonFound )
+    LondonLambda = 0.0_dp
+    IF ( LondonEquations ) THEN
+      LondonLambda(:) = GetReal( Material, 'London Lambda', LondonFound, Element)
+      IF ( .NOT. LondonFound ) CALL Fatal('Add_massive', &
+          '"London Equations" requested but "London Lambda" not given in material!')
+    END IF
 
     BC => GetBC( Element )
     skinBc = .FALSE.

@@ -134,12 +134,20 @@ MODULE DefUtils
    PRIVATE :: GetIndexStore, GetPermIndexStore, GetValueStore
   ! Per-thread one-entry caches for the common body-to-material and
   ! body-to-body-force lookups, which are queried for every element.
-  TYPE(Model_t), POINTER, SAVE :: BodyLookupModel => NULL()
-  INTEGER, SAVE :: MatCacheBodyId = -HUGE(0), MatCacheId = 0
-  INTEGER, SAVE :: BfCacheBodyId = -HUGE(0), BfCacheId = 0
-  LOGICAL, SAVE :: MatCacheFound = .FALSE., BfCacheFound = .FALSE.
-  !$omp threadprivate(BodyLookupModel, MatCacheBodyId, MatCacheId, BfCacheBodyId, &
-  !$omp               BfCacheId, MatCacheFound, BfCacheFound)
+  ! NOT THREADPRIVATE (GCC/emutls bug, see Stores above): indexed by
+  ! omp_get_thread_num()+1. The array is (re)allocated only outside active
+  ! parallel regions, so threads never race on its allocation; a thread
+  ! without an entry just does the uncached lookup.
+  TYPE, PRIVATE :: BodyLookupCache_t
+    TYPE(Model_t), POINTER :: MatModel => NULL(), BfModel => NULL()
+    INTEGER :: MatGeneration = -1, BfGeneration = -1
+    INTEGER :: MatBodyId = -HUGE(0), MatId = 0
+    INTEGER :: BfBodyId = -HUGE(0), BfId = 0
+    LOGICAL :: MatFound = .FALSE., BfFound = .FALSE.
+    INTEGER :: Pad(8) = 0   ! keep neighbouring threads' entries off one cache line
+  END TYPE BodyLookupCache_t
+  TYPE(BodyLookupCache_t), ALLOCATABLE, PRIVATE, TARGET, SAVE :: BodyLookupCache(:)
+  PRIVATE :: GetBodyLookupCache
 
 CONTAINS
 
@@ -214,6 +222,33 @@ CONTAINS
     END IF
     !$OMP END CRITICAL
   END SUBROUTINE EnsureStores
+
+  !> This thread's body lookup cache entry, or NULL() if it has none.
+  FUNCTION GetBodyLookupCache() RESULT(Cache)
+    IMPLICIT NONE
+    TYPE(BodyLookupCache_t), POINTER :: Cache
+    INTEGER :: tid, nthr
+    LOGICAL :: InParallel
+
+    Cache => NULL()
+    tid = 1
+    nthr = 1
+    InParallel = .FALSE.
+    !$ tid = OMP_GET_THREAD_NUM() + 1
+    !$ nthr = OMP_GET_MAX_THREADS()
+    !$ InParallel = OMP_IN_PARALLEL()
+
+    IF (.NOT. InParallel) THEN
+      IF (ALLOCATED(BodyLookupCache)) THEN
+        IF (SIZE(BodyLookupCache) < nthr) DEALLOCATE(BodyLookupCache)
+      END IF
+      IF (.NOT. ALLOCATED(BodyLookupCache)) ALLOCATE(BodyLookupCache(nthr))
+    END IF
+
+    IF (ALLOCATED(BodyLookupCache)) THEN
+      IF (tid <= SIZE(BodyLookupCache)) Cache => BodyLookupCache(tid)
+    END IF
+  END FUNCTION GetBodyLookupCache
 
   FUNCTION GetIndexStore() RESULT(ind)
     IMPLICIT NONE
@@ -2015,6 +2050,22 @@ CONTAINS
   END FUNCTION GetBoundaryElement
 
 
+!> Is this a boundary element of another partition having no parents here? Such are the
+!> copies of the radiation surfaces, see RadiationParallelMeshDistribute. The owner takes
+!> care of their assembly.
+  PURE FUNCTION ForeignBoundaryElement(Element) RESULT(l)
+     TYPE(Element_t), INTENT(IN) :: Element
+     LOGICAL :: l
+
+     l = .FALSE.
+     IF ( ParEnv % PEs <= 1 .OR. .NOT. ASSOCIATED(Element % BoundaryInfo) ) RETURN
+     IF ( ASSOCIATED(Element % BoundaryInfo % Left) .OR. &
+          ASSOCIATED(Element % BoundaryInfo % Right) ) RETURN
+     ! The partition is not known (-1) for some elements created on the fly
+     l = Element % PartIndex >= 0 .AND. Element % PartIndex /= ParEnv % myPE
+  END FUNCTION ForeignBoundaryElement
+
+
 !> Check if the boundary element is active in the current solve
   FUNCTION ActiveBoundaryElement(UElement,USolver,DGBoundary) RESULT(l)
      TYPE(Element_t), OPTIONAL,  TARGET :: UElement
@@ -2865,23 +2916,32 @@ CONTAINS
      TYPE(Element_t), POINTER :: CurrElement
 
      INTEGER :: bf_id, body_id
+     TYPE(BodyLookupCache_t), POINTER :: Cache
 
      CurrElement => GetCurrentElement(Element)
      body_id = CurrElement % BodyId
 
      IF ( PRESENT( Found ) ) THEN
-       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
-           BfCacheBodyId == body_id ) THEN
-         bf_id = BfCacheId
-         Found = BfCacheFound
-         RETURN
+       Cache => GetBodyLookupCache()
+       IF ( ASSOCIATED(Cache) ) THEN
+         IF ( ASSOCIATED(Cache % BfModel, CurrentModel) ) THEN
+           IF ( Cache % BfBodyId == body_id .AND. &
+               Cache % BfGeneration == ModelInputGeneration ) THEN
+             bf_id = Cache % BfId
+             Found = Cache % BfFound
+             RETURN
+           END IF
+         END IF
        END IF
        bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Body Force', Found, minv=1,maxv=CurrentModel % NumberOfBodyForces )
-       BodyLookupModel => CurrentModel
-       BfCacheBodyId = body_id
-       BfCacheId = bf_id
-       BfCacheFound = Found
+       IF ( ASSOCIATED(Cache) ) THEN
+         Cache % BfModel => CurrentModel
+         Cache % BfGeneration = ModelInputGeneration
+         Cache % BfBodyId = body_id
+         Cache % BfId = bf_id
+         Cache % BfFound = Found
+       END IF
      ELSE
         bf_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
             'Body Force', minv=1,maxv=CurrentModel % NumberOfBodyForces )
@@ -2901,6 +2961,7 @@ CONTAINS
      TYPE(Element_t), POINTER :: CurrElement
 
      INTEGER :: mat_id, body_id
+     TYPE(BodyLookupCache_t), POINTER :: Cache
 
      CurrElement => GetCurrentElement(Element)
      body_id = CurrElement % BodyId
@@ -2912,18 +2973,26 @@ CONTAINS
      END IF
 
      IF ( PRESENT( Found ) ) THEN
-       IF ( ASSOCIATED(BodyLookupModel, CurrentModel) .AND. &
-           MatCacheBodyId == body_id ) THEN
-         mat_id = MatCacheId
-         Found = MatCacheFound
-         RETURN
+       Cache => GetBodyLookupCache()
+       IF ( ASSOCIATED(Cache) ) THEN
+         IF ( ASSOCIATED(Cache % MatModel, CurrentModel) ) THEN
+           IF ( Cache % MatBodyId == body_id .AND. &
+               Cache % MatGeneration == ModelInputGeneration ) THEN
+             mat_id = Cache % MatId
+             Found = Cache % MatFound
+             RETURN
+           END IF
+         END IF
        END IF
        mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
            'Material', Found, minv=1,maxv=CurrentModel % NumberOfMaterials )
-       BodyLookupModel => CurrentModel
-       MatCacheBodyId = body_id
-       MatCacheId = mat_id
-       MatCacheFound = Found
+       IF ( ASSOCIATED(Cache) ) THEN
+         Cache % MatModel => CurrentModel
+         Cache % MatGeneration = ModelInputGeneration
+         Cache % MatBodyId = body_id
+         Cache % MatId = mat_id
+         Cache % MatFound = Found
+       END IF
      ELSE
         mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values, &
             'Material', minv=1,maxv=CurrentModel % NumberOfMaterials )
@@ -3197,11 +3266,8 @@ CONTAINS
        RETURN
      END IF
 
-     DO bc_id=1,CurrentModel % NumberOfBCs
-       IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-     END DO
-
-     IF ( bc_id > CurrentModel % NumberOfBCs ) bc_id=0
+     ! The constraint is the index of the boundary condition, or zero if there is none.
+     bc_id = ElementBCIndex( Element )
 !------------------------------------------------------------------------------
   END FUNCTION GetBCId
 !------------------------------------------------------------------------------
@@ -3535,8 +3601,8 @@ CONTAINS
    REAL(KIND=dp) :: FORCE(1), Dts(16)
    LOGICAL :: ConstantDt, Found, HasMass, HasFCT
    TYPE(Variable_t), POINTER :: DtVar
-   SAVE STIFF, MASS, X
    REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:),MASS(:,:), X(:,:)
+   SAVE STIFF, MASS, X
 
    !$OMP THREADPRIVATE(SaveValues)
 
@@ -4894,6 +4960,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           IF(GetLogical(Solver % Values,'Linear System FCT',Found)) THEN
@@ -5140,6 +5208,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5229,6 +5299,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5318,6 +5390,8 @@ CONTAINS
           IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
         ELSE IF ( ASSOCIATED(P2) ) THEN
           IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+        ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+          RETURN
         END IF
       ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
         RETURN
@@ -5406,6 +5480,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5472,6 +5548,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5535,6 +5613,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5598,6 +5678,8 @@ CONTAINS
              IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
            ELSE IF ( ASSOCIATED(P2) ) THEN
              IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+           ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+             RETURN
            END IF
         ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
            RETURN
@@ -5668,6 +5750,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -5748,6 +5832,8 @@ CONTAINS
              IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
            ELSE IF ( ASSOCIATED(P2) ) THEN
              IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+           ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+             RETURN
            END IF
         ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
            RETURN
@@ -5836,6 +5922,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           IF (ListGetLogical(Solver % Values, 'Linear System FCT', Found)) THEN
@@ -5924,6 +6012,8 @@ CONTAINS
              IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
            ELSE IF ( ASSOCIATED(P2) ) THEN
              IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+           ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+             RETURN
            END IF
         ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
            RETURN
@@ -6004,6 +6094,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6080,6 +6172,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6161,6 +6255,8 @@ CONTAINS
             IF ( P1 % PartIndex /= ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex /= ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6250,6 +6346,8 @@ CONTAINS
             IF ( P1 % PartIndex/=ParEnv % myPE ) RETURN
           ELSE IF ( ASSOCIATED(P2) ) THEN
             IF ( P2 % PartIndex/=ParEnv % myPE ) RETURN
+          ELSE IF ( ForeignBoundaryElement(Element) ) THEN
+            RETURN
           END IF
        ELSE IF ( Element % PartIndex/=ParEnv % myPE ) THEN
           RETURN
@@ -6386,6 +6484,13 @@ CONTAINS
      LOGICAL :: CheckRight, AugmentedEigenSystem
      LOGICAL :: GradVersion
 
+     ! Constraints of DOFs which are not in the local system but lie on a mesh
+     ! entity shared with other partitions (see CommunicateOrphanDirichletBCs):
+     INTEGER, ALLOCATABLE :: OrphanPerm(:), OrphanComp(:)
+     REAL(KIND=dp), ALLOCATABLE :: OrphanVal(:)
+     INTEGER :: NoOrphans
+     LOGICAL :: CollectOrphans
+
      CHARACTER(:), ALLOCATABLE :: Name
 
      SAVE gInd, lInd, STIFF, Work
@@ -6461,6 +6566,21 @@ CONTAINS
 
      Offset = 0
      IF(PRESENT(UOffset)) Offset=UOffset
+
+     ! In parallel, keep track of the constraints which cannot be set locally
+     ! since the DOF is not in the local system, so that the partitions which
+     ! do have it can set them. This matters when the system is assembled over
+     ! a subset of elements only (e.g. a matrix created in BcMode).
+     NoOrphans = 0
+     CollectOrphans = ( ParEnv % PEs > 1 ) .AND. ( .NOT. Solver % Mesh % SingleMesh )
+     IF (CollectOrphans) THEN
+       DirichletComm = ListGetLogical( CurrentModel % Simulation, 'Dirichlet Comm', Found)
+       IF (Found) CollectOrphans = DirichletComm
+     END IF
+     IF (CollectOrphans) CollectOrphans = ASSOCIATED(Solver % Mesh % ParallelInfo % GInterface)
+     IF (CollectOrphans) THEN
+       ALLOCATE(OrphanPerm(64), OrphanComp(64), OrphanVal(64))
+     END IF
 
      n = Solver % Mesh % MaxElementDOFs
      IF ( .NOT. ALLOCATED( gInd ) ) THEN
@@ -6622,7 +6742,10 @@ CONTAINS
              DO j=1,n
                k = (j-1) * NDOFs + m
                l = x % Perm(gInd(k))
-               IF (l <= 0) CYCLE
+               IF (l <= 0) THEN
+                 CALL AddOrphan(gInd(k), DOF, Work(j))
+                 CYCLE
+               END IF
 
                l = x % DOFs * (l-1) + DOF
 
@@ -7027,7 +7150,10 @@ CONTAINS
                        k = n_start + j
                      END IF
                      nb = x % Perm(gInd(k))
-                     IF ( nb <= 0 ) CYCLE
+                     IF ( nb <= 0 ) THEN
+                       CALL AddOrphan(gInd(k), DOF, Work(i0+j))
+                       CYCLE
+                     END IF
                      nb = Offset + x % DOFs*(nb-1) + DOF
 
                      A % ConstrainedDOF(nb) = .TRUE.
@@ -7057,7 +7183,10 @@ CONTAINS
                    n = GetElementDOFs(GInd,Face)
                    DO j=1,Face % BDOFs
                      nb = x % Perm(GInd(n-Face % BDOFs+j)) ! The last entries should be face-DOF indices
-                     IF ( nb <= 0 ) CYCLE
+                     IF ( nb <= 0 ) THEN
+                       CALL AddOrphan(GInd(n-Face % BDOFs+j), DOF, Work(EDOFs+j))
+                       CYCLE
+                     END IF
                      nb = Offset + x % DOFs*(nb-1) + DOF
 
                      A % ConstrainedDOF(nb) = .TRUE.
@@ -7263,7 +7392,14 @@ CONTAINS
      END IF
 
 
-     
+
+     ! Pass on the constraints of DOFs outside the local system to the partitions
+     ! that have them. Done before releasing any constraints.
+     IF (CollectOrphans) THEN
+       CALL CommunicateOrphanDirichletBCs( Solver % Mesh, A, x % Perm, x % DOFs, Offset, &
+           NoOrphans, OrphanPerm, OrphanComp, OrphanVal )
+     END IF
+
      IF( ReleaseAny) THEN
        IF( InfoActive(20) ) THEN
          k = COUNT( A % ConstrainedDOF )
@@ -7302,6 +7438,55 @@ CONTAINS
 
 
      CALL Info('DefUtils::DefaultDirichletBCs','Dirichlet boundary conditions set', Level=12)
+
+  CONTAINS
+
+!------------------------------------------------------------------------------
+!> Record a constraint of a DOF (given by its Perm index) that is not in the
+!> local system. Only DOFs on mesh entities shared with other partitions are
+!> kept; CommunicateOrphanDirichletBCs filters them.
+!------------------------------------------------------------------------------
+     SUBROUTINE AddOrphan( q, Comp, Val )
+       INTEGER :: q, Comp
+       REAL(KIND=dp) :: Val
+
+       INTEGER, ALLOCATABLE :: itmp(:)
+       REAL(KIND=dp), ALLOCATABLE :: rtmp(:)
+       INTEGER :: Kind, Ind, Sub, sz
+
+       IF (.NOT. CollectOrphans) RETURN
+
+       CALL PermIndexToMeshEntity(Solver % Mesh, SIZE(x % Perm), q, Kind, Ind, Sub)
+       SELECT CASE (Kind)
+       CASE (1)
+         IF (.NOT. Solver % Mesh % ParallelInfo % GInterface(Ind)) RETURN
+       CASE (2)
+         IF (.NOT. ASSOCIATED(Solver % Mesh % ParallelInfo % EdgeInterface)) RETURN
+         IF (.NOT. Solver % Mesh % ParallelInfo % EdgeInterface(Ind)) RETURN
+       CASE (3)
+         IF (.NOT. ASSOCIATED(Solver % Mesh % ParallelInfo % FaceInterface)) RETURN
+         IF (.NOT. Solver % Mesh % ParallelInfo % FaceInterface(Ind)) RETURN
+       CASE DEFAULT
+         RETURN
+       END SELECT
+
+       sz = SIZE(OrphanPerm)
+       IF (NoOrphans >= sz) THEN
+         ALLOCATE(itmp(2*sz))
+         itmp(1:sz) = OrphanPerm
+         CALL MOVE_ALLOC(itmp, OrphanPerm)
+         ALLOCATE(itmp(2*sz))
+         itmp(1:sz) = OrphanComp
+         CALL MOVE_ALLOC(itmp, OrphanComp)
+         ALLOCATE(rtmp(2*sz))
+         rtmp(1:sz) = OrphanVal
+         CALL MOVE_ALLOC(rtmp, OrphanVal)
+       END IF
+       NoOrphans = NoOrphans + 1
+       OrphanPerm(NoOrphans) = q
+       OrphanComp(NoOrphans) = Comp
+       OrphanVal(NoOrphans) = Val
+     END SUBROUTINE AddOrphan
 !------------------------------------------------------------------------------
   END SUBROUTINE DefaultDirichletBCs
 !------------------------------------------------------------------------------

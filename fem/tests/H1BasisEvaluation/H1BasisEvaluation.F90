@@ -116,11 +116,59 @@ SUBROUTINE H1BasisEvaluation( Model,Solver,dt,TransientSimulation )
       nerror = nerror + netest
     END DO
 
+    ! High degrees
+    netest = TestHighDegree(1.0d-11, 20)
+    IF (netest /= 0) THEN
+      CALL Warn('H1BasisEvaluation','Functions of high degree contained errors')
+    END IF
+    nerror = nerror + netest
+
     ! Build solution norm for error checking
     Solver % Variable % Norm = REAL(1+nerror,dp)
     Solver % Variable % Values = REAL(1+nerror,dp)
     
 CONTAINS
+
+  ! Check the 1D functions Phi up to the given degree with the exact integrals over [-1,1]
+  !   (Phi_i',Phi_j') = delta_ij  and  (x*Phi_i,Phi_j)' = 0, as Phi_i(-1)=Phi_i(1)=0
+  FUNCTION TestHighDegree(tol, P) RESULT(nerror)
+    USE H1Basis, ONLY : H1Basis_LineBubbleP, H1Basis_dLineBubbleP
+    IMPLICIT NONE
+
+    REAL(kind=dp), INTENT(IN) :: tol
+    INTEGER, INTENT(IN) :: P
+    INTEGER :: nerror
+
+    TYPE( GaussIntegrationPoints_t ) :: GP
+    INTEGER, PARAMETER :: m = 10    ! Subintervals, as the order of the 1D rules is not high enough
+    REAL(KIND=dp), DIMENSION(VECTOR_BLOCK_LENGTH) :: u, s
+    REAL(KIND=dp) :: Phi(VECTOR_BLOCK_LENGTH,P-1), &
+        dPhi(VECTOR_BLOCK_LENGTH,P-1,3), e1, e2
+    INTEGER :: i, j, n, nb
+
+    nerror = 0
+    GP = GaussPoints1D(12)
+    u = 0; s = 0; n = 0
+    DO i=1,m
+      u(n+1:n+12) = -1 + (2*i-1 + GP % u(1:12))/m
+      s(n+1:n+12) = GP % s(1:12)/m
+      n = n+12
+    END DO
+    nb = 0; CALL H1Basis_LineBubbleP(n, u, P, P-1, Phi, nb)
+    nb = 0; CALL H1Basis_dLineBubbleP(n, u, P, P-1, dPhi, nb)
+    DO i=1,P-1
+      DO j=1,P-1
+        e1 = SUM(s(1:n)*dPhi(1:n,i,1)*dPhi(1:n,j,1))
+        IF (i==j) e1 = e1-1
+        e2 = SUM(s(1:n)*(Phi(1:n,i)*Phi(1:n,j) + &
+            u(1:n)*(dPhi(1:n,i,1)*Phi(1:n,j) + Phi(1:n,i)*dPhi(1:n,j,1))))
+        IF (.NOT. (ABS(e1) < tol .AND. ABS(e2) < tol)) THEN
+          nerror = nerror+1
+          WRITE (*,*) 'High degree:', i+1, j+1, e1, e2
+        END IF
+      END DO
+    END DO
+  END FUNCTION TestHighDegree
 
   FUNCTION TestLineElement(Solver, tol, P) RESULT(nerror)
     IMPLICIT NONE

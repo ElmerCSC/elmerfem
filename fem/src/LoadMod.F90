@@ -86,6 +86,13 @@ MODULE LoadMod
     END INTERFACE
 
     INTERFACE
+        SUBROUTINE ElmerSleep(msec) BIND(C,name='elmersleep')
+            USE, INTRINSIC :: iso_c_binding
+            INTEGER(C_INT) :: msec
+        END SUBROUTINE ElmerSleep
+    END INTERFACE
+
+    INTERFACE
         SUBROUTINE ElmerHwlocNoGL() BIND(C,name='elmerhwlocnogl')
         END SUBROUTINE ElmerHwlocNoGL
     END INTERFACE

@@ -152,71 +152,35 @@ CONTAINS
 
     NewMatrix => List_AllocateMatrix(n)
     IF ( ASSOCIATED(Matrix) ) THEN
-       DO i=1,SIZE(Matrix)
-        NewMatrix(i)=Matrix(i)
-      END DO
+      i = MIN(n,SIZE(Matrix))
+      NewMatrix(1:i) = Matrix(1:i)
       DEALLOCATE(Matrix)
     END IF
 !-------------------------------------------------------------------------------
   END FUNCTION List_EnlargeMatrix
 !-------------------------------------------------------------------------------
 
-!-------------------------------------------------------------------------------
-!> Transfer the flexible list matrix to the more efficient CRS matrix that is
-!> used in most places of the code. Here the target is the rows and columns of the matrix.
-!-------------------------------------------------------------------------------
-  SUBROUTINE List_ToCRS(L,Rows,Cols,Diag)
-!-------------------------------------------------------------------------------
-    TYPE(ListMatrix_t) :: L(:)
-    INTEGER :: i,j,n,istat
-    TYPE(Matrix_t), POINTER :: A
-    TYPE(ListMatrixEntry_t), POINTER :: P
-    INTEGER, POINTER CONTIG :: Rows(:),Cols(:),Diag(:)
 
-    DO n=SIZE(L),1,-1
-      IF ( L(n) % Degree>0 ) EXIT
-    END DO
+!-------------------------------------------------------------------------------
+!> Make sure that row k1 exists, allocating or enlarging the list as needed.
+!> The list grows geometrically so that building a matrix row by row costs
+!> amortized O(1) copying per row. Unused trailing rows are harmless: they are
+!> empty and List_ToCRSMatrix stops at the last nonempty row.
+!-------------------------------------------------------------------------------
+  SUBROUTINE List_EnsureRow(List,k1)
+!-------------------------------------------------------------------------------
+    TYPE(ListMatrix_t), POINTER :: List(:)
+    INTEGER, INTENT(IN) :: k1
+    INTEGER :: n
 
-    ALLOCATE( Rows(n+1), Diag(n), STAT=istat)
-    IF(istat /= 0 ) THEN
-      CALL Fatal('List_ToCRS','Could not allocate memory for CRS Rows of size '//I2S(n))
+    n = 0
+    IF ( ASSOCIATED(List) ) n = SIZE(List)
+    IF ( k1 > n ) THEN
+      List => List_EnlargeMatrix(List,MAX(k1,n+LISTMATRIX_GROWTH,n+n/2))
     END IF
-
-
-    Rows(1) = 1
-    DO i=1,n
-      Rows(i+1) = Rows(i) + L(i) % Degree
-    END DO
-    ALLOCATE( Cols(Rows(i+1)-1), Stat=istat)
-    IF(istat /= 0 ) THEN
-      CALL Fatal('List_ToCRS','Could not allocate memory for CRS Cols of size '//I2S(Rows(i+1)-1))
-    END IF
-
-
-    j = 0
-    DO i=1,n
-      P => L(i) % Head
-      DO WHILE(ASSOCIATED(P))
-        j = j + 1
-        Cols(j) = P % Index
-        P => P % Next
-      END DO
-    END DO
-
-    CALL Info('List_ToCRS',&
-        'Number of entries in CRS matrix: '//I2S(Rows(n+1)-1),Level=8)
-
-    A => AllocateMatrix()
-    A % NumberOfRows = n
-    A % Rows => Rows
-    A % Diag => Diag
-    A % Cols => Cols
-    CALL CRS_SortMatrix(A)
-    DEALLOCATE(A)
 !-------------------------------------------------------------------------------
-  END SUBROUTINE List_ToCRS
+  END SUBROUTINE List_EnsureRow
 !-------------------------------------------------------------------------------
-
 
 !-------------------------------------------------------------------------------
 !> Transfer the flexible list matrix to the more efficient CRS matrix that is
@@ -227,7 +191,8 @@ CONTAINS
     TYPE(Matrix_t) :: A
 
     TYPE(ListMatrix_t), POINTER :: L(:)
-    INTEGER :: i,j,k,n,m,istat
+    INTEGER :: i,j,n,m,istat,prevcol
+    LOGICAL :: Unsorted
     TYPE(ListMatrixEntry_t), POINTER :: P
     INTEGER, POINTER CONTIG :: Rows(:),Cols(:),Diag(:)
     REAL(KIND=dp), POINTER CONTIG :: Values(:)
@@ -267,19 +232,33 @@ CONTAINS
 
     ALLOCATE( Cols(m),Values(m),STAT=istat)
     IF(istat /= 0 ) THEN
-      CALL Fatal('List_ToCRS','Could not allocate memory for CRS Cols & Values of size '//I2S(m))
+      CALL Fatal('List_ToCRSMatrix','Could not allocate memory for CRS Cols & Values of size '//I2S(m))
     END IF
 
-    j = 0
+    ! The start of each row is known from Rows, so the rows can be filled
+    ! independently. The list rows are kept sorted by every routine of this
+    ! module, so the diagonal is found on the fly and no sorting is needed.
+    ! Unsorted input (e.g. unsorted indexes given to List_AddMatrixIndexes) is
+    ! still detected and handled below.
+    Unsorted = .FALSE.
+    !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC,1024) &
+    !$OMP SHARED(L,n,Rows,Cols,Values,Diag) &
+    !$OMP PRIVATE(i,j,P,prevcol) REDUCTION(.OR.:Unsorted)
     DO i=1,n
+      j = Rows(i)
+      prevcol = -HUGE(prevcol)
       P => L(i) % Head
       DO WHILE(ASSOCIATED(P))
-        j = j + 1
         Cols(j) = P % Index
         Values(j) = P % Val
+        IF( P % Index == i ) Diag(i) = j
+        IF( P % Index <= prevcol ) Unsorted = .TRUE.
+        prevcol = P % Index
+        j = j + 1
         P => P % Next
       END DO
     END DO
+    !$OMP END PARALLEL DO
 
     A % NumberOfRows = n
     A % Rows => Rows
@@ -287,8 +266,12 @@ CONTAINS
     A % Cols => Cols
     A % Values => Values
 
-    A % Ordered=.FALSE.
-    CALL CRS_SortMatrix( A )
+    A % Ordered = .NOT. Unsorted
+    IF( Unsorted ) THEN
+      CALL Info('List_ToCRSMatrix','List matrix rows not sorted, sorting CRS rows',Level=10)
+      Diag = 0
+      CALL CRS_SortMatrix( A, ValuesToo = .TRUE. )
+    END IF
 
     CALL List_FreeMatrix( SIZE(L), L )
     A % ListMatrix => NULL()
@@ -310,68 +293,61 @@ CONTAINS
     TYPE(Matrix_t) :: A
     LOGICAL, OPTIONAL :: Truncate
 
-    INTEGER :: i,j,n
-    LOGICAL :: Trunc
-    TYPE(ListMatrixEntry_t), POINTER :: CList, Dummy
+    INTEGER :: i,j,j0,j1,n,nr
+    LOGICAL :: Trunc, Sorted, Warned
+    INTEGER, ALLOCATABLE :: TmpCols(:)
+    REAL(KIND=dp), ALLOCATABLE :: TmpVals(:)
 
     Trunc=.FALSE.
     IF(PRESENT(Truncate)) Trunc=Truncate
-    Dummy => NULL()
+    Warned = .FALSE.
 
-    A % ListMatrix => List_AllocateMatrix(A % NumberOfRows)
+    n = A % NumberOfRows
+    A % ListMatrix => List_AllocateMatrix(n)
 
-    DO i=1,A % NumberOfRows
-      A % ListMatrix(i) % Level  = 0
-      A % ListMatrix(i) % Degree = 0
+    DO i=1,n
+      j0 = A % Rows(i)
+      j1 = A % Rows(i+1)-1
+      IF( j1 < j0 ) CYCLE
 
-      IF(A % Rows(i) == A % Rows(i+1)) THEN
-        A % ListMatrix(i) % Head => NULL()
-        CYCLE
+      Sorted = .TRUE.
+      DO j=j0+1,j1
+        IF( A % Cols(j) <= A % Cols(j-1) ) THEN
+          Sorted = .FALSE.
+          EXIT
+        END IF
+      END DO
+
+      IF( Sorted ) THEN
+        ! The usual case: the row is ordered and can be appended as such.
+        nr = j1-j0+1
+        IF( Trunc ) THEN
+          DO WHILE( nr > 0 )
+            IF( A % Cols(j0+nr-1) <= n ) EXIT
+            nr = nr-1
+          END DO
+        END IF
+        CALL List_AppendSortedRow( A % ListMatrix(i), nr, A % Cols(j0:j1), A % Values(j0:j1) )
+      ELSE
+        ! Unordered row, or one with repeated columns: sort a copy of it. The
+        ! merge then sums any repeated columns.
+        IF( .NOT. Warned ) THEN
+          CALL Warn('List_ToListMatrix','Input matrix not ordered, sorting rows')
+          Warned = .TRUE.
+        END IF
+        TmpCols = A % Cols(j0:j1)
+        TmpVals = A % Values(j0:j1)
+        nr = j1-j0+1
+        CALL SortF( nr, TmpCols, TmpVals )
+        IF( Trunc ) THEN
+          DO WHILE( nr > 0 )
+            IF( TmpCols(nr) <= n ) EXIT
+            nr = nr-1
+          END DO
+        END IF
+        CALL List_MergeSortedRow( A % ListMatrix, i, nr, TmpCols, TmpVals )
       END IF
-
-      Clist => NULL()
-
-      DO j=A % Rows(i), A % Rows(i+1)-1
-        IF(Trunc) THEN
-          IF (A % Cols(j) > A % NumberOfRows) EXIT
-        END IF
-
-        IF ( ASSOCIATED(Clist) ) THEN
-          IF ( Clist % Index >= A % Cols(j) ) THEN
-            CALL Warn( 'List_ToListMatrix()', 'Input matrix not ordered ? ')
-            GOTO 100
-          END IF
-          Clist % Next => List_GetMatrixEntry( A % Cols(j), Dummy )
-          Clist => Clist % Next
-        ELSE
-          A % ListMatrix(i) % Head => List_GetMatrixEntry( A % Cols(j), Dummy )
-          Clist => A % ListMatrix(i) % Head
-        END IF
-
-        CList % Val = A % Values(j)
-        A % ListMatrix(i) % Degree = A % ListMatrix(i) % Degree + 1
-      END DO
     END DO
-
-    GOTO 200
-
-100 CONTINUE
-
-    ! If not ordered input ...
-
-    CALL List_FreeMatrix(i,A % ListMatrix)
-    A % ListMatrix => Null()
-
-    DO i=1,A % NumberOfRows
-      DO j=A % Rows(i+1)-1,A % Rows(i),-1
-        IF(Trunc) THEN
-          IF (A % Cols(j) > A % NumberOfRows) CYCLE
-        END IF
-        CALL List_SetMatrixElement(A % ListMatrix,i,A % Cols(j),A % Values(j))
-      END DO
-    END DO
-
-200 CONTINUE
 
     A % FORMAT = MATRIX_LIST
 
@@ -379,6 +355,8 @@ CONTAINS
     ! the structure of the matrix, other factors have their own.
     IF( ASSOCIATED( A % ILUValues ) ) DEALLOCATE( A % ILUValues )
     IF( ASSOCIATED( A % ILUValues4 ) ) DEALLOCATE( A % ILUValues4 )
+    IF( ASSOCIATED( A % CILUValues ) ) DEALLOCATE( A % CILUValues )
+    IF( ASSOCIATED( A % CILUValues4 ) ) DEALLOCATE( A % CILUValues4 )
     IF( ALLOCATED(A % ILUSplit) ) DEALLOCATE(A % ILUSplit)
     IF( ALLOCATED( A % ILUBlocks ) ) DEALLOCATE( A % ILUBlocks )
     IF( ASSOCIATED( A % ILURows ) ) THEN
@@ -416,32 +394,18 @@ CONTAINS
 
 
 !-------------------------------------------------------------------------------
+!> Return the entry (k1,k2), creating it with zero value if it does not exist.
+!-------------------------------------------------------------------------------
    FUNCTION List_GetMatrixIndex(List,k1,k2 ) RESULT(Entry)
 !-------------------------------------------------------------------------------
      TYPE(ListMatrix_t), POINTER :: List(:)
      INTEGER :: k1,k2
-     TYPE(ListMatrixEntry_t), POINTER :: CList,Prev, Entry, Dummy
+     TYPE(ListMatrixEntry_t), POINTER :: CList,Prev,Entry
 !-------------------------------------------------------------------------------
+     CALL List_EnsureRow(List,k1)
 
-     IF ( .NOT. ASSOCIATED(List) ) List=>List_AllocateMatrix(k1)
-
-     IF ( k1>SIZE(List) ) THEN
-       List => List_EnlargeMatrix(List,MAX(k1, &
-             SIZE(List)+LISTMATRIX_GROWTH) )
-     END IF
-
+     Prev => NULL()
      Clist => List(k1) % Head
-
-     IF ( .NOT. ASSOCIATED(Clist) ) THEN
-        Dummy => NULL()
-        Entry => List_GetMatrixEntry(k2, Dummy )
-
-        List(k1) % Degree = 1
-        List(k1) % Head => Entry
-        RETURN
-     END IF
-
-     NULLIFY( Prev )
      DO WHILE( ASSOCIATED(CList) )
         IF ( Clist % INDEX >= k2 ) EXIT
         Prev  => Clist
@@ -457,122 +421,139 @@ CONTAINS
 
      Entry => List_GetMatrixEntry(k2, CList)
      IF ( ASSOCIATED( Prev ) ) THEN
-         Prev % Next => Entry
+        Prev % Next => Entry
      ELSE
         List(k1) % Head => Entry
      END IF
-
      List(k1) % Degree = List(k1) % Degree + 1
 !-------------------------------------------------------------------------------
    END FUNCTION List_GetMatrixIndex
 !-------------------------------------------------------------------------------
 
+
+!-------------------------------------------------------------------------------
+!> Merge "nk2" sorted column indexes into row k1 in a single pass over the row.
+!> If "Vals" is given the values are added to the entries. Repeated indexes are
+!> allowed: they share one entry and their values are summed.
+!-------------------------------------------------------------------------------
+   SUBROUTINE List_MergeSortedRow(List,k1,nk2,Ind,Vals)
+!-------------------------------------------------------------------------------
+     TYPE(ListMatrix_t), POINTER :: List(:)
+     INTEGER, INTENT(IN) :: k1, nk2
+     INTEGER, INTENT(IN) :: Ind(:)
+     REAL(KIND=dp), INTENT(IN), OPTIONAL :: Vals(:)
+!-------------------------------------------------------------------------------
+     TYPE(ListMatrixEntry_t), POINTER :: Prev, Cur, Entry
+     INTEGER :: i, k2, deg
+     LOGICAL :: HaveVals, Found
+
+     IF( nk2 <= 0 ) RETURN
+     CALL List_EnsureRow(List,k1)
+     HaveVals = PRESENT(Vals)
+
+     ! Prev is the last entry with index <= the current k2 (NULL: none, insert
+     ! at head), Cur the first one after it.
+     Prev => NULL()
+     Cur => List(k1) % Head
+     deg = List(k1) % Degree
+
+     DO i=1,nk2
+       k2 = Ind(i)
+
+       ! Repeated input index, its entry is Prev
+       IF( ASSOCIATED(Prev) ) THEN
+         IF( Prev % Index == k2 ) THEN
+           IF( HaveVals ) Prev % Val = Prev % Val + Vals(i)
+           CYCLE
+         END IF
+       END IF
+
+       DO WHILE( ASSOCIATED(Cur) )
+         IF( Cur % Index >= k2 ) EXIT
+         Prev => Cur
+         Cur  => Cur % Next
+       END DO
+
+       Found = .FALSE.
+       IF( ASSOCIATED(Cur) ) Found = ( Cur % Index == k2 )
+
+       IF( Found ) THEN
+         Entry => Cur
+         Cur => Cur % Next
+       ELSE
+         Entry => List_GetMatrixEntry(k2,Cur)
+         IF( ASSOCIATED(Prev) ) THEN
+           Prev % Next => Entry
+         ELSE
+           List(k1) % Head => Entry
+         END IF
+         deg = deg + 1
+       END IF
+
+       IF( HaveVals ) Entry % Val = Entry % Val + Vals(i)
+       Prev => Entry
+     END DO
+
+     List(k1) % Degree = deg
+!-------------------------------------------------------------------------------
+   END SUBROUTINE List_MergeSortedRow
+!-------------------------------------------------------------------------------
+
+
+!-------------------------------------------------------------------------------
+!> Fill an empty row from strictly increasing indexes, without searching.
+!-------------------------------------------------------------------------------
+   SUBROUTINE List_AppendSortedRow(Row,nk2,Ind,Vals)
+!-------------------------------------------------------------------------------
+     TYPE(ListMatrix_t) :: Row
+     INTEGER, INTENT(IN) :: nk2
+     INTEGER, INTENT(IN) :: Ind(:)
+     REAL(KIND=dp), INTENT(IN) :: Vals(:)
+!-------------------------------------------------------------------------------
+     TYPE(ListMatrixEntry_t), POINTER :: Tail, Dummy
+     INTEGER :: i
+
+     IF( nk2 <= 0 ) RETURN
+     Dummy => NULL()
+
+     Row % Head => List_GetMatrixEntry(Ind(1),Dummy)
+     Tail => Row % Head
+     Tail % Val = Vals(1)
+     DO i=2,nk2
+       Tail % Next => List_GetMatrixEntry(Ind(i),Dummy)
+       Tail => Tail % Next
+       Tail % Val = Vals(i)
+     END DO
+     Row % Degree = nk2
+!-------------------------------------------------------------------------------
+   END SUBROUTINE List_AppendSortedRow
+!-------------------------------------------------------------------------------
+
+
+!-------------------------------------------------------------------------------
+!> Add an array of sorted indexes to a row in ListMatrix_t. "Ind" may contain
+!> duplicate entries.
 !-------------------------------------------------------------------------------
    SUBROUTINE List_AddMatrixIndexes(List,k1,nk2,Ind)
-   ! Add an array of sorted indeces to a row in ListMatrix_t. "ind" may
-   ! contain duplicate entries.
 !-------------------------------------------------------------------------------
-     IMPLICIT NONE
-
      TYPE(ListMatrix_t), POINTER :: List(:)
      INTEGER, INTENT(IN) :: k1, nk2
      INTEGER, INTENT(IN) :: Ind(nk2)
 
-     TYPE(ListMatrixEntry_t), POINTER :: RowPtr, PrevPtr, Entry, Dummy
-!-------------------------------------------------------------------------------
-     INTEGER :: i,k2,k2i,j,prevind
-
-     IF (k1>SIZE(List)) THEN
-       List => List_EnlargeMatrix(List,MAX(k1, &
-             SIZE(List)+LISTMATRIX_GROWTH) )
-     END IF
-
-     ! Add each element in Ind to the row list
-     RowPtr => List(k1) % Head
-
-     ! First element needs special treatment as it may modify
-     ! the list starting point
-     IF (.NOT. ASSOCIATED(RowPtr)) THEN
-       Dummy => NULL()
-       Entry => List_GetMatrixEntry(Ind(1),Dummy)
-       List(k1) % Degree = 1
-       List(k1) % Head => Entry
-       k2i = 2
-       prevind = ind(1)
-     ELSE IF (RowPtr % Index > Ind(1)) THEN
-       Entry => List_GetMatrixEntry(Ind(1),RowPtr)
-       List(k1) % Degree = List(k1) % Degree + 1
-       List(k1) % Head => Entry
-       k2i = 2
-       prevind = ind(1)
-     ELSE IF (RowPtr % Index == Ind(1)) THEN
-        k2i = 2
-        prevind = ind(1)
-     ELSE
-       k2i = 1
-       prevind = -1
-     END IF
-
-     PrevPtr => List(k1) % Head
-     RowPtr  => List(k1) % Head % Next
-
-     DO i=k2i,nk2
-       k2=Ind(i)
-       if (k2 == prevind) cycle
-
-       ! Find a correct place place to add index to
-       DO WHILE( ASSOCIATED(RowPtr) )
-         IF (RowPtr % Index >= k2) EXIT
-         PrevPtr => RowPtr
-         RowPtr  => RowPtr % Next
-       END DO
-
-       IF (ASSOCIATED(RowPtr)) THEN
-         ! Do not add duplicates
-         IF (RowPtr % Index /= k2) THEN
-           ! Create new element between PrevPtr and RowPtr
-           Entry => List_GetMatrixEntry(k2,RowPtr)
-           PrevPtr % Next => Entry
-           List(k1) % Degree = List(k1) % Degree + 1
-
-           ! Advance to next element in list
-           PrevPtr => Entry
-!          RowPtr  =>
-         ELSE
-           ! Advance to next element in list
-           PrevPtr => RowPtr
-           RowPtr  => RowPtr % Next
-         END IF
-       ELSE
-         EXIT
-       END IF
-
-       prevind = k2
-     END DO
-
-     DO j=i,nk2
-       k2 = Ind(j)
-       if (k2 == prevind) cycle
-       prevind = k2
-
-       Dummy => NULL()
-       Entry => List_GetMatrixEntry(k2,Dummy)
-       PrevPtr % Next => Entry
-       PrevPtr => PrevPtr % Next
-       List(k1) % Degree = List(k1) % Degree + 1
-     END DO
+     CALL List_MergeSortedRow(List,k1,nk2,Ind)
 !-------------------------------------------------------------------------------
    END SUBROUTINE List_AddMatrixIndexes
 !-------------------------------------------------------------------------------
 
 
 !-------------------------------------------------------------------------------
-   SUBROUTINE List_AddMatrixRow(List,k1,nk2,Ind,Vals,SortedInput,KeepOrder)
-   ! Add an array of sorted indeces to a row in ListMatrix_t. "ind" may
-   ! contain duplicate entries.
+!> Add an array of values to a row in ListMatrix_t. Unless "SortedInput" is
+!> given the input is sorted first, which spoils the order of "Ind" and "Vals"
+!> unless "KeepOrder" is also given. "Ind" may contain duplicate entries; their
+!> values are summed.
 !-------------------------------------------------------------------------------
-     IMPLICIT NONE
-
+   SUBROUTINE List_AddMatrixRow(List,k1,nk2,Ind,Vals,SortedInput,KeepOrder)
+!-------------------------------------------------------------------------------
      TYPE(ListMatrix_t), INTENT(INOUT), POINTER :: List(:)
      INTEGER, INTENT(IN) :: k1, nk2
      INTEGER, INTENT(INOUT) :: Ind(nk2)
@@ -580,125 +561,29 @@ CONTAINS
      LOGICAL, INTENT(IN), OPTIONAL :: SortedInput
      LOGICAL, INTENT(IN), OPTIONAL :: KeepOrder
 !-------------------------------------------------------------------------------
-     TYPE(ListMatrixEntry_t), POINTER :: RowPtr, PrevPtr, ENTRY, Dummy
      INTEGER, ALLOCATABLE :: OrigInd(:)
      REAL(KIND=dp), ALLOCATABLE :: OrigVals(:)
      LOGICAL :: DoSort, DoOrder
-     INTEGER :: i,k2,k2i,j,prevind
+
+     IF( nk2 <= 0 ) RETURN
 
      DoSort = .TRUE.
+     IF( PRESENT(SortedInput) ) DoSort = ( .NOT. SortedInput )
      DoOrder = .FALSE.
-     IF( PRESENT(SortedInput) ) DoSort = ( .NOT. SortedInput  )
+     IF( DoSort .AND. PRESENT(KeepOrder) ) DoOrder = KeepOrder
 
-     ! Note that sorting spoils the order of Ind and Vals!
-     IF(DoSort) THEN
-       IF(PRESENT(KeepOrder)) DoOrder = KeepOrder
-       IF( DoOrder ) THEN
-         OrigInd = Ind(1:nk2)
-         OrigVals = Vals(1:nk2)
-       END IF
-       CALL SortF(nk2, Ind, Vals)
+     IF( DoOrder ) THEN
+       OrigInd = Ind(1:nk2)
+       OrigVals = Vals(1:nk2)
      END IF
+     IF( DoSort ) CALL SortF(nk2, Ind, Vals)
 
-
-     IF(ASSOCIATED(List)) THEN
-       i = SIZE(List)
-     ELSE
-       i = 0
-     END IF
-
-     IF (k1>i) THEN
-       List => List_EnlargeMatrix(List,MAX(k1, &
-             i+LISTMATRIX_GROWTH) )
-     END IF
-     RowPtr => List(k1) % Head
-
-     ! First element needs special treatment as it may modify
-     ! the list starting point
-     IF (.NOT. ASSOCIATED(RowPtr)) THEN
-       Dummy => NULL()
-       Entry => List_GetMatrixEntry(Ind(1),Dummy)
-       Entry % Val = Vals(1)
-       List(k1) % Degree = 1
-       List(k1) % Head => Entry
-       k2i = 2
-       prevind = ind(1)
-     ELSE IF (RowPtr % Index > Ind(1)) THEN
-       Entry => List_GetMatrixEntry(Ind(1),RowPtr)
-       Entry % Val = Vals(1)
-       List(k1) % Degree = List(k1) % Degree + 1
-       List(k1) % Head => Entry
-       k2i = 2
-       prevind = IND(1)
-     ELSE IF (RowPtr % Index == Ind(1)) THEN
-        k2i = 2
-        prevind = ind(1)
-        RowPtr % Val = RowPtr % Val + Vals(1)
-     ELSE
-       k2i = 1
-       prevind = -1
-     END IF
-
-     PrevPtr => List(k1) % Head
-     RowPtr  => List(k1) % Head % Next
-
-     DO i=k2i,nk2
-       k2 = Ind(i)
-       IF(k2 == prevind) THEN
-          CYCLE
-       END IF
-
-       ! Find a correct place place to add index to
-       DO WHILE( ASSOCIATED(RowPtr) )
-         IF (RowPtr % Index >= k2) EXIT
-         PrevPtr => RowPtr
-         RowPtr  => RowPtr % Next
-       END DO
-
-       IF (ASSOCIATED(RowPtr)) THEN
-         ! Do not add duplicates
-         IF (RowPtr % Index /= k2) THEN
-           ! Create new element between PrevPtr and RowPtr
-           Entry => List_GetMatrixEntry(k2,RowPtr)
-           Entry % Val = Vals(i)
-           PrevPtr % Next => Entry
-           List(k1) % Degree = List(k1) % Degree + 1
-
-           ! Advance to next element in list
-           PrevPtr => Entry
-         ELSE
-           ! Advance to next element in list
-           RowPtr % Val = RowPtr % Val + Vals(i)
-           PrevPtr => RowPtr
-           RowPtr  => RowPtr % Next
-         END IF
-       ELSE
-         EXIT
-       END IF
-
-       prevind = k2
-     END DO
-
-     DO j=i,nk2
-       k2 = Ind(j)
-       IF (k2 == prevind) THEN
-         cycle
-       END IF
-       prevind = k2
-
-       Dummy => NULL()
-       Entry => List_GetMatrixEntry(k2,Dummy)
-       Entry % Val = Vals(j)
-       PrevPtr % Next => Entry
-       PrevPtr => PrevPtr % Next
-       List(k1) % Degree = List(k1) % Degree + 1
-     END DO
+     CALL List_MergeSortedRow(List,k1,nk2,Ind,Vals)
 
      IF( DoOrder ) THEN
        Ind(1:nk2) = OrigInd
        Vals(1:nk2) = OrigVals
      END IF
-
 !-------------------------------------------------------------------------------
    END SUBROUTINE List_AddMatrixRow
 !-------------------------------------------------------------------------------
@@ -863,7 +748,7 @@ CONTAINS
 !-------------------------------------------------------------------------------
    SUBROUTINE List_DeleteRow(List,k1,Keep)
 !-------------------------------------------------------------------------------
-     INTEGER :: k1,k2
+     INTEGER :: k1
      LOGICAL, OPTIONAL :: Keep
      TYPE(ListMatrix_t) :: List(:)
 !-------------------------------------------------------------------------------
@@ -1086,10 +971,7 @@ CONTAINS
        RETURN
      END IF
 
-     ! Ensure row n2 is within the list bounds
-     IF ( n2 > SIZE(List) ) THEN
-       List => List_EnlargeMatrix(List, MAX(n2, SIZE(List)+LISTMATRIX_GROWTH))
-     END IF
+     CALL List_EnsureRow(List,n2)
 
      ! Merge-walk: both rows are sorted so p2 only advances forward — O(d1+d2)
      NULLIFY(prev2)
@@ -1135,73 +1017,83 @@ CONTAINS
 !-------------------------------------------------------------------------------
 
 
-! Exchange row structure between two matrix rows.
-! Currently this is not optimal since we copy the structure back-and-forth.
+!-------------------------------------------------------------------------------
+!> Make the structures of rows n1 and n2 the union of the two, in one merge
+!> pass over both sorted rows. New entries get zero value.
 !-------------------------------------------------------------------------------
    SUBROUTINE List_ExchangeRowStructure( List,n1,n2 )
 !-------------------------------------------------------------------------------
      TYPE(ListMatrix_t), POINTER :: List(:)
      INTEGER :: n1, n2
 !-------------------------------------------------------------------------------
-     INTEGER :: i, d1, d2
-     INTEGER, ALLOCATABLE :: Ind1(:), Ind2(:)
-     TYPE(ListMatrixEntry_t), POINTER :: CList1, CList2
+     INTEGER :: side
+     TYPE(ListMatrixEntry_t), POINTER :: p1, p2, prev1, prev2, Entry
 
      IF ( .NOT. ASSOCIATED(List) ) THEN
        CALL Warn('List_ExchangeRowStructure','No List matrix present!')
        RETURN
      END IF
 
-     Clist1 => List(n1) % Head
-     IF ( .NOT. ASSOCIATED(Clist1) ) THEN
-       CALL Warn('List__ExchangeRowStructure','Row1 not associated!')
+     p1 => List(n1) % Head
+     IF ( .NOT. ASSOCIATED(p1) ) THEN
+       CALL Warn('List_ExchangeRowStructure','Row1 not associated!')
        RETURN
      END IF
 
-     Clist2 => List(n2) % Head
-     IF ( .NOT. ASSOCIATED(Clist2) ) THEN
-       CALL Warn('List__ExchangeRowStructure','Row2 not associated!')
+     p2 => List(n2) % Head
+     IF ( .NOT. ASSOCIATED(p2) ) THEN
+       CALL Warn('List_ExchangeRowStructure','Row2 not associated!')
        RETURN
      END IF
 
-     ! Take a copy of both index sets before either row is touched, then merge
-     ! each into the other in one pass. Both rows are sorted so no sorting is
-     ! needed. The outcome is the union of the two structures for both rows.
-     d1 = 0
-     DO WHILE( ASSOCIATED(CList1) )
-       d1 = d1 + 1
-       CList1 => CList1 % Next
+     prev1 => NULL()
+     prev2 => NULL()
+     DO WHILE( ASSOCIATED(p1) .OR. ASSOCIATED(p2) )
+       ! side: 1 = index only in row n1, 2 = only in row n2, 0 = in both
+       IF ( .NOT. ASSOCIATED(p2) ) THEN
+         side = 1
+       ELSE IF ( .NOT. ASSOCIATED(p1) ) THEN
+         side = 2
+       ELSE IF ( p1 % Index < p2 % Index ) THEN
+         side = 1
+       ELSE IF ( p1 % Index > p2 % Index ) THEN
+         side = 2
+       ELSE
+         side = 0
+       END IF
+
+       SELECT CASE( side )
+       CASE( 1 )
+         ! Insert p1's index into row n2 before p2
+         Entry => List_GetMatrixEntry(p1 % Index, p2)
+         IF ( ASSOCIATED(prev2) ) THEN
+           prev2 % Next => Entry
+         ELSE
+           List(n2) % Head => Entry
+         END IF
+         List(n2) % Degree = List(n2) % Degree + 1
+         prev2 => Entry
+         prev1 => p1
+         p1 => p1 % Next
+       CASE( 2 )
+         ! Insert p2's index into row n1 before p1
+         Entry => List_GetMatrixEntry(p2 % Index, p1)
+         IF ( ASSOCIATED(prev1) ) THEN
+           prev1 % Next => Entry
+         ELSE
+           List(n1) % Head => Entry
+         END IF
+         List(n1) % Degree = List(n1) % Degree + 1
+         prev1 => Entry
+         prev2 => p2
+         p2 => p2 % Next
+       CASE DEFAULT
+         prev1 => p1
+         p1 => p1 % Next
+         prev2 => p2
+         p2 => p2 % Next
+       END SELECT
      END DO
-
-     d2 = 0
-     DO WHILE( ASSOCIATED(CList2) )
-       d2 = d2 + 1
-       CList2 => CList2 % Next
-     END DO
-
-     ALLOCATE( Ind1(d1), Ind2(d2) )
-
-     i = 0
-     Clist1 => List(n1) % Head
-     DO WHILE( ASSOCIATED(CList1) )
-       i = i + 1
-       Ind1(i) = Clist1 % Index
-       CList1 => CList1 % Next
-     END DO
-
-     i = 0
-     Clist2 => List(n2) % Head
-     DO WHILE( ASSOCIATED(CList2) )
-       i = i + 1
-       Ind2(i) = Clist2 % Index
-       CList2 => CList2 % Next
-     END DO
-
-     CALL List_AddMatrixIndexes( List,n2,d1,Ind1 )
-     CALL List_AddMatrixIndexes( List,n1,d2,Ind2 )
-
-     DEALLOCATE( Ind1, Ind2 )
-
 !-------------------------------------------------------------------------------
    END SUBROUTINE List_ExchangeRowStructure
 !-------------------------------------------------------------------------------

@@ -887,10 +887,8 @@ CONTAINS
         List => CurrentModel % BodyForces(bf_id) % Values
       ELSE
         IF(.NOT. ASSOCIATED( Element % BoundaryInfo ) ) CYCLE
-        DO bc_id=1,CurrentModel % NumberOfBCs
-          IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-        END DO
-        IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+        bc_id = ElementBCIndex( Element )
+        IF ( bc_id <= 0 ) CYCLE
         List => CurrentModel % BCs(bc_id) % Values
       END IF
 
@@ -1739,7 +1737,7 @@ CONTAINS
 
         u = SUM( IP % u ) / IP % n
         v = SUM( IP % v ) / IP % n
-        w = IP % w(k)
+        w = SUM( IP % w ) / IP % n
 
         IF (PiolaVersion) THEN
           stat = EdgeElementInfo( Element, Nodes, u, v, w, &
@@ -4691,7 +4689,7 @@ CONTAINS
     TYPE(Solver_t) :: Solver
     REAL(KIND=dp) :: MaxChange
 
-    INTEGER :: i,j,k,m,n,nc,mc,c,NoVar,NoCol,NoRow,NoEigen,vdofs,comp
+    INTEGER :: i,j,k,m,n,nc,mc,c,NoVar,NoCol,NoRow,NoEigen,vdofs,comp,ColOffset
     INTEGER, POINTER :: BlockOrder(:)
     LOGICAL :: GotIt, DampedEigen
     REAL(KIND=dp), POINTER CONTIG :: rhs_save(:), b(:)
@@ -4831,32 +4829,43 @@ CONTAINS
               IF( .NOT. ASSOCIATED( A ) ) CYCLE
               IF( .NOT. ASSOCIATED( A % Rows ) ) CYCLE
 
-              DO j=A % Rows(i),A % Rows(i+1)-1
-                ! If we have the imaginary row add the multiplier of imaginary value first
-                IF( c == 2 ) THEN
+              ! The column offset is the same for all the entries of this block
+              ColOffset = 2*TotMatrix % Offset(NoCol)
+
+              ! The row type, c, is also constant: the branch is outside of the loop over entries.
+              IF( c == 2 ) THEN
+                DO j=A % Rows(i),A % Rows(i+1)-1
+                  ! For the imaginary row add the multiplier of imaginary value first
                   k = k + 1
-                  CollMat % Cols(k) = 2*TotMatrix % Offset(NoCol) + 2*A % Cols(j)-1
+                  CollMat % Cols(k) = ColOffset + 2*A % Cols(j)-1
                   IF( ASSOCIATED( A % DampValues) ) THEN
                     CollMat % Values(k) = A % DampValues(j)
                   END IF
-                END IF
 
-                k = k + 1
-                CollMat % Values(k) = A % Values(j)
-                CollMat % Cols(k) = 2*TotMatrix % Offset(NoCol) + 2*(A % Cols(j)-1)+c
-                IF( ASSOCIATED( A % MassValues ) ) THEN
-                  CollMat % MassValues(k) = A % MassValues(j)
-                END IF
-
-                ! If we have the real row add the multiplier of imaginary value last
-                IF( c == 1 ) THEN
                   k = k + 1
-                  CollMat % Cols(k) = 2*TotMatrix % Offset(NoCol) + 2*A % Cols(j)
+                  CollMat % Values(k) = A % Values(j)
+                  CollMat % Cols(k) = ColOffset + 2*(A % Cols(j)-1)+2
+                  IF( ASSOCIATED( A % MassValues ) ) THEN
+                    CollMat % MassValues(k) = A % MassValues(j)
+                  END IF
+                END DO
+              ELSE
+                DO j=A % Rows(i),A % Rows(i+1)-1
+                  k = k + 1
+                  CollMat % Values(k) = A % Values(j)
+                  CollMat % Cols(k) = ColOffset + 2*(A % Cols(j)-1)+1
+                  IF( ASSOCIATED( A % MassValues ) ) THEN
+                    CollMat % MassValues(k) = A % MassValues(j)
+                  END IF
+
+                  ! For the real row add the multiplier of imaginary value last
+                  k = k + 1
+                  CollMat % Cols(k) = ColOffset + 2*A % Cols(j)
                   IF( ASSOCIATED( A % DampValues) ) THEN
                     CollMat % Values(k) = -A % DampValues(j)
                   END IF
-                END IF
-              END DO
+                END DO
+              END IF
             END DO
             IF(.NOT. Visited ) THEN
               CollMat % Rows(2*((n+i)-1)+c+1) = k+1

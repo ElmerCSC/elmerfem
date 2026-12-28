@@ -273,6 +273,8 @@ MODULE PElementBase
       IF (invert) phiPar = -phiPar
 
       grad = dPhi(i,phiPar)
+      ! d/du of Phi(i,-u)
+      IF (invert) grad = -grad
     END FUNCTION dLineBubblePBasis
 
 
@@ -3560,7 +3562,7 @@ MODULE PElementBase
         df(3,:) = dVphi
         ddf(1,:,:)=ddPa; ddf(2,:,:)=ddPb; ddf(3,:,:)=ddVphi
 
-        grad = Product2ndDerivatives(3,f,df,ddf,3,0)
+        grad = Product2ndDerivatives(3,f,df,ddf,3)
       END BLOCK
 #endif
 
@@ -3799,7 +3801,7 @@ MODULE PElementBase
         df(4,:) = dPhiJ
         ddf(1,:,:)=ddPa; ddf(2,:,:)=ddPb; ddf(3,:,:)=ddPhiI; ddf(4,:,:)=ddPhiJ
 
-        grad = Product2ndDerivatives(4,f,df,ddf,3,0)
+        grad = Product2ndDerivatives(4,f,df,ddf,3)
       END BLOCK
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
@@ -4376,8 +4378,8 @@ MODULE PElementBase
       REAL (KIND=dp), INTENT(IN) :: u,v,w
 
       ! Variables
-      INTEGER :: t
-      REAL (KIND=dp) :: Lb, La, vPhi, grad(3,3)
+      INTEGER :: t, p, q
+      REAL (KIND=dp) :: Lb, La, ddvPhi, grad(3,3), f(3), df(3,3), ddf(3,3,3)
       REAL (KIND=dp), DIMENSION(3) :: dLb_La, dLb, dLa
 
       ! Use default type (1) if type not present
@@ -4441,45 +4443,22 @@ MODULE PElementBase
       ! La*Lb*dVarPhi(i,Lb-La)*Grad(Lb-La)
 
       dLb_La = dLb-dLa
-      vPhi = varPhi(i, Lb-La)
-!     grad = dLa*Lb*vPhi + La*dLb*vPhi + La*Lb*dVarPhi(i,Lb-La)*dLb_La
 
-      grad = 0
-      grad(1,1) = grad(1,1) + dLa(1)*(dLb(1)*vPhi + Lb*dVarPhi(i,Lb-La)*dLb_La(1))
-      grad(1,1) = grad(1,1) + dLb(1)*(dLa(1)*vPhi + La*dVarPhi(i,Lb-La)*dLb_La(1))
-      grad(1,1) = grad(1,1) + dLa(1)*Lb*dVarPhi(i,Lb-La)*dLb_La(1)
-      grad(1,1) = grad(1,1) + La*dLb(1)*dVarPhi(i,Lb-La)*dLb_La(1)
-      grad(1,1) = grad(1,1) + La*Lb*ddVarPhi(i,Lb-La)*dLb_La(1)**2
+      ! The function is La*Lb*varPhi(i,Lb-La), where La and Lb are linear
+      f = [ La, Lb, varPhi(i,Lb-La) ]
+      df(1,:) = dLa
+      df(2,:) = dLb
+      df(3,:) = dVarPhi(i,Lb-La)*dLb_La
 
-      grad(1,2) = grad(1,2) + dLa(1)*(dLb(2)*vPhi + Lb*dVarPhi(i,Lb-La)*dLb_La(2))
-      grad(1,2) = grad(1,2) + dLb(1)*(dLa(2)*vPhi + La*dVarPhi(i,Lb-La)*dLb_La(2))
-      grad(1,2) = grad(1,2) + dLa(2)*Lb*dVarPhi(i,Lb-La)*dLb_La(1)
-      grad(1,2) = grad(1,2) + La*dLb(2)*dVarPhi(i,Lb-La)*dLb_La(1)
-      grad(1,2) = grad(1,2) + La*Lb*ddVarPhi(i,Lb-La)*dLb_La(2)*dLb_La(1)
+      ddvPhi = ddVarPhi(i,Lb-La)
+      ddf = 0
+      DO q=1,3
+        DO p=1,q
+          ddf(3,p,q) = ddvPhi*dLb_La(p)*dLb_La(q)
+        END DO
+      END DO
 
-      grad(1,3) = grad(1,3) + dLa(1)*(dLb(3)*vPhi + Lb*dVarPhi(i,Lb-La)*dLb_La(3))
-      grad(1,3) = grad(1,3) + dLb(1)*(dLa(3)*vPhi + La*dVarPhi(i,Lb-La)*dLb_La(3))
-      grad(1,3) = grad(1,3) + dLa(3)*Lb*dVarPhi(i,Lb-La)*dLb_La(1)
-      grad(1,3) = grad(1,3) + La*dLb(3)*dVarPhi(i,Lb-La)*dLb_La(1)
-      grad(1,3) = grad(1,3) + La*Lb*ddVarPhi(i,Lb-La)*dLb_La(3)*dLb_La(1)
-
-      grad(2,2) = grad(2,2) + dLa(2)*(dLb(2)*vPhi + Lb*dVarPhi(i,Lb-La)*dLb_La(2))
-      grad(2,2) = grad(2,2) + dLb(2)*(dLa(2)*vPhi + La*dVarPhi(i,Lb-La)*dLb_La(2))
-      grad(2,2) = grad(2,2) + dLa(2)*Lb*dVarPhi(i,Lb-La)*dLb_La(2)
-      grad(2,2) = grad(2,2) + La*dLb(2)*dVarPhi(i,Lb-La)*dLb_La(2)
-      grad(2,2) = grad(2,2) + La*Lb*ddVarPhi(i,Lb-La)*dLb_La(2)**2
-
-      grad(2,3) = grad(2,3) + dLa(2)*(dLb(3)*vPhi + Lb*dVarPhi(i,Lb-La)*dLb_La(3))
-      grad(2,3) = grad(2,3) + dLb(2)*(dLa(3)*vPhi + La*dVarPhi(i,Lb-La)*dLb_La(3))
-      grad(2,3) = grad(2,3) + dLa(3)*Lb*dVarPhi(i,Lb-La)*dLb_La(2)
-      grad(2,3) = grad(2,3) + La*dLb(3)*dVarPhi(i,Lb-La)*dLb_La(2)
-      grad(2,3) = grad(2,3) + La*Lb*ddVarPhi(i,Lb-La)*dLb_La(3)*dLb_La(2)
-
-      grad(3,3) = grad(3,3) + dLa(3)*(dLb(3)*vPhi + Lb*dVarPhi(i,Lb-La)*dLb_La(3))
-      grad(3,3) = grad(3,3) + dLb(3)*(dLa(3)*vPhi + La*dVarPhi(i,Lb-La)*dLb_La(3))
-      grad(3,3) = grad(3,3) + dLa(3)*Lb*dVarPhi(i,Lb-La)*dLb_La(3)
-      grad(3,3) = grad(3,3) + La*dLb(3)*dVarPhi(i,Lb-La)*dLb_La(3)
-      grad(3,3) = grad(3,3) + La*Lb*ddVarPhi(i,Lb-La)*dLb_La(3)**2
+      grad = Product2ndDerivatives(3,f,df,ddf,3)
 
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
@@ -4724,8 +4703,8 @@ MODULE PElementBase
       INTEGER, INTENT(IN), OPTIONAL :: tetratype
       REAL (KIND=dp), INTENT(IN) :: u,v,w
       ! Variables
-      INTEGER :: t
-      REAL (KIND=dp) :: La, Lb, Lc, Legi, Legj, grad(3,3)
+      INTEGER :: t, p, q
+      REAL (KIND=dp) :: La, Lb, Lc, ddLegi, ddLegj, grad(3,3), f(5), df(5,3), ddf(5,3,3)
       REAL (KIND=dp), DIMENSION(3) :: dLa, dLb, dLc, dLb_La, dLc_1
 
       ! Use default type (1) if type not present
@@ -4792,138 +4771,28 @@ MODULE PElementBase
       END SELECT
 
 
-      Legi = LegendreP(i, Lb-La)
-      Legj = LegendreP(j, 2*Lc-1)
+      dLb_La = dLb-dLa
+      dLc_1 = 2*dLc
 
-      ! Calculate gradient from given parameters
-!     dLb_La = dLb-dLa
-!     dLc_1 = 2*dLc
+      ! The function is La*Lb*Lc*P(i,Lb-La)*P(j,2*Lc-1), where La, Lb and Lc are linear
+      f = [ La, Lb, Lc, LegendreP(i,Lb-La), LegendreP(j,2*Lc-1) ]
+      df(1,:) = dLa
+      df(2,:) = dLb
+      df(3,:) = dLc
+      df(4,:) = dLegendreP(i,Lb-La)*dLb_La
+      df(5,:) = dLegendreP(j,2*Lc-1)*dLc_1
 
-!     grad = dLa*Lb*Lc*Legi*Legj + La*dLb*Lc*Legi*Legj + La*Lb*dLc*Legi*Legj + &
-!          La*Lb*Lc*dLegendreP(i,Lb-La)*dLb_La*Legj + La*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*dLc_1
+      ddLegi = ddLegendreP(i,Lb-La)
+      ddLegj = ddLegendreP(j,2*Lc-1)
+      ddf = 0
+      DO q=1,3
+        DO p=1,q
+          ddf(4,p,q) = ddLegi*dLb_La(p)*dLb_La(q)
+          ddf(5,p,q) = ddLegj*dLc_1(p)*dLc_1(q)
+        END DO
+      END DO
 
-      grad = 0
-      grad(1,1) = grad(1,1) + dLa(1)*(dLb(1)*Lc*Legi*Legj + Lb*dLc(1)*Legi*Legj + &
-            Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                              Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) )
-      grad(1,1) = grad(1,1) + dLb(1)*(dLa(1)*Lc*Legi*Legj + La*dLc(1)*Legi*Legj + &
-            La*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                              La*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) )
-      grad(1,1) = grad(1,1) + dLc(1)*(dLa(1)*Lb*Legi*Legj + La*dLb(1)*Legi*Legj + &
-            La*Lb*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                              La*Lb*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) )
-      grad(1,1) = grad(1,1) + dLa(1)*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-            La*dLb(1)*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-               La*Lb*dLc(1)*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                  La*Lb*Lc*ddLegendreP(i,Lb-La)*(dLb(1)-dLa(1))**2*Legj + &
-                       La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*dLegendreP(j,2*Lc-1)*2*dLc(1)
-      grad(1,1) = grad(1,1) + dLa(1)*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-            La*dLb(1)*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                La*Lb*dLc(1)*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                    La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                         La*Lb*Lc*Legi*ddLegendreP(j,2*Lc-1)*4*dLc(1)**2
-
-      grad(2,2) = grad(2,2) + dLa(2)*(dLb(2)*Lc*Legi*Legj + Lb*dLc(2)*Legi*Legj + &
-            Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) )
-      grad(2,2) = grad(2,2) + dLb(2)*(dLa(2)*Lc*Legi*Legj + La*dLc(2)*Legi*Legj + &
-            La*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                La*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) )
-      grad(2,2) = grad(2,2) + dLc(2)*(dLa(2)*Lb*Legi*Legj + La*dLb(2)*Legi*Legj + &
-            La*Lb*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                La*Lb*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) )
-      grad(2,2) = grad(2,2) + dLa(2)*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-            La*dLb(2)*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                La*Lb*dLc(2)*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                    La*Lb*Lc*ddLegendreP(i,Lb-La)*(dLb(2)-dLa(2))**2*Legj + &
-                         La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*dLegendreP(j,2*Lc-1)*2*dLc(2)
-      grad(2,2) = grad(2,2) + dLa(2)*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-            La*dLb(2)*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-                 La*Lb*dLc(2)*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-                     La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-                          La*Lb*Lc*Legi*ddLegendreP(j,2*Lc-1)*4*dLc(2)**2
-
-      grad(3,3) = grad(3,3) + dLa(3)*(dLb(3)*Lc*Legi*Legj + Lb*dLc(3)*Legi*Legj + &
-            Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-               Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(3,3) = grad(3,3) + dLb(3)*(dLa(3)*Lc*Legi*Legj + La*dLc(3)*Legi*Legj + &
-            La*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-               La*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(3,3) = grad(3,3) + dLc(3)*(dLa(3)*Lb*Legi*Legj + La*dLb(3)*Legi*Legj + &
-            La*Lb*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-               La*Lb*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(3,3) = grad(3,3) + dLa(3)*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-            La*dLb(3)*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-                La*Lb*dLc(3)*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-                     La*Lb*Lc*ddLegendreP(i,Lb-La)*(dLb(3)-dLa(3))**2*Legj + &
-                           La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*dLegendreP(j,2*Lc-1)*2*dLc(3)
-      grad(3,3) = grad(3,3) + dLa(3)*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) + &
-            La*dLb(3)*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) + &
-                 La*Lb*dLc(3)*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) + &
-                     La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*dLegendreP(j,2*Lc-1)*2*dLc(3) + &
-                          La*Lb*Lc*Legi*ddLegendreP(j,2*Lc-1)*4*dLc(3)**2
-
-
-      grad(1,2) = grad(1,2) + dLa(1)*(dLb(2)*Lc*Legi*Legj + Lb*dLc(2)*Legi*Legj + &
-            Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-               Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) )
-      grad(1,2) = grad(1,2) + dLb(1)*(dLa(2)*Lc*Legi*Legj + La*dLc(2)*Legi*Legj + &
-            La*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-               La*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) )
-      grad(1,2) = grad(1,2) + dLc(1)*(dLa(2)*Lb*Legi*Legj + La*dLb(2)*Legi*Legj + &
-            La*Lb*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-               La*Lb*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) )
-      grad(1,2) = grad(1,2) + dLa(2)*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-           La*dLb(2)*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                La*Lb*dLc(2)*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                    La*Lb*Lc*ddLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*(dLb(2)-dLa(2))*Legj + &
-                          La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*dLegendreP(j,2*Lc-1)*2*dLc(2)
-      grad(1,2) = grad(1,2) + dLa(2)*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-            La*dLb(2)*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                  La*Lb*dLc(2)*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                       La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                              La*Lb*Lc*Legi*ddLegendreP(j,2*Lc-1)*4*dLc(1)*dLc(2)
-
-      grad(1,3) = grad(1,3) + dLa(1)*(dLb(3)*Lc*Legi*Legj + Lb*dLc(3)*Legi*Legj + &
-            Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-                Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(1,3) = grad(1,3) + dLb(1)*(dLa(3)*Lc*Legi*Legj + La*dLc(3)*Legi*Legj + &
-            La*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-                La*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(1,3) = grad(1,3) + dLc(1)*(dLa(3)*Lb*Legi*Legj + La*dLb(3)*Legi*Legj + &
-            La*Lb*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-                La*Lb*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(1,3) = grad(1,3) + dLa(3)*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-            La*dLb(3)*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                 La*Lb*dLc(3)*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*Legj + &
-                     La*Lb*Lc*ddLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*(dLb(3)-dLa(3))*Legj + &
-                          La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(1)-dLa(1))*dLegendreP(j,2*Lc-1)*2*dLc(3)
-      grad(1,3) = grad(1,3) + dLa(3)*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-            La*dLb(3)*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                 La*Lb*dLc(3)*Legi*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                     La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*dLegendreP(j,2*Lc-1)*2*dLc(1) + &
-                           La*Lb*Lc*Legi*ddLegendreP(j,2*Lc-1)*4*dLc(1)*dLc(3)
-
-      grad(2,3) = grad(2,3) + dLa(2)*(dLb(3)*Lc*Legi*Legj + Lb*dLc(3)*Legi*Legj + &
-            Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-               Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(2,3) = grad(2,3) + dLb(2)*(dLa(3)*Lc*Legi*Legj + La*dLc(3)*Legi*Legj + &
-            La*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-               La*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(2,3) = grad(2,3) + dLc(2)*(dLa(3)*Lb*Legi*Legj + La*dLb(3)*Legi*Legj + &
-            La*Lb*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*Legj + &
-               La*Lb*Legi*dLegendreP(j,2*Lc-1)*2*dLc(3) )
-      grad(2,3) = grad(2,3) + dLa(3)*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-            La*dLb(3)*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                 La*Lb*dLc(3)*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*Legj + &
-                     La*Lb*Lc*ddLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*(dLb(3)-dLa(3))*Legj + &
-                          La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(2)-dLa(2))*dLegendreP(j,2*Lc-1)*2*dLc(3)
-      grad(2,3) = grad(2,3) + dLa(3)*Lb*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-            La*dLb(3)*Lc*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-                  La*Lb*dLc(3)*Legi*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-                       La*Lb*Lc*dLegendreP(i,Lb-La)*(dLb(3)-dLa(3))*dLegendreP(j,2*Lc-1)*2*dLc(2) + &
-                            La*Lb*Lc*Legi*ddLegendreP(j,2*Lc-1)*4*dLc(2)*dLc(3)
-
+      grad = Product2ndDerivatives(5,f,df,ddf,3)
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
       grad(3,2) = grad(2,3)
@@ -5728,7 +5597,7 @@ MODULE PElementBase
         END DO
       END DO
 
-      grad = Product2ndDerivatives(4,f,df,ddf,3,0)/2
+      grad = Product2ndDerivatives(4,f,df,ddf,3)/2
 
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
@@ -6019,7 +5888,7 @@ MODULE PElementBase
               END DO
             END DO
 
-            grad = Product2ndDerivatives(6,f,df,ddf,3,0)/2
+            grad = Product2ndDerivatives(6,f,df,ddf,3)/2
             grad(2,1) = grad(1,2)
             grad(3,1) = grad(1,3)
             grad(3,2) = grad(2,3)
@@ -6056,7 +5925,7 @@ MODULE PElementBase
              END DO
            END DO
 
-           grad = Product2ndDerivatives(4,f,df,ddf,3,0)
+           grad = Product2ndDerivatives(4,f,df,ddf,3)
            grad(2,1) = grad(1,2)
            grad(3,1) = grad(1,3)
            grad(3,2) = grad(2,3)
@@ -6223,7 +6092,7 @@ MODULE PElementBase
         END DO
       END DO
 
-      grad = Product2ndDerivatives(6,f,df,ddf,3,0)
+      grad = Product2ndDerivatives(6,f,df,ddf,3)
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
       grad(3,2) = grad(2,3)
@@ -6508,7 +6377,7 @@ MODULE PElementBase
         ddf(2,:,:) = ddPb
         ddf(3,:,:) = ddPhiI
 
-        grad = Product2ndDerivatives(3,f,df,ddf,3,0)
+        grad = Product2ndDerivatives(3,f,df,ddf,3)
       END BLOCK
 
       grad(2,1) = grad(1,2)
@@ -6816,7 +6685,7 @@ MODULE PElementBase
                   ddf(5,p,q) = ddPj*4*dLc(p)*dLc(q)
                 END DO
               END DO
-              grad = Product2ndDerivatives(6,f,df,ddf,3,0)/2
+              grad = Product2ndDerivatives(6,f,df,ddf,3)/2
             END BLOCK
             grad(2,1) = grad(1,2)
             grad(3,1) = grad(1,3)
@@ -6877,7 +6746,7 @@ MODULE PElementBase
               ddf(3,:,:) = ddLegi
               ddf(4,:,:) = ddLegj
 
-              grad = Product2ndDerivatives(4,f,df,ddf,3,0)
+              grad = Product2ndDerivatives(4,f,df,ddf,3)
             END BLOCK
 
             grad(2,1) = grad(1,2)
@@ -7067,7 +6936,7 @@ MODULE PElementBase
             ddf(6,p,q) = ddPk*dw(p)*dw(q)
           END DO
         END DO
-        grad = Product2ndDerivatives(6,f,df,ddf,3,0)
+        grad = Product2ndDerivatives(6,f,df,ddf,3)
       END BLOCK
 
       grad(2,1) = grad(1,2)
@@ -7634,7 +7503,7 @@ MODULE PElementBase
         df(1,:)=dPa; df(2,:)=dPb; df(3,:)=dvPhiI
         ddf(1,:,:)=ddPa; ddf(2,:,:)=ddPb; ddf(3,:,:)=ddvPhiI
 
-        grad = Product2ndDerivatives(3,f,df,ddf,3,0)
+        grad = Product2ndDerivatives(3,f,df,ddf,3)
       END BLOCK
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
@@ -7972,7 +7841,7 @@ MODULE PElementBase
            ddf(1,:,:)=ddPa; ddf(2,:,:)=ddPb;
            ddf(3,:,:)=ddLegI; ddf(4,:,:)=ddLegJ
 
-           grad = Product2ndDerivatives(4,f,df,ddf,3,0)
+           grad = Product2ndDerivatives(4,f,df,ddf,3)
          END BLOCK
          grad(2,1) = grad(1,2)
          grad(3,1) = grad(1,3)
@@ -8026,7 +7895,7 @@ MODULE PElementBase
            ddf(1,:,:)=ddPa; ddf(2,:,:)=ddPb; ddf(3,:,:)=ddPc;
            ddf(4,:,:)=ddLegI; ddf(5,:,:)=ddLegJ
 
-           grad = Product2ndDerivatives(5,f,df,ddf,3,0)
+           grad = Product2ndDerivatives(5,f,df,ddf,3)
          END BLOCK
          grad(2,1) = grad(1,2)
          grad(3,1) = grad(1,3)
@@ -8194,7 +8063,7 @@ MODULE PElementBase
         ddf(1,:,:)=ddP1; ddf(2,:,:)=ddP3; ddf(3,:,:)=ddP5;
         ddf(4,:,:)=ddLegI; ddf(5,:,:)=ddLegJ; ddf(6,:,:)=ddLegK
 
-        grad = Product2ndDerivatives(6,f,df,ddf,3,0)
+        grad = Product2ndDerivatives(6,f,df,ddf,3)
       END BLOCK
       grad(2,1) = grad(1,2)
       grad(3,1) = grad(1,3)
@@ -8399,7 +8268,7 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: i
       REAL (KIND=dp), INTENT(IN) :: x
       ! Return value
-      REAL (KIND=dp) :: value
+      REAL (KIND=dp) :: value, x2
 
 #ifdef DEBUG_PBASIS
       IF (i < 2) THEN
@@ -8408,72 +8277,73 @@ MODULE PElementBase
 #endif
 
       ! 20 first derivatives of phi functions are precalculated
-      ! They are all generated with Maple
+      ! They are all in Horner form with respect to x**2
+      x2 = x*x
       SELECT CASE (i)
       CASE (2)
-         value = sqrt(0.6D1) * x / 0.2D1
+         value = 1.0_dp/2 * SQRT(6.0_dp) * x
       CASE (3)
-         value = sqrt(0.10D2) * dble(3 * x ** 2 - 1) / 0.4D1
+         value = 1.0_dp/4 * SQRT(10.0_dp) * (-1.0_dp + x2*3.0_dp)
       CASE (4)
-         value = sqrt(0.14D2) * dble(x) * dble(5 * x ** 2 - 3) / 0.4D1
+         value = 1.0_dp/4 * SQRT(14.0_dp) * x * (-3.0_dp + x2*5.0_dp)
       CASE (5)
-         value = 0.3D1 / 0.16D2 * sqrt(0.2D1) * dble(35 * x ** 4 - 30 * x ** 2 + 3)
+         value = 3.0_dp/16 * SQRT(2.0_dp) * (3.0_dp + x2*(-30.0_dp + x2*35.0_dp))
       CASE (6)
-         value = sqrt(0.22D2) * dble(x) * dble(63 * x ** 4 - 70 * x ** 2 +&
-              15) / 0.16D2
+         value = 1.0_dp/16 * SQRT(22.0_dp) * x * (15.0_dp + x2*(-70.0_dp + x2*63.0_dp))
       CASE (7)
-         value = sqrt(0.26D2) * dble(231 * x ** 6 - 315 * x ** 4 + 105 * &
-              x ** 2 - 5) / 0.32D2
+         value = 1.0_dp/32 * SQRT(26.0_dp) * (-5.0_dp + x2*(105.0_dp + x2*( &
+              -315.0_dp + x2*231.0_dp)))
       CASE (8)
-         value = sqrt(0.30D2) * dble(x) * dble(429 * x ** 6 - 693 * x ** 4 +&
-              315 * x ** 2 - 35) / 0.32D2
+         value = 1.0_dp/32 * SQRT(30.0_dp) * x * (-35.0_dp + x2*(315.0_dp + x2*( &
+              -693.0_dp + x2*429.0_dp)))
       CASE (9)
-         value = sqrt(0.34D2) * dble(6435 * x ** 8 - 12012 * x ** 6 + 6930 * &
-              x ** 4 - 1260 * x ** 2 + 35) / 0.256D3
+         value = 1.0_dp/256 * SQRT(34.0_dp) * (35.0_dp + x2*(-1260.0_dp + x2*(6930.0_dp + x2*( &
+              -12012.0_dp + x2*6435.0_dp))))
       CASE (10)
-         value = sqrt(0.38D2) * dble(x) * dble(12155 * x ** 8 - 25740 * x ** 6 &
-              + 18018 * x ** 4 - 4620 * x ** 2 + 315) / 0.256D3
+         value = 1.0_dp/256 * SQRT(38.0_dp) * x * (315.0_dp + x2*(-4620.0_dp + x2*( &
+              18018.0_dp + x2*(-25740.0_dp + x2*12155.0_dp))))
       CASE (11)
-         value = sqrt(0.42D2) * dble(46189 * x ** 10 - 109395 * x ** 8 + 90090 &
-              * x ** 6 - 30030 * x ** 4 + 3465 * x ** 2 - 63) / 0.512D3
+         value = 1.0_dp/512 * SQRT(42.0_dp) * (-63.0_dp + x2*(3465.0_dp + x2*(-30030.0_dp + x2*( &
+              90090.0_dp + x2*(-109395.0_dp + x2*46189.0_dp)))))
       CASE (12)
-         value = sqrt(0.46D2) * dble(x) * dble(88179 * x ** 10 - 230945 * x ** 8 + &
-              218790 * x ** 6 - 90090 * x ** 4 + 15015 * x ** 2 - 693) / 0.512D3
+         value = 1.0_dp/512 * SQRT(46.0_dp) * x * (-693.0_dp + x2*(15015.0_dp + x2*( &
+              -90090.0_dp + x2*(218790.0_dp + x2*(-230945.0_dp + x2*88179.0_dp)))))
       CASE (13)
-         value = 0.5D1 / 0.2048D4 * sqrt(0.2D1) * dble(676039 * x ** 12 - 1939938 * &
-              x ** 10 + 2078505 * x ** 8 - 1021020 * x ** 6 + 225225 * x ** 4 - 18018 * &
-              x ** 2 + 231)
+         value = 5.0_dp/2048 * SQRT(2.0_dp) * (231.0_dp + x2*(-18018.0_dp + x2*( &
+              225225.0_dp + x2*(-1021020.0_dp + x2*(2078505.0_dp + x2*( &
+              -1939938.0_dp + x2*676039.0_dp))))))
       CASE (14)
-         value = 0.3D1 / 0.2048D4 * sqrt(0.6D1) * dble(x) * dble(1300075 * x ** 12 &
-              - 4056234D0 * x ** 10 + 4849845D0 * x ** 8 - 2771340 * x ** 6 + 765765 * x ** 4 &
-              - 90090D0 * x ** 2 + 3003)
+         value = 3.0_dp/2048 * SQRT(6.0_dp) * x * (3003.0_dp + x2*(-90090.0_dp + x2*( &
+              765765.0_dp + x2*(-2771340.0_dp + x2*(4849845.0_dp + x2*( &
+              -4056234.0_dp + x2*1300075.0_dp))))))
       CASE (15)
-         value = sqrt(0.58D2) * dble(5014575D0 * x ** 14 - 16900975D0 * x ** 12 &
-              + 22309287D0 * x ** 10 - 14549535D0 * x ** 8 + 4849845D0 * x ** 6 - 765765 * &
-              x ** 4 + 45045 * x ** 2 - 429) / 0.4096D4
+         value = 1.0_dp/4096 * SQRT(58.0_dp) * (-429.0_dp + x2*(45045.0_dp + x2*( &
+              -765765.0_dp + x2*(4849845.0_dp + x2*(-14549535.0_dp + x2*(22309287.0_dp + x2*( &
+              -16900975.0_dp + x2*5014575.0_dp)))))))
       CASE (16)
-         value = sqrt(0.62D2) * dble(x) * dble(9694845D0 * x ** 14 - 35102025D0 &
-              * x ** 12 + 50702925D0 * x ** 10 - 37182145D0 * x ** 8 + 14549535D0 * x ** 6 - &
-              2909907D0 * x ** 4 + 255255 * x ** 2 - 6435) / 0.4096D4
+         value = 1.0_dp/4096 * SQRT(62.0_dp) * x * (-6435.0_dp + x2*(255255.0_dp + x2*( &
+              -2909907.0_dp + x2*(14549535.0_dp + x2*(-37182145.0_dp + x2*(50702925.0_dp + x2*( &
+              -35102025.0_dp + x2*9694845.0_dp)))))))
       CASE (17)
-         value = sqrt(0.66D2) * dble(300540195D0 * x ** 16 - 1163381400D0 * x ** 14 &
-              + 1825305300D0 * x ** 12 - 1487285800D0 * x ** 10 + 669278610D0 * x** 8 - &
-              162954792D0 * x ** 6 + 19399380D0 * x ** 4 - 875160 * x ** 2 + 6435) / 0.65536D5
+         value = 1.0_dp/65536 * SQRT(66.0_dp) * (6435.0_dp + x2*(-875160.0_dp + x2*( &
+              19399380.0_dp + x2*(-162954792.0_dp + x2*(669278610.0_dp + x2*( &
+              -1487285800.0_dp + x2*(1825305300.0_dp + x2*( &
+              -1163381400.0_dp + x2*300540195.0_dp))))))))
       CASE (18)
-         value = sqrt(0.70D2) * dble(x) * dble(583401555D0 * x ** 16 - 2404321560D0 * &
-              x ** 14 + 4071834900D0 * x ** 12 - 3650610600D0 * x ** 10 + 1859107250D0 * &
-              x ** 8 - 535422888D0 * x ** 6 + 81477396D0 * x ** 4 - 5542680 * x ** 2 + &
-              109395) / 0.65536D5
+         value = 1.0_dp/65536 * SQRT(70.0_dp) * x * (109395.0_dp + x2*(-5542680.0_dp + x2*( &
+              81477396.0_dp + x2*(-535422888.0_dp + x2*(1859107250.0_dp + x2*( &
+              -3650610600.0_dp + x2*(4071834900.0_dp + x2*( &
+              -2404321560.0_dp + x2*583401555.0_dp))))))))
       CASE (19)
-         value = sqrt(0.74D2) * dble(2268783825D0 * x ** 18 - 9917826435D0 * x ** 16 + &
-              18032411700D0 * x ** 14 - 17644617900D0 * x ** 12 + 10039179150D0 * x ** 10 -&
-              3346393050D0 * x ** 8 + 624660036D0 * x ** 6 - 58198140D0 * x ** 4 + 2078505D0 * &
-              x ** 2 - 12155) / 0.131072D6
+         value = 1.0_dp/131072 * SQRT(74.0_dp) * (-12155.0_dp + x2*(2078505.0_dp + x2*( &
+              -58198140.0_dp + x2*(624660036.0_dp + x2*(-3346393050.0_dp + x2*( &
+              10039179150.0_dp + x2*(-17644617900.0_dp + x2*(18032411700.0_dp + x2*( &
+              -9917826435.0_dp + x2*2268783825.0_dp)))))))))
       CASE (20)
-         value = sqrt(0.78D2) * dble(x) * dble(4418157975D0 * x ** 18 - 20419054425D0 &
-              * x ** 16 + 39671305740D0 * x ** 14 - 42075627300D0 * x ** 12 + &
-              26466926850D0 * x ** 10 - 10039179150D0 * x ** 8 + 2230928700D0 * x ** 6 - &
-              267711444D0 * x ** 4 + 14549535D0 * x ** 2 - 230945) / 0.131072D6
+         value = 1.0_dp/131072 * SQRT(78.0_dp) * x * (-230945.0_dp + x2*(14549535.0_dp + x2*( &
+              -267711444.0_dp + x2*(2230928700.0_dp + x2*(-10039179150.0_dp + x2*( &
+              26466926850.0_dp + x2*(-42075627300.0_dp + x2*(39671305740.0_dp + x2*( &
+              -20419054425.0_dp + x2*4418157975.0_dp)))))))))
          ! If no precalculated value available generate value of function
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
@@ -8509,7 +8379,7 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: i
       REAL (KIND=dp), INTENT(IN) :: x
       ! Return value
-      REAL (KIND=dp) :: value
+      REAL (KIND=dp) :: value, x2
 
 #ifdef DEBUG_PBASIS
       IF (i < 2) THEN
@@ -8518,67 +8388,68 @@ MODULE PElementBase
 #endif
 
       ! 20 first derivatives of phi functions are precalculated
-      ! They are all generated with Maple
+      ! They are all in Horner form with respect to x**2
+      x2 = x*x
       SELECT CASE (i)
       CASE (2)
-         value = sqrt(0.6D1) / 0.2D1
+         value = 1.0_dp/2 * SQRT(6.0_dp)
       CASE (3)
-         value = sqrt(0.10D2) * 3 * 2*x / 0.4D1
+         value = 3.0_dp/2 * SQRT(10.0_dp) * x
       CASE (4)
-         value = sqrt(0.14D2) * (5 * 3*x ** 2 - 3) / 0.4D1
+         value = 3.0_dp/4 * SQRT(14.0_dp) * (-1.0_dp + x2*5.0_dp)
       CASE (5)
-         value = 0.3D1 / 0.16D2 * sqrt(0.2D1) * (35 * 4*x ** 3 - 30 * 2*x)
+         value = 15.0_dp/4 * SQRT(2.0_dp) * x * (-3.0_dp + x2*7.0_dp)
       CASE (6)
-         value = sqrt(0.22D2) * (63 * 5*x ** 4 - 70 * 3*x ** 2 + 15) / 0.16D2
+         value = 15.0_dp/16 * SQRT(22.0_dp) * (1.0_dp + x2*(-14.0_dp + x2*21.0_dp))
       CASE (7)
-         value = sqrt(0.26D2) * (6*231*x**5 - 4*315*x**3 + 2*105*x) / 0.32D2
+         value = 21.0_dp/16 * SQRT(26.0_dp) * x * (5.0_dp + x2*(-30.0_dp + x2*33.0_dp))
       CASE (8)
-         value = sqrt(0.30D2) * (7*429*x**6 - 5*693*x**4 + 3*315*x**2 - 35) / 0.32D2
+         value = 7.0_dp/32 * SQRT(30.0_dp) * (-5.0_dp + x2*(135.0_dp + x2*( &
+              -495.0_dp + x2*429.0_dp)))
       CASE (9)
-         value = sqrt(0.34D2) * (8*6435*x**7 - 6*12012*x**5  + 4*6930*x**3 - 2*1260*x) / 0.256D3
+         value = 9.0_dp/32 * SQRT(34.0_dp) * x * (-35.0_dp + x2*(385.0_dp + x2*( &
+              -1001.0_dp + x2*715.0_dp)))
       CASE (10)
-         value = sqrt(0.38D2) * (9*12155*x**8 - 7*25740*x**6 &
-              + 5*18018*x**4 - 3*4620*x**2 + 315) / 0.256D3
+         value = 45.0_dp/256 * SQRT(38.0_dp) * (7.0_dp + x2*(-308.0_dp + x2*(2002.0_dp + x2*( &
+              -4004.0_dp + x2*2431.0_dp))))
       CASE (11)
-         value = sqrt(0.42D2) * dble(10*46189*x**9 - 8*109395*x**7 + 6*90090 &
-              *x**5 - 4*30030*x**3 + 2*3465*x) / 0.512D3
+         value = 55.0_dp/256 * SQRT(42.0_dp) * x * (63.0_dp + x2*(-1092.0_dp + x2*( &
+              4914.0_dp + x2*(-7956.0_dp + x2*4199.0_dp))))
       CASE (12)
-         value = sqrt(0.46D2) * (11*88179*x**10 - 9*230945*x**8 + &
-              7*218790*x**6 - 5*90090*x**4 + 3*15015*x**2 - 693) / 0.512D3
+         value = 33.0_dp/512 * SQRT(46.0_dp) * (-21.0_dp + x2*(1365.0_dp + x2*(-13650.0_dp + x2*( &
+              46410.0_dp + x2*(-62985.0_dp + x2*29393.0_dp)))))
       CASE (13)
-         value = 0.5D1 / 0.2048D4 * sqrt(0.2D1) * (12*676039*x**11 - 10*1939938 * &
-              x**9 + 8*2078505*x**7 - 6*1021020*x**5 + 4*225225*x**3 - 2*18018*x)
+         value = 195.0_dp/512 * SQRT(2.0_dp) * x * (-231.0_dp + x2*(5775.0_dp + x2*( &
+              -39270.0_dp + x2*(106590.0_dp + x2*(-124355.0_dp + x2*52003.0_dp)))))
       CASE (14)
-         value = 0.3D1 / 0.2048D4 * sqrt(0.6D1) * (13*1300075 * x ** 12 &
-              - 11*4056234D0 * x ** 10 + 9*4849845D0 * x ** 8 - 7*2771340 * x ** 6 + 5*765765 * x ** 4 &
-              - 3*90090D0 * x ** 2 + 3003)
+         value = 273.0_dp/2048 * SQRT(6.0_dp) * (33.0_dp + x2*(-2970.0_dp + x2*(42075.0_dp + x2*( &
+              -213180.0_dp + x2*(479655.0_dp + x2*(-490314.0_dp + x2*185725.0_dp))))))
       CASE (15)
-         value = sqrt(0.58D2) * (14*5014575D0*x**13 - 12*16900975D0*x**11 &
-              + 10*22309287D0*x**9 - 8*14549535D0*x**7 + 6*4849845D0*x**5 - 4*765765 * &
-              x**3 + 2*45045*x) / 0.4096D4
+         value = 105.0_dp/2048 * SQRT(58.0_dp) * x * (429.0_dp + x2*(-14586.0_dp + x2*( &
+              138567.0_dp + x2*(-554268.0_dp + x2*(1062347.0_dp + x2*( &
+              -965770.0_dp + x2*334305.0_dp))))))
       CASE (16)
-         value = sqrt(0.62D2) * (15*9694845D0 * x ** 14 - 13*35102025D0 &
-              * x ** 12 + 11*50702925D0 * x ** 10 - 9*37182145D0 * x ** 8 + 7*14549535D0 * x ** 6 - &
-              5*2909907D0 * x ** 4 + 3*255255 * x ** 2 - 6435) / 0.4096D4
+         value = 15.0_dp/4096 * SQRT(62.0_dp) * (-429.0_dp + x2*(51051.0_dp + x2*( &
+              -969969.0_dp + x2*(6789783.0_dp + x2*(-22309287.0_dp + x2*(37182145.0_dp + x2*( &
+              -30421755.0_dp + x2*9694845.0_dp)))))))
       CASE (17)
-         value = sqrt(0.66D2) * (16*300540195D0*x**15 - 14*1163381400D0*x**13 &
-              + 12*1825305300D0*x**11 - 10*1487285800D0*x**9 + 8*669278610D0*x**7 - &
-              6*162954792D0*x**5 + 4*19399380D0*x**3 - 2*875160*x) / 0.65536D5
+         value = 17.0_dp/4096 * SQRT(66.0_dp) * x * (-6435.0_dp + x2*(285285.0_dp + x2*( &
+              -3594591.0_dp + x2*(19684665.0_dp + x2*(-54679625.0_dp + x2*(80528175.0_dp + x2*( &
+              -59879925.0_dp + x2*17678835.0_dp)))))))
       CASE (18)
-         value = sqrt(0.70D2) * (17*583401555D0 * x ** 16 - 15*2404321560D0 * &
-              x ** 14 + 13*4071834900D0 * x ** 12 - 11*3650610600D0 * x ** 10 + 9*1859107250D0 * &
-              x ** 8 - 7*535422888D0 * x ** 6 + 5*81477396D0 * x ** 4 - 3*5542680 * x ** 2 + &
-              109395) / 0.65536D5
+         value = 153.0_dp/65536 * SQRT(70.0_dp) * (715.0_dp + x2*(-108680.0_dp + x2*( &
+              2662660.0_dp + x2*(-24496472.0_dp + x2*(109359250.0_dp + x2*(-262462200.0_dp + x2*( &
+              345972900.0_dp + x2*(-235717800.0_dp + x2*64822395.0_dp))))))))
       CASE (19)
-         value = sqrt(0.74D2) * (18*2268783825D0*x**17 - 16*9917826435D0*x**15 + &
-              14*18032411700D0*x**13 - 12*17644617900D0*x** 11 + 10*10039179150D0*x**9 -&
-              8*3346393050D0*x**7 + 6*624660036D0*x**5 - 4*58198140D0*x**3 + 2*2078505D0 * &
-              x) / 0.131072D6
+         value = 171.0_dp/65536 * SQRT(74.0_dp) * x * (12155.0_dp + x2*(-680680.0_dp + x2*( &
+              10958948.0_dp + x2*(-78278200.0_dp + x2*(293543250.0_dp + x2*( &
+              -619109400.0_dp + x2*(738168900.0_dp + x2*( &
+              -463991880.0_dp + x2*119409675.0_dp))))))))
       CASE (20)
-         value = sqrt(0.78D2) * (19*4418157975D0 * x ** 18 - 17*20419054425D0 &
-              * x ** 16 + 15*39671305740D0 * x ** 14 - 13*42075627300D0 * x ** 12 + &
-              11*26466926850D0 * x ** 10 - 9*10039179150D0 * x ** 8 + 7*2230928700D0 * x ** 6 - &
-              5*267711444D0 * x ** 4 + 3*14549535D0 * x ** 2 - 230945) / 0.131072D6
+         value = 95.0_dp/131072 * SQRT(78.0_dp) * (-2431.0_dp + x2*(459459.0_dp + x2*( &
+              -14090076.0_dp + x2*(164384220.0_dp + x2*(-951080130.0_dp + x2*( &
+              3064591530.0_dp + x2*(-5757717420.0_dp + x2*(6263890380.0_dp + x2*( &
+              -3653936055.0_dp + x2*883631595.0_dp)))))))))
          ! If no precalculated value available generate value of function
       CASE DEFAULT
 #ifdef DEBUG_PBASIS
@@ -8618,76 +8489,75 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: i
       REAL (KIND=dp), INTENT(IN) :: x
       REAL (KIND=dp), PARAMETER :: dx = 1d-11
-      REAL (KIND=dp) :: value
+      REAL (KIND=dp) :: value, x2
 
       ! 20 first varphi functions are precalculated
-      ! These are all generated with Maple
+      ! These are all in Horner form with respect to x**2
+      x2 = x*x
       SELECT CASE(i)
 #ifdef DEBUG_PBASIS
       CASE (:1)
          CALL Fatal('PElementBase::varPhi','varPhi not defined for i<2')
 #endif
       CASE (2)
-         value = -SQRT(0.6D1)
+         value = -1.0_dp * SQRT(6.0_dp)
       CASE (3)
-         value = -x * SQRT(0.10D2)
+         value = -1.0_dp * SQRT(10.0_dp) * x
       CASE (4)
-         value = -DBLE(5 * x ** 2 - 1) * SQRT(0.14D2) / 0.4D1
+         value = -1.0_dp/4 * SQRT(14.0_dp) * (-1.0_dp + x2*5.0_dp)
       CASE (5)
-         value = -0.3D1 / 0.4D1 * DBLE(7 * x ** 2 - 3) * DBLE(x) * SQRT(0.2D1)
+         value = -3.0_dp/4 * SQRT(2.0_dp) * x * (-3.0_dp + x2*7.0_dp)
       CASE (6)
-         value = -DBLE(21 * x ** 4 - 14 * x ** 2 + 1) * SQRT(0.22D2) / 0.8D1
+         value = -1.0_dp/8 * SQRT(22.0_dp) * (1.0_dp + x2*(-14.0_dp + x2*21.0_dp))
       CASE (7)
-         value = -DBLE(33 * x ** 4 - 30 * x ** 2 + 5) * DBLE(x) * SQRT(0.26D2) / 0.8D1
+         value = -1.0_dp/8 * SQRT(26.0_dp) * x * (5.0_dp + x2*(-30.0_dp + x2*33.0_dp))
       CASE (8)
-         value = -DBLE(429 * x ** 6 - 495 * x ** 4 + 135 * x ** 2 - 5) &
-              * SQRT(0.30D2) / 0.64D2
+         value = -1.0_dp/64 * SQRT(30.0_dp) * (-5.0_dp + x2*(135.0_dp + x2*( &
+              -495.0_dp + x2*429.0_dp)))
       CASE (9)
-         value = -DBLE(715 * x ** 6 - 1001 * x ** 4 + 385 * x ** 2 - 35) &
-              * DBLE(x) * SQRT(0.34D2) / 0.64D2
+         value = -1.0_dp/64 * SQRT(34.0_dp) * x * (-35.0_dp + x2*(385.0_dp + x2*( &
+              -1001.0_dp + x2*715.0_dp)))
       CASE (10)
-         value = -DBLE(2431 * x ** 8 - 4004 * x ** 6 + 2002 * x ** 4 - 308 &
-              * x ** 2 + 7) * SQRT(0.38D2) / 0.128D3
+         value = -1.0_dp/128 * SQRT(38.0_dp) * (7.0_dp + x2*(-308.0_dp + x2*(2002.0_dp + x2*( &
+              -4004.0_dp + x2*2431.0_dp))))
       CASE (11)
-         value = -DBLE(4199 * x ** 8 - 7956 * x ** 6 + 4914 * x ** 4 - 1092 &
-              * x ** 2 + 63) * DBLE(x) * SQRT(0.42D2) / 0.128D3
+         value = -1.0_dp/128 * SQRT(42.0_dp) * x * (63.0_dp + x2*(-1092.0_dp + x2*( &
+              4914.0_dp + x2*(-7956.0_dp + x2*4199.0_dp))))
       CASE (12)
-         value = -DBLE(29393 * x ** 10 - 62985 * x ** 8 + 46410 * x ** 6 - &
-              13650 * x ** 4 + 1365 * x ** 2 - 21) * SQRT(0.46D2) / 0.512D3
+         value = -1.0_dp/512 * SQRT(46.0_dp) * (-21.0_dp + x2*(1365.0_dp + x2*(-13650.0_dp + x2*( &
+              46410.0_dp + x2*(-62985.0_dp + x2*29393.0_dp)))))
       CASE (13)
-         value = -0.5D1 / 0.512D3 * DBLE(52003D0 * x ** 10 - 124355D0 * x ** 8 &
-              + 106590D0 * x ** 6 - 39270D0 * x ** 4 + 5775 * x ** 2 - 231) * &
-              DBLE(x) * SQRT(0.2D1)
+         value = -5.0_dp/512 * SQRT(2.0_dp) * x * (-231.0_dp + x2*(5775.0_dp + x2*( &
+              -39270.0_dp + x2*(106590.0_dp + x2*(-124355.0_dp + x2*52003.0_dp)))))
       CASE (14)
-         value = -0.3D1 / 0.1024D4 * DBLE(185725D0 * x ** 12 - 490314D0 * x ** &
-              10 + 479655D0 * x ** 8 - 213180D0 * x ** 6 + 42075 * x ** 4 - 2970 &
-              * x** 2 + 33) * SQRT(0.6D1)
+         value = -3.0_dp/1024 * SQRT(6.0_dp) * (33.0_dp + x2*(-2970.0_dp + x2*(42075.0_dp + x2*( &
+              -213180.0_dp + x2*(479655.0_dp + x2*(-490314.0_dp + x2*185725.0_dp))))))
       CASE (15)
-         value = -DBLE(334305D0 * x ** 12 - 965770D0 * x ** 10 + 1062347D0 * x ** &
-              8 - 554268D0 * x ** 6 + 138567D0 * x ** 4 - 14586 * x ** 2 + 429) * &
-              DBLE(x) * SQRT(0.58D2) / 0.1024D4
+         value = -1.0_dp/1024 * SQRT(58.0_dp) * x * (429.0_dp + x2*(-14586.0_dp + x2*( &
+              138567.0_dp + x2*(-554268.0_dp + x2*(1062347.0_dp + x2*( &
+              -965770.0_dp + x2*334305.0_dp))))))
       CASE (16)
-         value = -DBLE(9694845D0 * x ** 14 - 30421755D0 * x ** 12 + 37182145D0 * &
-              x ** 10 - 22309287D0 * x ** 8 + 6789783D0 * x ** 6 - 969969D0 * x ** 4 + &
-              51051D0 * x ** 2 - 429) * SQRT(0.62D2) / 0.16384D5
+         value = -1.0_dp/16384 * SQRT(62.0_dp) * (-429.0_dp + x2*(51051.0_dp + x2*( &
+              -969969.0_dp + x2*(6789783.0_dp + x2*(-22309287.0_dp + x2*(37182145.0_dp + x2*( &
+              -30421755.0_dp + x2*9694845.0_dp)))))))
       CASE (17)
-         value = -DBLE(17678835D0 * x ** 14 - 59879925D0 * x ** 12 + 80528175D0 * &
-              x ** 10 - 54679625D0 * x ** 8 + 19684665D0 * x ** 6 - 3594591D0 * x ** 4 &
-              + 285285D0 * x ** 2 - 6435) * dble(x) * SQRT(0.66D2) / 0.16384D5
+         value = -1.0_dp/16384 * SQRT(66.0_dp) * x * (-6435.0_dp + x2*(285285.0_dp + x2*( &
+              -3594591.0_dp + x2*(19684665.0_dp + x2*(-54679625.0_dp + x2*(80528175.0_dp + x2*( &
+              -59879925.0_dp + x2*17678835.0_dp)))))))
       CASE (18)
-         value = -DBLE(64822395D0 * x ** 16 - 235717800D0 * x ** 14 + 345972900D0 * &
-              x ** 12 - 262462200D0 * x ** 10 + 109359250D0 * x ** 8 - 24496472 * &
-              x ** 6 + 2662660D0 * x ** 4 - 108680 * x ** 2 + 715) * SQRT(0.70D2) / 0.32768D5
+         value = -1.0_dp/32768 * SQRT(70.0_dp) * (715.0_dp + x2*(-108680.0_dp + x2*( &
+              2662660.0_dp + x2*(-24496472.0_dp + x2*(109359250.0_dp + x2*(-262462200.0_dp + x2*( &
+              345972900.0_dp + x2*(-235717800.0_dp + x2*64822395.0_dp))))))))
       CASE (19)
-         value = -DBLE(119409675D0 * x ** 16 - 463991880D0 * x ** 14 + 738168900D0 &
-              * x ** 12 - 619109400D0 * x ** 10 + 293543250D0 * x ** 8 - 78278200D0 * &
-              x ** 6 + 10958948D0 * x ** 4 - 680680D0 * x ** 2 + 12155) * DBLE(x) * &
-              SQRT(0.74D2) / 0.32768D5
+         value = -1.0_dp/32768 * SQRT(74.0_dp) * x * (12155.0_dp + x2*(-680680.0_dp + x2*( &
+              10958948.0_dp + x2*(-78278200.0_dp + x2*(293543250.0_dp + x2*( &
+              -619109400.0_dp + x2*(738168900.0_dp + x2*( &
+              -463991880.0_dp + x2*119409675.0_dp))))))))
       CASE (20)
-         value = -DBLE(883631595D0 * x ** 18 - 3653936055D0 * x ** 16 + 6263890380D0 &
-              * x ** 14 - 5757717420D0 * x ** 12 + 3064591530D0 * x ** 10 - 951080130D0 &
-              * x ** 8 + 164384220D0 * x ** 6 - 14090076D0 * x ** 4 + 459459 * &
-              x ** 2 - 2431) * SQRT(0.78D2) / 0.131072D6
+         value = -1.0_dp/131072 * SQRT(78.0_dp) * (-2431.0_dp + x2*(459459.0_dp + x2*( &
+              -14090076.0_dp + x2*(164384220.0_dp + x2*(-951080130.0_dp + x2*( &
+              3064591530.0_dp + x2*(-5757717420.0_dp + x2*(6263890380.0_dp + x2*( &
+              -3653936055.0_dp + x2*883631595.0_dp)))))))))
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
          IF (x==1 .OR. x==-1) THEN
@@ -8727,9 +8597,10 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: i
       REAL (KIND=dp), INTENT(IN) :: x
       REAL (KIND=dp), PARAMETER :: dx = 0.001_dp !1E-10
-      REAL (KIND=dp) :: value, vp, vm
+      REAL (KIND=dp) :: value, vp, vm, x2
 
       !
+      x2 = x*x
       SELECT CASE(i)
 #ifdef DEBUG_PBASIS
       CASE (:1)
@@ -8738,75 +8609,59 @@ MODULE PElementBase
       CASE (2)
          value = 0
       CASE (3)
-         value = -SQRT(0.10D2)
+         value = -1.0_dp * SQRT(10.0_dp)
       CASE (4)
-         value = -0.5D1 / 0.2D1 * x * SQRT(0.14D2)
+         value = -5.0_dp/2 * SQRT(14.0_dp) * x
       CASE (5)
-         value = -0.63D2 / 0.4D1 * x ** 2 * SQRT(0.2D1) + 0.9D1 / 0.4D1 * SQRT(0.2D1)
+         value = -9.0_dp/4 * SQRT(2.0_dp) * (-1.0_dp + x2*7.0_dp)
       CASE (6)
-         value = -0.7D1 / 0.2D1 * DBLE(x) * DBLE(3 * x ** 2 - 1) * SQRT(0.22D2)
+         value = -7.0_dp/2 * SQRT(22.0_dp) * x * (-1.0_dp + x2*3.0_dp)
       CASE (7)
-         value = -0.165D3 / 0.8D1 * x ** 4 * SQRT(0.26D2) + 0.45D2 / 0.4D1 * &
-              x ** 2 * SQRT(0.26D2) - 0.5D1 / 0.8D1 * SQRT(0.26D2)
+         value = -5.0_dp/8 * SQRT(26.0_dp) * (1.0_dp + x2*(-18.0_dp + x2*33.0_dp))
       CASE (8)
-         value = -0.9D1 / 0.32D2 * DBLE(x) * DBLE(143 * x ** 4 - 110 * x **2 + 15) &
-              * SQRT(0.30D2)
+         value = -9.0_dp/32 * SQRT(30.0_dp) * x * (15.0_dp + x2*(-110.0_dp + x2*143.0_dp))
       CASE (9)
-         value = -0.5005D4 / 0.64D2 * x ** 6 * SQRT(0.34D2) + 0.5005D4 / 0.64D2 * &
-              x ** 4 * SQRT(0.34D2) - 0.1155D4 / 0.64D2 * x ** 2 * SQRT(0.34D2) + 0.35D2 &
-              / 0.64D2 * SQRT(0.34D2)
+         value = -35.0_dp/64 * SQRT(34.0_dp) * (-1.0_dp + x2*(33.0_dp + x2*( &
+              -143.0_dp + x2*143.0_dp)))
       CASE (10)
-         value = -0.11D2 / 0.16D2 * DBLE(x) * DBLE(221 * x ** 6 - 273 * x ** 4 &
-              + 91 * x ** 2 - 7) * SQRT(0.38D2)
+         value = -11.0_dp/16 * SQRT(38.0_dp) * x * (-7.0_dp + x2*(91.0_dp + x2*( &
+              -273.0_dp + x2*221.0_dp)))
       CASE (11)
-         value = -0.37791D5 / 0.128D3 * x ** 8 * SQRT(0.42D2) + 0.13923D5 / &
-              0.32D2 * x ** 6 * SQRT(0.42D2) - 0.12285D5 / 0.64D2 * x ** 4 * SQRT(0.42D2) &
-              + 0.819D3 / 0.32D2 * x ** 2 * SQRT(0.42D2) - 0.63D2 / 0.128D3 * SQRT(0.42D2)
+         value = -9.0_dp/128 * SQRT(42.0_dp) * (7.0_dp + x2*(-364.0_dp + x2*(2730.0_dp + x2*( &
+              -6188.0_dp + x2*4199.0_dp))))
       CASE (12)
-         value = -0.65D2 / 0.256D3 * DBLE(x) * DBLE(2261 * x ** 8 - 3876 * &
-              x ** 6 + 2142 * x ** 4 - 420 * x ** 2 + 21) * SQRT(0.46D2)
+         value = -65.0_dp/256 * SQRT(46.0_dp) * x * (21.0_dp + x2*(-420.0_dp + x2*( &
+              2142.0_dp + x2*(-3876.0_dp + x2*2261.0_dp))))
       CASE (13)
-         value = -0.2860165D7 / 0.512D3 * x ** 10 * SQRT(0.2D1) + 0.5595975D7 &
-              / 0.512D3 * x ** 8 * SQRT(0.2D1) - 0.1865325D7 / 0.256D3 * x **6 * &
-              SQRT(0.2D1) + 0.490875D6 / 0.256D3 * x ** 4 * SQRT(0.2D1) - 0.86625D5 &
-              / 0.512D3 * x ** 2 * SQRT(0.2D1) + 0.1155D4 / 0.512D3 * SQRT(0.2D1)
+         value = -385.0_dp/512 * SQRT(2.0_dp) * (-3.0_dp + x2*(225.0_dp + x2*(-2550.0_dp + x2*( &
+              9690.0_dp + x2*(-14535.0_dp + x2*7429.0_dp)))))
       CASE (14)
-         value = -0.45D2 / 0.256D3 * DBLE(x) * DBLE(37145 * x ** 10 - 81719* &
-              x ** 8 + 63954 * x ** 6 - 21318 * x ** 4 + 2805 * x ** 2 - 99) * SQRT(0.6D1)
+         value = -45.0_dp/256 * SQRT(6.0_dp) * x * (-99.0_dp + x2*(2805.0_dp + x2*( &
+              -21318.0_dp + x2*(63954.0_dp + x2*(-81719.0_dp + x2*37145.0_dp)))))
       CASE (15)
-         value = -0.4345965D7 / 0.1024D4 * x ** 12 * SQRT(0.58D2) + 0.5311735D7 &
-              / 0.512D3 * x ** 10 * SQRT(0.58D2) - 0.9561123D7 / 0.1024D4 * x ** 8 * &
-              SQRT(0.58D2) + 0.969969D6 / 0.256D3 * x ** 6 * SQRT(0.58D2) - 0.692835D6 &
-              / 0.1024D4 * x ** 4 * SQRT(0.58D2) + 0.21879D5 / 0.512D3 * x ** 2 * &
-              SQRT(0.58D2) - 0.429D3 / 0.1024D4 * SQRT(0.58D2)
+         value = -13.0_dp/1024 * SQRT(58.0_dp) * (33.0_dp + x2*(-3366.0_dp + x2*( &
+              53295.0_dp + x2*(-298452.0_dp + x2*(735471.0_dp + x2*( &
+              -817190.0_dp + x2*334305.0_dp))))))
       CASE (16)
-         value = -0.119D3 / 0.8192D4 * DBLE(x) * DBLE(570285D0 * x ** 12 - 1533870D0 * &
-              x ** 10 + 1562275D0 * x ** 8 - 749892D0 * x ** 6 + 171171 * x ** 4 - 16302 * &
-              x ** 2 + 429) * SQRT(0.62D2)
+         value = -119.0_dp/8192 * SQRT(62.0_dp) * x * (429.0_dp + x2*(-16302.0_dp + x2*( &
+              171171.0_dp + x2*(-749892.0_dp + x2*(1562275.0_dp + x2*( &
+              -1533870.0_dp + x2*570285.0_dp))))))
       CASE (17)
-         value = -0.265182525D9 / 0.16384D5 * x ** 14 * SQRT(0.66D2) + 0.778439025D9 &
-              / 0.16384D5 * x ** 12 * SQRT(0.66D2) - 0.885809925D9 / 0.16384D5 * &
-              x ** 10 * SQRT(0.66D2) + 0.492116625D9 / 0.16384D5 * x ** 8 * SQRT(0.66D2) - &
-              0.137792655D9 / 0.16384D5 * x ** 6 * SQRT(0.66D2) + 0.17972955D8 / 0.16384D5 * &
-              x ** 4 * SQRT(0.66D2) - 0.855855D6 / 0.16384D5 * x ** 2 * SQRT(0.66D2) + &
-              0.6435D4 / 0.16384D5 * SQRT(0.66D2)
+         value = -45.0_dp/16384 * SQRT(66.0_dp) * (-143.0_dp + x2*(19019.0_dp + x2*( &
+              -399399.0_dp + x2*(3062059.0_dp + x2*(-10935925.0_dp + x2*(19684665.0_dp + x2*( &
+              -17298645.0_dp + x2*5892945.0_dp)))))))
       CASE (18)
-         value = -0.19D2 / 0.2048D4 * DBLE(x) * DBLE(3411705D0 * x ** 14 - 10855425D0 * &
-              x ** 12 + 13656825D0 * x ** 10 - 8633625D0 * x ** 8 + 2877875D0 * x ** 6 - &
-              483483D0 * x ** 4 + 35035 * x ** 2 - 715) * SQRT(0.70D2)
+         value = -19.0_dp/2048 * SQRT(70.0_dp) * x * (-715.0_dp + x2*(35035.0_dp + x2*( &
+              -483483.0_dp + x2*(2877875.0_dp + x2*(-8633625.0_dp + x2*(13656825.0_dp + x2*( &
+              -10855425.0_dp + x2*3411705.0_dp)))))))
       CASE (19)
-         value = -0.2029964475D10 / 0.32768D5 * x ** 16 * SQRT(0.74D2) + 0.869984775D9 &
-              / 0.4096D4 * x ** 14 * SQRT(0.74D2) - 0.2399048925D10 &
-              / 0.8192D4 * x ** 12 * SQRT(0.74D2) + 0.851275425D9 / 0.4096D4 * x** 10 * &
-              SQRT(0.74D2) - 0.1320944625D10 / 0.16384D5 * x ** 8 * SQRT(0.74D2) + &
-              0.68493425D8 / 0.4096D4 * x ** 6 * SQRT(0.74D2) - 0.13698685D8 / 0.8192D4 * &
-              x ** 4 * SQRT(0.74D2) + 0.255255D6 / 0.4096D4 * x ** 2 * SQRT(0.74D2) - &
-              0.12155D5 / 0.32768D5 * SQRT(0.74D2)
+         value = -85.0_dp/32768 * SQRT(74.0_dp) * (143.0_dp + x2*(-24024.0_dp + x2*( &
+              644644.0_dp + x2*(-6446440.0_dp + x2*(31081050.0_dp + x2*(-80120040.0_dp + x2*( &
+              112896420.0_dp + x2*(-81880920.0_dp + x2*23881935.0_dp))))))))
       CASE (20)
-         value = -0.63D2 / 0.65536D5 * DBLE(x) * DBLE(126233085D0 * x ** 16 - &
-              463991880D0 * x ** 14 + 695987820D0 * x ** 12 - 548354040D0 * x ** 10 + &
-              243221550D0 * x ** 8 - 60386040D0 * x ** 6 + 7827820D0 * x ** 4 - 447304D0 * &
-              x ** 2 + 7293) * SQRT(0.78D2)
+         value = -63.0_dp/65536 * SQRT(78.0_dp) * x * (7293.0_dp + x2*(-447304.0_dp + x2*( &
+              7827820.0_dp + x2*(-60386040.0_dp + x2*(243221550.0_dp + x2*(-548354040.0_dp + x2*( &
+              695987820.0_dp + x2*(-463991880.0_dp + x2*126233085.0_dp))))))))
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
          IF (x==1 .OR. x==-1) THEN
@@ -8846,10 +8701,11 @@ MODULE PElementBase
 
       INTEGER, INTENT(IN) :: i
       REAL (KIND=dp), INTENT(IN) :: x
-      REAL (KIND=dp) :: value, vp, vm
+      REAL (KIND=dp) :: value, vp, vm, x2
       REAL (KIND=dp), PARAMETER :: dx = 0.001_dp !1E-10
 
       !
+      x2 = x*x
       SELECT CASE(i)
 #ifdef DEBUG_PBASIS
       CASE (:1)
@@ -8860,69 +8716,55 @@ MODULE PElementBase
       CASE (3)
          value = 0
       CASE (4)
-         value = -0.5D1 / 0.2D1 * SQRT(0.14D2)
+         value = -5.0_dp/2 * SQRT(14.0_dp)
       CASE (5)
-         value = -0.63D2 / 0.4D1 * 2*x * SQRT(0.2D1)
+         value = -63.0_dp/2 * SQRT(2.0_dp) * x
       CASE (6)
-         value = -0.7D1 / 0.2D1 * (3 * 3*x ** 2 - 1) * SQRT(0.22D2)
+         value = -7.0_dp/2 * SQRT(22.0_dp) * (-1.0_dp + x2*9.0_dp)
       CASE (7)
-         value = -0.165D3 / 0.8D1 * 4*x**3 * SQRT(0.26D2) + 0.45D2 / 0.4D1 * &
-              2*x * SQRT(0.26D2)
+         value = -15.0_dp/2 * SQRT(26.0_dp) * x * (-3.0_dp + x2*11.0_dp)
       CASE (8)
-         value = -0.9D1 / 0.32D2 * (143 * 5*x**4 - 3*110*x**2 + 15) * SQRT(0.30D2)
+         value = -45.0_dp/32 * SQRT(30.0_dp) * (3.0_dp + x2*(-66.0_dp + x2*143.0_dp))
       CASE (9)
-         value = -0.5005D4 / 0.64D2 * 6*x**5 * SQRT(0.34D2) + 0.5005D4 / 0.64D2 * &
-              4*x**3 * SQRT(0.34D2) - 0.1155D4 / 0.64D2 * 2*x*SQRT(0.34D2)
+         value = -385.0_dp/32 * SQRT(34.0_dp) * x * (3.0_dp + x2*(-26.0_dp + x2*39.0_dp))
       CASE (10)
-         value = -0.11D2 / 0.16D2 * (221 * 7*x* 6 - 273*5*x**4 &
-              + 91 * 3*x**2 - 7) * SQRT(0.38D2)
+         value = -77.0_dp/16 * SQRT(38.0_dp) * (-1.0_dp + x2*(39.0_dp + x2*( &
+              -195.0_dp + x2*221.0_dp)))
       CASE (11)
-         value = -0.37791D5 / 0.128D3 * 8*x**7 * SQRT(0.42D2) + 0.13923D5 / &
-              0.32D2 * 6*x**5 * SQRT(0.42D2) - 0.12285D5 / 0.64D2 * 4*x**3 * SQRT(0.42D2) &
-              + 0.819D3 / 0.32D2 * 2*x * SQRT(0.42D2)
+         value = -117.0_dp/16 * SQRT(42.0_dp) * x * (-7.0_dp + x2*(105.0_dp + x2*( &
+              -357.0_dp + x2*323.0_dp)))
       CASE (12)
-         value = -0.65D2 / 0.256D3 * (2261 * 9*x**8 - 3876 * &
-              7*x**6 + 2142*5*x**4 - 420 * 3*x**2 + 21) * SQRT(0.46D2)
+         value = -1365.0_dp/256 * SQRT(46.0_dp) * (1.0_dp + x2*(-60.0_dp + x2*(510.0_dp + x2*( &
+              -1292.0_dp + x2*969.0_dp))))
       CASE (13)
-         value = -0.2860165D7 / 0.512D3 * 10*x**9 * SQRT(0.2D1) + 0.5595975D7 &
-              / 0.512D3 * 8*x**7 * SQRT(0.2D1) - 0.1865325D7 / 0.256D3 * 6*x**5 * &
-              SQRT(0.2D1) + 0.490875D6 / 0.256D3 * 4*x**3 * SQRT(0.2D1) - 0.86625D5 &
-              / 0.512D3 * 2*x * SQRT(0.2D1)
+         value = -1925.0_dp/256 * SQRT(2.0_dp) * x * (45.0_dp + x2*(-1020.0_dp + x2*( &
+              5814.0_dp + x2*(-11628.0_dp + x2*7429.0_dp))))
       CASE (14)
-         value = -0.45D2 / 0.256D3 * (37145 * 11*x**10 - 81719* &
-              9*x ** 8 + 63954 * 7*x ** 6 - 21318 * 5*x ** 4 + 2805 * 3*x ** 2 - 99) * SQRT(0.6D1)
+         value = -495.0_dp/256 * SQRT(6.0_dp) * (-9.0_dp + x2*(765.0_dp + x2*(-9690.0_dp + x2*( &
+              40698.0_dp + x2*(-66861.0_dp + x2*37145.0_dp)))))
       CASE (15)
-         value = -0.4345965D7 / 0.1024D4 * 12*x ** 11 * SQRT(0.58D2) + 0.5311735D7 &
-              / 0.512D3 * 10*x ** 9 * SQRT(0.58D2) - 0.9561123D7 / 0.1024D4 * 8*x ** 7 * &
-              SQRT(0.58D2) + 0.969969D6 / 0.256D3 * 6*x ** 5 * SQRT(0.58D2) - 0.692835D6 &
-              / 0.1024D4 * 4*x ** 3 * SQRT(0.58D2) + 0.21879D5 / 0.512D3 * 2*x * &
-              SQRT(0.58D2)
+         value = -221.0_dp/256 * SQRT(58.0_dp) * x * (-99.0_dp + x2*(3135.0_dp + x2*( &
+              -26334.0_dp + x2*(86526.0_dp + x2*(-120175.0_dp + x2*58995.0_dp)))))
       CASE (16)
-         value = -0.119D3 / 0.8192D4 * (570285D0 * 13*x ** 12 - 1533870D0 * &
-              11*x ** 10 + 1562275D0 * 9*x ** 8 - 749892D0 * 7*x ** 6 + 171171 * 5*x ** 4 - 16302 * &
-              3*x ** 2 + 429) * SQRT(0.62D2)
+         value = -4641.0_dp/8192 * SQRT(62.0_dp) * (11.0_dp + x2*(-1254.0_dp + x2*( &
+              21945.0_dp + x2*(-134596.0_dp + x2*(360525.0_dp + x2*( &
+              -432630.0_dp + x2*190095.0_dp))))))
       CASE (17)
-         value = -0.265182525D9 / 0.16384D5 * 14*x ** 13 * SQRT(0.66D2) + 0.778439025D9 &
-              / 0.16384D5 * 12*x ** 11 * SQRT(0.66D2) - 0.885809925D9 / 0.16384D5 * &
-              10*x ** 9 * SQRT(0.66D2) + 0.492116625D9 / 0.16384D5 * 8*x ** 7 * SQRT(0.66D2) - &
-              0.137792655D9 / 0.16384D5 * 6*x ** 5 * SQRT(0.66D2) + 0.17972955D8 / 0.16384D5 * &
-              4*x ** 3 * SQRT(0.66D2) - 0.855855D6 / 0.16384D5 * 2*x * SQRT(0.66D2)
+         value = -5985.0_dp/8192 * SQRT(66.0_dp) * x * (143.0_dp + x2*(-6006.0_dp + x2*( &
+              69069.0_dp + x2*(-328900.0_dp + x2*(740025.0_dp + x2*( &
+              -780390.0_dp + x2*310155.0_dp))))))
       CASE (18)
-         value = -0.19D2 / 0.2048D4 * (3411705D0 * 15*x ** 14 - 10855425D0 * &
-              13*x ** 12 + 13656825D0 * 11*x ** 10 - 8633625D0 * 9*x ** 8 + 2877875D0 * 7*x ** 6 - &
-              483483D0 * 5*x ** 4 + 35035 * 3*x ** 2 - 715) * SQRT(0.70D2)
+         value = -95.0_dp/2048 * SQRT(70.0_dp) * (-143.0_dp + x2*(21021.0_dp + x2*( &
+              -483483.0_dp + x2*(4029025.0_dp + x2*(-15540525.0_dp + x2*(30045015.0_dp + x2*( &
+              -28224105.0_dp + x2*10235115.0_dp)))))))
       CASE (19)
-         value = -0.2029964475D10 / 0.32768D5 * 16*x ** 15 * SQRT(0.74D2) + 0.869984775D9 &
-              / 0.4096D4 * 14*x ** 13 * SQRT(0.74D2) - 0.2399048925D10 &
-              / 0.8192D4 * 12*x ** 11 * SQRT(0.74D2) + 0.851275425D9 / 0.4096D4 * 10*x** 9 * &
-              SQRT(0.74D2) - 0.1320944625D10 / 0.16384D5 * 8*x ** 7 * SQRT(0.74D2) + &
-              0.68493425D8 / 0.4096D4 * 6*x ** 5 * SQRT(0.74D2) - 0.13698685D8 / 0.8192D4 * &
-              4*x ** 3 * SQRT(0.74D2) + 0.255255D6 / 0.4096D4 * 2*x * SQRT(0.74D2)
+         value = -595.0_dp/2048 * SQRT(74.0_dp) * x * (-429.0_dp + x2*(23023.0_dp + x2*( &
+              -345345.0_dp + x2*(2220075.0_dp + x2*(-7153575.0_dp + x2*(12096045.0_dp + x2*( &
+              -10235115.0_dp + x2*3411705.0_dp)))))))
       CASE (20)
-         value = -0.63D2 / 0.65536D5 * (126233085D0 * 17*x ** 16 - &
-              463991880D0 * 15*x ** 14 + 695987820D0 * 13*x ** 12 - 548354040D0 * 11*x ** 10 + &
-              243221550D0 * 9*x ** 8 - 60386040D0 * 7*x ** 6 + 7827820D0 * 5*x ** 4 - 447304D0 * &
-              3*x ** 2 + 7293) * SQRT(0.78D2)
+         value = -11781.0_dp/65536 * SQRT(78.0_dp) * (39.0_dp + x2*(-7176.0_dp + x2*( &
+              209300.0_dp + x2*(-2260440.0_dp + x2*(11705850.0_dp + x2*(-32256120.0_dp + x2*( &
+              48384180.0_dp + x2*(-37218600.0_dp + x2*11475735.0_dp))))))))
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
          error stop ' ddvarphi > 20 ?'
@@ -8974,14 +8816,15 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: l
       REAL (KIND=dp), INTENT(IN) :: x
       ! Return value
-      REAL (KIND=dp) :: value
+      REAL (KIND=dp) :: value, x2
 
       ! Internal variables
       REAL (KIND=dp) :: P_l_1, P_l, PT
       INTEGER :: k
 
       ! First 20 Legendre polynomials are precalculated. These are
-      ! all generated with Maple
+      ! all in Horner form with respect to x**2
+      x2 = x*x
       SELECT CASE (l)
 #ifdef DEBUG_PBASIS
       CASE (:-1)
@@ -8992,84 +8835,66 @@ MODULE PElementBase
       CASE (1)
          value = x
       CASE (2)
-         value = -0.1D1 / 0.2D1 + 0.3D1 / 0.2D1 * x ** 2
+         value = 1.0_dp/2 * (-1.0_dp + x2*3.0_dp)
       CASE (3)
-         value = 0.5D1 / 0.2D1 * x ** 3 - 0.3D1 / 0.2D1 * x
+         value = 1.0_dp/2 * x * (-3.0_dp + x2*5.0_dp)
       CASE (4)
-         value = 0.3D1 / 0.8D1 + 0.35D2 / 0.8D1 * x ** 4 - 0.15D2 / 0.4D1 * x ** 2
+         value = 1.0_dp/8 * (3.0_dp + x2*(-30.0_dp + x2*35.0_dp))
       CASE (5)
-         value = 0.63D2 / 0.8D1 * x ** 5 - 0.35D2 / 0.4D1 * x ** 3 + 0.15D2 / 0.8D1 * x
+         value = 1.0_dp/8 * x * (15.0_dp + x2*(-70.0_dp + x2*63.0_dp))
       CASE (6)
-         value = -0.5D1 / 0.16D2 + 0.231D3 / 0.16D2 * x ** 6 - 0.315D3 / 0.16D2 * &
-              x ** 4 + 0.105D3 / 0.16D2 * x ** 2
+         value = 1.0_dp/16 * (-5.0_dp + x2*(105.0_dp + x2*(-315.0_dp + x2*231.0_dp)))
       CASE (7)
-         value = 0.429D3 / 0.16D2 * x ** 7 - 0.693D3 / 0.16D2 * x ** 5 + 0.315D3 / &
-              0.16D2 * x ** 3 - 0.35D2 / 0.16D2 * x
+         value = 1.0_dp/16 * x * (-35.0_dp + x2*(315.0_dp + x2*(-693.0_dp + x2*429.0_dp)))
       CASE (8)
-         value = 0.35D2 / 0.128D3 + 0.6435D4 / 0.128D3 * x ** 8 - 0.3003D4 &
-              / 0.32D2 * x ** 6 + 0.3465D4 / 0.64D2 * x ** 4 - 0.315D3 / 0.32D2 * x ** 2
+         value = 1.0_dp/128 * (35.0_dp + x2*(-1260.0_dp + x2*(6930.0_dp + x2*( &
+              -12012.0_dp + x2*6435.0_dp))))
       CASE (9)
-         value = 0.12155D5 / 0.128D3 * x ** 9 - 0.6435D4 / 0.32D2 * x ** 7 + &
-              0.9009D4 / 0.64D2 * x ** 5 - 0.1155D4 / 0.32D2 * x ** 3 + 0.315D3 / 0.128D3 * x
+         value = 1.0_dp/128 * x * (315.0_dp + x2*(-4620.0_dp + x2*(18018.0_dp + x2*( &
+              -25740.0_dp + x2*12155.0_dp))))
       CASE (10)
-         value = -0.63D2 / 0.256D3 + 0.46189D5 / 0.256D3 * x ** 10 - 0.109395D6 / &
-              0.256D3 * x ** 8 + 0.45045D5 / 0.128D3 * x ** 6 - 0.15015D5/ 0.128D3 * &
-              x ** 4 + 0.3465D4 / 0.256D3 * x ** 2
+         value = 1.0_dp/256 * (-63.0_dp + x2*(3465.0_dp + x2*(-30030.0_dp + x2*(90090.0_dp + x2*( &
+              -109395.0_dp + x2*46189.0_dp)))))
       CASE (11)
-         value = 0.88179D5 / 0.256D3 * x ** 11 - 0.230945D6 / 0.256D3 * x ** 9 + &
-              0.109395D6 / 0.128D3 * x ** 7 - 0.45045D5 / 0.128D3 * x ** 5 + 0.15015D5 / &
-              0.256D3 * x ** 3 - 0.693D3 / 0.256D3 * x
+         value = 1.0_dp/256 * x * (-693.0_dp + x2*(15015.0_dp + x2*(-90090.0_dp + x2*( &
+              218790.0_dp + x2*(-230945.0_dp + x2*88179.0_dp)))))
       CASE (12)
-         value = 0.231D3 / 0.1024D4 + 0.676039D6 / 0.1024D4 * x ** 12 - 0.969969D6 / &
-              0.512D3 * x ** 10 + 0.2078505D7 / 0.1024D4 * x ** 8 - 0.255255D6 / 0.256D3 * &
-              x ** 6 + 0.225225D6 / 0.1024D4 * x ** 4 - 0.9009D4 / 0.512D3 * x ** 2
+         value = 1.0_dp/1024 * (231.0_dp + x2*(-18018.0_dp + x2*(225225.0_dp + x2*( &
+              -1021020.0_dp + x2*(2078505.0_dp + x2*(-1939938.0_dp + x2*676039.0_dp))))))
       CASE (13)
-         value = 0.1300075D7 / 0.1024D4 * x ** 13 - 0.2028117D7 / 0.512D3 * x ** 11 + &
-              0.4849845D7 / 0.1024D4 * x ** 9 - 0.692835D6 / 0.256D3 * x ** 7 + 0.765765D6 / &
-              0.1024D4 * x ** 5 - 0.45045D5 / 0.512D3 * x ** 3 + 0.3003D4 / 0.1024D4 * x
+         value = 1.0_dp/1024 * x * (3003.0_dp + x2*(-90090.0_dp + x2*(765765.0_dp + x2*( &
+              -2771340.0_dp + x2*(4849845.0_dp + x2*(-4056234.0_dp + x2*1300075.0_dp))))))
       CASE (14)
-         value = -0.429D3 / 0.2048D4 + 0.5014575D7 / 0.2048D4 * x ** 14 - 0.16900975D8 / &
-              0.2048D4 * x ** 12 + 0.22309287D8 / 0.2048D4 * x ** 10 - 0.14549535D8 / 0.2048D4 * &
-              x ** 8 + 0.4849845D7 / 0.2048D4 * x ** 6 - 0.765765D6 / 0.2048D4 * x ** 4 + &
-              0.45045D5 / 0.2048D4 * x ** 2
+         value = 1.0_dp/2048 * (-429.0_dp + x2*(45045.0_dp + x2*(-765765.0_dp + x2*( &
+              4849845.0_dp + x2*(-14549535.0_dp + x2*(22309287.0_dp + x2*( &
+              -16900975.0_dp + x2*5014575.0_dp)))))))
       CASE (15)
-         value = 0.9694845D7 / 0.2048D4 * x ** 15 - 0.35102025D8 / 0.2048D4 * x ** 13 +&
-              0.50702925D8 / 0.2048D4 * x ** 11 - 0.37182145D8 / 0.2048D4 * x ** 9 + &
-              0.14549535D8 / 0.2048D4 * x ** 7 - 0.2909907D7 / 0.2048D4 * x ** 5 + &
-              0.255255D6 / 0.2048D4 * x ** 3 - 0.6435D4 / 0.2048D4 * x
-      CASE(16)
-         value = 0.6435D4 / 0.32768D5 + 0.300540195D9 / 0.32768D5 * x ** 16  - &
-              0.145422675D9 / 0.4096D4 * x ** 14 + 0.456326325D9 / 0.8192D4 * x ** 12 -&
-              0.185910725D9 / 0.4096D4 * x ** 10 + 0.334639305D9 / 0.16384D5 * x ** 8 - &
-              0.20369349D8 / 0.4096D4 * x ** 6 + 0.4849845D7 / 0.8192D4 * x ** 4 - &
-              0.109395D6 / 0.4096D4 * x ** 2
+         value = 1.0_dp/2048 * x * (-6435.0_dp + x2*(255255.0_dp + x2*(-2909907.0_dp + x2*( &
+              14549535.0_dp + x2*(-37182145.0_dp + x2*(50702925.0_dp + x2*( &
+              -35102025.0_dp + x2*9694845.0_dp)))))))
+      CASE (16)
+         value = 1.0_dp/32768 * (6435.0_dp + x2*(-875160.0_dp + x2*(19399380.0_dp + x2*( &
+              -162954792.0_dp + x2*(669278610.0_dp + x2*(-1487285800.0_dp + x2*( &
+              1825305300.0_dp + x2*(-1163381400.0_dp + x2*300540195.0_dp))))))))
       CASE (17)
-         value = 0.583401555D9 / 0.32768D5 * x ** 17 - 0.300540195D9 / 0.4096D4 *&
-              x ** 15 + 0.1017958725D10 / 0.8192D4 * x ** 13 - 0.456326325D9 / 0.4096D4 *&
-              x ** 11 + 0.929553625D9 / 0.16384D5 * x ** 9 - 0.66927861D8 / 0.4096D4 * &
-              x ** 7 + 0.20369349D8 / 0.8192D4 * x ** 5 - 0.692835D6 / 0.4096D4 * x ** 3 +&
-              0.109395D6 / 0.32768D5 * x
+         value = 1.0_dp/32768 * x * (109395.0_dp + x2*(-5542680.0_dp + x2*(81477396.0_dp + x2*( &
+              -535422888.0_dp + x2*(1859107250.0_dp + x2*(-3650610600.0_dp + x2*( &
+              4071834900.0_dp + x2*(-2404321560.0_dp + x2*583401555.0_dp))))))))
       CASE (18)
-         value = -0.12155D5 / 0.65536D5 + 0.2268783825D10 / 0.65536D5 * x ** 18 - &
-              0.9917826435D10 / 0.65536D5 * x ** 16 + 0.4508102925D10 / 0.16384D5 * &
-              x ** 14 - 0.4411154475D10 / 0.16384D5 * x ** 12 + 0.5019589575D10 / &
-              0.32768D5 * x ** 10 - 0.1673196525D10 / 0.32768D5 * x ** 8 + 0.156165009D9 &
-              / 0.16384D5 * x ** 6 - 0.14549535D8 / 0.16384D5 * x ** 4 + 0.2078505D7 / &
-              0.65536D5 * x ** 2
+         value = 1.0_dp/65536 * (-12155.0_dp + x2*(2078505.0_dp + x2*(-58198140.0_dp + x2*( &
+              624660036.0_dp + x2*(-3346393050.0_dp + x2*(10039179150.0_dp + x2*( &
+              -17644617900.0_dp + x2*(18032411700.0_dp + x2*( &
+              -9917826435.0_dp + x2*2268783825.0_dp)))))))))
       CASE (19)
-         value = 0.4418157975D10 / 0.65536D5 * x ** 19 - 0.20419054425D11 / &
-              0.65536D5 * x ** 17 + 0.9917826435D10 / 0.16384D5 * x ** 15 - &
-              0.10518906825D11 / 0.16384D5 * x ** 13 + 0.13233463425D11 / 0.32768D5 * &
-              x ** 11 - 0.5019589575D10 / 0.32768D5 * x ** 9 + 0.557732175D9 / 0.16384D5 * &
-              x ** 7 - 0.66927861D8 / 0.16384D5 * x ** 5 + 0.14549535D8 / 0.65536D5 * &
-              x ** 3 - 0.230945D6 / 0.65536D5 * x
+         value = 1.0_dp/65536 * x * (-230945.0_dp + x2*(14549535.0_dp + x2*( &
+              -267711444.0_dp + x2*(2230928700.0_dp + x2*(-10039179150.0_dp + x2*( &
+              26466926850.0_dp + x2*(-42075627300.0_dp + x2*(39671305740.0_dp + x2*( &
+              -20419054425.0_dp + x2*4418157975.0_dp)))))))))
       CASE (20)
-         value = 0.46189D5 / 0.262144D6 + 0.34461632205D11 / 0.262144D6 * x ** 20 - &
-              0.83945001525D11 / 0.131072D6 * x ** 18 + 0.347123925225D12 / 0.262144D6 *&
-              x ** 16 - 0.49589132175D11 / 0.32768D5 * x ** 14 + 0.136745788725D12 / &
-              0.131072D6 * x ** 12 - 0.29113619535D11 / 0.65536D5 * x ** 10 + &
-              0.15058768725D11 / 0.131072D6 * x ** 8 - 0.557732175D9 / 0.32768D5 * &
-              x ** 6 + 0.334639305D9 / 0.262144D6 * x ** 4 - 0.4849845D7 / 0.131072D6 * x ** 2
+         value = 1.0_dp/262144 * (46189.0_dp + x2*(-9699690.0_dp + x2*(334639305.0_dp + x2*( &
+              -4461857400.0_dp + x2*(30117537450.0_dp + x2*(-116454478140.0_dp + x2*( &
+              273491577450.0_dp + x2*(-396713057400.0_dp + x2*(347123925225.0_dp + x2*( &
+              -167890003050.0_dp + x2*34461632205.0_dp))))))))))
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
          ! Generate n:th Legendre polynomial
@@ -9127,12 +8952,13 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: l
       REAL (KIND=dp), INTENT(IN) :: x
       ! Return value
-      REAL (KIND=dp) :: value
+      REAL (KIND=dp) :: value, x2
 
       ! Internal variables
       REAL (KIND=dp) :: P_l, dP_l, dPT
       INTEGER :: k
 
+      x2 = x*x
       SELECT CASE(l)
 #ifdef DEBUG_PBASIS
       CASE (:-1)
@@ -9143,83 +8969,63 @@ MODULE PElementBase
       CASE (1)
          value = 1
       CASE (2)
-         value = 3 * x
+         value = 3.0_dp * x
       CASE (3)
-         value = 0.15D2 / 0.2D1 * x ** 2 - 0.3D1 / 0.2D1
+         value = 3.0_dp/2 * (-1.0_dp + x2*5.0_dp)
       CASE (4)
-         value = 0.35D2 / 0.2D1 * x ** 3 - 0.15D2 / 0.2D1 * x
+         value = 5.0_dp/2 * x * (-3.0_dp + x2*7.0_dp)
       CASE (5)
-         value = 0.315D3 / 0.8D1 * x ** 4 - 0.105D3 / 0.4D1 * x ** 2 + 0.15D2 / 0.8D1
+         value = 15.0_dp/8 * (1.0_dp + x2*(-14.0_dp + x2*21.0_dp))
       CASE (6)
-         value = 0.693D3 / 0.8D1 * x ** 5 - 0.315D3 / 0.4D1 * x ** 3 + 0.105D3 &
-              / 0.8D1 * x
+         value = 21.0_dp/8 * x * (5.0_dp + x2*(-30.0_dp + x2*33.0_dp))
       CASE (7)
-         value = 0.3003D4 / 0.16D2 * x ** 6 - 0.3465D4 / 0.16D2 * x ** 4 + &
-              0.945D3 / 0.16D2 * x ** 2 - 0.35D2 / 0.16D2
+         value = 7.0_dp/16 * (-5.0_dp + x2*(135.0_dp + x2*(-495.0_dp + x2*429.0_dp)))
       CASE (8)
-         value = 0.6435D4 / 0.16D2 * x ** 7 - 0.9009D4 / 0.16D2 * x ** 5 + &
-              0.3465D4 / 0.16D2 * x ** 3 - 0.315D3 / 0.16D2 * x
+         value = 9.0_dp/16 * x * (-35.0_dp + x2*(385.0_dp + x2*(-1001.0_dp + x2*715.0_dp)))
       CASE (9)
-         value = 0.109395D6 / 0.128D3 * x ** 8 - 0.45045D5 / 0.32D2 * x ** 6 +&
-              0.45045D5 / 0.64D2 * x ** 4 - 0.3465D4 / 0.32D2 * x ** 2 + 0.315D3 / 0.128D3
+         value = 45.0_dp/128 * (7.0_dp + x2*(-308.0_dp + x2*(2002.0_dp + x2*( &
+              -4004.0_dp + x2*2431.0_dp))))
       CASE (10)
-         value = 0.230945D6 / 0.128D3 * x ** 9 - 0.109395D6 / 0.32D2 * x ** 7 + &
-              0.135135D6 / 0.64D2 * x ** 5 - 0.15015D5 / 0.32D2 * x ** 3 + &
-              0.3465D4 / 0.128D3 * x
+         value = 55.0_dp/128 * x * (63.0_dp + x2*(-1092.0_dp + x2*(4914.0_dp + x2*( &
+              -7956.0_dp + x2*4199.0_dp))))
       CASE (11)
-         value = 0.969969D6 / 0.256D3 * x ** 10 - 0.2078505D7 / 0.256D3 * x ** 8 +&
-              0.765765D6 / 0.128D3 * x ** 6 - 0.225225D6 / 0.128D3 * x ** 4 + 0.45045D5 / &
-              0.256D3 * x ** 2 - 0.693D3 / 0.256D3
+         value = 33.0_dp/256 * (-21.0_dp + x2*(1365.0_dp + x2*(-13650.0_dp + x2*( &
+              46410.0_dp + x2*(-62985.0_dp + x2*29393.0_dp)))))
       CASE (12)
-         value = 0.2028117D7 / 0.256D3 * x ** 11 - 0.4849845D7 / 0.256D3 * x ** 9 + &
-              0.2078505D7 / 0.128D3 * x ** 7 - 0.765765D6 / 0.128D3 * x ** 5 + &
-              0.225225D6 / 0.256D3 * x ** 3 - 0.9009D4 / 0.256D3 * x
+         value = 39.0_dp/256 * x * (-231.0_dp + x2*(5775.0_dp + x2*(-39270.0_dp + x2*( &
+              106590.0_dp + x2*(-124355.0_dp + x2*52003.0_dp)))))
       CASE (13)
-         value = 0.16900975D8 / 0.1024D4 * x ** 12 - 0.22309287D8 / 0.512D3 * &
-              x ** 10 + 0.43648605D8 / 0.1024D4 * x ** 8 - 0.4849845D7 / 0.256D3 * &
-              x ** 6 + 0.3828825D7 / 0.1024D4 * x ** 4 - 0.135135D6 / 0.512D3 * x ** 2 +&
-              0.3003D4 / 0.1024D4
+         value = 91.0_dp/1024 * (33.0_dp + x2*(-2970.0_dp + x2*(42075.0_dp + x2*( &
+              -213180.0_dp + x2*(479655.0_dp + x2*(-490314.0_dp + x2*185725.0_dp))))))
       CASE (14)
-         value = 0.35102025D8 / 0.1024D4 * x ** 13 - 0.50702925D8 / 0.512D3 * &
-              x ** 11 + 0.111546435D9 / 0.1024D4 * x ** 9 - 0.14549535D8 / 0.256D3 * &
-              x ** 7 + 0.14549535D8 / 0.1024D4 * x ** 5 - 0.765765D6 / 0.512D3 * &
-              x ** 3 + 0.45045D5 / 0.1024D4 * x
+         value = 105.0_dp/1024 * x * (429.0_dp + x2*(-14586.0_dp + x2*(138567.0_dp + x2*( &
+              -554268.0_dp + x2*(1062347.0_dp + x2*(-965770.0_dp + x2*334305.0_dp))))))
       CASE (15)
-         value = 0.145422675D9 / 0.2048D4 * x ** 14 - 0.456326325D9 / 0.2048D4 * &
-              x ** 12 + 0.557732175D9 / 0.2048D4 * x ** 10 - 0.334639305D9 / 0.2048D4 * &
-              x ** 8 + 0.101846745D9 / 0.2048D4 * x ** 6 - 0.14549535D8 / 0.2048D4 * &
-              x ** 4 + 0.765765D6 / 0.2048D4 * x ** 2 - 0.6435D4 / 0.2048D4
+         value = 15.0_dp/2048 * (-429.0_dp + x2*(51051.0_dp + x2*(-969969.0_dp + x2*( &
+              6789783.0_dp + x2*(-22309287.0_dp + x2*(37182145.0_dp + x2*( &
+              -30421755.0_dp + x2*9694845.0_dp)))))))
       CASE (16)
-         value = 0.300540195D9 / 0.2048D4 * x ** 15 - 0.1017958725D10 / 0.2048D4 * &
-              x ** 13 + 0.1368978975D10 / 0.2048D4 * x ** 11 - 0.929553625D9 / 0.2048D4 * &
-              x ** 9 + 0.334639305D9 / 0.2048D4 * x ** 7 - 0.61108047D8 / 0.2048D4 * &
-              x ** 5 + 0.4849845D7 / 0.2048D4 * x ** 3 - 0.109395D6 / 0.2048D4 * x
+         value = 17.0_dp/2048 * x * (-6435.0_dp + x2*(285285.0_dp + x2*(-3594591.0_dp + x2*( &
+              19684665.0_dp + x2*(-54679625.0_dp + x2*(80528175.0_dp + x2*( &
+              -59879925.0_dp + x2*17678835.0_dp)))))))
       CASE (17)
-         value = 0.9917826435D10 / 0.32768D5 * x ** 16 - 0.4508102925D10 / 0.4096D4 * &
-              x ** 14 + 0.13233463425D11 / 0.8192D4 * x ** 12 - &
-              0.5019589575D10 / 0.4096D4 * x ** 10 + 0.8365982625D10 / 0.16384D5 * x ** 8 -&
-              0.468495027D9 / 0.4096D4 * x ** 6 + 0.101846745D9 / 0.8192D4 * x ** 4 - &
-              0.2078505D7 / 0.4096D4 * x ** 2 + 0.109395D6 / 0.32768D5
+         value = 153.0_dp/32768 * (715.0_dp + x2*(-108680.0_dp + x2*(2662660.0_dp + x2*( &
+              -24496472.0_dp + x2*(109359250.0_dp + x2*(-262462200.0_dp + x2*( &
+              345972900.0_dp + x2*(-235717800.0_dp + x2*64822395.0_dp))))))))
       CASE (18)
-         value = 0.20419054425D11 / 0.32768D5 * x ** 17 - 0.9917826435D10 / &
-              0.4096D4 * x ** 15 + 0.31556720475D11 / 0.8192D4 * x ** 13 - &
-              0.13233463425D11 / 0.4096D4 * x ** 11 + 0.25097947875D11 / 0.16384D5 * &
-              x ** 9 - 0.1673196525D10 / 0.4096D4 * x ** 7 + 0.468495027D9 / 0.8192D4 * &
-              x ** 5 - 0.14549535D8 / 0.4096D4 * x ** 3 + 0.2078505D7 / 0.32768D5 * x
+         value = 171.0_dp/32768 * x * (12155.0_dp + x2*(-680680.0_dp + x2*(10958948.0_dp + x2*( &
+              -78278200.0_dp + x2*(293543250.0_dp + x2*(-619109400.0_dp + x2*( &
+              738168900.0_dp + x2*(-463991880.0_dp + x2*119409675.0_dp))))))))
       CASE (19)
-         value = 0.83945001525D11 / 0.65536D5 * x ** 18 - 0.347123925225D12 / &
-              0.65536D5 * x ** 16 + 0.148767396525D12 / 0.16384D5 * x ** 14 - &
-              0.136745788725D12 / 0.16384D5 * x ** 12 + 0.145568097675D12 / 0.32768D5 * &
-              x ** 10 - 0.45176306175D11 / 0.32768D5 * x ** 8 + 0.3904125225D10 / &
-              0.16384D5 * x ** 6 - 0.334639305D9 / 0.16384D5 * x ** 4 + 0.43648605D8 / &
-              0.65536D5 * x ** 2 - 0.230945D6 / 0.65536D5
+         value = 95.0_dp/65536 * (-2431.0_dp + x2*(459459.0_dp + x2*(-14090076.0_dp + x2*( &
+              164384220.0_dp + x2*(-951080130.0_dp + x2*(3064591530.0_dp + x2*( &
+              -5757717420.0_dp + x2*(6263890380.0_dp + x2*( &
+              -3653936055.0_dp + x2*883631595.0_dp)))))))))
       CASE (20)
-         value = 0.172308161025D12 / 0.65536D5 * x ** 19 - 0.755505013725D12 / &
-              0.65536D5 * x ** 17 + 0.347123925225D12 / 0.16384D5 * x ** 15 - &
-              0.347123925225D12 / 0.16384D5 * x ** 13 + 0.410237366175D12 / 0.32768D5 * &
-              x ** 11 - 0.145568097675D12 / 0.32768D5 * x ** 9 + 0.15058768725D11 / &
-              0.16384D5 * x ** 7 - 0.1673196525D10 / 0.16384D5 * x ** 5 + 0.334639305D9 /&
-              0.65536D5 * x ** 3 - 0.4849845D7 / 0.65536D5 * x
+         value = 105.0_dp/65536 * x * (-46189.0_dp + x2*(3187041.0_dp + x2*(-63740820.0_dp + x2*( &
+              573667380.0_dp + x2*(-2772725670.0_dp + x2*(7814045070.0_dp + x2*( &
+              -13223768580.0_dp + x2*(13223768580.0_dp + x2*( &
+              -7195285845.0_dp + x2*1641030105.0_dp)))))))))
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
          ! Generate derivative of n:th Legendre polynomial
@@ -9275,12 +9081,13 @@ MODULE PElementBase
       INTEGER, INTENT(IN) :: l
       REAL (KIND=dp), INTENT(IN) :: x
       ! Return value
-      REAL (KIND=dp) :: value
+      REAL (KIND=dp) :: value, x2
 
       ! Internal variables
       REAL (KIND=dp) :: P_l, dP_l, dPT
       INTEGER :: k
 
+      x2 = x*x
       SELECT CASE(l)
 #ifdef DEBUG_PBASIS
       CASE (:-1)
@@ -9291,81 +9098,60 @@ MODULE PElementBase
       CASE (1)
          value = 0
       CASE (2)
-         value = 3
+         value = 3.0_dp
       CASE (3)
-         value = 0.15D2 / 0.2D1 * 2*x
+         value = 15.0_dp * x
       CASE (4)
-         value = 0.35D2 / 0.2D1 * 3*x**2 - 0.15D2 / 0.2D1
+         value = 15.0_dp/2 * (-1.0_dp + x2*7.0_dp)
       CASE (5)
-         value = 0.315D3 / 0.8D1 * 4*x ** 3 - 0.105D3 / 0.4D1 * 2*x
+         value = 105.0_dp/2 * x * (-1.0_dp + x2*3.0_dp)
       CASE (6)
-         value = 0.693D3 / 0.8D1 * 5*x ** 4 - 0.315D3 / 0.4D1 * 3*x ** 2 + 0.105D3/0.8D1
+         value = 105.0_dp/8 * (1.0_dp + x2*(-18.0_dp + x2*33.0_dp))
       CASE (7)
-         value = 0.3003D4 / 0.16D2 * 6*x ** 5 - 0.3465D4 / 0.16D2 * 4*x ** 3 + &
-              0.945D3 / 0.16D2 * 2*x
+         value = 63.0_dp/8 * x * (15.0_dp + x2*(-110.0_dp + x2*143.0_dp))
       CASE (8)
-         value = 0.6435D4 / 0.16D2 * 7*x ** 6 - 0.9009D4 / 0.16D2 * 5*x ** 4 + &
-              0.3465D4 / 0.16D2 * 3*x ** 2 - 0.315D3 / 0.16D2
+         value = 315.0_dp/16 * (-1.0_dp + x2*(33.0_dp + x2*(-143.0_dp + x2*143.0_dp)))
       CASE (9)
-         value = 0.109395D6 / 0.128D3 * 8*x ** 7 - 0.45045D5 / 0.32D2 * 6*x ** 5 +&
-              0.45045D5 / 0.64D2 * 4*x ** 3 - 0.3465D4 / 0.32D2 * 2*x
+         value = 495.0_dp/16 * x * (-7.0_dp + x2*(91.0_dp + x2*(-273.0_dp + x2*221.0_dp)))
       CASE (10)
-         value = 0.230945D6 / 0.128D3 * 9*x ** 8 - 0.109395D6 / 0.32D2 * 7*x ** 6 + &
-              0.135135D6 / 0.64D2 * 5*x ** 4 - 0.15015D5 / 0.32D2 * 3*x ** 2 + &
-              0.3465D4 / 0.128D3
+         value = 495.0_dp/128 * (7.0_dp + x2*(-364.0_dp + x2*(2730.0_dp + x2*( &
+              -6188.0_dp + x2*4199.0_dp))))
       CASE (11)
-         value = 0.969969D6 / 0.256D3 * 10*x ** 9 - 0.2078505D7 / 0.256D3 * 8*x ** 7 +&
-              0.765765D6 / 0.128D3 * 6*x ** 5 - 0.225225D6 / 0.128D3 * 4*x ** 3 + 0.45045D5 / &
-              0.256D3 * 2*x
+         value = 2145.0_dp/128 * x * (21.0_dp + x2*(-420.0_dp + x2*(2142.0_dp + x2*( &
+              -3876.0_dp + x2*2261.0_dp))))
       CASE (12)
-         value = 0.2028117D7 / 0.256D3 * 11*x ** 10 - 0.4849845D7 / 0.256D3 * 9*x ** 8 + &
-              0.2078505D7 / 0.128D3 * 7*x ** 6 - 0.765765D6 / 0.128D3 * 5*x ** 4 + &
-              0.225225D6 / 0.256D3 * 3*x ** 2 - 0.9009D4 / 0.256D3
+         value = 3003.0_dp/256 * (-3.0_dp + x2*(225.0_dp + x2*(-2550.0_dp + x2*(9690.0_dp + x2*( &
+              -14535.0_dp + x2*7429.0_dp)))))
       CASE (13)
-         value = 0.16900975D8 / 0.1024D4 * 12*x ** 11 - 0.22309287D8 / 0.512D3 * &
-              10*x ** 9 + 0.43648605D8 / 0.1024D4 * 8*x ** 7 - 0.4849845D7 / 0.256D3 * &
-              6*x ** 5 + 0.3828825D7 / 0.1024D4 * 4*x ** 3 - 0.135135D6 / 0.512D3 * 2*x
+         value = 1365.0_dp/256 * x * (-99.0_dp + x2*(2805.0_dp + x2*(-21318.0_dp + x2*( &
+              63954.0_dp + x2*(-81719.0_dp + x2*37145.0_dp)))))
       CASE (14)
-         value = 0.35102025D8 / 0.1024D4 * 13*x ** 12 - 0.50702925D8 / 0.512D3 * &
-              11*x ** 10 + 0.111546435D9 / 0.1024D4 * 9*x ** 8 - 0.14549535D8 / 0.256D3 * &
-              7*x ** 6 + 0.14549535D8 / 0.1024D4 * 5*x ** 4 - 0.765765D6 / 0.512D3 * &
-              3*x ** 2 + 0.45045D5 / 0.1024D4
+         value = 1365.0_dp/1024 * (33.0_dp + x2*(-3366.0_dp + x2*(53295.0_dp + x2*( &
+              -298452.0_dp + x2*(735471.0_dp + x2*(-817190.0_dp + x2*334305.0_dp))))))
       CASE (15)
-         value = 0.145422675D9 / 0.2048D4 * 14*x ** 13 - 0.456326325D9 / 0.2048D4 * &
-              12*x ** 11 + 0.557732175D9 / 0.2048D4 * 10*x ** 9 - 0.334639305D9 / 0.2048D4 * &
-              8*x ** 7 + 0.101846745D9 / 0.2048D4 * 6*x ** 5 - 0.14549535D8 / 0.2048D4 * &
-              4*x ** 3 + 0.765765D6 / 0.2048D4 * 2*x
+         value = 1785.0_dp/1024 * x * (429.0_dp + x2*(-16302.0_dp + x2*(171171.0_dp + x2*( &
+              -749892.0_dp + x2*(1562275.0_dp + x2*(-1533870.0_dp + x2*570285.0_dp))))))
       CASE (16)
-         value = 0.300540195D9 / 0.2048D4 * 15*x ** 14 - 0.1017958725D10 / 0.2048D4 * &
-              13*x ** 12 + 0.1368978975D10 / 0.2048D4 * 11*x ** 10 - 0.929553625D9 / 0.2048D4 * &
-              9*x ** 8 + 0.334639305D9 / 0.2048D4 * 7*x ** 6 - 0.61108047D8 / 0.2048D4 * &
-              5*x ** 4 + 0.4849845D7 / 0.2048D4 * 3*x ** 2 - 0.109395D6 / 0.2048D4
+         value = 765.0_dp/2048 * (-143.0_dp + x2*(19019.0_dp + x2*(-399399.0_dp + x2*( &
+              3062059.0_dp + x2*(-10935925.0_dp + x2*(19684665.0_dp + x2*( &
+              -17298645.0_dp + x2*5892945.0_dp)))))))
       CASE (17)
-         value = 0.9917826435D10 / 0.32768D5 * 16*x ** 15 - 0.4508102925D10 / 0.4096D4 * &
-              14*x ** 13 + 0.13233463425D11 / 0.8192D4 * 12*x ** 11 - &
-              0.5019589575D10 / 0.4096D4 * 10*x ** 9 + 0.8365982625D10 / 0.16384D5 * 8*x ** 7 -&
-              0.468495027D9 / 0.4096D4 * 6*x ** 5 + 0.101846745D9 / 0.8192D4 * 4*x ** 3 - &
-              0.2078505D7 / 0.4096D4 * 2*x
+         value = 2907.0_dp/2048 * x * (-715.0_dp + x2*(35035.0_dp + x2*(-483483.0_dp + x2*( &
+              2877875.0_dp + x2*(-8633625.0_dp + x2*(13656825.0_dp + x2*( &
+              -10855425.0_dp + x2*3411705.0_dp)))))))
       CASE (18)
-         value = 0.20419054425D11 / 0.32768D5 * 17*x ** 16 - 0.9917826435D10 / &
-              0.4096D4 * 15*x ** 14 + 0.31556720475D11 / 0.8192D4 * 13*x ** 12 - &
-              0.13233463425D11 / 0.4096D4 * 11*x ** 10 + 0.25097947875D11 / 0.16384D5 * &
-              9*x ** 8 - 0.1673196525D10 / 0.4096D4 * 7*x ** 6 + 0.468495027D9 / 0.8192D4 * &
-              5*x ** 4 - 0.14549535D8 / 0.4096D4 * 3*x ** 2 + 0.2078505D7 / 0.32768D5
+         value = 14535.0_dp/32768 * (143.0_dp + x2*(-24024.0_dp + x2*(644644.0_dp + x2*( &
+              -6446440.0_dp + x2*(31081050.0_dp + x2*(-80120040.0_dp + x2*(112896420.0_dp + x2*( &
+              -81880920.0_dp + x2*23881935.0_dp))))))))
       CASE (19)
-         value = 0.83945001525D11 / 0.65536D5 * 18*x ** 17 - 0.347123925225D12 / &
-              0.65536D5 * 16*x ** 15 + 0.148767396525D12 / 0.16384D5 * 14*x ** 13 - &
-              0.136745788725D12 / 0.16384D5 * 12*x ** 11 + 0.145568097675D12 / 0.32768D5 * &
-              10*x ** 9 - 0.45176306175D11 / 0.32768D5 * 8*x ** 7 + 0.3904125225D10 / &
-              0.16384D5 * 6*x ** 5 - 0.334639305D9 / 0.16384D5 * 4*x ** 3 + 0.43648605D8 / &
-              0.65536D5 * 2*x
+         value = 5985.0_dp/32768 * x * (7293.0_dp + x2*(-447304.0_dp + x2*(7827820.0_dp + x2*( &
+              -60386040.0_dp + x2*(243221550.0_dp + x2*(-548354040.0_dp + x2*( &
+              695987820.0_dp + x2*(-463991880.0_dp + x2*126233085.0_dp))))))))
       CASE (20)
-         value = 0.172308161025D12 / 0.65536D5 * 19*x ** 18 - 0.755505013725D12 / &
-              0.65536D5 * 17*x ** 16 + 0.347123925225D12 / 0.16384D5 * 15*x ** 14 - &
-              0.347123925225D12 / 0.16384D5 * 13*x ** 12 + 0.410237366175D12 / 0.32768D5 * &
-              11*x ** 10 - 0.145568097675D12 / 0.32768D5 * 9*x ** 8 + 0.15058768725D11 / &
-              0.16384D5 * 7*x ** 6 - 0.1673196525D10 / 0.16384D5 * 5*x ** 4 + 0.334639305D9 /&
-              0.65536D5 * 3*x ** 2 - 0.4849845D7 / 0.65536D5
+         value = 21945.0_dp/65536 * (-221.0_dp + x2*(45747.0_dp + x2*(-1524900.0_dp + x2*( &
+              19213740.0_dp + x2*(-119399670.0_dp + x2*(411265530.0_dp + x2*( &
+              -822531060.0_dp + x2*(949074300.0_dp + x2*( &
+              -585262485.0_dp + x2*149184555.0_dp)))))))))
       CASE DEFAULT
 #ifdef DEBUG_PBASIS
          ! Generate derivative of n:th Legendre polynomial
@@ -9411,69 +9197,43 @@ MODULE PElementBase
     END FUNCTION toExp
 
 
-    RECURSIVE FUNCTION Product2ndDerivatives(n,g,dg,ddg,dim,level) RESULT(grad)
+!------------------------------------------------------------------------------
+!>    2nd derivatives of the product g(1)*g(2)*...*g(n), given the values, gradients
+!>    and 2nd derivatives of the factors. Only the upper triangles (p<=q) of "ddg"
+!>    are referenced, and only the upper triangle of "grad" is computed.
+!------------------------------------------------------------------------------
+    PURE FUNCTION Product2ndDerivatives(n,g,dg,ddg,dim) RESULT(grad)
+!------------------------------------------------------------------------------
       IMPLICIT NONE
 
-      INTEGER :: n,dim,level
-      REAL(KIND=dp) :: g(:), dg(:,:), ddg(:,:,:), grad(dim,dim)
+      INTEGER, INTENT(IN) :: n,dim
+      ! NOTE: assumed shape, as the arrays may have more than n rows
+      REAL(KIND=dp), INTENT(IN) :: g(:), dg(:,:), ddg(:,:,:)
+      REAL(KIND=dp) :: grad(dim,dim)
 
-      INTEGER :: i,j,p,q
-      REAL(KIND=dp) :: h,dh(dim),ddh(dim,dim),l,dl(dim),ddl(dim,dim)
+      INTEGER :: i,p,q
+      REAL(KIND=dp) :: h,dh(dim)
 
-!     df1*f2 + f1*df2
-!     ddf1(p,q)*f2 + df1(i)*df2(j) + df1(j)*df2(i) + f1*ddf2(p,q)
-
-      j = 0
-      DO i=1,n-1,2
-        h  = g(i)
-        l  = g(i+1)
-        dh = dg(i,:)
-        dl = dg(i+1,:)
-        ddh = ddg(i,:,:)
-        ddl = ddg(i+1,:,:)
-        j = j + 1
-        g(j) = h*l
-        dg(j,:) = dh*l + h*dl
-
-        ddg(j,1,1) = ddh(1,1)*l + 2*dh(1)*dl(1) + h*ddl(1,1)
-        ddg(j,1,2) = ddh(1,2)*l + dh(1)*dl(2) + dh(2)*dl(1) + h*ddl(1,2)
-        ddg(j,2,2) = ddh(2,2)*l + 2*dh(2)*dl(2) + h*ddl(2,2)
-        IF(dim>2) THEN
-          ddg(j,1,3) = ddh(1,3)*l + dh(1)*dl(3) + dh(3)*dl(1) + h*ddl(1,3)
-          ddg(j,2,3) = ddh(2,3)*l + dh(2)*dl(3) + dh(3)*dl(2) + h*ddl(2,3)
-          ddg(j,3,3) = ddh(3,3)*l + 2*dh(3)*dl(3) + h*ddl(3,3)
-        END IF
+      ! Accumulate the product one factor at a time:
+      ! (h*g),pq = h,pq*g + h,p*g,q + h,q*g,p + h*g,pq
+      h = g(1)
+      dh = dg(1,:)
+      grad = 0
+      DO q=1,dim
+        DO p=1,q
+          grad(p,q) = ddg(1,p,q)
+        END DO
       END DO
-      IF(mod(n,2) /= 0) THEN
-        h  = g(j)
-        l  = g(n)
-        dh = dg(j,:)
-        dl = dg(n,:)
-        ddh = ddg(j,:,:)
-        ddl = ddg(n,:,:)
-        g(j) = h*l
-        dg(j,:) = dh*l + h*dl
 
-        ddg(j,1,1) = ddh(1,1)*l + 2*dh(1)*dl(1) + h*ddl(1,1)
-        ddg(j,1,2) = ddh(1,2)*l + dh(1)*dl(2) + dh(2)*dl(1) + h*ddl(1,2)
-        ddg(j,2,2) = ddh(2,2)*l + 2*dh(2)*dl(2) + h*ddl(2,2)
-        IF(dim>2) THEN
-          ddg(j,1,3) = ddh(1,3)*l + dh(1)*dl(3) + dh(3)*dl(1) + h*ddl(1,3)
-          ddg(j,2,3) = ddh(2,3)*l + dh(2)*dl(3) + dh(3)*dl(2) + h*ddl(2,3)
-          ddg(j,3,3) = ddh(3,3)*l + 2*dh(3)*dl(3) + h*ddl(3,3)
-        END IF
-      END IF
-
-      IF(n/2>1) ddh=Product2ndDerivatives(n/2,g,dg,ddg,dim,level+1)
-      IF(Level==0) THEN
-        grad = 0
-        DO p=1,dim
-          DO q=p,dim
-            grad(p,q) = ddg(1,p,q)
+      DO i=2,n
+        DO q=1,dim
+          DO p=1,q
+            grad(p,q) = grad(p,q)*g(i) + dh(p)*dg(i,q) + dh(q)*dg(i,p) + h*ddg(i,p,q)
           END DO
         END DO
-      END IF
-
+        dh = dh*g(i) + h*dg(i,:)
+        h = h*g(i)
+      END DO
     END FUNCTION Product2ndDerivatives
 
 

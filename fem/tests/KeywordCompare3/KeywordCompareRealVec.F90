@@ -31,7 +31,8 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   REAL(KIND=dp), POINTER :: RealValVec(:)
   TYPE(GaussIntegrationPoints_t) :: IP
   TYPE(Nodes_t) :: Nodes
-  INTEGER :: elem, n, ngp
+  TYPE(Nodes_t) :: TNodes
+  INTEGER :: elem, n, ngp, MaxGP, MaxN
   INTEGER, POINTER :: Indexes(:)
   LOGICAL :: Stat
   CHARACTER(LEN=20) :: KeywordName
@@ -56,8 +57,9 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   ! Allocate for the old way
   ALLOCATE( Basis(n), RealVal(n) )
 
-  ! Allocate for the new way
-  ALLOCATE( BasisVec(ngp,n), DetJVec(ngp) )
+  ! The new way allocates the work space for each thread
+  MaxGP = ngp
+  MaxN = n
   
   
   NoActive = GetNOFActive()
@@ -107,11 +109,19 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
     
     CALL ListInitElementKeyword( RealVal_h,'Material',KeywordName )
       
+    ! The handle is initialized above outside the parallel region, all threads share it.
+    !$OMP PARALLEL DEFAULT(SHARED) &
+    !$OMP     PRIVATE(i,elem,Element,Found,n,ngp,IP,stat,BasisVec,DetJVec,RealValVec,TNodes) &
+    !$OMP     REDUCTION(+:NewCounter)
+    ALLOCATE( BasisVec(MaxGP,MaxN), DetJVec(MaxGP) )
+    ! A private copy has undefined pointers, and GetElementNodesVec looks at them
+    NULLIFY( TNodes % x, TNodes % y, TNodes % z )
     DO i=1,TimeSweeps
+      !$OMP DO
       DO elem=1,NoActive
         Element => GetActiveElement(elem)
 
-        CALL GetElementNodesVec( Nodes )
+        CALL GetElementNodesVec( TNodes, UElement=Element )
         n  = GetElementNOFNodes( Element )      
         IP = GaussPoints( Element )
         
@@ -119,13 +129,16 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
         ngp = IP % n
         
         ! Compute values of all basis functions at all integration points
-        stat = ElementInfoVec( Element, Nodes, ngp, &
+        stat = ElementInfoVec( Element, TNodes, ngp, &
             IP % U, IP % V, IP % W, DetJVec, n, BasisVec )
         
         RealValVec => ListGetElementRealVec( RealVal_h, ngp, BasisVec, Element, Found ) 
         NewCounter(key) = NewCounter(key) + SUM( RealValVec(1:ngp) * IP % s(1:ngp) )
       END DO
+      !$OMP END DO
     END DO
+    DEALLOCATE( BasisVec, DetJVec )
+    !$OMP END PARALLEL
     NewTimes(key) = RealTime() - NewTimes(key)
 
     PRINT *,'Compare integrals:', OldCounter(key), NewCounter(key), &

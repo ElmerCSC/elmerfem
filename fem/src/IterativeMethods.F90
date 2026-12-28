@@ -105,7 +105,7 @@ CONTAINS
     REAL(KIND=dp) :: d
 
     INTEGER :: i, callcount = 0
-    REAL(KIND=dp) :: a,b
+    REAL(KIND=dp) :: a,b,ab(2)
 
     SAVE callcount, a, b
 
@@ -118,8 +118,9 @@ CONTAINS
       b = SUM( x(1:ndim:2) * y(2:ndim:2) - x(2:ndim:2) * y(1:ndim:2) )
 
       IF (ParEnv % PEs > 1) THEN
-        CALL SParActiveSUM(a,0)
-        CALL SParActiveSUM(b,0)
+        ab = [a, b]
+        CALL SParActiveSUMVec(ab, 2)
+        a = ab(1); b = ab(2)
       END IF
 
       d = a
@@ -146,7 +147,7 @@ CONTAINS
     REAL(KIND=dp) :: d
 
     INTEGER :: i, callcount = 0
-    REAL(KIND=dp) :: a,b
+    REAL(KIND=dp) :: a,b,ab(2)
 
     SAVE callcount, a, b
 
@@ -155,8 +156,9 @@ CONTAINS
       b = SUM( x(1:ndim/2) * y(ndim/2+1:ndim) - x(ndim/2+1:ndim) * y(1:ndim/2) )
 
       IF (ParEnv % PEs > 1) THEN
-        CALL SParActiveSUM(a,0)
-        CALL SParActiveSUM(b,0)
+        ab = [a, b]
+        CALL SParActiveSUMVec(ab, 2)
+        a = ab(1); b = ab(2)
       END IF
 
       d = a

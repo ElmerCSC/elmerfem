@@ -57,7 +57,6 @@ MODULE SParIterSolve
   TYPE OrderList_t
     INTEGER, ALLOCATABLE :: NbsGorder(:), NbsGrows(:), IfGorder(:), IfGrows(:)
   END TYPE
-  TYPE(OrderList_t), ALLOCATABLE :: OrderList(:)
 
   ! Coarse correction of the partitionwise preconditioner, see SParBJSetup.
   TYPE SParCoarse_t
@@ -91,6 +90,22 @@ MODULE SParIterSolve
     ! The Schwarz halo exchange keeps working on the interleaved real layout.
     LOGICAL :: Cplx = .FALSE.
     COMPLEX(KIND=dp), ALLOCATABLE :: CE(:,:), cy(:), ct(:), cw(:), AZCVals(:)
+    ! This partition's rows of E, Eloc(k,:) = row Off+k, as assembled.
+    REAL(KIND=dp), ALLOCATABLE :: Eloc(:,:)
+    COMPLEX(KIND=dp), ALLOCATABLE :: CEloc(:,:)
+    ! Sparse coarse solve (see SParCoarseSparseSetup): E stays distributed and
+    ! is factored by MUMPS on CComm, a few ranks of the coarse communicator
+    ! (InCoarse tells whether this one is among them). Rank 0 of the coarse
+    ! communicator is the MUMPS host; the right hand side is collected there
+    ! and the solution handed back by blocks: GCnt/GDsp are the counts and
+    ! offsets of each rank's block of coarse unknowns.
+    LOGICAL :: Sparse = .FALSE., InCoarse = .FALSE.
+    INTEGER :: CComm = 0, CRank = 0
+    INTEGER, ALLOCATABLE :: GCnt(:), GDsp(:)
+#ifdef HAVE_MUMPS
+    TYPE(dmumps_struc), POINTER :: DM => NULL()
+    TYPE(zmumps_struc), POINTER :: ZM => NULL()
+#endif
   END TYPE SParCoarse_t
   TYPE(SParCoarse_t), POINTER :: CurrCoarse => NULL()
 
@@ -123,9 +138,7 @@ CONTAINS
     TYPE (SParIterSolverGlobalD_t), POINTER :: SParMatrixDesc
     LOGICAL, OPTIONAL :: SkipActiveCheck
 
-    TYPE (ParEnv_t), POINTER :: ParallelEnv
     INTEGER :: pes
-    LOGICAL :: assoc
     !******************************************************************
 
 
@@ -191,13 +204,12 @@ CONTAINS
 
   ! Local variables
 
-    INTEGER :: i, j, k, l, m, n, sz, dd, RowInd, ColInd, RowStart, RowEnd, Gcol
-    INTEGER :: InsideMRows, InsideMCols, Row, Col, currifi, RowOwner
+    INTEGER :: i, j, k, l, n, sz, RowInd, ColInd
+    INTEGER :: InsideMRows, InsideMCols, currifi, RowOwner
     INTEGER, DIMENSION(:), ALLOCATABLE :: OwnIfMRows, OwnIfMCols, OwnOCOR
     INTEGER, DIMENSION(:), ALLOCATABLE :: NbsIfMRows, NbsIfMCols, NbsOCOR
     INTEGER, DIMENSION(:), ALLOCATABLE :: OwnOldCols, NbsOldCols, Perm(:)
-    INTEGER :: FoundIndex, AtLeastOneCol, OldCols, NewCol, iii
-    INTEGER, POINTER :: ColBuffer(:), RowBuffer(:), IndBuffer(:), Ncol(:)
+    INTEGER :: AtLeastOneCol, OldCols
 
     TYPE (NeighbourList_t), POINTER :: CurrNbsL
 
@@ -206,9 +218,9 @@ CONTAINS
     TYPE (BasicMatrix_t), POINTER :: NbsIfMatrix(:), CurrIf
     TYPE (BasicMatrix_t), DIMENSION(:), ALLOCATABLE :: RecvdIfMatrix
 
-    LOGICAL, ALLOCATABLE :: isNeighbour(:)
     LOGICAL :: NeedMass, NeedDamp, NeedPrec, NeedILU, GotNewCol, Found
     CHARACTER(:), ALLOCATABLE :: Prec
+    TYPE(ValueList_t), POINTER :: MatSolverParams
     REAL(kind=dp) :: st
   !******************************************************************
 
@@ -402,10 +414,18 @@ CONTAINS
   END IF
   NULLIFY( SplittedMatrix % InsideMatrix % DampValues )
 
+  ! Use the keywords of the solver owning this matrix, not of the
+  ! currently active solver (they differ e.g. for block submatrices).
+  IF( ASSOCIATED( SourceMatrix % Solver ) ) THEN
+    MatSolverParams => SourceMatrix % Solver % Values
+  ELSE
+    MatSolverParams => CurrentModel % Solver % Values
+  END IF
+
   NeedIlu = .FALSE.
-  IF( ListGetString(CurrentModel % Solver % Values, &
+  IF( ListGetString(MatSolverParams, &
       'Linear System Solver', Found ) == 'iterative' ) THEN
-    Prec = ListGetString(CurrentModel % Solver % Values, &
+    Prec = ListGetString(MatSolverParams, &
         'Linear System Preconditioning', Found )
     IF(Found) NeedILU = SEQL(Prec,'vanka')
   END IF
@@ -1097,7 +1117,7 @@ END SUBROUTINE ZeroSplittedMatrix
     TYPE(ValueList_t), POINTER :: Params
     INTEGER :: hypremethod
     INTEGER :: ilun
-    REAL(KIND=dp) :: hypre_dppara(10), r
+    REAL(KIND=dp) :: hypre_dppara(10)
     INTEGER :: hypre_intpara(20)
 
     CHARACTER(:), ALLOCATABLE, TARGET :: PrecMethod, IterativeMethod
@@ -1164,7 +1184,9 @@ END SUBROUTINE ZeroSplittedMatrix
         j = 2
       ELSE IF ( SEQL(Method,'ilu') ) THEN
         Ilun = 0
-        IF(LEN(Method)>=4) READ( Method(4:), *, END=10 ) ILUn
+        IF(LEN(Method)>=4) READ( Method(4:), *, END=10, ERR=11 ) ILUn
+        GOTO 10
+11      CALL Fatal(Caller,'Could not read fill level from: '//TRIM(Method))
 10      CONTINUE
         j = 3
       ELSE IF( Method == 'parasails' ) THEN
@@ -1198,12 +1220,12 @@ END SUBROUTINE ZeroSplittedMatrix
 
     ! Some methods (Krylov methods) can not act as preconditioners!
     IF( ANY( hypre_pre == [6,7,8,9,10,11] ) ) THEN
-      CALL Fatal(Caller,'Invalid preconditioner for Hypre: '//TRIM(PrecMethod))
+      CALL Fatal(Caller,'Invalid preconditioner index for Hypre: '//I2S(hypre_pre))
     END IF
 
     ! Some methods cannot act as solvers!
     IF( ANY( hypre_sol == [0,4,5] ) ) THEN
-      CALL Fatal(Caller,'Invalid solver for Hypre: '//TRIM(IterativeMethod))
+      CALL Fatal(Caller,'Invalid solver index for Hypre: '//I2S(hypre_sol))
     END IF
 
     ! We map the preconditioner + solver to one figure.
@@ -1410,14 +1432,10 @@ END SUBROUTINE ZeroSplittedMatrix
 
     ! Local variables
 
-    REAL(KIND=dp), POINTER :: TmpRHSVec(:)
-    INTEGER :: i, j, k, l, n, grow, gcol
-    INTEGER :: nodeind, ifind, dd, rowind, ierr
-    TYPE (BasicMatrix_t), POINTER :: CurrIf
-    TYPE (GlueTableT), POINTER :: GT
+    INTEGER :: i
     TYPE (SplittedMatrixT), POINTER :: SplittedMatrix
 
-    LOGICAL :: NeedMass, NeedDamp, NeedPrec, NeedILU, found
+    LOGICAL :: NeedMass, NeedDamp, NeedPrec, NeedILU
 !----------------------------------------------------------------------
 
     GlobalData     => SourceMatrix % ParMatrix
@@ -1457,134 +1475,8 @@ END SUBROUTINE ZeroSplittedMatrix
       !
       !------------------------------------------------------------------
 
-      ! Speed up interface lookup by sorting indeces in advance
-      ! -------------------------------------------------------
-      ALLOCATE(OrderList(ParEnv % PEs))
-
-      DO i=1,ParEnv % PEs
-        CurrIf => SplittedMatrix % NbsIfMatrix(i)
-        n = CurrIf % NumberOfRows
-        IF ( n>0 ) THEN
-          ALLOCATE(OrderList(i) % NbsGorder(n), OrderList(i) % NbsGrows(n))
-          DO j=1,n
-            OrderList(i) % NbsGorder(j) = j
-          END DO
-          OrderList(i) % NbsGrows = CurrIf % GRows
-          CALL SortI(n, OrderList(i) % NbsGRows, OrderList(i) % NbsGorder)
-        END IF
-
-        CurrIf => SplittedMatrix % IfMatrix(i)
-        n = CurrIf % NumberOfRows
-        IF ( n > 0 )THEN
-          ALLOCATE(OrderList(i) % IfGorder(n), OrderList(i) % IfGrows(n))
-          DO j=1,n
-            OrderList(i) % IfGorder(j) = j
-          END DO
-          OrderList(i) % IfGrows = CurrIf % GRows
-          CALL SortI(n, OrderList(i) % IfGRows, OrderList(i) % IfGorder)
-        END IF
-      END DO
-
-      GT => SplittedMatrix % GlueTable
-      DO i = 1, SourceMatrix % NumberOfRows
-
-         GRow = ParallelInfo % GlobalDOFs(i)
-         DO j = SourceMatrix % Rows(i),SourceMatrix % Rows(i+1) - 1
-
-            GCol = ParallelInfo % GlobalDOFs(SourceMatrix % Cols(j))
-
-            IF ( GT % Inds(j)>0 ) THEN
-               SplittedMatrix % InsideMatrix % Values( GT % Inds(j) ) = &
-                    SplittedMatrix % InsideMatrix % Values( &
-                       GT % Inds(j) ) + SourceMatrix % Values(j)
-
-               IF ( NeedPrec ) &
-                  SplittedMatrix % InsideMatrix % PrecValues( GT % Inds(j) ) = &
-                       SplittedMatrix % InsideMatrix % PrecValues( &
-                        GT % Inds(j) ) + SourceMatrix % PrecValues(j)
-               IF ( NeedMass ) &
-                  SplittedMatrix % InsideMatrix % MassValues( GT % Inds(j) ) = &
-                       SplittedMatrix % InsideMatrix % MassValues( &
-                        GT % Inds(j) ) + SourceMatrix % MassValues(j)
-               IF ( NeedDamp ) &
-                  SplittedMatrix % InsideMatrix % DampValues( GT % Inds(j) ) = &
-                       SplittedMatrix % InsideMatrix % DampValues( &
-                          GT % Inds(j) ) + SourceMatrix % DampValues(j)
-               IF ( NeedILU ) &
-                  SplittedMatrix % InsideMatrix % ILUValues( GT % Inds(j) ) = &
-                       SplittedMatrix % InsideMatrix % ILUValues( &
-                          GT % Inds(j) ) + SourceMatrix % ILUValues(j)
-
-            ELSE IF ( (GT % Inds(j) + ParEnv % PEs) >= 0 ) THEN
-
-               ifind = ABS(GT % Inds(j))
-               CurrIf => SplittedMatrix % IfMatrix(ifind)
-
-               RowInd = -1
-               IF ( CurrIf % NumberOfRows > 0 ) THEN
-                  RowInd = SearchIAItem( CurrIf % NumberOfRows, OrderList(ifind) % IfGRows, &
-                             GRow, OrderList(ifind) % IfGorder )
-!                 RowInd = SearchIAItem( CurrIf % NumberOfRows, CurrIf % GRows, GRow )
-               END IF
-
-               IF ( RowInd /= -1 ) THEN
-                  DO l = CurrIf % Rows(rowind), CurrIf % Rows(rowind+1)-1
-
-                     IF ( GCol == CurrIf % Cols(l) ) THEN
-                        CurrIf % Values(l) = CurrIf % Values(l) + SourceMatrix % Values(j)
-                        IF ( NeedPrec ) &
-                          CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + &
-                               SourceMatrix % PrecValues(j)
-                        IF ( NeedMass ) &
-                          CurrIf % MassValues(l) = CurrIf % MassValues(l) + &
-                               SourceMatrix % MassValues(j)
-                        IF ( NeedDamp ) &
-                          CurrIf % DampValues(l) = CurrIf % DampValues(l) + &
-                               SourceMatrix % DampValues(j)
-                        IF ( NeedILU ) &
-                          CurrIf % ILUValues(l) = CurrIf % ILUValues(l) + &
-                               SourceMatrix % ILUValues(j)
-                        EXIT
-                     END IF
-
-                  END DO
-               END IF
-
-            ELSE IF ((GT % Inds(j) + (2*ParEnv % PEs)) >= 0) THEN
-
-               ifind = -ParEnv % PEs + ABS(GT % Inds(j))
-               CurrIf => SplittedMatrix % NbsIfMatrix(ifind)
-
-               RowInd = -1
-               IF ( CurrIf % NumberOfRows > 0 ) THEN
-                  RowInd = SearchIAItem( CurrIf % NumberOfRows, OrderList(ifind) % NbsGRows, &
-                               GRow, OrderList(ifind) % NbsGorder )
-!                 RowInd = SearchIAItem( CurrIf % NumberOfRows, CurrIf % GRows, GRow )
-               END IF
-
-               IF ( RowInd /= -1 ) THEN
-                  DO l = CurrIf % Rows(RowInd), CurrIf % Rows(RowInd+1)-1
-                     IF ( GCol == CurrIf % Cols(l) ) THEN
-                        CurrIf % Values(l) = CurrIf % Values(l) + SourceMatrix % Values(j)
-                        IF ( NeedPrec ) &
-                           CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + &
-                                SourceMatrix % PrecValues(j)
-                        IF ( NeedMass ) &
-                           CurrIf % MassValues(l) = CurrIf % MassValues(l) + &
-                                SourceMatrix % MassValues(j)
-                        IF ( NeedDamp ) &
-                           CurrIf % DampValues(l) = CurrIf % DampValues(l) + &
-                                SourceMatrix % DampValues(j)
-                        IF ( NeedILU ) &
-                           CurrIf % ILUValues(l) = CurrIf % ILUValues(l) + &
-                                SourceMatrix % ILUValues(j)
-                        EXIT
-                     END IF
-                  END DO
-               END IF
-            END IF
-         END DO
-      END DO
+      CALL GlueSplittedMatrix( SourceMatrix, SplittedMatrix, ParallelInfo, &
+          NeedMass, NeedDamp, NeedPrec, NeedILU )
 
       CALL GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
 
@@ -1608,8 +1500,6 @@ END SUBROUTINE ZeroSplittedMatrix
       IF ( .NOT. ALLOCATED( SplittedMatrix % MVNeigh ) ) THEN
         CALL SParMatVecCommSetup( SplittedMatrix )
       END IF
-
-      DEALLOCATE(OrderList)
     END IF
 
     CALL SParUpdateRHS( SourceMatrix, RHSVec, ParallelInfo )
@@ -1662,7 +1552,7 @@ END SUBROUTINE ZeroSplittedMatrix
     TYPE(Matrix_t) :: SourceMatrix
 !----------------------------------------------------------------------
     TYPE(ParallelInfo_t), POINTER :: ParallelInfo
-    INTEGER :: i,j,k
+    INTEGER :: i, j
     REAL(KIND=dp), POINTER :: TmpXVec(:),TmpRVec(:)
 !----------------------------------------------------------------------
     ParallelInfo => SourceMatrix % ParMatrix % ParallelInfo
@@ -1700,7 +1590,7 @@ END SUBROUTINE ZeroSplittedMatrix
     REAL(KIND=dp), POINTER :: TmpXVec(:), TmpRVec(:)
     INTEGER, ALLOCATABLE :: VecEPerNB(:)
     TYPE(ParallelInfo_t), POINTER :: ParallelInfo
-    INTEGER :: i, j, k, nbind
+    INTEGER :: i, j, nbind
     TYPE (SplittedMatrixT), POINTER :: SplittedMatrix
 
 !----------------------------------------------------------------------
@@ -1754,29 +1644,6 @@ END SUBROUTINE ZeroSplittedMatrix
 
     CALL ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
 
-#if 0
-    VecEPerNB = 0
-    DO i = 1, SourceMatrix % NumberOfRows
-       k = (SourceMatrix % INVPerm(i) + DOFs-1) / DOFs
-       IF ( SIZE(ParallelInfo % NeighbourList(k) % Neighbours) > 1 ) THEN
-          IF ( ParallelInfo % NeighbourList(k) % Neighbours(1) == ParEnv % MyPE ) THEN
-             DO j = 1, SIZE(ParallelInfo % NeighbourList(k) % Neighbours)
-               IF (ParallelInfo % NeighbourList(k) % Neighbours(j)/=ParEnv % MyPE) THEN
-                 nbind = ParallelInfo % NeighbourList(k) % Neighbours(j) + 1
-                 VecEPerNB(nbind) = VecEPerNB(nbind) + 1
-
-                 SplittedMatrix % ResBuf(nbind) % ResVal(VecEPerNB(nbind)) = &
-                      RVec(i)
-                 SplittedMatrix % ResBuf(nbind) % ResInd(VecEPerNB(nbind)) = &
-                   ParallelInfo % GlobalDOFs(k)*DOFs - (DOFs-1-MOD( i-1, DOFs))
-               END IF
-             END DO
-          END IF
-       END IF
-     END DO
-
-     CALL ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, RVec, DOFs )
-#endif
      !
      ! Clean the work space:
      !----------------------
@@ -1867,7 +1734,7 @@ END SUBROUTINE ZeroSplittedMatrix
        DO next_id=my_id+1,ParEnv % PEs-1
          IF ( ParEnv % Active(next_id+1) ) EXIT
        END DO
-       CALL MPI_BSEND( gind, 1, MPI_INTEGER, &
+       CALL ElmerBsend( gind, 1, MPI_INTEGER, &
           next_id, 801, ELMER_COMM_WORLD, ierr )
      END IF
 
@@ -1942,10 +1809,10 @@ END SUBROUTINE ZeroSplittedMatrix
          active_neighbours = active_neighbours+1
          k = neigh(i)
          ssz = sz(k)
-         CALL MPI_BSEND( ssz,1,MPI_INTEGER,i-1,802,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( ssz,1,MPI_INTEGER,i-1,802,ELMER_COMM_WORLD,ierr )
          IF ( ssz>0 ) THEN
-           CALL MPI_BSEND( buf_a(1:ssz,k),ssz,MPI_INTEGER,i-1,803,ELMER_COMM_WORLD,ierr )
-           CALL MPI_BSEND( buf_g(1:ssz,k),ssz,MPI_INTEGER,i-1,804,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf_a(1:ssz,k),ssz,MPI_INTEGER,i-1,803,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf_g(1:ssz,k),ssz,MPI_INTEGER,i-1,804,ELMER_COMM_WORLD,ierr )
          END IF
        END IF
      END DO
@@ -1998,36 +1865,12 @@ RECURSIVE SUBROUTINE SParIterSolver( SourceMatrix, ParallelInfo, XVec, &
   ! Local variables
 
   TYPE (ErrInfoT) :: ErrInfo
-  INTEGER :: i, j, n,grow,gcol, nbind
+  INTEGER :: i
   TYPE (SplittedMatrixT), POINTER :: SplittedMatrix
-  INTEGER :: k, l, nodeind, ifind, dd, rowind, ierr
-  TYPE (BasicMatrix_t), POINTER :: CurrIf
-  TYPE (GlueTableT), POINTER :: GT
-
-  CHARACTER(:), ALLOCATABLE :: XmlFile
-  REAL(KIND=dp) :: hypre_dppara(10) = 0, TOL
-  INTEGER :: ILUn, BILU, Rounds, buf(2), src, status(MPI_STATUS_SIZE), ssz,nob, &
-      hypremethod,  gind, hypre_intpara(20) = 0
-
-  INTEGER, DIMENSION(:), ALLOCATABLE :: VecEPerNB
-  INTEGER, ALLOCATABLE :: Owner(:), Aperm(:)
-
-  REAL(KIND=dp), TARGET :: DummyPrecVals(1)
-
-  REAL(KIND=dp), POINTER :: Vals(:)
-  INTEGER, POINTER :: nb(:), Rows(:), Cols(:)
 
   LOGICAL :: NeedMass, NeedDamp, NeedPrec, NeedILU, Found
-  LOGICAL :: NewSetup, UpdateTolerance
-  INTEGER :: verbosity
 
-  INTEGER :: nrows, ncols, nnz
   TYPE(ValueList_t), POINTER :: Params
-  CHARACTER(LEN=MAX_NAME_LEN) :: PermonOptionsFile
-  CHARACTER(KIND=C_CHAR), ALLOCATABLE, TARGET :: PermonOptionsFileC(:)
-  INTEGER :: OptLen
-  INTEGER,ALLOCATABLE::revdoflist(:)
-  INTEGER::inside
   CHARACTER(*), PARAMETER :: Caller = 'SParIterSolver'
 
   !******************************************************************
@@ -2035,10 +1878,6 @@ RECURSIVE SUBROUTINE SParIterSolver( SourceMatrix, ParallelInfo, XVec, &
   GlobalData     => SParMatrixDesc
   CALL SetMatrixParEnv( SourceMatrix, SParMatrixDesc )
   SplittedMatrix => SParMatrixDesc % SplittedMatrix
-
-  Rows => SourceMatrix % Rows
-  Cols => SourceMatrix % Cols
-  Vals => SourceMatrix % Values
 
   !******************************************************************
 
@@ -2098,139 +1937,11 @@ RECURSIVE SUBROUTINE SParIterSolver( SourceMatrix, ParallelInfo, XVec, &
   CALL ResetTimer('SplittedMatrix')
 
 
-  ! Speed up interface lookup by sorting indeces in advance
-  ! -------------------------------------------------------
-  ALLOCATE(OrderList(ParEnv % PEs))
-
-  DO i=1,ParEnv % PEs
-    CurrIf => SplittedMatrix % NbsIfMatrix(i)
-    n = CurrIf % NumberOfRows
-    IF ( n>0 ) THEN
-      ALLOCATE(OrderList(i) % NbsGorder(n), OrderList(i) % NbsGrows(n))
-      DO j=1,n
-        OrderList(i) % NbsGorder(j) = j
-      END DO
-      OrderList(i) % NbsGrows = CurrIf % GRows
-      CALL SortI(n, OrderList(i) % NbsGRows, OrderList(i) % NbsGorder)
-    END IF
-
-    CurrIf => SplittedMatrix % IfMatrix(i)
-    n = CurrIf % NumberOfRows
-    IF ( n > 0 )THEN
-      ALLOCATE(OrderList(i) % IfGorder(n), OrderList(i) % IfGrows(n))
-      DO j=1,n
-        OrderList(i) % IfGorder(j) = j
-      END DO
-      OrderList(i) % IfGrows = CurrIf % GRows
-      CALL SortI(n, OrderList(i) % IfGRows, OrderList(i) % IfGorder)
-    END IF
-  END DO
-
-
-  GT => SplittedMatrix % GlueTable
-  DO i = 1, SourceMatrix % NumberOfRows
-     GRow = ParallelInfo % GlobalDOFs(i)
-
-     DO j = SourceMatrix % Rows(i),SourceMatrix % Rows(i+1) - 1
-
-        GCol = ParallelInfo % GlobalDOFs(SourceMatrix % Cols(j))
-
-        IF ( GT % Inds(j) > 0 ) THEN
-           SplittedMatrix % InsideMatrix % Values( GT % Inds(j) ) = &
-                SplittedMatrix % InsideMatrix % Values( &
-                   GT % Inds(j) ) + SourceMatrix % Values(j)
-
-           IF ( NeedPrec ) &
-              SplittedMatrix % InsideMatrix % PrecValues( GT % Inds(j) ) = &
-                   SplittedMatrix % InsideMatrix % PrecValues( &
-                      GT % Inds(j) ) + SourceMatrix % PrecValues(j)
-           IF ( NeedMass ) &
-              SplittedMatrix % InsideMatrix % MassValues( GT % Inds(j) ) = &
-                   SplittedMatrix % InsideMatrix % MassValues( &
-                      GT % Inds(j) ) + SourceMatrix % MassValues(j)
-           IF ( NeedDamp ) &
-              SplittedMatrix % InsideMatrix % DampValues( GT % Inds(j) ) = &
-                   SplittedMatrix % InsideMatrix % DampValues( &
-                      GT % Inds(j) ) + SourceMatrix % DampValues(j)
-           IF ( NeedILU ) &
-              SplittedMatrix % InsideMatrix % ILUValues( GT % Inds(j) ) = &
-                   SplittedMatrix % InsideMatrix % ILUValues( &
-                      GT % Inds(j) ) + SourceMatrix % ILUValues(j)
-
-        ELSE IF ( (GT % Inds(j) + ParEnv % PEs) >= 0 ) THEN
-
-           ifind = ABS(GT % Inds(j))
-           CurrIf => SplittedMatrix % IfMatrix(ifind)
-
-           RowInd = -1
-
-           IF ( CurrIf % NumberOfRows > 0 ) THEN
-              RowInd = SearchIAItem( CurrIf % NumberOfRows, OrderList(ifind) % IfGRows, &
-                            GRow, OrderList(ifind) % IfgOrder )
-!             RowInd = SearchIAItem( CurrIf % NumberOfRows, CurrIf % GRows, GRow )
-           END IF
-           IF ( RowInd /= -1 ) THEN
-              DO l = CurrIf % Rows(rowind), CurrIf % Rows(rowind+1)-1
-
-                 IF ( GCol == CurrIf % Cols(l) ) THEN
-                    CurrIf % Values(l) = CurrIf % Values(l) + &
-                         SourceMatrix % Values(j)
-                    IF ( NeedPrec ) &
-                       CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + &
-                            SourceMatrix % PrecValues(j)
-                    IF ( NeedMass ) &
-                       CurrIf % MassValues(l) = CurrIf % MassValues(l) + &
-                            SourceMatrix % MassValues(j)
-                    IF ( NeedDamp ) &
-                       CurrIf % DampValues(l) = CurrIf % DampValues(l) + &
-                            SourceMatrix % DampValues(j)
-                    IF ( NeedILU ) &
-                       CurrIf % ILUValues(l) = CurrIf % ILUValues(l) + &
-                            SourceMatrix % ILUValues(j)
-                    EXIT
-                 END IF
-              END DO
-           END IF
-
-        ELSE IF ((GT % Inds(j) + (2*ParEnv % PEs)) >= 0) THEN
-
-
-  ! Sync neighbour information, if changed by the above ^:
-  ! ------------------------------------------------------
-           ifind = -ParEnv % PEs + ABS(GT % Inds(j))
-           CurrIf => SplittedMatrix % NbsIfMatrix(ifind)
-
-           RowInd = -1
-           IF ( CurrIf % NumberOfRows > 0 ) THEN
-              RowInd = SearchIAItem( CurrIf % NumberOfRows, OrderList(ifind) % NbsGRows, &
-                          GRow, OrderList(ifind) % NbsgOrder )
-!             RowInd = SearchIAItem( CurrIf % NumberOfRows, CurrIf % GRows, GRow )
-           END IF
-
-           IF ( RowInd /= -1 ) THEN
-              DO l = CurrIf % Rows(RowInd), CurrIf % Rows(RowInd+1)-1
-                 IF ( GCol == CurrIf % Cols(l) ) THEN
-                    CurrIf % Values(l) = CurrIf % Values(l) + SourceMatrix % Values(j)
-                    IF ( NeedPrec ) &
-                       CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + SourceMatrix % PrecValues(j)
-                    IF ( NeedMass ) &
-                       CurrIf % MassValues(l) = CurrIf % MassValues(l) + SourceMatrix % MassValues(j)
-                    IF ( NeedDamp ) &
-                       CurrIf % DampValues(l) = CurrIf % DampValues(l) + SourceMatrix % DampValues(j)
-                    IF ( NeedILU ) &
-                       CurrIf % ILUValues(l) = CurrIf % ILUValues(l) + SourceMatrix % ILUValues(j)
-                    EXIT
-                 END IF
-              END DO
-           END IF
-        END IF
-     END DO
-  END DO
+  CALL GlueSplittedMatrix( SourceMatrix, SplittedMatrix, ParallelInfo, &
+      NeedMass, NeedDamp, NeedPrec, NeedILU )
 
   CALL GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
   CALL CheckTimer('SplittedMatrix',Level=7,Delete=.TRUE.)
-
-  DEALLOCATE(OrderList)
 
   !------------------------------------------------------------------
   ! Call the actual solver routine (based on older design)
@@ -2241,9 +1952,6 @@ RECURSIVE SUBROUTINE SParIterSolver( SourceMatrix, ParallelInfo, XVec, &
       ParallelInfo, RHSVec, XVec, Solver, Errinfo )
 
   GlobalData => SaveGlobalData
-
-
-CONTAINS
 
 
 !*********************************************************************
@@ -2271,9 +1979,9 @@ SUBROUTINE SolveHypre(Matrix, XVec, RHSVec, Solver, ParallelInfo, SplittedMatrix
 
   ! Local variables
   LOGICAL :: Parallel
-  INTEGER :: i, j, k, l, n
+  INTEGER :: i, j, n
   REAL(KIND=dp) :: TOL, hypre_dppara(10) = 0
-  INTEGER :: ILUn, BILU, Rounds, buf(2), src, status(MPI_STATUS_SIZE), ssz,nob, &
+  INTEGER :: ILUn, BILU, Rounds, &
       hypremethod,  hypre_intpara(20) = 0
   INTEGER, DIMENSION(:), ALLOCATABLE :: VecEPerNB
 
@@ -2284,14 +1992,13 @@ SUBROUTINE SolveHypre(Matrix, XVec, RHSVec, Solver, ParallelInfo, SplittedMatrix
 
   LOGICAL :: Found, NewSetup, UpdateTolerance, DoAMS
   INTEGER :: verbosity, myverb
-  INTEGER :: nrows, ncols, nnz
   TYPE(ValueList_t), POINTER :: Params
 
   TYPE(Matrix_t), POINTER :: GM, PiM
-  INTEGER:: nnd,ind(2), precond
+  INTEGER:: nnd, precond
   REAL(KIND=dp), POINTER :: PrecVals(:)
   REAL(KIND=dp), ALLOCATABLE :: xx_d(:),yy_d(:),zz_d(:)
-  INTEGER, ALLOCATABLE :: nodeowner(:),nodeperm(:),bperm(:), bowner(:)
+  INTEGER, ALLOCATABLE :: nodeowner(:), nodeperm(:), bperm(:)
 
 
   INTERFACE
@@ -2593,18 +2300,12 @@ RECURSIVE SUBROUTINE SolveHutiter( SourceMatrix, SplittedMatrix, ParallelInfo, &
 
   ! Local variables
 
-  LOGICAL :: stat, EdgeBasis = .FALSE.
   LOGICAL :: GotIt
-  INTEGER :: i, j, k, l, nbind, dof
+  INTEGER :: i, j, nbind
   INTEGER, DIMENSION(:), ALLOCATABLE :: VecEPerNB
-  REAL(KIND=dp) :: dpar(HUTI_DPAR_DFLTSIZE)
-  INTEGER :: ipar(HUTI_IPAR_DFLTSIZE)
-  REAL(KIND=dp), DIMENSION(:,:), POINTER :: Work
   REAL(KIND=dp), DIMENSION(:), ALLOCATABLE :: TmpXVec, TmpRHSVec, r
   INTEGER(KIND=AddrInt) :: AddrFunc
   EXTERNAL :: AddrFunc
-  REAL(KIND=dp) :: ILUT_TOL
-  INTEGER :: ILUn
 
   TYPE(Matrix_t), POINTER :: CM,SaveMatrix
   TYPE(Matrix_t), POINTER :: SaveHookMatrix
@@ -2614,7 +2315,6 @@ RECURSIVE SUBROUTINE SolveHutiter( SourceMatrix, SplittedMatrix, ParallelInfo, &
   LOGICAL :: SaveHookSkip
   INTEGER, POINTER :: SPerm(:)
   INTEGER, POINTER CONTIG :: SCols(:)
-  REAL(kind=dp)::tt,rt
 
   !*******************************************************************
 
@@ -2650,11 +2350,6 @@ RECURSIVE SUBROUTINE SolveHutiter( SourceMatrix, SplittedMatrix, ParallelInfo, &
            SplittedMatrix % InsideMatrix % ExtraDOFs+1
       END IF
 
-      IF( EdgeBasis) THEN
-        k = SourceMatrix % InvPerm(i)
-        IF( k>Solver % Variable % DOFs*Solver % Mesh % NumberOfNodes ) &
-             SplittedMatrix % InsideMatrix % EPerm(j)=1
-      END IF
     END IF
   END DO
 
@@ -2682,21 +2377,6 @@ RECURSIVE SUBROUTINE SolveHutiter( SourceMatrix, SplittedMatrix, ParallelInfo, &
     END DO
   END IF
 
-#if 0
-  DO i = 1, SplittedMatrix % InsideMatrix % NumberOfRows
-    j = SplittedMatrix % InsideMatrix % Diag(i)
-    IF ( SplittedMatrix % InsideMatrix % Values(j)==0 ) THEN
-      l=0
-      DO k=SplittedMatrix % InsideMatrix % Rows(i),SplittedMatrix % InsideMatrix % Rows(i+1)-1
-        IF ( SplittedMatrix % InsideMatrix % Values(k) /= 0 ) l = 1
-      END DO
-      IF ( l == 0 ) THEN
-         SplittedMatrix % InsideMatrix % Values(j) = 1
-         TmpRHSVec(i) = 0; TMPXVec(i) = 0
-      END IF
-    END IF
-  END DO
-#endif
 
 
  !----------------------------------------------------------------------
@@ -2871,30 +2551,21 @@ SUBROUTINE SolvePermon(Matrix, XVec, RHSVec, Solver, ParallelInfo, SplittedMatri
     
   ! Local variables
   LOGICAL :: Parallel
-  INTEGER :: i, j, k, l, n
-  REAL(KIND=dp) :: TOL, hypre_dppara(10) = 0
-  INTEGER :: ILUn, BILU, Rounds, buf(2), src, status(MPI_STATUS_SIZE), ssz,nob, &
-      hypremethod,  hypre_intpara(20) = 0
-  INTEGER, DIMENSION(:), ALLOCATABLE :: VecEPerNB
+  INTEGER :: i, n
+  REAL(KIND=dp) :: TOL
+  INTEGER :: Rounds
 
   INTEGER, ALLOCATABLE, TARGET :: Owner(:), Aperm(:)
-  REAL(KIND=dp), TARGET :: DummyPrecVals(1)
   REAL(KIND=dp), POINTER :: Vals(:), c(:), cser(:)
   INTEGER, POINTER :: Rows(:), Cols(:)
 
-  LOGICAL :: Found, NewSetup, UpdateTolerance, DoAMS
-  INTEGER :: verbosity, myverb
-  INTEGER :: nrows, ncols, nnz
+  LOGICAL :: Found
   TYPE(ValueList_t), POINTER :: Params
   CHARACTER(LEN=MAX_STRING_LEN) :: PermonOptionsFile
   CHARACTER(KIND=C_CHAR), ALLOCATABLE, TARGET :: PermonOptionsFileC(:)
   INTEGER :: OptLen
 
-  TYPE(Matrix_t), POINTER :: GM, PiM, Aser
-  INTEGER:: nnd,ind(2), precond
-  REAL(KIND=dp), POINTER :: PrecVals(:)
-  REAL(KIND=dp), ALLOCATABLE :: xx_d(:),yy_d(:),zz_d(:)  
-  INTEGER, ALLOCATABLE :: nodeowner(:),nodeperm(:),bperm(:), bowner(:)
+  TYPE(Matrix_t), POINTER :: Aser
   INTEGER :: bound
   INTEGER :: ndim
 
@@ -2906,10 +2577,8 @@ SUBROUTINE SolvePermon(Matrix, XVec, RHSVec, Solver, ParallelInfo, SplittedMatri
   Vals => Matrix % Values
   Params => Solver % Values
 
-  ! HUTI_NDIM expands to ipar(3) (macro in huti_fdefs.h).  In this
-  ! routine `ipar` is not available, so compute the dimensionality
-  ! from the Solver object instead (number of DOFs times nodes).
-  ndim = Solver % Variable % DOFs * Solver % Mesh % NumberOfNodes
+  ! The limit vector is indexed like the (local) matrix rows.
+  ndim = Matrix % NumberOfRows
   
   PermonOptionsFile = ListGetString( Params,'Permon Options File', Found )
   IF (.NOT. Found .OR. LEN_TRIM(PermonOptionsFile) == 0) PermonOptionsFile = 'permonrc'
@@ -2967,29 +2636,22 @@ SUBROUTINE SolvePermon(Matrix, XVec, RHSVec, Solver, ParallelInfo, SplittedMatri
     bound = 1
     cser => Solver % Variable % UpperLimit
   ELSE
-    CALL Fatal('itermethod_mprgp','No limits found')
+    CALL Fatal(Caller,'No limits found')
   END IF
 
   ! The serial matrix and limiter have different size than the parallel ones.
   ! TODO: For future development, this **might** be causing issues in some cases
   ! (see how scaling is done for native fortran MPRGP).
   Aser => Solver % Matrix
+  IF( SIZE(cser) < ndim ) THEN
+    CALL Fatal(Caller,'Limit vector is smaller than the linear system')
+  END IF
   IF( ASSOCIATED(Aser % DiagScaling ) ) THEN
-    cser(1:ndim) = cser(1:ndim) / (Aser % DiagScaling * Aser % RhsScaling) 
+    cser(1:ndim) = cser(1:ndim) / (Aser % DiagScaling(1:ndim) * Aser % RhsScaling)
   END IF
-  IF( ParEnv % PEs == 1) THEN
-    c => cser
-  ELSE
-    ALLOCATE(c(ndim))
-    DO i=1, Aser % NumberOfRows
-      ! Matrix % Perm(i) gives the local DOF index for the i-th mesh node. 
-      ! This is because ContinuousNumbering was used
-      j = Aser % Perm(i) 
-      IF (j > 0) THEN
-         c(j) = cser(j) 
-      END IF
-    END DO
-  END IF
+  ! The limits are in the local row order, like the rhs and solution;
+  ! the global numbering is passed separately in Aperm.
+  c => cser
 
   CALL SParIterActiveBarrier()
     ! Pass the live Fortran arrays to the C binding.
@@ -3000,9 +2662,8 @@ SUBROUTINE SolvePermon(Matrix, XVec, RHSVec, Solver, ParallelInfo, SplittedMatri
       C_LOC(Aperm(1)), C_LOC(Owner(1)), INT(Matrix % Comm, KIND=C_INT) )   
 
     IF( ASSOCIATED(Aser % DiagScaling ) ) THEN
-      cser(1:ndim) = cser(1:ndim) * (Aser % DiagScaling * Aser % RhsScaling) 
+      cser(1:ndim) = cser(1:ndim) * (Aser % DiagScaling(1:ndim) * Aser % RhsScaling)
     END IF
-    IF( ParEnv % PEs > 1) DEALLOCATE(c)
 
   CALL SParIterActiveBarrier()
   DEALLOCATE( Owner, Aperm )
@@ -3055,6 +2716,7 @@ SUBROUTINE SParMatrixVectorVals( u,v,UseMass )
   REAL(KIND=dp), POINTER :: IfVals(:)
 
   INTEGER :: i, j, k, l, n, ni, nj, iseg, nneigh, ColInd, ierr
+  REAL(KIND=dp) :: s
   TYPE(IfVecT),       POINTER :: IfV
   TYPE(IfLColsT),     POINTER :: IfL
   TYPE(BasicMatrix_t),POINTER :: CurrIf
@@ -3082,7 +2744,10 @@ SUBROUTINE SParMatrixVectorVals( u,v,UseMass )
   ! IfVec arrays, and the local product below defines v in full before anything
   ! is added to it.
 
-  ! Compute interface contributions into IfVec arrays
+  ! Compute interface contributions into IfVec arrays. One parallel region
+  ! for all the neighbours: the blocks are typically small, and a region of
+  ! its own for each would cost more in fork/join than the work itself.
+  !$OMP PARALLEL PRIVATE(ni,i,CurrIf,IfV,IfL,IfVals,ColInd,j,k,s)
   DO ni = 1, nneigh
     i      = SP % MVNeigh(ni) + 1
     CurrIf => SP % IfMatrix(i)
@@ -3095,25 +2760,21 @@ SUBROUTINE SParMatrixVectorVals( u,v,UseMass )
       IfVals => CurrIf % Values
     END IF
 
-    !$OMP PARALLEL PRIVATE(ColInd,j,k)
+    ! Each neighbour has its own IfVec, so no barrier is needed in between.
     !$OMP DO
     DO j = 1, CurrIf % NumberOfRows
-      IfV % IfVec(j) = 0.0_dp
-    END DO
-    !$OMP END DO
-    !$OMP DO
-    DO j = 1, CurrIf % NumberOfRows
+      s = 0.0_dp
       IF ( CurrIf % RowOwner(j) /= ParEnv % MyPE ) THEN
         DO k = CurrIf % Rows(j), CurrIf % Rows(j+1) - 1
           ColInd = IfL % IfVec(k)
-          IF ( ColInd > 0 ) &
-            IfV % IfVec(j) = IfV % IfVec(j) + IfVals(k) * u(ColInd)
+          IF ( ColInd > 0 ) s = s + IfVals(k) * u(ColInd)
         END DO
       END IF
+      IfV % IfVec(j) = s
     END DO
-    !$OMP END DO
-    !$OMP END PARALLEL
+    !$OMP END DO NOWAIT
   END DO
+  !$OMP END PARALLEL
 
   ! Pack persistent send buffers along the precomputed gather and dispatch.
   ! The buffers are ours until the waitall at the end of the routine, so the
@@ -3194,7 +2855,7 @@ SUBROUTINE SParABSMatrixVectorVals( u,v,UseMass )
   TYPE(SplittedMatrixT), POINTER :: SP
   TYPE(MVPackT),       POINTER :: P
 
-  REAL(KIND=dp) :: rsum
+  REAL(KIND=dp) :: rsum, s
   REAL(KIND=dp), POINTER CONTIG :: Vals(:), Abs_Vals(:)
   INTEGER, POINTER CONTIG :: Cols(:), Rows(:)
 
@@ -3217,6 +2878,7 @@ SUBROUTINE SParABSMatrixVectorVals( u,v,UseMass )
   DO i = 1, n; v(i) = 0.0_dp; END DO
   !$OMP END PARALLEL DO
 
+  !$OMP PARALLEL PRIVATE(ni,i,CurrIf,IfV,IfL,IfVals,ColInd,j,k,s)
   DO ni = 1, nneigh
     i = SP % MVNeigh(ni) + 1; CurrIf => SP % IfMatrix(i)
     IF ( CurrIf % NumberOfRows == 0 ) CYCLE
@@ -3226,22 +2888,20 @@ SUBROUTINE SParABSMatrixVectorVals( u,v,UseMass )
     ELSE
       IfVals => CurrIf % Values
     END IF
-    !$OMP PARALLEL PRIVATE(ColInd,j,k)
-    !$OMP DO
-    DO j = 1, CurrIf % NumberOfRows; IfV % IfVec(j) = 0.0_dp; END DO
-    !$OMP END DO
     !$OMP DO
     DO j = 1, CurrIf % NumberOfRows
+      s = 0.0_dp
       IF ( CurrIf % RowOwner(j) /= ParEnv % MyPE ) THEN
         DO k = CurrIf % Rows(j), CurrIf % Rows(j+1) - 1
           ColInd = IfL % IfVec(k)
-          IF ( ColInd > 0 ) IfV % IfVec(j) = IfV % IfVec(j) + ABS(IfVals(k)) * u(ColInd)
+          IF ( ColInd > 0 ) s = s + ABS(IfVals(k)) * u(ColInd)
         END DO
       END IF
+      IfV % IfVec(j) = s
     END DO
-    !$OMP END DO
-    !$OMP END PARALLEL
+    !$OMP END DO NOWAIT
   END DO
+  !$OMP END PARALLEL
 
   DO nj = 1, nneigh
     IF ( SP % MVSendSize(nj) > 0 ) THEN
@@ -3529,7 +3189,7 @@ SUBROUTINE CountNeighbourConns( SourceMatrix, SplittedMatrix, ParallelInfo )
 
   ! Local variables
 
-  INTEGER :: i, j, k
+  INTEGER :: i, j
   INTEGER, DIMENSION(:), ALLOCATABLE :: ResEPerNB, RHSEPerNB
 
   !*******************************************************************
@@ -3579,9 +3239,6 @@ SUBROUTINE CountNeighbourConns( SourceMatrix, SplittedMatrix, ParallelInfo )
   !
   !----------------------------------------------------------------------
 
-  RHSEperNB = RHSEperNB
-  ResEPerNB = ResEPerNB
-
   DO i = 1, ParEnv % PEs
      NULLIFY( SplittedMatrix % RHS(i) % RHSVec )
      NULLIFY( SplittedMatrix % RHS(i) % RHSInd )
@@ -3621,10 +3278,11 @@ SUBROUTINE CombineCRSMatIndices ( SMat1, SMat2, DMat )
 
   ! Local variables
 
-  INTEGER :: i, j, k, i1, i2, j1, j2, ind, ind1, ind2, DRows, DCols, row, col
+  INTEGER :: i, k, i1, i2, j1, j2, ind, ind1, DRows, DCols, row, col
 
   INTEGER, POINTER :: cols(:)
   LOGICAL, POINTER :: done(:)
+  INTEGER, ALLOCATABLE :: Keys2(:), Ord2(:)
 
   !*******************************************************************
 
@@ -3671,10 +3329,15 @@ SUBROUTINE CombineCRSMatIndices ( SMat1, SMat2, DMat )
   CALL CRS_SortBasicMatrix( SMat1 )
   CALL CRS_SortBasicMatrix( SMat2 )
 
+  ! Sorted copy of the global rows of SMat2 for binary search
+  ALLOCATE( Keys2(SMat2 % NumberOfRows), Ord2(SMat2 % NumberOfRows) )
+  Keys2 = SMat2 % GRows(1:SMat2 % NumberOfRows)
+  Ord2 = [(i, i=1,SMat2 % NumberOfRows)]
+  CALL SortI( SMat2 % NumberOfRows, Keys2, Ord2 )
+
   DRows = SMat2 % NumberOfRows;
   DO i = 1, SMat1 % NumberOfRows
-     ind1 = SearchIAItem( SMat2 % NumberOfRows, &
-          SMat2 % GRows, SMat1 % GRows(i) )
+     ind1 = FirstRow2( SMat1 % GRows(i) )
      IF ( Ind1 == -1 ) DRows = DRows + 1
   END DO
 
@@ -3700,8 +3363,7 @@ SUBROUTINE CombineCRSMatIndices ( SMat1, SMat2, DMat )
 
      ind = -1
      IF ( i1 <= SMat1 % NumberOfRows ) THEN
-        ind = SearchIAItem( SMat2 % NumberOfRows, &
-          SMat2 % GRows, SMat1 % GRows(i1) )
+        ind = FirstRow2( SMat1 % GRows(i1) )
      END IF
 
      IF ( i1 > SMat1 % NumberOfRows ) THEN
@@ -3744,18 +3406,6 @@ SUBROUTINE CombineCRSMatIndices ( SMat1, SMat2, DMat )
         DO WHILE ( j1 < SMat1 % Rows(i1+1) .OR.  j2 < SMat2 % Rows(Ind+1) )
           IF ( j1 <  SMat1 % Rows(i1+1)) THEN
             IF (j2 >= SMat2 % Rows(Ind+1) ) THEN
-
-              DMat % Cols(col) = SMat1 % Cols(j1)
-              Col = Col + 1
-              j1 = j1 + 1
-              CYCLE
-            ELSE IF ( SMat1 % Cols(j1) < SMat2 % Cols(j2) ) THEN
-
-              DMat % Cols(col) = SMat1 % Cols(j1)
-              Col = Col + 1
-              j1 = j1 + 1
-              CYCLE
-            ELSE IF (j2 >= SMat2 % Rows(Ind+1) ) THEN
 
               DMat % Cols(col) = SMat1 % Cols(j1)
               Col = Col + 1
@@ -3810,10 +3460,170 @@ SUBROUTINE CombineCRSMatIndices ( SMat1, SMat2, DMat )
   ALLOCATE(DMAT % Cols(col-1))
   DMAT % Cols = Cols
   DEALLOCATE( Done, Cols )
+
+CONTAINS
+
+  !> The first row of SMat2 with global row number g, -1 if there is none
+  !> (the same row a linear search from the start would give).
+  FUNCTION FirstRow2( g ) RESULT( r )
+    INTEGER :: g, r, p, q
+    r = -1
+    p = SortedPos( SMat2 % NumberOfRows, Keys2, g )
+    IF ( p <= 0 ) RETURN
+    r = Ord2(p)
+    q = p - 1
+    DO WHILE ( q >= 1 )
+      IF ( Keys2(q) /= g ) EXIT
+      r = MIN( r, Ord2(q) ); q = q - 1
+    END DO
+    q = p + 1
+    DO WHILE ( q <= SMat2 % NumberOfRows )
+      IF ( Keys2(q) /= g ) EXIT
+      r = MIN( r, Ord2(q) ); q = q + 1
+    END DO
+  END FUNCTION FirstRow2
+
 !*********************************************************************
 END SUBROUTINE CombineCRSMatIndices
 !*********************************************************************
 
+
+
+!----------------------------------------------------------------------
+!> Add the values of the local (source) matrix into the inside matrix
+!> and into the own (IfMatrix) and neighbour (NbsIfMatrix) interface
+!> blocks. The target of each interface entry depends only on the
+!> matrix structure, so it is located once and stored in GlueTable % IfPos.
+!----------------------------------------------------------------------
+SUBROUTINE GlueSplittedMatrix( SourceMatrix, SplittedMatrix, ParallelInfo, &
+    NeedMass, NeedDamp, NeedPrec, NeedILU )
+!----------------------------------------------------------------------
+  TYPE(Matrix_t) :: SourceMatrix
+  TYPE(SplittedMatrixT), TARGET :: SplittedMatrix
+  TYPE(ParallelInfo_t) :: ParallelInfo
+  LOGICAL :: NeedMass, NeedDamp, NeedPrec, NeedILU
+!----------------------------------------------------------------------
+  INTEGER :: i, j, k, l, PEs
+  INTEGER, POINTER :: Inds(:), IfPos(:)
+  TYPE(Matrix_t), POINTER :: A
+  TYPE(BasicMatrix_t), POINTER :: CurrIf
+!----------------------------------------------------------------------
+  IF ( .NOT. ASSOCIATED( SplittedMatrix % GlueTable % IfPos ) ) &
+    CALL GlueTableIfPositions( SourceMatrix, SplittedMatrix, ParallelInfo )
+
+  PEs   =  ParEnv % PEs
+  A     => SplittedMatrix % InsideMatrix
+  Inds  => SplittedMatrix % GlueTable % Inds
+  IfPos => SplittedMatrix % GlueTable % IfPos
+
+  DO i = 1, SourceMatrix % NumberOfRows
+    DO j = SourceMatrix % Rows(i), SourceMatrix % Rows(i+1) - 1
+      k = Inds(j)
+      IF ( k > 0 ) THEN
+        A % Values(k) = A % Values(k) + SourceMatrix % Values(j)
+        IF ( NeedPrec ) A % PrecValues(k) = A % PrecValues(k) + SourceMatrix % PrecValues(j)
+        IF ( NeedMass ) A % MassValues(k) = A % MassValues(k) + SourceMatrix % MassValues(j)
+        IF ( NeedDamp ) A % DampValues(k) = A % DampValues(k) + SourceMatrix % DampValues(j)
+        IF ( NeedILU )  A % ILUValues(k)  = A % ILUValues(k)  + SourceMatrix % ILUValues(j)
+      ELSE
+        l = IfPos(j)
+        IF ( l <= 0 ) CYCLE
+        IF ( k + PEs >= 0 ) THEN
+          CurrIf => SplittedMatrix % IfMatrix(-k)
+        ELSE
+          CurrIf => SplittedMatrix % NbsIfMatrix(-k-PEs)
+        END IF
+        CurrIf % Values(l) = CurrIf % Values(l) + SourceMatrix % Values(j)
+        IF ( NeedPrec ) CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + SourceMatrix % PrecValues(j)
+        IF ( NeedMass ) CurrIf % MassValues(l) = CurrIf % MassValues(l) + SourceMatrix % MassValues(j)
+        IF ( NeedDamp ) CurrIf % DampValues(l) = CurrIf % DampValues(l) + SourceMatrix % DampValues(j)
+        IF ( NeedILU )  CurrIf % ILUValues(l)  = CurrIf % ILUValues(l)  + SourceMatrix % ILUValues(j)
+      END IF
+    END DO
+  END DO
+!----------------------------------------------------------------------
+END SUBROUTINE GlueSplittedMatrix
+!----------------------------------------------------------------------
+
+
+!----------------------------------------------------------------------
+!> Locate, for each interface entry of the source matrix, its position
+!> in the own or neighbour interface block (0 when not present).
+!----------------------------------------------------------------------
+SUBROUTINE GlueTableIfPositions( SourceMatrix, SplittedMatrix, ParallelInfo )
+!----------------------------------------------------------------------
+  TYPE(Matrix_t) :: SourceMatrix
+  TYPE(SplittedMatrixT), TARGET :: SplittedMatrix
+  TYPE(ParallelInfo_t) :: ParallelInfo
+!----------------------------------------------------------------------
+  INTEGER :: i, j, k, l, n, p, PEs, GRow, GCol, RowInd
+  INTEGER, POINTER :: Inds(:), IfPos(:)
+  TYPE(BasicMatrix_t), POINTER :: CurrIf
+  TYPE(OrderList_t), ALLOCATABLE :: Ord(:)
+!----------------------------------------------------------------------
+  PEs  =  ParEnv % PEs
+  Inds => SplittedMatrix % GlueTable % Inds
+  ALLOCATE( SplittedMatrix % GlueTable % IfPos( SIZE(Inds) ) )
+  IfPos => SplittedMatrix % GlueTable % IfPos
+  IfPos = 0
+
+  ! Sorted global row numbers of the interface blocks for binary search
+  ALLOCATE( Ord(PEs) )
+  DO p = 1, PEs
+    CurrIf => SplittedMatrix % NbsIfMatrix(p)
+    n = CurrIf % NumberOfRows
+    IF ( n > 0 ) THEN
+      ALLOCATE( Ord(p) % NbsGorder(n), Ord(p) % NbsGrows(n) )
+      Ord(p) % NbsGorder = [(j,j=1,n)]
+      Ord(p) % NbsGrows = CurrIf % GRows
+      CALL SortI( n, Ord(p) % NbsGRows, Ord(p) % NbsGorder )
+    END IF
+    CurrIf => SplittedMatrix % IfMatrix(p)
+    n = CurrIf % NumberOfRows
+    IF ( n > 0 ) THEN
+      ALLOCATE( Ord(p) % IfGorder(n), Ord(p) % IfGrows(n) )
+      Ord(p) % IfGorder = [(j,j=1,n)]
+      Ord(p) % IfGrows = CurrIf % GRows
+      CALL SortI( n, Ord(p) % IfGRows, Ord(p) % IfGorder )
+    END IF
+  END DO
+
+  DO i = 1, SourceMatrix % NumberOfRows
+    GRow = ParallelInfo % GlobalDOFs(i)
+    DO j = SourceMatrix % Rows(i), SourceMatrix % Rows(i+1) - 1
+      k = Inds(j)
+      IF ( k > 0 ) CYCLE
+      IF ( k == 0 .OR. k + 2*PEs < 0 ) CYCLE
+
+      GCol = ParallelInfo % GlobalDOFs( SourceMatrix % Cols(j) )
+      RowInd = -1
+      IF ( k + PEs >= 0 ) THEN
+        p = -k
+        CurrIf => SplittedMatrix % IfMatrix(p)
+        IF ( CurrIf % NumberOfRows > 0 ) &
+          RowInd = SearchIAItem( CurrIf % NumberOfRows, Ord(p) % IfGRows, &
+              GRow, Ord(p) % IfGorder )
+      ELSE
+        p = -k - PEs
+        CurrIf => SplittedMatrix % NbsIfMatrix(p)
+        IF ( CurrIf % NumberOfRows > 0 ) &
+          RowInd = SearchIAItem( CurrIf % NumberOfRows, Ord(p) % NbsGRows, &
+              GRow, Ord(p) % NbsGorder )
+      END IF
+      IF ( RowInd == -1 ) CYCLE
+
+      DO l = CurrIf % Rows(RowInd), CurrIf % Rows(RowInd+1) - 1
+        IF ( GCol == CurrIf % Cols(l) ) THEN
+          IfPos(j) = l
+          EXIT
+        END IF
+      END DO
+    END DO
+  END DO
+  DEALLOCATE( Ord )
+!----------------------------------------------------------------------
+END SUBROUTINE GlueTableIfPositions
+!----------------------------------------------------------------------
 
 
 !----------------------------------------------------------------------
@@ -3825,7 +3635,7 @@ SUBROUTINE GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
 
   TYPE (ParallelInfo_t) :: ParallelInfo
   TYPE(Matrix_t) :: SourceMatrix
-  TYPE (SplittedMatrixT) :: SplittedMatrix
+  TYPE (SplittedMatrixT), TARGET :: SplittedMatrix
 
   ! External routines
 
@@ -3834,14 +3644,13 @@ SUBROUTINE GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
 
   ! Local variables
 
-  INTEGER, ALLOCATABLE :: RevDOFList(:)
-
   TYPE (BasicMatrix_t), POINTER :: CurrIf
   TYPE (Matrix_t), POINTER :: InsideMatrix
-  INTEGER :: i, j, k, l, RowInd, Rows, ColInd, ColIndA, lstart, lstop
+  TYPE (GlueRecvCacheT), POINTER :: RC
+  INTEGER :: i, j, k, l
   TYPE (BasicMatrix_t), DIMENSION(:), ALLOCATABLE :: RecvdIfMatrix
 
-  LOGICAL :: Found, NeedMass, NeedDamp, NeedPrec, NeedILU, Cplx
+  LOGICAL :: Found, NeedMass, NeedDamp, NeedPrec, NeedILU, Cplx, StructNew, ValuesOnly
 
   !*******************************************************************
 
@@ -3878,8 +3687,28 @@ SUBROUTINE GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
         'Linear System Halve Interface Exchange', Found, DefValue = .TRUE. )
   END IF
 
-  CALL ExchangeIfValues(SplittedMatrix % NbsIfMatrix, &
-     RecvdIfMatrix, NeedMass, NeedDamp, NeedPrec, NeedILU, Cplx )
+  ! The block structure only changes with a new split, so after the first
+  ! exchange only values travel. The keyword is there to measure against.
+  IF ( .NOT. ALLOCATED( SplittedMatrix % GlueRecv ) ) &
+    ALLOCATE( SplittedMatrix % GlueRecv( ParEnv % PEs ) )
+
+  ValuesOnly = .TRUE.
+  IF ( ASSOCIATED(SourceMatrix % Solver) ) &
+    ValuesOnly = ListGetLogical( SourceMatrix % Solver % Values, &
+        'Linear System Interface Values Only', Found, DefValue = .TRUE. )
+
+  IF ( ValuesOnly ) THEN
+    StructNew = .NOT. SplittedMatrix % IfStructSent
+    CALL ExchangeIfValues(SplittedMatrix % NbsIfMatrix, &
+       RecvdIfMatrix, NeedMass, NeedDamp, NeedPrec, NeedILU, Cplx, &
+       SplittedMatrix % GlueRecv, StructNew )
+    SplittedMatrix % IfStructSent = .TRUE.
+  ELSE
+    ! Without Cache and StructNew every link asks for and sends structure.
+    CALL ExchangeIfValues(SplittedMatrix % NbsIfMatrix, &
+       RecvdIfMatrix, NeedMass, NeedDamp, NeedPrec, NeedILU, Cplx )
+    SplittedMatrix % IfStructSent = .FALSE.
+  END IF
 
   !----------------------------------------------------------------------
   !
@@ -3887,112 +3716,59 @@ SUBROUTINE GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
   ! into InsideMatrix.
   !
   !----------------------------------------------------------------------
-  ALLOCATE(RevDofList(SourceMatrix % NumberOfRows))
-  RevDOFList = 0
-  j = 0
-  DO i = 1, SourceMatrix % NumberOfRows
-     IF (ParallelInfo % NeighbourList(i) % Neighbours(1)==ParEnv % MyPE) THEN
-       j = j + 1
-       RevDofList(i) = j
-     END IF
-  END DO
-
+  ! The target of each received entry depends only on the structure, so it
+  ! is located once and reused for as long as the received structure stays
+  ! the same. Positions in InsideMatrix are only kept once it is ordered:
+  ! sorting its columns would move them.
   DO i = 1, ParEnv % PEs
      IF ( RecvdIfMatrix(i) % NumberOfRows == 0 ) CYCLE
 
+     RC => SplittedMatrix % GlueRecv(i)
+     IF ( .NOT. GlueRecvValid( RC, RecvdIfMatrix(i) ) ) &
+       CALL GlueRecvLocate( RC, RecvdIfMatrix(i), SplittedMatrix % IfMatrix(i) )
+
      CurrIf => SplittedMatrix % IfMatrix(i)
      DO j = 1, RecvdIfMatrix(i) % NumberOfRows
-
-!       RowInd = SearchIAItem( CurrIf % NumberOfRows, CurrIf % GRows, RecvdIfMatrix(i) % GRows(j) )
-        RowInd = SearchIAItem( CurrIf % NumberOfRows, OrderList(i) % IfGRows, &
-               RecvdIfMatrix(i) % GRows(j), OrderList(i) % IfGorder )
-
-        Found=.FALSE.
-        IF ( RowInd>0 ) THEN
-           ! Value to be added to IfMatrix
-
-           IF (CurrIf % RowOwner(RowInd)/=ParEnv % MyPE) THEN
-             DO  k=RecvdIfMatrix(i) % Rows(j),RecvdIfMatrix(i) % Rows(j+1)-1
-               DO l = CurrIf % Rows(RowInd), CurrIf % Rows(RowInd+1)-1
-                  IF ( RecvdIfMatrix(i) % Cols(k) == CurrIf % Cols(l) ) THEN
-                     CurrIf % Values(l) = CurrIf % Values(l) + &
-                           RecvdIfMatrix(i) % Values(k)
-                     IF ( NeedPrec ) &
-                        CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + &
-                               RecvdIfMatrix(i) % PrecValues(k)
-                     IF ( NeedMass ) &
-                        CurrIf % MassValues(l) = CurrIf % MassValues(l) + &
-                               RecvdIfMatrix(i) % MassValues(k)
-                     IF ( NeedDamp ) &
-                        CurrIf % DampValues(l) = CurrIf % DampValues(l) + &
-                                 RecvdIfMatrix(i) % DampValues(k)
-                     IF ( NeedILU) &
-                        CurrIf % ILUValues(l) = CurrIf % ILUValues(l) + &
-                               RecvdIfMatrix(i) % ILUValues(k)
-                      EXIT
-                   END IF
-               END DO
-             END DO
-             Found=.TRUE.
-           END IF
+        IF ( RC % RowMissing(j) ) THEN
+          WRITE(Message,'(A,I0,A,I0)') 'PE ',ParEnv % MyPE,': row not found: ', &
+              RecvdIfMatrix(i) % GRows(j)
+          CALL Warn('GlueFinalize', Message)
+          CYCLE
         END IF
 
-        IF (.NOT.Found) THEN
-           ! Value to be added to InsideMatrix
-           RowInd = SearchIAItem( InsideMatrix % NumberOfRows, &
-               InsideMatrix % GRows, RecvdIfMatrix(i) % GRows(j), &
-                   InsideMatrix % Gorder )
-
-           IF ( RowInd > 0 ) THEN
-              DO k = RecvdIfMatrix(i) % Rows(j), RecvdIfMatrix(i) % Rows(j+1) - 1
-                 l = RecvdIfMatrix(i) % Cols(k)
-
-!                ColIndA = SearchNode(ParallelInfo,l,Order=SourceMatrix % Perm)
-!XYXY
-                 ColIndA =  SearchNode(ParallelInfo,l, Order=ParallelInfo % Gorder )
-                 IF (ColIndA>0) ColIndA = RevDOFList(ColIndA)
-
-                 IF ( ColIndA  <= 0 ) CYCLE
-
-                 Found = .FALSE.
-                 DO l = InsideMatrix % Rows(RowInd), InsideMatrix % Rows(RowInd+1)-1
-                     IF ( ColIndA == InsideMatrix % Cols(l) ) THEN
-                        InsideMatrix % Values(l) = InsideMatrix % Values(l) + RecvdIfMatrix(i) % Values(k)
-
-                       IF ( NeedPrec ) &
-                          InsideMatrix % PrecValues(l) = InsideMatrix % PrecValues(l) + RecvdIfMatrix(i) % PrecValues(k)
-
-                       IF ( NeedMass ) &
-                          InsideMatrix % MassValues(l) = InsideMatrix % MassValues(l) + RecvdIfMatrix(i) % MassValues(k)
-
-                       IF ( NeedDamp ) &
-                          InsideMatrix % DampValues(l) = InsideMatrix % DampValues(l) + RecvdIfMatrix(i) % DampValues(k)
-
-                       IF ( NeedILU ) &
-                          InsideMatrix % ILUValues(l) = InsideMatrix % ILUValues(l) + RecvdIfMatrix(i) % ILUValues(k)
-
-                       Found = .TRUE.
-                       EXIT
-                     END IF
-                 END DO
-
-                 IF ( .NOT. Found ) THEN
-                   IF(RecvdIfMatrix(i) % Values(k) /= 0._dp ) THEN
-                     WRITE(Message,'(A,I0,4(A,I0))') 'PE ',ParEnv % MyPE, &
-                         ' pe/row/col: ',i-1,' ',RecvdIfMatrix(i) % GRows(j),' ',ColIndA
-                     CALL Warn('GlueFinalize','Interface entry not found: '//TRIM(Message))
-                   END IF
-                 END IF
-              END DO
-           ELSE
-              WRITE(Message,'(A,I0,A,I0)') 'PE ',ParEnv % MyPE,': row index not found: ',RowInd
-              CALL Warn('GlueFinalize', Message)
+        DO k = RecvdIfMatrix(i) % Rows(j), RecvdIfMatrix(i) % Rows(j+1) - 1
+           l = RC % Pos(k)
+           IF ( l > 0 ) THEN
+              CurrIf % Values(l) = CurrIf % Values(l) + RecvdIfMatrix(i) % Values(k)
+              IF ( NeedPrec ) &
+                 CurrIf % PrecValues(l) = CurrIf % PrecValues(l) + RecvdIfMatrix(i) % PrecValues(k)
+              IF ( NeedMass ) &
+                 CurrIf % MassValues(l) = CurrIf % MassValues(l) + RecvdIfMatrix(i) % MassValues(k)
+              IF ( NeedDamp ) &
+                 CurrIf % DampValues(l) = CurrIf % DampValues(l) + RecvdIfMatrix(i) % DampValues(k)
+              IF ( NeedILU) &
+                 CurrIf % ILUValues(l) = CurrIf % ILUValues(l) + RecvdIfMatrix(i) % ILUValues(k)
+           ELSE IF ( l == GLUE_NOT_FOUND ) THEN
+              IF ( RecvdIfMatrix(i) % Values(k) /= 0._dp ) THEN
+                WRITE(Message,'(A,I0,4(A,I0))') 'PE ',ParEnv % MyPE, &
+                    ' pe/row/col: ',i-1,' ',RecvdIfMatrix(i) % GRows(j),' ',RecvdIfMatrix(i) % Cols(k)
+                CALL Warn('GlueFinalize','Interface entry not found: '//TRIM(Message))
+              END IF
+           ELSE IF ( l < 0 ) THEN
+              l = -l
+              InsideMatrix % Values(l) = InsideMatrix % Values(l) + RecvdIfMatrix(i) % Values(k)
+              IF ( NeedPrec ) &
+                 InsideMatrix % PrecValues(l) = InsideMatrix % PrecValues(l) + RecvdIfMatrix(i) % PrecValues(k)
+              IF ( NeedMass ) &
+                 InsideMatrix % MassValues(l) = InsideMatrix % MassValues(l) + RecvdIfMatrix(i) % MassValues(k)
+              IF ( NeedDamp ) &
+                 InsideMatrix % DampValues(l) = InsideMatrix % DampValues(l) + RecvdIfMatrix(i) % DampValues(k)
+              IF ( NeedILU ) &
+                 InsideMatrix % ILUValues(l) = InsideMatrix % ILUValues(l) + RecvdIfMatrix(i) % ILUValues(k)
            END IF
-        END IF
+        END DO
      END DO
   END DO
-
-  DEALLOCATE( RevDOFList )
   DO i=1,ParEnv % PEs
      IF ( RecvdIfMatrix(i) % NumberOfRows > 0 ) THEN
        DEALLOCATE( RecvdIfMatrix(i) % Rows,  RecvdIfMatrix(i) % Cols,  &
@@ -4012,101 +3788,116 @@ SUBROUTINE GlueFinalize( SourceMatrix, SplittedMatrix, ParallelInfo )
      END IF
   END DO
   DEALLOCATE( RecvdIfMatrix )
+
+CONTAINS
+
+  !> Is the stored placement still that of the received structure?
+  FUNCTION GlueRecvValid( RC, R ) RESULT( Valid )
+    TYPE(GlueRecvCacheT) :: RC
+    TYPE(BasicMatrix_t) :: R
+    LOGICAL :: Valid
+    INTEGER :: n
+
+    Valid = .FALSE.
+    IF ( .NOT. RC % Valid ) RETURN
+    n = R % NumberOfRows
+    IF ( SIZE(RC % GRows) /= n ) RETURN
+    IF ( SIZE(RC % Cols) /= R % Rows(n+1) - 1 ) RETURN
+    IF ( ANY( RC % Rows /= R % Rows(1:n+1) ) ) RETURN
+    IF ( ANY( RC % GRows /= R % GRows(1:n) ) ) RETURN
+    IF ( ANY( RC % Cols /= R % Cols(1:R % Rows(n+1)-1) ) ) RETURN
+    Valid = .TRUE.
+  END FUNCTION GlueRecvValid
+
+  !> Locate the targets of the entries received from one neighbour.
+  SUBROUTINE GlueRecvLocate( RC, R, CurrIf )
+    TYPE(GlueRecvCacheT) :: RC
+    TYPE(BasicMatrix_t) :: R, CurrIf
+    INTEGER, ALLOCATABLE :: RevDOFList(:), IfGorder(:), IfGRows(:)
+    INTEGER :: i, j, k, l, n, nnz, RowInd, ColIndA
+    LOGICAL :: Found
+
+    n = R % NumberOfRows
+    nnz = R % Rows(n+1) - 1
+    IF ( ALLOCATED(RC % Rows) ) DEALLOCATE( RC % Rows, RC % Cols, RC % GRows, &
+        RC % Pos, RC % RowMissing )
+    ALLOCATE( RC % Rows(n+1), RC % Cols(nnz), RC % GRows(n), RC % Pos(nnz), &
+        RC % RowMissing(n) )
+    RC % Rows = R % Rows(1:n+1)
+    RC % Cols = R % Cols(1:nnz)
+    RC % GRows = R % GRows(1:n)
+    RC % Pos = 0
+    RC % RowMissing = .FALSE.
+
+    ALLOCATE( RevDOFList(SourceMatrix % NumberOfRows) )
+    RevDOFList = 0
+    j = 0
+    DO i = 1, SourceMatrix % NumberOfRows
+      IF (ParallelInfo % NeighbourList(i) % Neighbours(1)==ParEnv % MyPE) THEN
+        j = j + 1
+        RevDofList(i) = j
+      END IF
+    END DO
+
+    IF ( CurrIf % NumberOfRows > 0 ) THEN
+      ALLOCATE( IfGorder(CurrIf % NumberOfRows), IfGRows(CurrIf % NumberOfRows) )
+      IfGorder = [(i,i=1,CurrIf % NumberOfRows)]
+      IfGRows = CurrIf % GRows
+      CALL SortI( CurrIf % NumberOfRows, IfGRows, IfGorder )
+    END IF
+
+    DO j = 1, n
+      Found = .FALSE.
+      RowInd = -1
+      IF ( CurrIf % NumberOfRows > 0 ) &
+        RowInd = SearchIAItem( CurrIf % NumberOfRows, IfGRows, R % GRows(j), IfGorder )
+
+      IF ( RowInd > 0 ) THEN
+        ! Value to be added to IfMatrix
+        IF ( CurrIf % RowOwner(RowInd) /= ParEnv % MyPE ) THEN
+          DO k = R % Rows(j), R % Rows(j+1)-1
+            DO l = CurrIf % Rows(RowInd), CurrIf % Rows(RowInd+1)-1
+              IF ( R % Cols(k) == CurrIf % Cols(l) ) THEN
+                RC % Pos(k) = l
+                EXIT
+              END IF
+            END DO
+          END DO
+          Found = .TRUE.
+        END IF
+      END IF
+      IF ( Found ) CYCLE
+
+      ! Value to be added to InsideMatrix
+      RowInd = SearchIAItem( InsideMatrix % NumberOfRows, &
+          InsideMatrix % GRows, R % GRows(j), InsideMatrix % Gorder )
+      IF ( RowInd <= 0 ) THEN
+        RC % RowMissing(j) = .TRUE.
+        CYCLE
+      END IF
+
+      DO k = R % Rows(j), R % Rows(j+1) - 1
+        ColIndA = SearchNode( ParallelInfo, R % Cols(k), Order=ParallelInfo % Gorder )
+        IF ( ColIndA > 0 ) ColIndA = RevDOFList(ColIndA)
+        IF ( ColIndA <= 0 ) CYCLE
+
+        RC % Pos(k) = GLUE_NOT_FOUND
+        DO l = InsideMatrix % Rows(RowInd), InsideMatrix % Rows(RowInd+1)-1
+          IF ( ColIndA == InsideMatrix % Cols(l) ) THEN
+            RC % Pos(k) = -l
+            EXIT
+          END IF
+        END DO
+      END DO
+    END DO
+
+    RC % Valid = InsideMatrix % Ordered
+  END SUBROUTINE GlueRecvLocate
+
 END SUBROUTINE GlueFinalize
 !---------------------------------------------------------------------
 
 
-!---------------------------------------------------------------------
-!> Compress the given interface matrix deleting the inside connections.
-!> Note: modifies the structure of the input matrix RecvdIfMatrix.
-!----------------------------------------------------------------------
-SUBROUTINE ClearInsideC( SourceMatrix, InsideMatrix, &
-            RecvdIfMatrix, ParallelInfo )
-
-  IMPLICIT NONE
-
-  ! Parameters
-
-  TYPE (Matrix_t) :: SourceMatrix, InsideMatrix
-  TYPE (ParallelInfo_t) :: ParallelInfo
-  TYPE (BasicMatrix_t), DIMENSION(:) :: RecvdIfMatrix
-
-  ! External routines
-
-! EXTERNAL SearchIAItem
-! INTEGER :: SearchIAItem
-
-  ! Local variables
-
-  INTEGER :: NewRow, NewCol,old_nv,nc
-  INTEGER :: p,i,j,k,l,RowInd,ColInd,GCol
-
-  !*********************************************************************
-  !
-  ! Compression of the matrix is done in place and lengths are
-  ! stored in New* variables
-  !
-  DO p = 1, ParEnv % PEs
-     IF ( RecvdIfMatrix(p) % NumberOfRows <= 0 ) CYCLE
-
-     NewRow = 1; NewCol = 1; old_nv = 1
-     DO i = 1, RecvdIfMatrix(p) % NumberOfRows
-
-        NC = 0
-        RowInd = SearchIAItem( InsideMatrix % NumberOfRows,  &
-          InsideMatrix % GRows, RecvdIfMatrix(p) % GRows(i), &
-              InsideMatrix % Gorder )
-
-        IF ( RowInd /= -1 ) THEN
-           DO j = RecvdIfMatrix(p) % Rows(i),RecvdIfMatrix(p) % Rows(i+1) - 1
-
-!             GCol = SearchNode( ParallelInfo,  RecvdIfMatrix(p) % Cols(j),&
-!                       Order = SourceMatrix % Perm )
-!XYXY
-              GCol = SearchNode( ParallelInfo,  RecvdIfMatrix(p) % Cols(j), Order=ParallelInfo % Gorder )
-
-!             GCol = SourceMatrix % Perm( Gcol )
-
-              ColInd = -1
-              IF ( Gcol  > 0 ) THEN
-                DO k = InsideMatrix % Rows(RowInd), &
-                       InsideMatrix % Rows(RowInd+1) - 1
-                    IF ( GCol == InsideMatrix % Cols(k) ) THEN
-                       ColInd = GCol
-                       EXIT
-                    END IF
-                END DO
-              END IF
-
-              IF ( ColInd == -1 ) THEN
-                 RecvdIfMatrix(p) % Cols(NewCol) = RecvdIfMatrix(p) % Cols(j)
-                 NewCol = NewCol + 1
-                 NC = 1
-              END IF
-           END DO
-        ELSE
-           DO j = RecvdIfMatrix(p) % Rows(i), RecvdIfMatrix(p) % Rows(i+1)-1
-              RecvdIfMatrix(p) % Cols(NewCol) = RecvdIfMatrix(p) % Cols(j)
-              NewCol = NewCol + 1
-              NC = 1
-           END DO
-
-        END IF
-
-        IF ( NC /= 0 ) THEN
-           RecvdIfMatrix(p) % GRows(NewRow)    = RecvdIfMatrix(p) % GRows(i)
-           RecvdIfMatrix(p) % RowOwner(NewRow) = RecvdIfMatrix(p) % RowOwner(i)
-           RecvdIfMatrix(p) % Rows(NewRow)  = old_nv
-           NewRow = NewRow + 1
-        END IF
-        old_nv = NewCol
-
-     END DO
-     RecvdIfMatrix(p) % Rows(NewRow) = NewCol
-     RecvdIfMatrix(p) % NumberOfRows  = NewRow - 1
-  END DO
-END SUBROUTINE ClearInsideC
-!-----------------------------------------------------------------------
 
 
 !-----------------------------------------------------------------------
@@ -4125,7 +3916,7 @@ SUBROUTINE RenumberDOFs( SourceMatrix, SplittedMatrix, ParallelInfo )
   ! Local variables
 
   INTEGER, DIMENSION(:), ALLOCATABLE :: RevDofList
-  INTEGER :: i, j, k, Inside
+  INTEGER :: i, j, Inside
   TYPE (Matrix_t), POINTER :: InsideMatrix
 
   !*******************************************************************
@@ -4172,7 +3963,13 @@ END SUBROUTINE RenumberDOFs
 !>        rotations of the first dim components about the partition's
 !>        centroid: 1 in 2D, 3 in 3D. The elasticity solvers (ElasticSolve,
 !>        StressSolve) make this their default.
-!>    E = Z^T A Z is small, replicated and factorized densely on every rank.
+!>    E = Z^T A Z, nc = partitions x basis vectors per partition, is sparse:
+!>    partition p's rows couple only to its own and its neighbours' unknowns.
+!>    'Linear System Coarse Solver = mumps | dense' (default mumps when
+!>    built with MUMPS): mumps factors it on a few ranks, see
+!>    SParCoarseSparseSetup, 'Linear System Coarse Solver Partitions = k'
+!>    of them (default one per ~4000 coarse unknowns); dense sums it up and
+!>    factors it with LAPACK on every rank, nc^2 memory and traffic each.
 !>      additive:  z = M^-1 r + Z E^-1 Z^T r                  (symmetric)
 !>      deflated:  y = M^-1 r, z = y + Z E^-1 Z^T (r - A y)   (A-DEF2)
 !>    'Linear System Block Jacobi Steps = k' (default 1) repeats the local
@@ -4183,7 +3980,9 @@ END SUBROUTINE RenumberDOFs
 !>    'Linear System Schwarz = restricted | additive' replaces the local ILU
 !>    of the owned rows by one of all the partition's dofs, the interface
 !>    dofs owned by the neighbours included, see SParRASSetup.
-!>    Each costs one allreduce of size nc per application. Deflated needs
+!>    Each application costs one allreduce of size nc (dense), or a gather
+!>    of the own blocks (a reduction when deflated) to the MUMPS host and a
+!>    scatter of the solution back. Deflated needs
 !>    Z^T A y too, from a sparse Z^T A stored at setup (from A Z when
 !>    'Linear System Symmetric' is set): no parallel product.
 !>    Complex systems: the same on the complex dofs (pairs of real rows),
@@ -4418,11 +4217,11 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
     Coarse % Cplx = Cplx
     ALLOCATE( Coarse % Piv(nc) )
     IF( Cplx ) THEN
-      ALLOCATE( Coarse % CE(nc,nc), Coarse % cy(nc), Coarse % ct(n), Coarse % cw(n) )
-      Coarse % CE = 0.0_dp
+      ALLOCATE( Coarse % CEloc(nm,nc), Coarse % cy(nc), Coarse % ct(n), Coarse % cw(n) )
+      Coarse % CEloc = 0.0_dp
     ELSE
-      ALLOCATE( Coarse % E(nc,nc), Coarse % y(nc), Coarse % t(n), Coarse % w(n) )
-      Coarse % E = 0.0_dp
+      ALLOCATE( Coarse % Eloc(nm,nc), Coarse % y(nc), Coarse % t(n), Coarse % w(n) )
+      Coarse % Eloc = 0.0_dp
     END IF
 
     ! Deflation needs Z^T A u for each application. It is kept as a sparse
@@ -4455,7 +4254,7 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
       DO i = 1, n
         IF( t(i) == 0.0_dp ) CYCLE
         DO k = 1, nm
-          Coarse % E( me*nm+k, me*nm+m ) = Coarse % E( me*nm+k, me*nm+m ) + &
+          Coarse % Eloc( k, me*nm+m ) = Coarse % Eloc( k, me*nm+m ) + &
               Coarse % ZV(i,k) * t(i)
         END DO
         IF( SymmAZ ) THEN
@@ -4474,7 +4273,7 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
           val = SplittedMatrix % MVRecvBuf(ni) % rbuf(l)
           IF( val == 0.0_dp ) CYCLE
           DO k = 1, nm
-            Coarse % E( me*nm+k, q*nm+m ) = Coarse % E( me*nm+k, q*nm+m ) + &
+            Coarse % Eloc( k, q*nm+m ) = Coarse % Eloc( k, q*nm+m ) + &
                 Coarse % ZV(i,k) * val
           END DO
           IF( SymmAZ ) THEN
@@ -4549,11 +4348,45 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
       CALL Info( 'SParBJSetup', 'Deflation through stored Z^T A, entries: '//I2S(j), Level=7 )
     END IF
 
+    ! The coarse solve: "dense" sums E up everywhere and factors it with
+    ! LAPACK on every rank, nc^2 memory and traffic per rank; "mumps" keeps it
+    ! sparse and factors it on a few ranks.
+#ifdef HAVE_MUMPS
+    str2 = 'mumps'
+#else
+    str2 = 'dense'
+#endif
+    str = ListGetString( Params, 'Linear System Coarse Solver', Found )
+    IF( Found ) str2 = str
+    SELECT CASE( str2 )
+    CASE( 'dense' )
+    CASE( 'mumps' )
+#ifdef HAVE_MUMPS
+      Coarse % Sparse = .TRUE.
+#else
+      CALL Warn( 'SParBJSetup', 'No MUMPS in this build, using the dense coarse solve.' )
+#endif
+    CASE DEFAULT
+      CALL Fatal( 'SParBJSetup', 'Unknown "Linear System Coarse Solver": '//TRIM(str2) )
+    END SELECT
+
+    IF( Coarse % Sparse ) THEN
+      CALL SParCoarseSparseSetup( Coarse, Params, j )
+    ELSE
+
     comm = SParCoarseComm()
     IF( Cplx ) THEN
+      ALLOCATE( Coarse % CE(nc,nc) )
+      Coarse % CE = 0.0_dp
+      Coarse % CE( me*nm+1:me*nm+nm, : ) = Coarse % CEloc
+      DEALLOCATE( Coarse % CEloc )
       CALL MPI_ALLREDUCE( MPI_IN_PLACE, Coarse % CE, nc*nc, MPI_DOUBLE_COMPLEX, &
           MPI_SUM, comm, ierr )
     ELSE
+      ALLOCATE( Coarse % E(nc,nc) )
+      Coarse % E = 0.0_dp
+      Coarse % E( me*nm+1:me*nm+nm, : ) = Coarse % Eloc
+      DEALLOCATE( Coarse % Eloc )
       CALL MPI_ALLREDUCE( MPI_IN_PLACE, Coarse % E, nc*nc, MPI_DOUBLE_PRECISION, &
           MPI_SUM, comm, ierr )
     END IF
@@ -4617,6 +4450,7 @@ SUBROUTINE SParBJSetup( SourceMatrix, SplittedMatrix, ParallelInfo, Solver, Coar
       IF( lstat /= 0 ) CALL Fatal( 'SParBJSetup', 'Coarse matrix factorization failed: '//I2S(lstat) )
     END BLOCK
     END IF
+    END IF   ! dense
 
     WRITE( Message,'(A,I0,A,I0,A,I0,A,I0)') 'Coarse correction (', Coarse % Mode, &
         '), coarse unknowns: ', nc, ' (', j, ' empty), block Jacobi steps: ', nsteps
@@ -4662,7 +4496,7 @@ SUBROUTINE SParCoarseEC( SP, C, SymmAZ, TrI, TrK, TrCV, ntr )
     DO i = 1, n
       IF( t(i) == 0.0_dp ) CYCLE
       DO k = 1, nm
-        C % CE( me*nm+k, me*nm+m ) = C % CE( me*nm+k, me*nm+m ) + C % ZV(i,k) * t(i)
+        C % CEloc( k, me*nm+m ) = C % CEloc( k, me*nm+m ) + C % ZV(i,k) * t(i)
       END DO
       IF( SymmAZ ) THEN
         ntr = ntr + 1
@@ -4689,7 +4523,7 @@ SUBROUTINE SParCoarseEC( SP, C, SymmAZ, TrI, TrK, TrCV, ntr )
         END IF
         i = ( i + 1 ) / 2
         DO k = 1, nm
-          C % CE( me*nm+k, q*nm+m ) = C % CE( me*nm+k, q*nm+m ) + C % ZV(i,k) * cval
+          C % CEloc( k, q*nm+m ) = C % CEloc( k, q*nm+m ) + C % ZV(i,k) * cval
         END DO
         IF( SymmAZ ) THEN
           ntr = ntr + 1
@@ -5397,29 +5231,42 @@ SUBROUTINE SParCoarsePrecond( u, v, ipar )
   INTEGER, DIMENSION(*) :: ipar
 
   TYPE(SParCoarse_t), POINTER :: C
-  INTEGER :: i, l, n, lstat, ierr
+  INTEGER :: i, l, n, lstat, ierr, req
+  LOGICAL :: Overlap
 
   C => CurrCoarse
   n = C % n
+
+  ! The additive correction restricts v alone, so its global reduction can
+  ! proceed while the local preconditioner runs.
+  Overlap = ( C % Mode == 1 .AND. C % nc > 0 )
+  IF( Overlap ) THEN
+    C % y = 0.0_dp
+    CALL SParCoarseRestrict( C, v )
+    CALL SParCoarseCollect( C, .TRUE., req )
+  END IF
 
   CALL LocalPrec( u, v )
 
   IF( C % Mode == 1 ) CALL MoreSteps()
 
   IF( C % nc > 0 ) THEN
-    C % y = 0.0_dp
-    CALL SParCoarseRestrict( C, v )
-    IF( C % Mode == 2 ) THEN
-      ! A-DEF2 with Z^T (v - A u) = Z^T v - W u: no parallel product.
-      DO i = 1, n
-        DO l = C % AZRows(i), C % AZRows(i+1) - 1
-          C % y( C % AZCols(l) ) = C % y( C % AZCols(l) ) - C % AZVals(l) * u(i)
+    IF( Overlap ) THEN
+      CALL MPI_WAIT( req, MPI_STATUS_IGNORE, ierr )
+    ELSE
+      C % y = 0.0_dp
+      CALL SParCoarseRestrict( C, v )
+      IF( C % Mode == 2 ) THEN
+        ! A-DEF2 with Z^T (v - A u) = Z^T v - W u: no parallel product.
+        DO i = 1, n
+          DO l = C % AZRows(i), C % AZRows(i+1) - 1
+            C % y( C % AZCols(l) ) = C % y( C % AZCols(l) ) - C % AZVals(l) * u(i)
+          END DO
         END DO
-      END DO
+      END IF
+      CALL SParCoarseCollect( C, C % Mode /= 2 )
     END IF
-    CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % y, C % nc, MPI_DOUBLE_PRECISION, &
-        MPI_SUM, SParCoarseComm(), ierr )
-    CALL DGETRS( 'N', C % nc, 1, C % E, C % nc, C % Piv, C % y, C % nc, lstat )
+    CALL SParCoarseSolveY( C )
     CALL SParCoarseProlong( C, u )
   END IF
 
@@ -5467,7 +5314,7 @@ SUBROUTINE SParCoarseInitialGuess( C, x, b )
 !----------------------------------------------------------------------
   TYPE(SParCoarse_t), POINTER :: C
   REAL(KIND=dp) :: x(:), b(:)
-  INTEGER :: i, k, n, lstat, ierr, ipar(1)
+  INTEGER :: i, n, lstat, ierr, ipar(1)
 
   n = C % n
   CALL SParMatrixVector( x, C % t, ipar )
@@ -5476,9 +5323,8 @@ SUBROUTINE SParCoarseInitialGuess( C, x, b )
   END DO
   C % y = 0.0_dp
   CALL SParCoarseRestrict( C, C % t )
-  CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % y, C % nc, MPI_DOUBLE_PRECISION, &
-      MPI_SUM, SParCoarseComm(), ierr )
-  CALL DGETRS( 'N', C % nc, 1, C % E, C % nc, C % Piv, C % y, C % nc, lstat )
+  CALL SParCoarseCollect( C, .TRUE. )
+  CALL SParCoarseSolveY( C )
   CALL SParCoarseProlong( C, x )
 !----------------------------------------------------------------------
 END SUBROUTINE SParCoarseInitialGuess
@@ -5504,10 +5350,17 @@ END SUBROUTINE SParCoarseRestrict
 SUBROUTINE SParCoarseProlong( C, u )
   TYPE(SParCoarse_t), POINTER :: C
   REAL(KIND=dp) :: u(*)
-  INTEGER :: m
-  DO m = 1, C % nm
-    u(1:C % n) = u(1:C % n) + C % y( C % Off + m ) * C % ZV(:,m)
+  INTEGER :: i, m
+  REAL(KIND=dp) :: s
+  !$OMP PARALLEL DO PRIVATE(m,s)
+  DO i = 1, C % n
+    s = u(i)
+    DO m = 1, C % nm
+      s = s + C % y( C % Off + m ) * C % ZV(i,m)
+    END DO
+    u(i) = s
   END DO
+  !$OMP END PARALLEL DO
 END SUBROUTINE SParCoarseProlong
 
 
@@ -5522,28 +5375,39 @@ SUBROUTINE SParCoarsePrecondC( u, v, ipar )
   INTEGER, DIMENSION(*) :: ipar
 
   TYPE(SParCoarse_t), POINTER :: C
-  INTEGER :: i, l, n, lstat, ierr
+  INTEGER :: i, l, n, lstat, ierr, req
+  LOGICAL :: Overlap
 
   C => CurrCoarse
   n = C % n
+
+  Overlap = ( C % Mode == 1 .AND. C % nc > 0 )
+  IF( Overlap ) THEN
+    C % cy = 0.0_dp
+    CALL SParCoarseRestrictC( C, v )
+    CALL SParCoarseCollectC( C, .TRUE., req )
+  END IF
 
   CALL LocalPrec( u, v )
 
   IF( C % Mode == 1 ) CALL MoreSteps()
 
   IF( C % nc > 0 ) THEN
-    C % cy = 0.0_dp
-    CALL SParCoarseRestrictC( C, v )
-    IF( C % Mode == 2 ) THEN
-      DO i = 1, n
-        DO l = C % AZRows(i), C % AZRows(i+1) - 1
-          C % cy( C % AZCols(l) ) = C % cy( C % AZCols(l) ) - C % AZCVals(l) * u(i)
+    IF( Overlap ) THEN
+      CALL MPI_WAIT( req, MPI_STATUS_IGNORE, ierr )
+    ELSE
+      C % cy = 0.0_dp
+      CALL SParCoarseRestrictC( C, v )
+      IF( C % Mode == 2 ) THEN
+        DO i = 1, n
+          DO l = C % AZRows(i), C % AZRows(i+1) - 1
+            C % cy( C % AZCols(l) ) = C % cy( C % AZCols(l) ) - C % AZCVals(l) * u(i)
+          END DO
         END DO
-      END DO
+      END IF
+      CALL SParCoarseCollectC( C, C % Mode /= 2 )
     END IF
-    CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
-        MPI_SUM, SParCoarseComm(), ierr )
-    CALL ZGETRS( 'N', C % nc, 1, C % CE, C % nc, C % Piv, C % cy, C % nc, lstat )
+    CALL SParCoarseSolveYC( C )
     CALL SParCoarseProlongC( C, u )
   END IF
 
@@ -5604,9 +5468,8 @@ SUBROUTINE SParCoarseInitialGuessC( C, x, b )
   C % ct(1:n) = bc(1:n) - C % ct(1:n)
   C % cy = 0.0_dp
   CALL SParCoarseRestrictC( C, C % ct )
-  CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
-      MPI_SUM, SParCoarseComm(), ierr )
-  CALL ZGETRS( 'N', C % nc, 1, C % CE, C % nc, C % Piv, C % cy, C % nc, lstat )
+  CALL SParCoarseCollectC( C, .TRUE. )
+  CALL SParCoarseSolveYC( C )
   CALL SParCoarseProlongC( C, xc )
 !----------------------------------------------------------------------
 END SUBROUTINE SParCoarseInitialGuessC
@@ -5626,18 +5489,428 @@ END SUBROUTINE SParCoarseRestrictC
 SUBROUTINE SParCoarseProlongC( C, u )
   TYPE(SParCoarse_t), POINTER :: C
   COMPLEX(KIND=dp) :: u(*)
-  INTEGER :: m
-  DO m = 1, C % nm
-    u(1:C % n) = u(1:C % n) + C % cy( C % Off + m ) * C % ZV(:,m)
+  INTEGER :: i, m
+  COMPLEX(KIND=dp) :: s
+  !$OMP PARALLEL DO PRIVATE(m,s)
+  DO i = 1, C % n
+    s = u(i)
+    DO m = 1, C % nm
+      s = s + C % cy( C % Off + m ) * C % ZV(i,m)
+    END DO
+    u(i) = s
   END DO
+  !$OMP END PARALLEL DO
 END SUBROUTINE SParCoarseProlongC
 
+
+
+!----------------------------------------------------------------------
+!> Bring the coarse right hand side C % y, of which every rank holds its
+!> contribution, to where the coarse solve needs it. Dense: summed on all
+!> ranks. Sparse: on the MUMPS host, rank 0 of the coarse communicator; with
+!> OwnOnly each rank contributes its own block only (restriction alone), so a
+!> gather of the blocks does instead of a reduction of all nc entries. With
+!> req the operation is started and the caller waits for it.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseCollect( C, OwnOnly, req )
+  TYPE(SParCoarse_t), POINTER :: C
+  LOGICAL :: OwnOnly
+  INTEGER, OPTIONAL :: req
+  INTEGER :: comm, ierr
+  REAL(KIND=dp) :: dummy(1)
+
+  comm = SParCoarseComm()
+  IF( .NOT. C % Sparse ) THEN
+    IF( PRESENT(req) ) THEN
+      CALL MPI_IALLREDUCE( MPI_IN_PLACE, C % y, C % nc, MPI_DOUBLE_PRECISION, &
+          MPI_SUM, comm, req, ierr )
+    ELSE
+      CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % y, C % nc, MPI_DOUBLE_PRECISION, &
+          MPI_SUM, comm, ierr )
+    END IF
+  ELSE IF( OwnOnly ) THEN
+    IF( C % CRank == 0 ) THEN
+      IF( PRESENT(req) ) THEN
+        CALL MPI_IGATHERV( MPI_IN_PLACE, 0, MPI_DOUBLE_PRECISION, C % y, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_PRECISION, 0, comm, req, ierr )
+      ELSE
+        CALL MPI_GATHERV( MPI_IN_PLACE, 0, MPI_DOUBLE_PRECISION, C % y, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_PRECISION, 0, comm, ierr )
+      END IF
+    ELSE
+      IF( PRESENT(req) ) THEN
+        CALL MPI_IGATHERV( C % y(C % Off+1), C % nm, MPI_DOUBLE_PRECISION, dummy, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_PRECISION, 0, comm, req, ierr )
+      ELSE
+        CALL MPI_GATHERV( C % y(C % Off+1), C % nm, MPI_DOUBLE_PRECISION, dummy, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_PRECISION, 0, comm, ierr )
+      END IF
+    END IF
+  ELSE
+    IF( PRESENT(req) ) CALL Fatal( 'SParCoarseCollect', 'No nonblocking reduction here' )
+    IF( C % CRank == 0 ) THEN
+      CALL MPI_REDUCE( MPI_IN_PLACE, C % y, C % nc, MPI_DOUBLE_PRECISION, &
+          MPI_SUM, 0, comm, ierr )
+    ELSE
+      CALL MPI_REDUCE( C % y, dummy, C % nc, MPI_DOUBLE_PRECISION, &
+          MPI_SUM, 0, comm, ierr )
+    END IF
+  END IF
+END SUBROUTINE SParCoarseCollect
+
+
+!----------------------------------------------------------------------
+!> C % y := E^-1 C % y, once SParCoarseCollect is complete. Dense: on every
+!> rank. Sparse: MUMPS on the coarse ranks, then each rank gets its own block
+!> back, which is all SParCoarseProlong reads.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseSolveY( C )
+  TYPE(SParCoarse_t), POINTER :: C
+  INTEGER :: lstat, ierr, comm
+  REAL(KIND=dp) :: dummy(1)
+
+  IF( .NOT. C % Sparse ) THEN
+    CALL DGETRS( 'N', C % nc, 1, C % E, C % nc, C % Piv, C % y, C % nc, lstat )
+    RETURN
+  END IF
+#ifdef HAVE_MUMPS
+  IF( C % InCoarse ) THEN
+    IF( C % CRank == 0 ) C % DM % RHS => C % y
+    C % DM % JOB = 3
+    CALL DMUMPS( C % DM )
+    IF( C % DM % INFOG(1) < 0 ) CALL Fatal( 'SParCoarseSolveY', &
+        'MUMPS coarse solve failed, INFOG(1)='//I2S(C % DM % INFOG(1)) )
+  END IF
+#endif
+  comm = SParCoarseComm()
+  IF( C % CRank == 0 ) THEN
+    CALL MPI_SCATTERV( C % y, C % GCnt, C % GDsp, MPI_DOUBLE_PRECISION, MPI_IN_PLACE, &
+        0, MPI_DOUBLE_PRECISION, 0, comm, ierr )
+  ELSE
+    CALL MPI_SCATTERV( dummy, C % GCnt, C % GDsp, MPI_DOUBLE_PRECISION, C % y(C % Off+1), &
+        C % nm, MPI_DOUBLE_PRECISION, 0, comm, ierr )
+  END IF
+END SUBROUTINE SParCoarseSolveY
+
+
+!----------------------------------------------------------------------
+!> SParCoarseCollect for complex systems.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseCollectC( C, OwnOnly, req )
+  TYPE(SParCoarse_t), POINTER :: C
+  LOGICAL :: OwnOnly
+  INTEGER, OPTIONAL :: req
+  INTEGER :: comm, ierr
+  COMPLEX(KIND=dp) :: dummy(1)
+
+  comm = SParCoarseComm()
+  IF( .NOT. C % Sparse ) THEN
+    IF( PRESENT(req) ) THEN
+      CALL MPI_IALLREDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
+          MPI_SUM, comm, req, ierr )
+    ELSE
+      CALL MPI_ALLREDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
+          MPI_SUM, comm, ierr )
+    END IF
+  ELSE IF( OwnOnly ) THEN
+    IF( C % CRank == 0 ) THEN
+      IF( PRESENT(req) ) THEN
+        CALL MPI_IGATHERV( MPI_IN_PLACE, 0, MPI_DOUBLE_COMPLEX, C % cy, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_COMPLEX, 0, comm, req, ierr )
+      ELSE
+        CALL MPI_GATHERV( MPI_IN_PLACE, 0, MPI_DOUBLE_COMPLEX, C % cy, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_COMPLEX, 0, comm, ierr )
+      END IF
+    ELSE
+      IF( PRESENT(req) ) THEN
+        CALL MPI_IGATHERV( C % cy(C % Off+1), C % nm, MPI_DOUBLE_COMPLEX, dummy, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_COMPLEX, 0, comm, req, ierr )
+      ELSE
+        CALL MPI_GATHERV( C % cy(C % Off+1), C % nm, MPI_DOUBLE_COMPLEX, dummy, C % GCnt, &
+            C % GDsp, MPI_DOUBLE_COMPLEX, 0, comm, ierr )
+      END IF
+    END IF
+  ELSE
+    IF( PRESENT(req) ) CALL Fatal( 'SParCoarseCollectC', 'No nonblocking reduction here' )
+    IF( C % CRank == 0 ) THEN
+      CALL MPI_REDUCE( MPI_IN_PLACE, C % cy, C % nc, MPI_DOUBLE_COMPLEX, &
+          MPI_SUM, 0, comm, ierr )
+    ELSE
+      CALL MPI_REDUCE( C % cy, dummy, C % nc, MPI_DOUBLE_COMPLEX, &
+          MPI_SUM, 0, comm, ierr )
+    END IF
+  END IF
+END SUBROUTINE SParCoarseCollectC
+
+
+!----------------------------------------------------------------------
+!> SParCoarseSolveY for complex systems.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseSolveYC( C )
+  TYPE(SParCoarse_t), POINTER :: C
+  INTEGER :: lstat, ierr, comm
+  COMPLEX(KIND=dp) :: dummy(1)
+
+  IF( .NOT. C % Sparse ) THEN
+    CALL ZGETRS( 'N', C % nc, 1, C % CE, C % nc, C % Piv, C % cy, C % nc, lstat )
+    RETURN
+  END IF
+#ifdef HAVE_MUMPS
+  IF( C % InCoarse ) THEN
+    IF( C % CRank == 0 ) C % ZM % RHS => C % cy
+    C % ZM % JOB = 3
+    CALL ZMUMPS( C % ZM )
+    IF( C % ZM % INFOG(1) < 0 ) CALL Fatal( 'SParCoarseSolveYC', &
+        'MUMPS coarse solve failed, INFOG(1)='//I2S(C % ZM % INFOG(1)) )
+  END IF
+#endif
+  comm = SParCoarseComm()
+  IF( C % CRank == 0 ) THEN
+    CALL MPI_SCATTERV( C % cy, C % GCnt, C % GDsp, MPI_DOUBLE_COMPLEX, MPI_IN_PLACE, &
+        0, MPI_DOUBLE_COMPLEX, 0, comm, ierr )
+  ELSE
+    CALL MPI_SCATTERV( dummy, C % GCnt, C % GDsp, MPI_DOUBLE_COMPLEX, C % cy(C % Off+1), &
+        C % nm, MPI_DOUBLE_COMPLEX, 0, comm, ierr )
+  END IF
+END SUBROUTINE SParCoarseSolveYC
+
+
+!----------------------------------------------------------------------
+!> Sparse coarse solve: factor E = Z^T A Z with MUMPS on a few ranks.
+!>
+!> Every rank holds its own rows of E (Eloc), which are nonzero only in the
+!> columns of its own and its neighbours' coarse unknowns. The ranks of the
+!> coarse communicator are split into
+!>   'Linear System Coarse Solver Partitions' (default: one per ~4000 coarse
+!>   unknowns)
+!> consecutive groups; the first rank of each group collects the rows of the
+!> group and hands them to MUMPS as its share of the distributed matrix
+!> (ICNTL(18)=3). The right hand side and the solution stay centralized on
+!> the host, rank 0, which is the first rank of the first group.
+!>
+!> Unknowns with an all-zero row get a diagonal like in the dense version;
+!> each row carries an explicit diagonal entry so that a singular E can be
+!> shifted and refactored with the same structure. nempty returns the number
+!> of empty unknowns.
+!----------------------------------------------------------------------
+SUBROUTINE SParCoarseSparseSetup( C, Params, nempty )
+  TYPE(SParCoarse_t), POINTER :: C
+  TYPE(ValueList_t), POINTER :: Params
+  INTEGER :: nempty
+#ifdef HAVE_MUMPS
+  INTEGER :: comm, nr, rank, ncr, g, gcomm, grank, gsize, ccomm, color, ierr, &
+      nm, nc, me, k, l, jc, nz, nzg, r, it, nzall
+  INTEGER, ALLOCATABLE :: pes(:), TI(:), TJ(:), cnt(:), dsp(:), GI(:), GJ(:), DiagAt(:)
+  REAL(KIND=dp), ALLOCATABLE :: TV(:), GV(:)
+  COMPLEX(KIND=dp), ALLOCATABLE :: TCV(:), GCV(:)
+  REAL(KIND=dp) :: emax, shift
+  LOGICAL :: Found, Cplx
+
+  nm = C % nm; nc = C % nc; me = ParEnv % MyPE; Cplx = C % Cplx
+  comm = SParCoarseComm()
+  CALL MPI_COMM_SIZE( comm, nr, ierr )
+  CALL MPI_COMM_RANK( comm, rank, ierr )
+  C % CRank = rank
+
+  ! Where each rank's block of coarse unknowns sits.
+  ALLOCATE( pes(nr), C % GCnt(nr), C % GDsp(nr) )
+  CALL MPI_ALLGATHER( me, 1, MPI_INTEGER, pes, 1, MPI_INTEGER, comm, ierr )
+  C % GCnt = nm
+  C % GDsp = pes * nm
+
+  emax = 0.0_dp
+  DO k = 1, nm
+    IF( Cplx ) THEN
+      emax = MAX( emax, ABS( C % CEloc(k, C % Off+k) ) )
+    ELSE
+      emax = MAX( emax, ABS( C % Eloc(k, C % Off+k) ) )
+    END IF
+  END DO
+  CALL MPI_ALLREDUCE( MPI_IN_PLACE, emax, 1, MPI_DOUBLE_PRECISION, MPI_MAX, comm, ierr )
+
+  ! Own rows as triplets, the nm explicit diagonals first.
+  IF( Cplx ) THEN
+    nz = nm + COUNT( C % CEloc /= 0.0_dp )
+    ALLOCATE( TI(nz), TJ(nz), TCV(nz) )
+  ELSE
+    nz = nm + COUNT( C % Eloc /= 0.0_dp )
+    ALLOCATE( TI(nz), TJ(nz), TV(nz) )
+  END IF
+  nempty = 0
+  DO k = 1, nm
+    TI(k) = C % Off + k; TJ(k) = C % Off + k
+    IF( Cplx ) THEN
+      TCV(k) = 0.0_dp
+      IF( ALL( C % CEloc(k,:) == 0.0_dp ) ) THEN
+        TCV(k) = MAX( emax, 1.0_dp ); nempty = nempty + 1
+      END IF
+    ELSE
+      TV(k) = 0.0_dp
+      IF( ALL( C % Eloc(k,:) == 0.0_dp ) ) THEN
+        TV(k) = MAX( emax, 1.0_dp ); nempty = nempty + 1
+      END IF
+    END IF
+  END DO
+  l = nm
+  DO jc = 1, nc
+    DO k = 1, nm
+      IF( Cplx ) THEN
+        IF( C % CEloc(k,jc) == 0.0_dp ) CYCLE
+        l = l + 1; TI(l) = C % Off + k; TJ(l) = jc; TCV(l) = C % CEloc(k,jc)
+      ELSE
+        IF( C % Eloc(k,jc) == 0.0_dp ) CYCLE
+        l = l + 1; TI(l) = C % Off + k; TJ(l) = jc; TV(l) = C % Eloc(k,jc)
+      END IF
+    END DO
+  END DO
+  IF( Cplx ) THEN
+    DEALLOCATE( C % CEloc )
+  ELSE
+    DEALLOCATE( C % Eloc )
+  END IF
+  CALL MPI_ALLREDUCE( MPI_IN_PLACE, nempty, 1, MPI_INTEGER, MPI_SUM, comm, ierr )
+  nzall = nz
+  CALL MPI_ALLREDUCE( MPI_IN_PLACE, nzall, 1, MPI_INTEGER, MPI_SUM, comm, ierr )
+
+  ncr = ListGetInteger( Params, 'Linear System Coarse Solver Partitions', Found )
+  IF( .NOT. Found ) ncr = nc / 4000
+  ncr = MAX( 1, MIN( nr, ncr ) )
+
+  ! Collect the rows of each group on its first rank.
+  g = ( rank * ncr ) / nr
+  CALL MPI_COMM_SPLIT( comm, g, rank, gcomm, ierr )
+  CALL MPI_COMM_RANK( gcomm, grank, ierr )
+  CALL MPI_COMM_SIZE( gcomm, gsize, ierr )
+  ALLOCATE( cnt(gsize), dsp(gsize) )
+  CALL MPI_GATHER( nz, 1, MPI_INTEGER, cnt, 1, MPI_INTEGER, 0, gcomm, ierr )
+  nzg = 1
+  IF( grank == 0 ) THEN
+    dsp(1) = 0
+    DO r = 2, gsize
+      dsp(r) = dsp(r-1) + cnt(r-1)
+    END DO
+    nzg = SUM( cnt )
+    ALLOCATE( DiagAt(gsize*nm) )
+    DO r = 1, gsize
+      DO k = 1, nm
+        DiagAt( (r-1)*nm + k ) = dsp(r) + k
+      END DO
+    END DO
+  END IF
+  ALLOCATE( GI(nzg), GJ(nzg) )
+  CALL MPI_GATHERV( TI, nz, MPI_INTEGER, GI, cnt, dsp, MPI_INTEGER, 0, gcomm, ierr )
+  CALL MPI_GATHERV( TJ, nz, MPI_INTEGER, GJ, cnt, dsp, MPI_INTEGER, 0, gcomm, ierr )
+  IF( Cplx ) THEN
+    ALLOCATE( GCV(nzg) )
+    CALL MPI_GATHERV( TCV, nz, MPI_DOUBLE_COMPLEX, GCV, cnt, dsp, MPI_DOUBLE_COMPLEX, 0, gcomm, ierr )
+  ELSE
+    ALLOCATE( GV(nzg) )
+    CALL MPI_GATHERV( TV, nz, MPI_DOUBLE_PRECISION, GV, cnt, dsp, MPI_DOUBLE_PRECISION, 0, gcomm, ierr )
+  END IF
+  CALL MPI_COMM_FREE( gcomm, ierr )
+
+  color = MPI_UNDEFINED
+  IF( grank == 0 ) color = 0
+  CALL MPI_COMM_SPLIT( comm, color, rank, ccomm, ierr )
+  C % InCoarse = ( grank == 0 )
+
+  IF( C % InCoarse ) THEN
+    C % CComm = ccomm
+    shift = 1.0e-10_dp * MAX( emax, TINY(emax) )
+    IF( Cplx ) THEN
+      ALLOCATE( C % ZM )
+      ASSOCIATE( M => C % ZM )
+        M % COMM = ccomm; M % PAR = 1; M % SYM = 0; M % JOB = -1
+        CALL ZMUMPS( M )
+        M % ICNTL(1) = 6; M % ICNTL(2) = -1; M % ICNTL(3) = -1; M % ICNTL(4) = 1
+        M % ICNTL(5) = 0; M % ICNTL(18) = 3; M % ICNTL(20) = 0; M % ICNTL(21) = 0
+        M % N = nc; M % NZ_loc = nzg
+        ALLOCATE( M % IRN_loc(nzg), M % JCN_loc(nzg), M % A_loc(nzg) )
+        M % IRN_loc = GI; M % JCN_loc = GJ; M % A_loc = GCV
+        M % NRHS = 1; M % LRHS = nc
+        M % JOB = 4
+        CALL ZMUMPS( M )
+        DO it = 1, 4
+          IF( M % INFOG(1) == -8 .OR. M % INFOG(1) == -9 ) THEN
+            M % ICNTL(14) = 2 * MAX( M % ICNTL(14), 20 )
+          ELSE IF( M % INFOG(1) == -10 ) THEN
+            IF( rank == 0 ) CALL Warn( 'SParCoarseSparseSetup', 'Coarse matrix singular, regularizing it.' )
+            M % A_loc( DiagAt ) = M % A_loc( DiagAt ) + shift
+          ELSE
+            EXIT
+          END IF
+          M % JOB = 2
+          CALL ZMUMPS( M )
+        END DO
+        IF( M % INFOG(1) < 0 ) CALL Fatal( 'SParCoarseSparseSetup', &
+            'MUMPS coarse factorization failed, INFOG(1)='//I2S(M % INFOG(1)) )
+      END ASSOCIATE
+    ELSE
+      ALLOCATE( C % DM )
+      ASSOCIATE( M => C % DM )
+        M % COMM = ccomm; M % PAR = 1; M % SYM = 0; M % JOB = -1
+        CALL DMUMPS( M )
+        M % ICNTL(1) = 6; M % ICNTL(2) = -1; M % ICNTL(3) = -1; M % ICNTL(4) = 1
+        M % ICNTL(5) = 0; M % ICNTL(18) = 3; M % ICNTL(20) = 0; M % ICNTL(21) = 0
+        M % N = nc; M % NZ_loc = nzg
+        ALLOCATE( M % IRN_loc(nzg), M % JCN_loc(nzg), M % A_loc(nzg) )
+        M % IRN_loc = GI; M % JCN_loc = GJ; M % A_loc = GV
+        M % NRHS = 1; M % LRHS = nc
+        M % JOB = 4
+        CALL DMUMPS( M )
+        DO it = 1, 4
+          IF( M % INFOG(1) == -8 .OR. M % INFOG(1) == -9 ) THEN
+            M % ICNTL(14) = 2 * MAX( M % ICNTL(14), 20 )
+          ELSE IF( M % INFOG(1) == -10 ) THEN
+            ! Singular, e.g. no Dirichlet conditions at all: shift a little.
+            IF( rank == 0 ) CALL Warn( 'SParCoarseSparseSetup', 'Coarse matrix singular, regularizing it.' )
+            M % A_loc( DiagAt ) = M % A_loc( DiagAt ) + shift
+          ELSE
+            EXIT
+          END IF
+          M % JOB = 2
+          CALL DMUMPS( M )
+        END DO
+        IF( M % INFOG(1) < 0 ) CALL Fatal( 'SParCoarseSparseSetup', &
+            'MUMPS coarse factorization failed, INFOG(1)='//I2S(M % INFOG(1)) )
+      END ASSOCIATE
+    END IF
+  END IF
+
+  WRITE( Message,'(A,I0,A,I0,A)') 'Sparse coarse solve: ', nzall, ' entries, MUMPS on ', ncr, ' ranks'
+  CALL Info( 'SParBJSetup', Message, Level=6 )
+#else
+  nempty = 0
+  CALL Fatal( 'SParCoarseSparseSetup', 'Needs MUMPS' )
+#endif
+END SUBROUTINE SParCoarseSparseSetup
 
 !----------------------------------------------------------------------
 SUBROUTINE SParCoarseFree( Coarse )
 !----------------------------------------------------------------------
   TYPE(SParCoarse_t), POINTER :: Coarse
+  INTEGER :: ierr
   IF( .NOT. ASSOCIATED( Coarse ) ) RETURN
+#ifdef HAVE_MUMPS
+  ! Collective over the coarse solver ranks, which all get here together.
+  IF( Coarse % InCoarse ) THEN
+    IF( ASSOCIATED( Coarse % DM ) ) THEN
+      NULLIFY( Coarse % DM % RHS )
+      Coarse % DM % JOB = -2
+      CALL DMUMPS( Coarse % DM )
+      DEALLOCATE( Coarse % DM % IRN_loc, Coarse % DM % JCN_loc, Coarse % DM % A_loc )
+      DEALLOCATE( Coarse % DM )
+    END IF
+    IF( ASSOCIATED( Coarse % ZM ) ) THEN
+      NULLIFY( Coarse % ZM % RHS )
+      Coarse % ZM % JOB = -2
+      CALL ZMUMPS( Coarse % ZM )
+      DEALLOCATE( Coarse % ZM % IRN_loc, Coarse % ZM % JCN_loc, Coarse % ZM % A_loc )
+      DEALLOCATE( Coarse % ZM )
+    END IF
+    CALL MPI_COMM_FREE( Coarse % CComm, ierr )
+  END IF
+#endif
   IF( ASSOCIATED( Coarse % AL ) ) THEN
     ASSOCIATE( AL => Coarse % AL )
       IF( ASSOCIATED( AL % ILUValues ) ) DEALLOCATE( AL % ILUValues )

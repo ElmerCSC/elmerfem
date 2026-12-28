@@ -122,20 +122,20 @@ MODULE KOmegaLocalForms
   ! BubblePrevValues (Types.F90), not a separate type; see the matching
   ! bx/bxprev comment in KomegaLegacy.F90, which this mirrors.
 
-  ! Per-thread ValueHandle_t storage for LocalMatrixVec's material lookups.
-  ! NOT THREADPRIVATE -- see the matching comment on IncompressibleNS.F90's
-  ! NSHandles_t for the Windows/GCC emutls hazard that rules that out.
+  ! The ValueHandle_t's of LocalMatrixVec's material lookups. They are initialized
+  ! in serial (the element 1 pass) and then shared by the threads, as each handle
+  ! has a work space of its own for every thread (see ValueHandle_t in Types.F90).
   TYPE :: KOHandles_t
     TYPE(ValueHandle_t) :: Visc_h, Dens_h
   END TYPE KOHandles_t
-  TYPE(KOHandles_t), ALLOCATABLE, SAVE :: KOHandles(:)
+  TYPE(KOHandles_t), SAVE :: KOHandles
 
 CONTAINS
 
 !------------------------------------------------------------------------------
 !> Assemble and glue local matrix/RHS for one bulk element. Vectorized over
-!> Gauss points, safe to call concurrently from multiple threads (each thread
-!> passes its own InitHandles and only touches KOHandles(tid)).
+!> Gauss points, safe to call concurrently from multiple threads once the handles have
+!> been initialized (InitHandles) in serial.
 !------------------------------------------------------------------------------
   SUBROUTINE LocalMatrixVec( Element, n, nd, nb, dt, Transient, GlobalBubbles, Stabilize, InitHandles )
 !------------------------------------------------------------------------------
@@ -164,13 +164,10 @@ CONTAINS
         StreamVec(:,:), TauK(:), TauO(:), TmpVec(:), RadiusVec(:)
 
     REAL(KIND=dp) :: Beta,SigmaK,SigmaO,rGamma,hK,mK,VNorm
-    INTEGER :: i,j,k,p,ngp,dim,allocstat,tid,ntot
+    INTEGER :: i,j,k,p,ngp,dim,allocstat,ntot
     LOGICAL :: Stat, Found, IsAxiSymmetric
 !------------------------------------------------------------------------------
-    tid = 1
-    !$ tid = OMP_GET_THREAD_NUM() + 1
-
-    ASSOCIATE( Visc_h => KOHandles(tid) % Visc_h, Dens_h => KOHandles(tid) % Dens_h )
+    ASSOCIATE( Visc_h => KOHandles % Visc_h, Dens_h => KOHandles % Dens_h )
 
     IF( InitHandles ) THEN
       CALL ListInitElementKeyword( Visc_h,'Material','Viscosity' )
@@ -742,7 +739,7 @@ SUBROUTINE KOmega( Model,Solver,dt,TransientSimulation )
   TYPE(Variable_t), POINTER :: KE
   TYPE(Element_t), POINTER :: Element
   TYPE(ValueList_t), POINTER :: BC
-  INTEGER :: i,k,n,nb,nd,Active,iter,NonlinearIter,nthr
+  INTEGER :: i,k,n,nb,nd,Active,iter,NonlinearIter
   LOGICAL :: GotIt, InitHandles, GlobalBubbles, Stabilize, AxiSymmetric, BubblesDefault
   REAL(KIND=dp) :: Norm, KVal, EVal, KMax, EMax
   CHARACTER(*), PARAMETER :: Caller = 'KOmega'
@@ -765,12 +762,6 @@ SUBROUTINE KOmega( Model,Solver,dt,TransientSimulation )
   ! and the same treatment Spalart-Allmaras.F90 now has.
   AxiSymmetric = ( CurrentCoordinateSystem() /= Cartesian .AND. &
                    CurrentCoordinateSystem() /= AxisSymmetric )
-
-  IF (.NOT. ALLOCATED(KOHandles)) THEN
-    nthr = 1
-    !$ nthr = OMP_GET_MAX_THREADS()
-    ALLOCATE(KOHandles(nthr))
-  END IF
 
   GlobalBubbles = Solver % GlobalBubbles
   Stabilize = GetStabilizeFlag( Solver % Values, GotIt )
@@ -824,10 +815,8 @@ SUBROUTINE KOmega( Model,Solver,dt,TransientSimulation )
       nd = GetElementNOFDOFs(Element)
       CALL LocalMatrixVec( Element, n, nd, nb, dt, TransientSimulation, GlobalBubbles, Stabilize, InitHandles )
 
-      ! Each thread resolves its own handles rather than inheriting slot 1's --
-      ! see the matching comment in IncompressibleNS.F90 on why a shallow copy
-      ! of a ValueHandle_t (whose buffers are POINTERs) across threads is unsafe.
-      InitHandles = .TRUE.
+      ! The handles were initialized above, the threads share them
+      InitHandles = .FALSE.
       !$OMP PARALLEL SHARED(Active, dt, TransientSimulation, GlobalBubbles, Stabilize) &
       !$OMP          PRIVATE(Element, i, n, nd, nb) FIRSTPRIVATE(InitHandles) DEFAULT(NONE)
       !$OMP DO

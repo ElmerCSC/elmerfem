@@ -1,0 +1,76 @@
+! Regression test: a second RUN section reassigns the material and body force
+! of a body. The per-thread body -> material/body force lookup caches in
+! DefUtils must notice the reload (ModelInputGeneration), not keep returning
+! the ids of the first run for the same Model_t.
+!
+! -k u'' = f, u(0) = u(1) = 0, so u = f/(2k) x(1-x):
+!   run 1: k = 1, f = 1   (Material 1, Body Force 1)
+!   run 2: k = 4, f = 3   (Material 2, Body Force 2) -> norm is 3/4 of run 1.
+! Stale ids would give run 2 the run 1 norm (both stale), 3x it (material
+! stale) or 1/4 of it (body force stale).
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "line"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian 1D"
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Solver 1
+  Equation = ModelPDE
+  Variable = Field
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Nonlinear System Max Iterations = 1
+End
+
+Material 1
+  Diffusion Coefficient = Real 1.0
+End
+
+Material 2
+  Diffusion Coefficient = Real 4.0
+End
+
+Body Force 1
+  Field Source = Real 1.0
+End
+
+Body Force 2
+  Field Source = Real 3.0
+End
+
+Boundary Condition 1
+  Target Boundaries(2) = 1 2
+  Field = Real 0
+End
+
+Solver 1 :: Reference Norm = Real 9.01669459E-02
+Solver 1 :: Reference Norm Tolerance = Real 1e-6
+RUN
+
+Body 1
+  Material = 2
+  Body Force = 2
+End
+
+Solver 1 :: Reference Norm = Real 6.76252094E-02
+RUN

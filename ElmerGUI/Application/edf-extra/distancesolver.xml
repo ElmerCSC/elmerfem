@@ -1,0 +1,37 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE edf>
+<edf version="1.0" >
+   <PDE Name="DistanceSolver" >
+      <Name>Distance</Name>
+
+      <Solver>
+         <Parameter Widget="Edit" >
+            <Name > Procedure </Name>
+            <DefaultValue> "DistanceSolve" "DistanceSolver1" </DefaultValue>
+         </Parameter>
+
+         <Parameter Widget="Edit" >
+            <Name > Variable </Name>
+            <DefaultValue> "Wall Distance" </DefaultValue>
+         </Parameter>
+
+          <Parameter Widget="Edit" >
+            <Name> Distance Pseudo dt </Name>
+            <Type> Real </Type>
+            <Whatis>  </Whatis>
+         </Parameter> 
+
+         <Parameter Widget="CheckBox">
+            <Name> Dummy Distance Computation </Name>
+            <Type> Logical </Type>
+            <Whatis>  </Whatis>
+            </Parameter>
+
+         <Parameter Widget="Label">
+           <Name> Free text input </Name>
+         </Parameter>
+         
+      </Solver>
+         
+   </PDE>
+</edf>

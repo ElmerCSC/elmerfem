@@ -1,0 +1,60 @@
+! Poisson on bricks, p:2 in body 1 and p:4 in body 2: the p:4 side carries
+! a bubble dof on every face and more on the edges, the p:2 side none on
+! faces. No other parallel test has face bubble dofs, so this covers their
+! global numbering across partitions (SParFaceNumbering, SParEdgeNumbering),
+! including a p-jump between bodies. The reference is the serial norm, which
+! np2 and np4 reproduce to eight digits.
+
+Header
+  Mesh DB "." "cube"
+End
+Simulation
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+Body 2
+  Equation = 2
+  Material = 1
+  Body Force = 1
+End
+Body Force 1
+  Field Source = Variable Coordinate
+    Real MATC "sin(3*tx(0))*cos(2*tx(1))*(1+tx(2)*tx(2))"
+End
+Equation 1
+  Active Solvers(1) = 1
+  Element = "p:2"
+End
+Equation 2
+  Active Solvers(1) = 1
+  Element = "p:4"
+End
+Material 1
+  Diffusion Coefficient = 1.0
+End
+Solver 1
+  Equation = ModelPDE
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Variable = Field
+  Bubbles in Global System = Logical True
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 3000
+  Linear System Convergence Tolerance = 1.0e-12
+  Nonlinear System Consistent Norm = True
+End
+Boundary Condition 1
+  Target Boundaries(2) = 1 3
+  Field = 0.0
+End
+
+Solver 1 :: Reference Norm = 3.3482935E-02
+Solver 1 :: Reference Norm Tolerance = 1e-6

@@ -60,14 +60,9 @@ MODULE HydrostaticNSUtils
   ! own element, and read the wrong material's value. Silently wrong answers, and
   ! only when more than one material is present, which is why it went unnoticed.
   !
-  ! Deliberately NOT THREADPRIVATE (the Windows/GCC emutls bug inherits the
-  ! master's ALLOCATABLE/POINTER THREADPRIVATE data into the workers instead of
-  ! giving them independent copies). This is a plain module-level array indexed by
-  ! omp_get_thread_num()+1; each thread only ever touches its own slot. Slot 1 is
-  ! filled by the serial InitHandles=.TRUE. pass over element 1, and
-  ! HydrostaticNSSolver broadcasts slot 1 to the rest before the parallel region,
-  ! so every thread enters with identical resolved handle configuration. Same
-  ! arrangement as NSHandles_t in IncompressibleNSVec.
+  ! The handles are initialized by the serial InitHandles=.TRUE. pass over element 1
+  ! and then shared by the threads: the ListGetElement* routines keep the thread
+  ! private state in the copies that each handle has made for the threads.
   TYPE :: HydroNSHandles_t
     TYPE(ValueHandle_t) :: Dens_h, Load_h(3)
     TYPE(ValueHandle_t) :: Visc_h, ViscModel_h, ViscExp_h, ViscCritical_h, &
@@ -82,7 +77,7 @@ MODULE HydrostaticNSUtils
     TYPE(Variable_t), POINTER :: ShearVar => NULL(), ViscVar => NULL(), WeightVar => NULL()
     TYPE(Variable_t), POINTER :: HeightVar => NULL()
   END TYPE HydroNSHandles_t
-  TYPE(HydroNSHandles_t), ALLOCATABLE :: HydroNSHandles(:)
+  TYPE(HydroNSHandles_t), SAVE :: HydroNSHandles
 
 CONTAINS
 
@@ -111,7 +106,7 @@ CONTAINS
     ! ended up shared between threads.
     REAL(KIND=dp), ALLOCATABLE, TARGET :: ViscWork(:)
 
-    INTEGER :: allocstat,i,j,k,dim,dofs,n,tid
+    INTEGER :: allocstat,i,j,k,dim,dofs,n
     LOGICAL :: Found
     CHARACTER(LEN=MAX_NAME_LEN) :: ViscModel
     REAL(KIND=dp) :: vgrad(2,3)
@@ -131,45 +126,43 @@ CONTAINS
     END IF
     n = Element % Type % NumberOfNodes
 
-    ! All handle and cache state lives in HydroNSHandles(tid); see
+    ! All handle and cache state lives in HydroNSHandles; see
     ! HydroNSHandles_t at module scope for why it may not be shared or
     ! THREADPRIVATE.
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
 
-    ASSOCIATE( Visc_h => HydroNSHandles(tid) % Visc_h, &
-        ViscModel_h => HydroNSHandles(tid) % ViscModel_h, &
-        ViscExp_h => HydroNSHandles(tid) % ViscExp_h, &
-        ViscCritical_h => HydroNSHandles(tid) % ViscCritical_h, &
-        ViscNominal_h => HydroNSHandles(tid) % ViscNominal_h, &
-        ViscDiff_h => HydroNSHandles(tid) % ViscDiff_h, &
-        ViscTrans_h => HydroNSHandles(tid) % ViscTrans_h, &
-        ViscYasuda_h => HydroNSHandles(tid) % ViscYasuda_h, &
-        ViscGlenExp_h => HydroNSHandles(tid) % ViscGlenExp_h, &
-        ViscGlenFactor_h => HydroNSHandles(tid) % ViscGlenFactor_h, &
-        ViscArrSet_h => HydroNSHandles(tid) % ViscArrSet_h, &
-        ViscArr_h => HydroNSHandles(tid) % ViscArr_h, &
-        ViscTLimit_h => HydroNSHandles(tid) % ViscTLimit_h, &
-        ViscRate1_h => HydroNSHandles(tid) % ViscRate1_h, &
-        ViscRate2_h => HydroNSHandles(tid) % ViscRate2_h, &
-        ViscEne1_h => HydroNSHandles(tid) % ViscEne1_h, &
-        ViscEne2_h => HydroNSHandles(tid) % ViscEne2_h, &
-        ViscTemp_h => HydroNSHandles(tid) % ViscTemp_h, &
-        R => HydroNSHandles(tid) % R, &
-        NewtonRelax => HydroNSHandles(tid) % NewtonRelax, &
-        ConstantVisc => HydroNSHandles(tid) % ConstantVisc, &
-        Visited => HydroNSHandles(tid) % Visited, &
-        GotRelax => HydroNSHandles(tid) % GotRelax, &
-        SaveShear => HydroNSHandles(tid) % SaveShear, &
-        SaveVisc => HydroNSHandles(tid) % SaveVisc, &
-        SaveWeight => HydroNSHandles(tid) % SaveWeight )
+    ASSOCIATE( Visc_h => HydroNSHandles % Visc_h, &
+        ViscModel_h => HydroNSHandles % ViscModel_h, &
+        ViscExp_h => HydroNSHandles % ViscExp_h, &
+        ViscCritical_h => HydroNSHandles % ViscCritical_h, &
+        ViscNominal_h => HydroNSHandles % ViscNominal_h, &
+        ViscDiff_h => HydroNSHandles % ViscDiff_h, &
+        ViscTrans_h => HydroNSHandles % ViscTrans_h, &
+        ViscYasuda_h => HydroNSHandles % ViscYasuda_h, &
+        ViscGlenExp_h => HydroNSHandles % ViscGlenExp_h, &
+        ViscGlenFactor_h => HydroNSHandles % ViscGlenFactor_h, &
+        ViscArrSet_h => HydroNSHandles % ViscArrSet_h, &
+        ViscArr_h => HydroNSHandles % ViscArr_h, &
+        ViscTLimit_h => HydroNSHandles % ViscTLimit_h, &
+        ViscRate1_h => HydroNSHandles % ViscRate1_h, &
+        ViscRate2_h => HydroNSHandles % ViscRate2_h, &
+        ViscEne1_h => HydroNSHandles % ViscEne1_h, &
+        ViscEne2_h => HydroNSHandles % ViscEne2_h, &
+        ViscTemp_h => HydroNSHandles % ViscTemp_h, &
+        R => HydroNSHandles % R, &
+        NewtonRelax => HydroNSHandles % NewtonRelax, &
+        ConstantVisc => HydroNSHandles % ConstantVisc, &
+        Visited => HydroNSHandles % Visited, &
+        GotRelax => HydroNSHandles % GotRelax, &
+        SaveShear => HydroNSHandles % SaveShear, &
+        SaveVisc => HydroNSHandles % SaveVisc, &
+        SaveWeight => HydroNSHandles % SaveWeight )
 
     ! The cached field pointers cannot be ASSOCIATE names because the init block
     ! below re-targets them; carry them in plain locals and keep the per-thread
     ! slot in step.
-    ShearVar  => HydroNSHandles(tid) % ShearVar
-    ViscVar   => HydroNSHandles(tid) % ViscVar
-    WeightVar => HydroNSHandles(tid) % WeightVar
+    ShearVar  => HydroNSHandles % ShearVar
+    ViscVar   => HydroNSHandles % ViscVar
+    WeightVar => HydroNSHandles % WeightVar
 
     IF(InitHandles ) THEN
       CALL Info(Caller,'Initializing handles for viscosity models',Level=8)
@@ -285,9 +278,9 @@ CONTAINS
       ! Publish what the init pass resolved into this thread's slot. For the
       ! serial element 1 pass that is slot 1, which the solver then broadcasts to
       ! the other slots before the parallel loop.
-      HydroNSHandles(tid) % ShearVar  => ShearVar
-      HydroNSHandles(tid) % ViscVar   => ViscVar
-      HydroNSHandles(tid) % WeightVar => WeightVar
+      HydroNSHandles % ShearVar  => ShearVar
+      HydroNSHandles % ViscVar   => ViscVar
+      HydroNSHandles % WeightVar => WeightVar
     END IF
 
     ViscVec0 => ListGetElementRealVec( Visc_h, ngp, BasisVec, Element )
@@ -578,7 +571,7 @@ CONTAINS
     REAL(kind=dp) :: stifford(ntot,ntot,2,2), jacord(ntot,ntot,2,2), &
         JAC(ntot*2,ntot*2 ), SOL(ntot*2)
 
-    INTEGER :: t, i, j, k, p, q, ngp, allocstat, dofs, tid
+    INTEGER :: t, i, j, k, p, q, ngp, allocstat, dofs
     ! Never assigned anywhere; LinearForms_UdotV declares the matching dummy but
     ! does not use it, so this is dead weight rather than a bug. SAVE keeps every
     ! thread reading the same zero.
@@ -593,13 +586,11 @@ CONTAINS
 
     ! Dens_h/Load_h and HeightVar live in this thread's slot; see
     ! HydroNSHandles_t at module scope.
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
 
-    ASSOCIATE( Dens_h => HydroNSHandles(tid) % Dens_h, &
-        Load_h => HydroNSHandles(tid) % Load_h )
+    ASSOCIATE( Dens_h => HydroNSHandles % Dens_h, &
+        Load_h => HydroNSHandles % Load_h )
 
-    HeightVar => HydroNSHandles(tid) % HeightVar
+    HeightVar => HydroNSHandles % HeightVar
 
     CALL GetElementNodesVec( Nodes )
     STIFF = 0._dp
@@ -648,7 +639,7 @@ CONTAINS
       str = ListGetString( CurrentModel % Solver % Values,'Height Variable Name',Found )
       IF(.NOT. Found) str = 'height'
       HeightVar => VariableGet( CurrentModel % Mesh % Variables, str)
-      HydroNSHandles(tid) % HeightVar => HeightVar
+      HydroNSHandles % HeightVar => HeightVar
     END IF
 
     ! Vectorized basis functions
@@ -1663,7 +1654,7 @@ SUBROUTINE HydrostaticNSSolver(Model, Solver, dt, Transient)
   TYPE(Solver_t), POINTER :: pSolver
   TYPE(GaussIntegrationPoints_t) :: IP
   INTEGER :: Element_id
-  INTEGER :: i, n, nb, nd, dim, Active, maxiter, iter, nthr
+  INTEGER :: i, n, nb, nd, dim, Active, maxiter, iter
   REAL(KIND=dp) :: Norm
   LOGICAL :: Found, Converged
   LOGICAL :: SpecificLoad, InitBCHandles
@@ -1694,13 +1685,6 @@ SUBROUTINE HydrostaticNSSolver(Model, Solver, dt, Transient)
   END IF
 
   CALL DefaultStart()
-
-  ! Per-thread ValueHandle_t/cache storage for LocalBulkMatrix and
-  ! EffectiveViscosityVec (see HydroNSHandles_t at module scope). Not reached
-  ! concurrently, so no locking needed here.
-  nthr = 1
-  !$ nthr = OMP_GET_MAX_THREADS()
-  IF (.NOT. ALLOCATED(HydroNSHandles)) ALLOCATE(HydroNSHandles(nthr))
 
   !-----------------------------------------------------------------------------
   ! Output the number of integration points as information.
@@ -1750,12 +1734,7 @@ SUBROUTINE HydrostaticNSSolver(Model, Solver, dt, Transient)
           SpecificLoad, LinearAssembly, nb, Newton, .TRUE.)
     END DO
 
-    ! The serial call above (element 1) resolved HydroNSHandles(1) -- the material
-    ! and body force keyword lookups, the height variable, and the
-    ! ShearVar/ViscVar/WeightVar zeroing. Broadcast that resolved state to every
-    ! other thread's slot before the parallel loop, where each thread calls
-    ! LocalBulkMatrix with InitHandles=.FALSE. and only touches its own slot.
-    IF (nthr > 1) HydroNSHandles(2:nthr) = HydroNSHandles(1)
+    ! The serial call above (element 1) resolved the handles, which the threads share.
 
     !$OMP PARALLEL SHARED(Active, dim, SpecificLoad, &
     !$OMP                 dt, LinearAssembly, Newton ) &

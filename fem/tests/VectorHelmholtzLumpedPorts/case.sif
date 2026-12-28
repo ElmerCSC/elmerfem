@@ -1,0 +1,127 @@
+! Power-normalized S-parameters of two lumped ports with unequal impedances.
+!
+! A parallel-plate transmission line (plate separation h = 0.01 along z, width 0.01 along y,
+! length 0.1 along x, vacuum) carries a TEM wave with Z0 = eta0*h/width = eta0. Its ends are
+! rectangular lumped ports with Port Impedance 100 and 400 Ohm. At 375 MHz the line is an
+! eighth of a wavelength long (electrical length pi/4). The structure is reciprocal and
+! lossless, so S12 = S21 and the rows of S have unit norm. The ABCD matrix of the line gives
+! S21 = 0.58535+0.56534i (|S21| = 0.81379) and S11 = 0.58082+0.01986i; this mesh with 20
+! elements along the line gives S21 = 0.58506+0.56567i. The sign of the imaginary part
+! depends on the time convention.
+!
+! The two SaveScalars solvers show S12 and S21 so that both reference norms check reciprocity.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "plates"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+$ f0 = 375.0e6
+$ w = 2*pi*f0
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Relative Permittivity = Real 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = "VectorHelmholtz"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Variable = E[E re:1 E im:1]
+  Angular Frequency = Real $ w
+  Use Piola Transform = Logical True
+
+  Linear System Symmetric = Logical True
+  Linear System Solver = String Direct
+  Linear System Direct Method = Umfpack
+  Steady State Convergence Tolerance = 1e-09
+
+  Constraint Modes Analysis = Logical True
+  Constraint Modes Lumped = Logical True
+  Constraint Modes Fluxes = Logical True
+  Constraint Modes EM Wave = Logical True
+  Constraint Modes Fluxes Symmetric = Logical False
+  Constraint Modes Matrix Results = Logical True
+End
+
+! Nodal electric and magnetic fields for visualization.
+Solver 2
+  Equation = "CalcFields"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzCalcFields"
+  Angular Frequency = Real $ w
+  Calculate Elemental Fields = Logical False
+  Calculate Electric Field = Logical True
+  Calculate Magnetic Field Strength = Logical True
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = None
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-9
+End
+
+Solver 3
+  Equation = "ResultOutput"
+  Procedure = "ResultOutputSolve" "ResultOutputSolver"
+  Output File Name = case
+  Vtu Format = Logical True
+  Ascii Output = True
+End
+
+Solver 4
+  Equation = "SaveScalars S12"
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "scalars.dat"
+  Show Norm Index = Integer 2
+End
+
+Solver 5
+  Equation = "SaveScalars S21"
+  Procedure = "SaveData" "SaveScalars"
+  Show Norm Index = Integer 3
+End
+
+! Side walls y = 0 and y = width: natural (perfect magnetic conductor) condition.
+
+! Lumped ports at x = 0.01 and x = 0.11 between the plates.
+Boundary Condition 1
+  Target Boundaries(1) = 2
+  Port Type = "rectangular"
+  Port Impedance = Real 100.0
+  Port Direction = Integer 3
+  Constraint Mode = Integer 1
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 3
+  Port Type = "rectangular"
+  Port Impedance = Real 400.0
+  Port Direction = Integer 3
+  Constraint Mode = Integer 2
+End
+
+! Plates at z = 0 and z = h.
+Boundary Condition 3
+  Target Boundaries(2) = 4 5
+  E re {e} = Real 0
+  E im {e} = Real 0
+End
+
+Solver 4 :: Reference Norm = 5.850579942185E-001
+Solver 5 :: Reference Norm = 5.850579942185E-001

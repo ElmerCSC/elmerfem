@@ -62,6 +62,7 @@ typedef struct {
 
 static pcg32_rng_t **rbuf = NULL;
 static int rbufn = 0;     /* allocated length of rbuf */
+static int NRTElements = 0; /* size of RTElements, 0 if it is just Elements */
 static int MPIRank = 0;   /* set by viewfactors3d before parallel region */
 
 static inline uint32_t pcg32_random(pcg32_rng_t *rng)
@@ -101,6 +102,33 @@ void vrand_seed( uint64_t key )
 #endif
     rbuf[tid]->state = splitmix64( key + 0x853c49e6748fea9bULL );
     rbuf[tid]->inc   = splitmix64( key + 0xda3e39cb94b95bdbULL );
+}
+
+/* Jump over the 4*Nrays numbers one patch pair takes for its rays, for a pair
+ * known to be unobstructed.  The generator is x -> M*x + c, so n steps are
+ * x -> M^n*x + c*(1+M+...+M^(n-1)).  The pairs that follow then get the very
+ * same rays as if these had been cast. */
+static uint64_t SkipMul = 1, SkipSum = 0;
+
+static void vrand_skip_init( int n )
+{
+    int i;
+    SkipMul = 1; SkipSum = 0;
+    for( i=0; i<n; i++ )
+    {
+        SkipSum = SkipSum * 6364136223846793005ULL + 1;
+        SkipMul = SkipMul * 6364136223846793005ULL;
+    }
+}
+
+void vrand_skip_rays( void )
+{
+#ifdef _OPENMP
+    int tid = omp_get_thread_num();
+#else
+    int tid = 0;
+#endif
+    rbuf[tid]->state = rbuf[tid]->state*SkipMul + (rbuf[tid]->inc | 1)*SkipSum;
 }
 
 /* Key for the element pair (a,b), symmetric so that the same physical pair
@@ -195,18 +223,22 @@ static double ComputeViewFactorValue( Geometry_t *Geom,int Level )
 
 /*******************************************************************************
 *******************************************************************************/
+static void FreeLinkList( Geometry_t *Geom )
+{
+    GeometryList_t *Link=Geom->Link, *Link1;
+
+    while( Link )
+    {
+       Link1 = Link->Next;
+       free( Link );
+       Link = Link1;
+    }
+    Geom->Link = NULL;
+}
+
 static void FreeLinks( Geometry_t *Geom )
 {
-     GeometryList_t *Link=Geom->Link, *Link1;
-
-     while( Link )
-     {
-        Link1 = Link->Next;
-        free(Link);
-        Link = Link1;
-
-     }
-     Geom->Link = NULL;
+     FreeLinkList( Geom );
 
      if ( Geom->Flags & GEOMETRY_FLAG_LEAF )
      {
@@ -225,10 +257,27 @@ static void FreeChilds( Geometry_t *Geom )
 {
     if ( !Geom ) return;
 
-     FreeChilds( Geom->Left );
-     FreeChilds( Geom->Right );
+    FreeChilds( Geom->Left );
+    FreeChilds( Geom->Right );
 
+    FreeLinkList( Geom );
+    free( Geom->Linear );   /* any member of the union */
     free( Geom );
+}
+
+/* The working copies of a thread: the elements themselves are shared, the
+ * subdivisions and links are not. */
+static void FreeThreadElements( Geometry_t *lel, int N )
+{
+    int i;
+
+    for( i=0; i<N; i++ )
+    {
+       FreeChilds( lel[i].Left );
+       FreeChilds( lel[i].Right );
+       FreeLinkList( &lel[i] );
+    }
+    free( lel );
 }
 
 
@@ -241,17 +290,70 @@ Compute viewfactors for elements of the model
 
 *******************************************************************************/
 /*
- * iStart : global index of first source row assigned to this MPI rank (0 in serial)
- * nLocal : number of source rows assigned to this rank (= N in serial)
- * Factors: sized nLocal*N; row (i - iStart) stored at Factors[(i-iStart)*N + j]
+ * MPI distribution of the rows.
  *
- * Cross-rank symmetry is not exploited: each rank computes its own rows fully
- * (all j != i) without writing to rows owned by other ranks.  Within-rank
- * symmetry (both i and j in [iStart, iStart+nLocal)) is preserved to halve
- * within-block computation.
+ * Rows are dealt out in blocks of nProcs consecutive rows, one row of each
+ * block to each rank, in an order rotated pseudo-randomly from block to block.
+ * The cost of a row varies a lot over the model but usually smoothly with the
+ * row number, so this balances the ranks.  A plain cyclic distribution could
+ * lock on to the row length of a structured surface mesh; the rotation prevents
+ * that.
+ */
+static int RankRow( int k, int rank, int nProcs )
+{
+    int shift = (int)( splitmix64( (uint64_t)k ) % (uint64_t)nProcs );
+    return k*nProcs + ( rank + shift ) % nProcs;
+}
+
+/* Number of rows owned by a rank; only the last block may be incomplete. */
+static int RankRows( int N, int rank, int nProcs )
+{
+    int nb = N / nProcs;
+    if ( N % nProcs == 0 ) return nb;
+    return nb + ( RankRow( nb,rank,nProcs ) < N );
+}
+
+/*
+ * With several ranks each element pair is integrated exactly once, by the rank
+ * owning row i, where the pair is (i,j), j = i+1+k (cyclically), 0 <= k < N/2.
+ * This gives every row the same number of pairs.  For even N the pairs half
+ * way around (k = N/2-1) would come up twice, so only rows i < N/2 have them.
+ *
+ * Returns j, or -1 if the pair belongs to another row.
+ */
+static int PairColumn( int N, int i, int k )
+{
+    if ( N%2 == 0 && k == N/2-1 && i >= N/2 ) return -1;
+    return ( i+1+k < N ) ? i+1+k : i+1+k-N;
+}
+
+/*
+ * Integrate one element pair: Area_a * F_ab = Area_b * F_ba.  Always call with
+ * a < b.  The integration treats its two elements differently, so the order
+ * must not depend on which rank or row the pair is assigned to.
+ */
+static double PairFactor( Geometry_t *lel, int a, int b, int N )
+{
+    FreeLinks( &lel[a] );
+    FreeLinks( &lel[b] );
+
+    lel[a].Flags |= GEOMETRY_FLAG_LEAF;
+    lel[b].Flags |= GEOMETRY_FLAG_LEAF;
+
+    vrand_seed( vrand_pair_key(a,b,N) );
+    (*ViewFactorCompute[lel[a].GeometryType])( &lel[a],&lel[b],0,0,NULL );
+    return ComputeViewFactorValue( &lel[a],0 );
+}
+
+/*
+ * nLocal : number of source rows to compute
+ * nProcs = 1: rows 0..nLocal-1, Factors is nLocal*N and gets the view factors.
+ * nProcs > 1: the rows given by RankRow, Factors is nLocal*(N/2) and gets
+ *             Area_i * F_ij for the pairs given by PairColumn.  The rows are
+ *             distributed as full rows by viewfactorsexchange.
  */
 static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int LineFlag,
-                                   int N, double *Factors, int iStart, int nLocal)
+                                   int N, double *Factors, int nLocal, int nProcs)
 {
     double T,s,F,Fmin=DBL_MAX,Fmax=-DBL_MAX,Favg=0.0,*RowSums,Fact,rx,ry,rz,nx,ny,nz,ct,realtime();
     int i,j,k,l,Imin,Imax,Ns;
@@ -275,59 +377,25 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
 
       vrand_init();
 
-      #pragma omp for private(i,j,k,l,Fact) schedule(dynamic,10)
-      for( i=iStart; i<iStart+nLocal; i++ )
-      {
-         int li = i - iStart;   /* local (rank-relative) row index */
+      if ( nProcs > 1 ) {
+      int li, Nh = N/2;
 
-         /* Zero only entries not pre-filled by within-block symmetry.
-          * Entries j in [iStart, i) are written when row j is processed
-          * (upper-triangle pass, symmetric fill) — do not zero them here.
-          *   j < iStart  : before our block, computed in lower-triangle loop
-          *   j >= i      : standard upper triangle, not yet computed        */
-         for( j=0;      j<iStart; j++ ) Factors[li*N+j] = 0.0;
-         for( j=i;      j<N;      j++ ) Factors[li*N+j] = 0.0;
+      #pragma omp for private(i,j,k,Fact) schedule(dynamic,1)
+      for( li=0; li<nLocal; li++ )
+      {
+         double *Row = &Factors[(size_t)li*Nh];
+
+         i = RankRow( li,MPIRank,nProcs );
+
+         for( k=0; k<Nh; k++ ) Row[k] = 0.0;
          if ( lel[i].Area<1.0e-10 ) continue;
 
-         /* upper triangle: j > i — store own entry, also fill symmetric
-          * entry when j is within this rank's local block               */
-         for( j=i+1; j<N; j++ )
+         for( k=0; k<Nh; k++ )
          {
-            if ( lel[j].Area<1.0e-10 ) continue;
+            j = PairColumn( N,i,k );
+            if ( j < 0 || lel[j].Area<1.0e-10 ) continue;
 
-            FreeLinks( &lel[i] );
-            FreeLinks( &lel[j] );
-
-            lel[j].Flags |= GEOMETRY_FLAG_LEAF;
-            lel[i].Flags |= GEOMETRY_FLAG_LEAF;
-
-            vrand_seed( vrand_pair_key(i,j,N) );
-            (*ViewFactorCompute[lel[i].GeometryType])( &lel[i],&lel[j],0,0 );
-            Fact = ComputeViewFactorValue( &lel[i],0 );
-            Factors[li*N+j] = Fact / lel[i].Area;
-
-            /* fill F_ji only when row j is also owned by this rank */
-            if ( j >= iStart && j < iStart+nLocal )
-               Factors[(j-iStart)*N+i] = Fact / lel[j].Area;
-         }
-
-         /* lower triangle: j < i — only needed when j is NOT in our block
-          * (those entries were already filled by symmetry above)         */
-         for( j=0; j<i; j++ )
-         {
-            if ( j >= iStart && j < iStart+nLocal ) continue; /* done via symmetry */
-            if ( lel[j].Area<1.0e-10 ) continue;
-
-            FreeLinks( &lel[i] );
-            FreeLinks( &lel[j] );
-
-            lel[j].Flags |= GEOMETRY_FLAG_LEAF;
-            lel[i].Flags |= GEOMETRY_FLAG_LEAF;
-
-            vrand_seed( vrand_pair_key(i,j,N) );
-            (*ViewFactorCompute[lel[i].GeometryType])( &lel[i],&lel[j],0,0 );
-            Fact = ComputeViewFactorValue( &lel[i],0 );
-            Factors[li*N+j] = Fact / lel[i].Area;
+            Row[k] = ( i<j ) ? PairFactor( lel,i,j,N ) : PairFactor( lel,j,i,N );
          }
 
          FreeChilds( lel[i].Left );
@@ -336,7 +404,34 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
          FreeChilds( lel[i].Right );
          lel[i].Right = NULL;
       }
-      free(lel);
+      } else {
+      #pragma omp for private(i,j,k,l,Fact) schedule(dynamic,10)
+      for( i=0; i<nLocal; i++ )
+      {
+         /* Entries j < i are written when row j is processed, do not
+          * zero them here. */
+         for( j=i; j<N; j++ ) Factors[(size_t)i*N+j] = 0.0;
+         if ( lel[i].Area<1.0e-10 ) continue;
+
+         for( j=i+1; j<N; j++ )
+         {
+            if ( lel[j].Area<1.0e-10 ) continue;
+
+            Fact = PairFactor( lel,i,j,N );
+            Factors[(size_t)i*N+j] = Fact / lel[i].Area;
+
+            /* with "Viewfactor Use Symmetry" only the first rows are stored */
+            if ( j < nLocal ) Factors[(size_t)j*N+i] = Fact / lel[j].Area;
+         }
+
+         FreeChilds( lel[i].Left );
+         lel[i].Left = NULL;
+
+         FreeChilds( lel[i].Right );
+         lel[i].Right = NULL;
+      }
+      }
+      FreeThreadElements( lel,N );
 }
     } else {
       Geometry_t *lel;
@@ -359,7 +454,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
 	   nz = RadiatorCoords[5*NofRadiators+i] - rz;
          }
 
-         for( j=0; j<N; j++ ) Factors[i*N+j] = 0.0;
+         for( j=0; j<N; j++ ) Factors[(size_t)i*N+j] = 0.0;
          for( j=0; j<N; j++ )
          {
             if ( lel[j].Area<1.0e-10 ) continue;
@@ -370,7 +465,7 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
             (*RadiatorFactorsCompute[lel[j].GeometryType])( &lel[j],LineFlag,rx,ry,rz,nx,ny,nz,0);
 
             Fact = ComputeViewFactorValue( &lel[j],0 );
-            Factors[i*N+j] = Fact; // lel[j].Area;
+            Factors[(size_t)i*N+j] = Fact; // lel[j].Area;
 
             FreeChilds( lel[j].Left );
             lel[j].Left = NULL;
@@ -380,26 +475,34 @@ static void IntegrateFromGeometry(int NofRadiators, double *RadiatorCoords, int 
          }
       }
 
-      free(lel);
+      FreeThreadElements( lel,N );
+    }
+
+    if ( nProcs > 1 ) {
+       /* A rank has only part of each row sum; the caller reports them for the
+        * assembled matrix. */
+       fprintf( stdout, "rank %d: surfs: %d/%d, cput=%-4.2f\n",
+                        MPIRank, nLocal, N, realtime()-ct );
+       return;
     }
 
     k = 0;
     Ns = NofRadiators;
-    if ( NofRadiators==0 ) Ns = nLocal;   /* only local rows */
+    if ( NofRadiators==0 ) Ns = nLocal;
     for(i=0; i<Ns; i++ )
     {
          s = 0.0;
-         for( j=0; j<N; j++ ) s += Factors[i*N+j];   /* Factors row i is local row i */
+         for( j=0; j<N; j++ ) s += Factors[(size_t)i*N+j];
 
          if ( s < Fmin )
          {
             Fmin = s;
-            Imin = iStart + i + 1;   /* report global row number */
+            Imin = i + 1;
          }
          if ( s > Fmax )
          {
             Fmax = s;
-            Imax = iStart + i + 1;
+            Imax = i + 1;
          }
          Favg += s;
     }
@@ -714,6 +817,7 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    RayEPS    = Reps;
    FactorEPS = Feps;
    Nrays     = Nr;
+   vrand_skip_init( 4*Nrays );
 
    ClosedFormInteg = ClosedForm;
    ContourCountInit();
@@ -728,6 +832,7 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    InitShapeFunctions();
 
    Elements = (Geometry_t *)calloc(N,sizeof(Geometry_t));
+   NElements = N;
    InitPolyFactors(N,Elements,Type,Topo,Coord,Normals, NULL, NULL);
 
 
@@ -747,46 +852,22 @@ void InitStuff( int N, int *Topo, int *Type, double *Coord, double *Normals, int
    if ( RT_N > 0 ) {
      RTElements = (Geometry_t *)calloc( RT_N,sizeof(Geometry_t) );
      InitPolyFactors(RT_N,RTElements,RT_Type,RT_Topo,RT_Coord,NULL, RT_Data, RT_Perm);
+     NRTElements = RT_N;
      NOFRayElements = RT_N;
    } else {
      NOFRayElements = N;
      RTElements = Elements;
+     NRTElements = 0;
    }
+   if ( RT_Topo != RT_Topo0 ) free( RT_Topo );
 
    FillIPointArrays(NInteg2,NInteg3,NInteg4);
    InitGeometryTypes();
    InitVolumeBounds(2,NOFRayElements,RTElements);
    ShaftInitBoxes(NOFRayElements,RTElements);
 
-   /*
-    * Should the rays of a pair be culled to that pair's shaft candidates?
-    *
-    * The cull replaces Nrays tree traversals by one shaft build per pair, so
-    * it pays when the traversals it saves cost more than the shaft does.  A
-    * traversal is not O(1): the tree is built over a surface, so a ray meets
-    * on the order of sqrt(NOFRayElements) cells on its way through, while
-    * the shaft costs the same whatever the mesh.  Hence the product below
-    * rather than a ray count alone -- a ray count alone gets it backwards on
-    * a small shadow mesh, where the traversal is nearly free.
-    *
-    * Calibrated on the two ends of that range at one thread, timing the view
-    * factor stage with the cull forced on and off:
-    *
-    *   shadow mesh   rays   Nrays*sqrt(N)   cull on / cull off
-    *     6 (box_in_box)   8       20            0.62x   (a real loss)
-    *     6               40       98            1.07x
-    *   536 (radiation3d)  1       23            0.78x   (a real loss)
-    *   536               4        93            1.16x
-    *   536               8       185            1.98x
-    *   536             100      2315            7.77x
-    *
-    * Both meshes break even near 70 despite being 89x apart in size, which
-    * is what the sqrt scaling buys.  Near the threshold it is a wash either
-    * way; well past it the win grows without bound, so a late switch costs
-    * little and an early one costs 40%.
-    */
-   if ( ShaftRayCull < 0 )
-      ShaftRayCull = ( Nrays*sqrt((double)NOFRayElements) >= 70.0 );
+   /* by default decide pair by pair, see ShaftPair and ShaftNarrow */
+   if ( ShaftRayCull < 0 ) ShaftRayCull = 2;
 }
 
 /* Fortran callable interface routines */
@@ -803,7 +884,7 @@ void radiatorfactors3d
 
    *RayCull = ShaftRayCull;     /* tell the caller how an automatic (-1) went */
 
-   IntegrateFromGeometry(*NofRadiators,RadiatorCoords,*LineFlag,*N,Factors,0,*NofRadiators);
+   IntegrateFromGeometry(*NofRadiators,RadiatorCoords,*LineFlag,*N,Factors,*NofRadiators,1);
 
    ReportClosedForm();
    ReportShaftCull();
@@ -811,16 +892,18 @@ void radiatorfactors3d
 
 /*
  * MPI-aware entry point.
- * iStart : 0-based global index of first source row on this rank
- * nLocal : number of source rows on this rank
- * mpiRank: MPI rank (for RNG seeding; 0 in serial)
- * Factors: caller allocates nLocal*N doubles
+ * nLocal : number of source rows on this rank, from viewfactorslocalrows if
+ *          nProcs > 1
+ * mpiRank: MPI rank (0 in serial)
+ * nProcs : number of MPI ranks sharing the work
+ * Factors: caller allocates nLocal*N doubles if nProcs = 1, and nLocal*(N/2)
+ *          otherwise, see IntegrateFromGeometry
  */
 void viewfactors3d
   ( int *N,  int *Topo, int *Type, double *Coord, double *Normals, int *RT_N0, int *RT_Topo0,
        double *RT_Data, int *RT_Perm, int *RT_Type, double *RT_Coord, double *Factors, double *Feps, double *Aeps,
           double *Reps, int *Nr, int *NInteg2,int *NInteg3, int *NInteg4, int *Combine,
-          int *iStart, int *nLocal, int *mpiRank, int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull,
+          int *nLocal, int *mpiRank, int *nProcs, int *ClosedForm, int *ShaftStat, int *Clip, int *RayCull,
             double *RelAeps, int *MaxLev )
 {
    MPIRank = *mpiRank;
@@ -830,8 +913,98 @@ void viewfactors3d
 
    *RayCull = ShaftRayCull;     /* tell the caller how an automatic (-1) went */
 
-   IntegrateFromGeometry(0,NULL,0,*N,Factors,*iStart,*nLocal);
+   IntegrateFromGeometry(0,NULL,0,*N,Factors,*nLocal,*nProcs);
 
    ReportClosedForm();
    ReportShaftCull();
+}
+
+/* Number of rows viewfactors3d computes on the given rank. */
+int viewfactorslocalrows( int *N, int *mpiRank, int *nProcs )
+{
+   return RankRows( *N,*mpiRank,*nProcs );
+}
+
+/*
+ * Redistribution of the half rows to full rows. The receiving rank gets the rows
+ * first <= i < last. The function goes through the entries (row,col) that the
+ * rank src has computed for these rows, always in the same order, and
+ *
+ *   returns just their number,              if Buf    is NULL
+ *   copies them from Packed to Buf,         if Packed is not NULL (on rank src)
+ *   stores F_ij from Buf to Rows otherwise                        (on the receiver)
+ *
+ * Rows has the full rows, i.e. (last-first)*N values, and must be initialized
+ * to zero. The areas needed are those of the last call of viewfactors3d.
+ */
+long long viewfactorsexchange( int *N0, int *src, int *nProcs, int *first, int *last,
+              double *Packed, double *Buf, double *Rows )
+{
+   int N = *N0, Nh = N/2, nLocal = RankRows( N,*src,*nProcs ), li, i, j, k;
+   long long cnt = 0;
+
+#define EXCHANGE( row,col ) \
+   { \
+      if ( Packed && Buf ) \
+         Buf[cnt] = Packed[(size_t)li*Nh+k]; \
+      else if ( Buf && Elements[row].Area>=1.0e-10 && Elements[col].Area>=1.0e-10 ) \
+         Rows[(size_t)((row)-(*first))*N+(col)] = Buf[cnt] / Elements[row].Area; \
+      cnt++; \
+   }
+
+   for( li=0; li<nLocal; li++ )
+   {
+      i = RankRow( li,*src,*nProcs );
+
+      if ( i >= *first && i < *last )
+         for( k=0; k<Nh; k++ )
+         {
+            j = PairColumn( N,i,k );
+            if ( j >= 0 ) EXCHANGE( i,j );
+         }
+
+      for( j=*first; j<*last; j++ )
+      {
+         k = j - i - 1;
+         if ( k < 0 ) k += N;
+         if ( k < Nh && PairColumn( N,i,k ) == j ) EXCHANGE( j,i );
+      }
+   }
+#undef EXCHANGE
+
+   return cnt;
+}
+
+static void FreeElements( Geometry_t *El, int N )
+{
+   int i;
+   for( i=0; i<N; i++ ) free( El[i].Linear );   /* any member */
+   free( El );
+}
+
+/*
+ * Free everything that viewfactors3d or radiatorfactors3d left behind.  To be
+ * called when viewfactorsexchange is not needed any more.
+ */
+void viewfactorsfree( void )
+{
+   FreeVolumeBounds();
+
+   if ( NRTElements > 0 ) FreeElements( RTElements,NRTElements );
+   if ( Elements ) FreeElements( Elements,NElements );
+   RTElements = Elements = NULL;
+   NRTElements = NElements = 0;
+
+   free( RTElementBBox );
+   RTElementBBox = NULL;
+   free( RTOccluder );
+   RTOccluder    = NULL;
+   RTElementNof  = 0;
+
+   free( U_Integ1d ); free( S_Integ1d );
+   free( U_Integ );   free( V_Integ );  free( S_Integ );
+   free( U_Integ3 );  free( V_Integ3 ); free( S_Integ3 );
+   U_Integ1d = S_Integ1d = NULL;
+   U_Integ   = V_Integ   = S_Integ  = NULL;
+   U_Integ3  = V_Integ3  = S_Integ3 = NULL;
 }

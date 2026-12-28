@@ -54,7 +54,6 @@ SUBROUTINE MarchingODESolver_init( Model,Solver,dt,Transient)
   REAL(KIND=dp) :: dt
   LOGICAL :: Transient
 !------------------------------------------------------------------------------
-  CHARACTER(*), PARAMETER :: Caller = 'MarchingODESolver_init'
   TYPE(ValueList_t), POINTER :: Params
 
   Params => GetSolverParams()
@@ -279,6 +278,9 @@ SUBROUTINE MarchingODESolver( Model,Solver,dt,Transient)
       BotPerm(i) = BotNodes
     END DO
     n = BotNodes
+    IF( n == 0 ) THEN
+      CALL Fatal(Caller,'No bottom nodes found for marching!')
+    END IF
     ALLOCATE( InvPerm(n), PrevInvPerm(n), SingleIndex(1) )
 
     CALL Info(Caller,'Number of bottom nodes: '//I2S(n),Level=7)
@@ -314,6 +316,8 @@ SUBROUTINE MarchingODESolver( Model,Solver,dt,Transient)
         Beta = 0.5_dp
       ELSE IF( TimeMethod == 'newmark' ) THEN
         Beta = ListGetCReal( Params,'Newmark Beta',UnfoundFatal=.TRUE. )
+      ELSE
+        CALL Warn(Caller,'Unknown > Timestepping Method <, using implicit euler: '//TRIM(TimeMethod))
       END IF
     END IF
   END IF
@@ -499,10 +503,14 @@ SUBROUTINE MarchingODESolver( Model,Solver,dt,Transient)
 
             ! The scaling get a little bit more complex when we want to maintain the minimum cuts.
             IF(SetMin) THEN
-              corr = (1-dofs*mincons) / (sumcons - dofs*mincons)
-              xvec(dofs*(i-1)+1:dofs*i) = corr * ( xvec(dofs*(i-1)+1:dofs*i) - mincons) + mincons
+              IF( ABS( sumcons - dofs*mincons ) > TINY( sumcons ) ) THEN
+                corr = (1-dofs*mincons) / (sumcons - dofs*mincons)
+                xvec(dofs*(i-1)+1:dofs*i) = corr * ( xvec(dofs*(i-1)+1:dofs*i) - mincons) + mincons
+              END IF
             ELSE
-              xvec(dofs*(i-1)+1:dofs*i) = xvec(dofs*(i-1)+1:dofs*i) / sumcons
+              IF( ABS( sumcons ) > TINY( sumcons ) ) THEN
+                xvec(dofs*(i-1)+1:dofs*i) = xvec(dofs*(i-1)+1:dofs*i) / sumcons
+              END IF
             END IF
           END DO
         END IF
@@ -511,7 +519,9 @@ SUBROUTINE MarchingODESolver( Model,Solver,dt,Transient)
         ! For 2nd etc. iteration the error is of the nonlinear iteration.
         Norm = SQRT(SUM(xvec*xvec))
         dxvec = xvec-xivec
-        Change = SQRT(SUM(dxvec*dxvec)) / Norm
+        Change = SQRT(SUM(dxvec*dxvec))
+        ! Avoid division by zero for a vanishing solution
+        IF( Norm > TINY( Norm ) ) Change = Change / Norm
 
         ! This must be in the loop since we may have dependence on some field value that has changed!
         IF(.NOT. UseInternalVals ) THEN
@@ -795,7 +805,9 @@ CONTAINS
           END DO
         END IF
 
-        IF(ALL(SingleIndex(1) /= Element % NodeIndexes ) ) ERROR STOP
+        IF(ALL(SingleIndex(1) /= Element % NodeIndexes ) ) THEN
+          CALL Fatal('GetCoefficients','Node '//I2S(SingleIndex(1))//' is not in its parent element!')
+        END IF
       END DO
     ELSE
       IF( dofs == 1 ) THEN

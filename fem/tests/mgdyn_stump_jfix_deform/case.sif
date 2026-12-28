@@ -1,0 +1,102 @@
+! Regression test for reusing the Jfix bulk Laplacian between solver calls.
+!
+! The stump of mgdyn_stump_jfix is stretched along z by a different factor
+! (1, 1.5, 2) on each of three scanning steps. The Jfix bulk matrix depends on
+! the geometry, so it must be re-assembled when the node coordinates change;
+! a matrix kept from the first step gives wrong Jfix sources on the later ones.
+! The reference norm is that of the last step.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "stump"
+End
+
+Simulation
+  Coordinate System = Cartesian
+  Coordinate Mapping(3) = 1 2 3
+  Simulation Type = Scanning
+  Timestep Intervals = 3
+  Timestep Sizes = 1
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Name = "Wire"
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body 2
+  Target Bodies(1) = 2
+  Name = "Air"
+  Equation = 1
+  Material = 1
+  Body Force = 2
+End
+
+Solver 1
+  Exec Solver = Before Timestep
+  Equation = MeshDeform
+  Procedure = "RigidMeshMapper" "RigidMeshMapper"
+  Cumulative Displacements = Logical False
+End
+
+Solver 2
+  Equation = MGDynamics
+  Procedure = "MagnetoDynamics" "WhitneyAVSolver"
+
+  Fix Input Current density = True
+  jfix: Skip Compute Nonlinear Change = Logical True
+  Automated Source Projection BCs = Logical True
+
+  Steady State Convergence Tolerance = 1.0e-5
+  Nonlinear System Max Iterations = 1
+
+  Linear System Solver = iterative
+  Linear System Iterative Method = BiCGStabl
+  BiCGStabl Polynomial Degree = 6
+  Linear System Robust = Logical True
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-8
+  Linear System Preconditioning = none
+  Linear System Residual Output = 20
+  Linear System Abort Not Converged = True
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Equation 1
+  Name = "MGDyn stuff"
+  Active Solvers(1) = 2
+End
+
+Material 1
+  Name = "Ideal"
+  Permeability = 1.0
+  Relative Permittivity = 1.0
+End
+
+Body Force 1
+  Name = "Source"
+  Current Density 1 = 0
+  Current Density 2 = 0
+  Current Density 3 = 1
+  Mesh Scale 3 = Variable time
+    Real MATC "1+0.5*(tx-1)"
+End
+
+Body Force 2
+  Name = "Stretch"
+  Mesh Scale 3 = Variable time
+    Real MATC "1+0.5*(tx-1)"
+End
+
+Boundary Condition 1
+  Target Boundaries(6) = 7 8 9 10 11 12
+  Name = "far"
+  P {e} = real 0
+End
+
+Solver 2 :: Reference Norm = 2.58708167E-04

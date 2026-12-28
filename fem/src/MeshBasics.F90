@@ -470,12 +470,8 @@ CONTAINS
      n = Element % Type % NumberOfNodes
 
      DisCont = .FALSE.
-     DO bc = 1,Model % NumberOfBCs
-       IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-         DisCont = ListGetLogical( Model % BCs(bc) % Values,'Discontinuous Boundary',Found )
-         IF( DisCont ) EXIT
-       END IF
-     END DO
+     bc = ElementBCIndex( Element )
+     IF( bc > 0 ) DisCont = ListGetLogical( Model % BCs(bc) % Values,'Discontinuous Boundary',Found )
      IF(.NOT. DisCont ) CYCLE
 
      DO i=1,n
@@ -860,22 +856,13 @@ CONTAINS
 
        DisContTarget = 0
        Found = .FALSE.
-       DO bc = 1,Model % NumberOfBCs
-         IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Discontinuous BC',Found )
-           IF( Found ) EXIT
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Mortar BC',Found )
-           IF( Found ) EXIT
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Periodic BC',Found )
-           IF( Found ) EXIT
-           DisContTarget = ListGetInteger( Model % BCs(bc) % Values,&
-               'Contact BC',Found )
-           IF( Found ) EXIT
-         END IF
-       END DO
+       bc = ElementBCIndex( Element )
+       IF( bc > 0 ) THEN
+         DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Discontinuous BC',Found )
+         IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Mortar BC',Found )
+         IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Periodic BC',Found )
+         IF( .NOT. Found ) DisContTarget = ListGetInteger( Model % BCs(bc) % Values,'Contact BC',Found )
+       END IF
        IF( .NOT. Found .OR. DisContTarget == 0 ) THEN
          CALL Fatal(Caller,'Nonzero target boundary must be given for all, if any bc!')
        END IF
@@ -1493,9 +1480,7 @@ CONTAINS
        Send_Ind(n_NodeInd+1:n_NodeInd+n) = cPerm(Element % NodeIndexes)
        n_NodeInd = n_NodeInd + n
      END DO
-     CALL CheckBuffer(ParEnv % PEs*(4*RadiationSurfaces+n_NodeInd+8*n_Coord+MPI_BSEND_OVERHEAD))
    ELSE
-     CALL CheckBuffer(1024+MPI_BSEND_OVERHEAD) ! just something
    END IF
 
    ! Distribute the extracted information
@@ -1503,12 +1488,12 @@ CONTAINS
    DO i=0,nprocs-1
      IF (i==ParEnv % myPE) CYCLE
 
-     CALL MPI_BSEND( RadiationSurfaces,1,MPI_INTEGER,i,12000,ELMER_COMM_WORLD,ierr )
+     CALL ElmerBsend( RadiationSurfaces,1,MPI_INTEGER,i,12000,ELMER_COMM_WORLD,ierr )
      IF ( RadiationSurfaces>0 ) THEN
-       CALL MPI_BSEND( Send_Info,4*RadiationSurfaces,MPI_INTEGER,i,12001,ELMER_COMM_WORLD,ierr )
-       CALL MPI_BSEND( Send_Ind, n_NodeInd,MPI_INTEGER,i,12002,ELMER_COMM_WORLD,ierr )
-       CALL MPI_BSEND( Send_Nbr,n_Coord,MPI_INTEGER,i,12003,ELMER_COMM_WORLD,ierr )
-       CALL MPI_BSEND( Send_Coord,3*n_Coord,MPI_DOUBLE_PRECISION,i,12004,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Info,4*RadiationSurfaces,MPI_INTEGER,i,12001,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Ind, n_NodeInd,MPI_INTEGER,i,12002,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Nbr,n_Coord,MPI_INTEGER,i,12003,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( Send_Coord,3*n_Coord,MPI_DOUBLE_PRECISION,i,12004,ELMER_COMM_WORLD,ierr )
      END IF
    END DO
 
@@ -1541,7 +1526,7 @@ CONTAINS
 
      ALLOCATE( x(n_Coord + 4*SUM(Recv_Size)) )
      x(1:n_Coord) = Mesh % ParallelInfo % NeighbourList
-     DO i=n_Coord+1, n_Coord + SUM(Recv_Size)
+     DO i=n_Coord+1, n_Coord + 4*SUM(Recv_Size)
        x(i) % Neighbours=> Null()
      END DO
      DEALLOCATE(Mesh % ParallelInfo % NeighbourList)
@@ -1557,9 +1542,9 @@ CONTAINS
      DEALLOCATE( Mesh % ParallelInfo % GlobalDofs )
      Mesh % ParallelInfo % GlobalDofs => z
 
-     ALLOCATE( xc(n_Coord + SUM(Recv_Size)), &
-               yc(n_Coord + SUM(Recv_Size)), &
-               zc(n_Coord + SUM(Recv_Size)) )
+     ALLOCATE( xc(n_Coord + 4*SUM(Recv_Size)), &
+               yc(n_Coord + 4*SUM(Recv_Size)), &
+               zc(n_Coord + 4*SUM(Recv_Size)) )
 
      xc(1:n_Coord) = Mesh % Nodes % x
      yc(1:n_Coord) = Mesh % Nodes % y
@@ -2002,9 +1987,7 @@ CONTAINS
      END IF
 
      IF( CommI >= 0) THEN
-       CALL CheckBuffer( nn*6*n )
      ELSE
-       CALL CheckBuffer( nn*3*n )
      END IF
 
      ii = 0
@@ -2034,13 +2017,13 @@ CONTAINS
      DO i=1, nn
        j = fneigh(i)
        ! Sent size data
-       CALL MPI_BSEND( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
+       CALL ElmerBsend( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
        IF( ii(i) > 0 ) THEN
          ! Sent the global index
-         CALL MPI_BSEND( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
          IF( CommI >= 0 ) THEN
            ! Sent the value of the integer tag, if requested
-           CALL MPI_BSEND( s_i(1:ii(i),i),ii(i),MPI_INTEGER,j-1,112,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( s_i(1:ii(i),i),ii(i),MPI_INTEGER,j-1,112,ELMER_COMM_WORLD,ierr )
          END IF
        END IF
      END DO
@@ -5770,16 +5753,20 @@ END SUBROUTINE FindNeighbourNodes
 !------------------------------------------------------------------------------
 !>  Convert tetrahedral element to Ainsworth & Coyle type tetrahedron.
 !------------------------------------------------------------------------------
-  SUBROUTINE ConvertToACTetra( Tetra )
+  SUBROUTINE ConvertToACTetra( Tetra, GlobalDOFs )
 !------------------------------------------------------------------------------
     USE PElementMaps, ONLY : getTetraEdgeMap, getTetraFaceMap
     IMPLICIT NONE
 
     TYPE(Element_t), POINTER :: Tetra  !< Tetrahedral element to convert
+    INTEGER, POINTER, OPTIONAL :: GlobalDOFs(:) !< Global node numbers: when given and associated the
+                                       !< orientation follows these, as the local order may be
+                                       !< different in each partition.
 !------------------------------------------------------------------------------
     INTEGER :: i, globalMin, globalMax, globalMinI
-    INTEGER, DIMENSION(3) :: face, globalFace
-    INTRINSIC MIN, MAX, CSHIFT
+    INTEGER, DIMENSION(3) :: face
+    INTEGER, DIMENSION(4) :: ind, gind
+    INTRINSIC CSHIFT
 
     ! Sanity check
     IF (Tetra % TYPE % ElementCode /= 504 .OR. &
@@ -5788,17 +5775,23 @@ END SUBROUTINE FindNeighbourNodes
        RETURN
     END IF
 
+    ind = Tetra % NodeIndexes(1:4)
+    gind = ind
+    IF (PRESENT(GlobalDOFs)) THEN
+      IF (ASSOCIATED(GlobalDOFs)) gind = GlobalDOFs(ind)
+    END IF
+
     ! Find global min and max vertices
-    globalMin = Tetra % NodeIndexes(1)
+    globalMin = gind(1)
     globalMinI = 1
-    globalMax = Tetra % NodeIndexes(1)
+    globalMax = gind(1)
     DO i=2,4
        ! Find min
-       IF (globalMin > Tetra % NodeIndexes(i)) THEN
-          globalMin = Tetra % NodeIndexes(i)
+       IF (globalMin > gind(i)) THEN
+          globalMin = gind(i)
           globalMinI = i
-       ELSE IF (globalMax < Tetra % NodeIndexes(i)) THEN
-          globalMax = Tetra % NodeIndexes(i)
+       ELSE IF (globalMax < gind(i)) THEN
+          globalMax = gind(i)
        END IF
     END DO
 
@@ -5808,35 +5801,25 @@ END SUBROUTINE FindNeighbourNodes
     ELSE
        face = getTetraFaceMap(1)
     END IF
-    globalFace(1:3) = Tetra % NodeIndexes(face)
 
     ! Rotate face until first local index is min global
-    DO
-       ! Check if first node matches global min node
-       IF (globalMin == globalFace(1)) EXIT
-
-       globalFace(1:3) = CSHIFT(globalFace,1)
+    DO WHILE( gind(face(1)) /= globalMin )
+       ind(face) = CSHIFT(ind(face),1)
+       gind(face) = CSHIFT(gind(face),1)
     END DO
-    ! Assign new local numbering
-    Tetra % NodeIndexes(face) = globalFace(1:3)
 
-    ! Face 3 now contains global max
+    ! Rotate face 3 (nodes 2,3,4) until node 4 is the global max
     face = getTetraFaceMap(3)
-    globalFace(1:3) = Tetra % NodeIndexes(face)
-    ! Rotate face until last local index is max global
-    DO
-       ! Check if last node matches global max node
-       IF (globalMax == globalFace(3)) EXIT
-
-       globalFace(1:3) = CSHIFT(globalFace,1)
+    DO WHILE( gind(face(3)) /= globalMax )
+       ind(face) = CSHIFT(ind(face),1)
+       gind(face) = CSHIFT(gind(face),1)
     END DO
-    ! Assign new local numbering
-    Tetra % NodeIndexes(face) = globalFace(1:3)
+    Tetra % NodeIndexes(1:4) = ind
 
-    ! Set AC tetra type
-    IF (Tetra % NodeIndexes(2) < Tetra % NodeIndexes(3)) THEN
+    ! Set AC type
+    IF (gind(2) < gind(3)) THEN
        Tetra % PDefs % TetraType = 1
-    ELSE IF (Tetra % NodeIndexes(3) < Tetra % NodeIndexes(2)) THEN
+    ELSE IF (gind(3) < gind(2)) THEN
        Tetra % PDefs % TetraType = 2
     ELSE
        CALL Fatal('MeshUtils::ConvertToACTetra','Corrupt element type')
@@ -6170,15 +6153,14 @@ END SUBROUTINE FindNeighbourNodes
             END IF
           END IF
        ELSE
-          DO l=1, Model % NumberOfBCs
-            IF ( Model % BCs(l) % Tag /= CurrentElement % BoundaryInfo % Constraint ) CYCLE
+          l = ElementBCIndex( CurrentElement )
+          IF ( l > 0 ) THEN
             IF( MaskIsLogical ) THEN
               Hit = ListGetLogical(Model % BCs(l) % Values,MaskName, Found )
             ELSE
               Hit = ListCheckPresent(Model % BCs(l) % Values,MaskName )
             END IF
-            EXIT
-          END DO
+          END IF
        END IF
        IF( .NOT. Hit ) CYCLE
 
@@ -6239,7 +6221,6 @@ END SUBROUTINE FindNeighbourNodes
       n = COUNT(Perm > 0 .AND. Mesh % ParallelInfo % GInterface)
       ALLOCATE( s_e(n, nn ), r_e(n) )
 
-      CALL CheckBuffer( nn*3*n )
 
       ii = 0
       DO i=1, Mesh % NumberOfNodes
@@ -6259,9 +6240,9 @@ END SUBROUTINE FindNeighbourNodes
 
       DO i=1, nn
         j = fneigh(i)
-        CALL MPI_BSEND( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
+        CALL ElmerBsend( ii(i),1,MPI_INTEGER,j-1,110,ELMER_COMM_WORLD,ierr )
         IF( ii(i) > 0 ) THEN
-          CALL MPI_BSEND( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
+          CALL ElmerBsend( s_e(1:ii(i),i),ii(i),MPI_INTEGER,j-1,111,ELMER_COMM_WORLD,ierr )
         END IF
       END DO
 
@@ -7719,11 +7700,11 @@ CONTAINS
        DO i=1,ParEnv % PEs
          IF(.NOT. isNeighbour(i)) CYCLE
 
-         CALL MPI_BSEND( cnt(i),1,MPI_INTEGER,i-1,1310,ELMER_COMM_WORLD,ierr )
+         CALL ElmerBsend( cnt(i),1,MPI_INTEGER,i-1,1310,ELMER_COMM_WORLD,ierr )
          IF(cnt(i)>0) THEN
-           CALL MPI_BSEND( buf(i) % gdof,cnt(i),MPI_INTEGER,i-1,1311,ELMER_COMM_WORLD,ierr )
-           CALL MPI_BSEND( buf(i) % ival,cnt(i),MPI_INTEGER,i-1,1312,ELMER_COMM_WORLD,ierr )
-           CALL MPI_BSEND( buf(i) % dval,cnt(i),MPI_DOUBLE_PRECISION,i-1,1313,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf(i) % gdof,cnt(i),MPI_INTEGER,i-1,1311,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf(i) % ival,cnt(i),MPI_INTEGER,i-1,1312,ELMER_COMM_WORLD,ierr )
+           CALL ElmerBsend( buf(i) % dval,cnt(i),MPI_DOUBLE_PRECISION,i-1,1313,ELMER_COMM_WORLD,ierr )
          END IF
        END DO
      END SUBROUTINE SendInterface
@@ -7986,10 +7967,8 @@ CONTAINS
             Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
           Element => Mesh % Elements(j)
 
-          DO bc_id=1,CurrentModel % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-          END DO
-          IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+          bc_id = ElementBCIndex( Element )
+          IF ( bc_id <= 0 ) CYCLE
           IF( .NOT. ListCheckPresent( CurrentModel % BCs(bc_id) % Values, BcFlag ) ) CYCLE
 
           Left => Element % BoundaryInfo % Left
@@ -8014,10 +7993,8 @@ CONTAINS
                 Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
               Element => Mesh % Elements(j)
 
-              DO bc_id=1,CurrentModel % NumberOfBCs
-                IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) EXIT
-              END DO
-              IF ( bc_id > CurrentModel % NumberOfBCs ) CYCLE
+              bc_id = ElementBCIndex( Element )
+              IF ( bc_id <= 0 ) CYCLE
 
               IF( ListCheckPresent( CurrentModel % BCs(bc_id) % Values, BcFlag ) ) CYCLE
 

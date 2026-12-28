@@ -61,6 +61,7 @@ MODULE SParIterComm
   USE mpi
 #  endif
 #endif
+  USE ElmerBsendPool, ONLY : ElmerBsendFlush
 
 
   IMPLICIT NONE
@@ -134,12 +135,14 @@ CONTAINS
 
      sz = MAX( 4*n, 2**20 )
 
+     ! Elmer itself sends through ElmerBsend, which needs no attached buffer;
+     ! this one is for MPI_BSEND in code outside of it. A buffer that is big
+     ! enough stays attached: detaching it would only wait for the sends in it.
      isfine = ALLOCATED( send_buffer )
      IF ( isfine ) isfine = (sz <= SIZE(send_buffer))
 
      IF ( isfine ) THEN
-       sz = SIZE(send_buffer)
-       CALL MPI_BUFFER_DETACH( send_buffer, sz, ierr )
+       RETURN
      ELSE
        IF ( ALLOCATED(send_buffer) ) THEN
           i = SIZE(send_buffer)
@@ -282,6 +285,9 @@ CONTAINS
 
        Parenv % NumOfNeighbours = 0
        ParEnv % Initialized = .TRUE.
+
+       ! A default buffer for MPI_BSEND outside of Elmer, see CheckBuffer.
+       CALL CheckBuffer( 0 )
     END IF
 !-----------------------------------------------------------------------
   END FUNCTION ParCommInit
@@ -361,9 +367,6 @@ CONTAINS
 
     INTEGER :: i, j, k, m, ii, n, sz, ierr, proc, MinActive
     INTEGER, ALLOCATABLE :: Active(:), buf(:)
-    LOGICAL :: L, Interf
-    REAL(KIND=dp) :: tstart, tend,s
-    LOGICAL(KIND=1), ALLOCATABLE :: NeighAll(:,:)
 
     !******************************************************************
 
@@ -395,7 +398,6 @@ CONTAINS
     !------------------------------------------------------------------
     ! Sync all neighbouring information
     !------------------------------------------------------------------
-    CALL CheckBuffer( ParEnv % PEs**2 + ParEnv % PEs*MPI_BSEND_OVERHEAD )
 
     ALLOCATE( Active(ParEnv % PEs), NeighList(Parenv % PEs) )
 
@@ -414,10 +416,10 @@ CONTAINS
     END DO
 
     IF (Parenv % myPE /= MinActive ) THEN
-      CALL MPI_BSEND( n, 1, MPI_INTEGER, MinActive, &
+      CALL ElmerBsend( n, 1, MPI_INTEGER, MinActive, &
                 800, ELMER_COMM_WORLD, ierr )
       IF ( n>0 ) THEN
-        CALL MPI_BSEND( Active, n, MPI_INTEGER, MinActive, &
+        CALL ElmerBsend( Active, n, MPI_INTEGER, MinActive, &
                 801, ELMER_COMM_WORLD, ierr )
       END IF
 
@@ -465,10 +467,10 @@ CONTAINS
             ptr => ptr % Next
           END DO
 
-          CALL MPI_BSEND( n, 1, MPI_INTEGER, i-1, &
+          CALL ElmerBsend( n, 1, MPI_INTEGER, i-1, &
                  802, ELMER_COMM_WORLD, ierr )
           IF ( n>0 ) THEN
-            CALL MPI_BSEND( Active, n, MPI_INTEGER, i-1, &
+            CALL ElmerBsend( Active, n, MPI_INTEGER, i-1, &
                    803, ELMER_COMM_WORLD, ierr )
           END IF
         END IF
@@ -477,13 +479,6 @@ CONTAINS
     ParEnv % isNeighbour(ParEnv % MyPE+1) = .FALSE.
     ParEnv % NumOfNeighbours = COUNT(ParEnv % isNeighbour)
 
-    IF ( PRESENT(JustNeighbours) ) THEN
-      IF ( JustNeighbours ) RETURN
-    END IF
-
-    ! Make sure that the owner of a matrix dof is one that
-    ! has it active:
-    ! -----------------------------------------------------
     DO i=1,ParEnv % Pes
       ptr => NeighList(i) % Head
       DO WHILE(ASSOCIATED(ptr))
@@ -491,6 +486,14 @@ CONTAINS
       END DO
       NeighList(i) % Head => NULL()
     END DO
+
+    IF ( PRESENT(JustNeighbours) ) THEN
+      IF ( JustNeighbours ) RETURN
+    END IF
+
+    ! Make sure that the owner of a matrix dof is one that
+    ! has it active:
+    ! -----------------------------------------------------
     DEALLOCATE( Active )
     ALLOCATE( Active(SIZE(ParallelInfo % GInterface)) )
 
@@ -526,7 +529,6 @@ CONTAINS
       END DO
       ALLOCATE( buf(2*sz) )
 
-      CALL CheckBuffer( 4*n+ParEnvNeighbourCount(ParEnv)*(4+MPI_BSEND_OVERHEAD) )
 
       DO i=1,ParEnv % PEs
         IF ( .NOT. ParEnv % IsNeighbour(i) ) CYCLE
@@ -539,8 +541,8 @@ CONTAINS
           buf(j) = ptr % e2
           ptr => ptr % next
         END DO
-        CALL MPI_BSEND(j,1,MPI_INTEGER,i-1, 20000,ELMER_COMM_WORLD,ierr)
-        IF (j>0) CALL MPI_BSEND(buf,j,MPI_INTEGER,i-1,20001,ELMER_COMM_WORLD,ierr)
+        CALL ElmerBsend(j,1,MPI_INTEGER,i-1, 20000,ELMER_COMM_WORLD,ierr)
+        IF (j>0) CALL ElmerBsend(buf,j,MPI_INTEGER,i-1,20001,ELMER_COMM_WORLD,ierr)
       END DO
 
       DO i=1,ParEnv % PEs
@@ -650,7 +652,7 @@ CONTAINS
     INTEGER, POINTER :: list(:)
 !-----------------------------------------------------------------------
     INTEGER, POINTER :: ptmp(:)
-    INTEGER :: itmp,i
+    INTEGER :: itmp
 !-----------------------------------------------------------------------
     IF( ASSOCIATED(list)) THEN
        itmp = SIZE(list)
@@ -682,7 +684,6 @@ CONTAINS
     TYPE(CommonList_t) :: list
 !-----------------------------------------------------------------------
     INTEGER, POINTER :: ptmp(:)
-    INTEGER :: itmp,i
 !-----------------------------------------------------------------------
     IF (.NOT. ASSOCIATED(list % clist))THEN
       ALLOCATE(list % clist(64))
@@ -710,7 +711,7 @@ CONTAINS
   DO i=1,ParEnv % PEs
     IF(Parenv % Mype==i-1) CYCLE
     IF(ParEnv % Active(i)) &
-      CALL MPI_BSEND( ParEnv % IsNeighbour(i),1, &
+      CALL ElmerBsend( ParEnv % IsNeighbour(i),1, &
                  MPI_LOGICAL,i-1,1410,ELMER_COMM_WORLD,ierr)
   END DO
 
@@ -1027,6 +1028,29 @@ CONTAINS
 
 
 !-----------------------------------------------------------------------
+!> Position of val in the ascending array keys(1:n), 0 when not there.
+!-----------------------------------------------------------------------
+   PURE FUNCTION SortedPos( n, keys, val ) RESULT( pos )
+     INTEGER, INTENT(IN) :: n, keys(:), val
+     INTEGER :: pos, lo, hi, mid
+     pos = 0
+     lo = 1; hi = n
+     DO WHILE ( lo <= hi )
+       mid = lo + (hi-lo)/2
+       IF ( keys(mid) == val ) THEN
+         pos = mid
+         RETURN
+       ELSE IF ( keys(mid) < val ) THEN
+         lo = mid + 1
+       ELSE
+         hi = mid - 1
+       END IF
+     END DO
+   END FUNCTION SortedPos
+!-----------------------------------------------------------------------
+
+
+!-----------------------------------------------------------------------
    SUBROUTINE SParEdgeNumbering( Mesh, Allmesh )
      USE GeneralUtils
      TYPE(Mesh_t) :: Mesh
@@ -1046,11 +1070,12 @@ CONTAINS
      INTEGER, ALLOCATABLE :: tosend(:), gorder(:), grevorder(:), buf(:), Iedges(:), &
              ncorn(:), cnod(:,:), gnum(:)
      TYPE(NeighbourList_t), ALLOCATABLE :: enb(:)
+     INTEGER, ALLOCATABLE :: IKey(:), IOrd(:)
 
      INTEGER  :: datasize, ierr, status(MPI_STATUS_SIZE)
      INTEGER, POINTER :: gdofs(:)
 
-     INTEGER :: i,j,k,l,m,n,mm,bd,gi,proc,n_intf,k_intf
+     INTEGER :: i, j, k, l, n, mm, bd, gi, proc, n_intf, k_intf
 
      LOGICAL :: AllM
      LOGICAL, POINTER :: IsNeighbour(:)
@@ -1060,7 +1085,6 @@ CONTAINS
     IF ( .NOT. ASSOCIATED(Mesh % Edges) ) RETURN
     IF ( Mesh % NumberOfEdges <= 0 ) RETURN
 
-    CALL CheckBuffer(1000000)
 
     AllM = .FALSE.
     IF ( PRESENT(Allmesh) ) AllM=Allmesh
@@ -1176,6 +1200,15 @@ CONTAINS
       END IF
     END DO
 
+    ! Global numbers of the interface entities in ascending order, for
+    ! locating the ones received from the neighbours by binary search.
+    ALLOCATE( IKey(n_intf), IOrd(n_intf) )
+    DO k_intf=1,n_intf
+      IKey(k_intf) = gdofs(Iedges(k_intf))
+      IOrd(k_intf) = Iedges(k_intf)
+    END DO
+    IF ( n_intf > 1 ) CALL SortI( n_intf, IKey, IOrd )
+
     tosend=0
     DO k_intf=1,n_intf
       i = Iedges(k_intf)
@@ -1204,12 +1237,12 @@ CONTAINS
         END DO
       END DO
 
-      CALL MPI_BSEND( mm, 1, MPI_INTEGER, &
+      CALL ElmerBsend( mm, 1, MPI_INTEGER, &
            i-1, 400, ELMER_COMM_WORLD, ierr )
 
       IF (mm<=0 ) CYCLE
 
-      CALL MPI_BSEND( buf, mm*2, MPI_INTEGER, &
+      CALL ElmerBsend( buf, mm*2, MPI_INTEGER, &
            i-1, 401, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -1230,12 +1263,11 @@ CONTAINS
         DO j=1,Datasize
           gi = buf(2*j-1)
           bd = buf(2*j)
-          DO k_intf=1,n_intf
-            k=Iedges(k_intf)
-            IF(gdofs(k)==gi) EXIT
-          END DO
-          if ( k_intf<=n_intf) &
+          k = SortedPos( n_intf, IKey, gi )
+          IF ( k > 0 ) THEN
+            k = IOrd(k)
             Mesh % Edges(k) % BDOFs=MAX(Mesh % Edges(k) % BDOFs,bd)
+          END IF
         END DO
         DEALLOCATE(buf)
       END IF
@@ -1272,8 +1304,9 @@ CONTAINS
 
      INTEGER, POINTER :: gdofs(:)
 
-     INTEGER :: i,j,k,l,m,n,mm,gi,bd,proc,datasize,ierr,status(MPI_STATUS_SIZE), &
+     INTEGER :: i, j, k, l, n, mm, gi, bd, proc, datasize, ierr, status(MPI_STATUS_SIZE), &
                 k_intf,n_intf
+     INTEGER, ALLOCATABLE :: IKey(:), IOrd(:)
 
      LOGICAL :: AllM
      LOGICAL, POINTER :: IsNeighbour(:)
@@ -1283,7 +1316,6 @@ CONTAINS
     IF ( .NOT. ASSOCIATED(Mesh % Faces) ) RETURN
     IF ( Mesh % NumberOfFaces <= 0 ) RETURN
 
-    CALL CheckBuffer(1000000)
 
     AllM = .FALSE.
     IF ( PRESENT(Allmesh) ) AllM=Allmesh
@@ -1422,6 +1454,15 @@ CONTAINS
       END IF
     END DO
 
+    ! Global numbers of the interface entities in ascending order, for
+    ! locating the ones received from the neighbours by binary search.
+    ALLOCATE( IKey(n_intf), IOrd(n_intf) )
+    DO k_intf=1,n_intf
+      IKey(k_intf) = gdofs(Ifaces(k_intf))
+      IOrd(k_intf) = Ifaces(k_intf)
+    END DO
+    IF ( n_intf > 1 ) CALL SortI( n_intf, IKey, IOrd )
+
     tosend=0
     DO k_intf=1,n_intf
       i=Ifaces(k_intf)
@@ -1451,12 +1492,12 @@ CONTAINS
         END DO
       END DO
 
-      CALL MPI_BSEND( mm, 1, MPI_INTEGER, &
+      CALL ElmerBsend( mm, 1, MPI_INTEGER, &
            i-1, 400, ELMER_COMM_WORLD, ierr )
 
       IF (mm<=0 ) CYCLE
 
-      CALL MPI_BSEND( buf, mm*2, MPI_INTEGER, &
+      CALL ElmerBsend( buf, mm*2, MPI_INTEGER, &
            i-1, 401, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -1475,12 +1516,11 @@ CONTAINS
         DO j=1,Datasize
           gi = buf(2*j-1)
           bd = buf(2*j)
-          DO k_intf=1,n_intf
-            k = Ifaces(k_intf)
-            IF (gdofs(k)==gi) EXIT
-          END DO
-          if ( k_intf<=n_intf) &
+          k = SortedPos( n_intf, IKey, gi )
+          IF ( k > 0 ) THEN
+            k = IOrd(k)
             Mesh % Faces(k) % BDOFs = MAX(Mesh % Faces(k) % BDOFs,bd)
+          END IF
         END DO
         DEALLOCATE(buf)
       END IF
@@ -1497,670 +1537,63 @@ CONTAINS
 
 
 !--------------------------------------------------------------------
-   SUBROUTINE SParGlobalNumbering( Mesh, OldMesh, NewNodeCnt, Reorder )
+!> Global numbering of the nodes that splitting the mesh added (Mesh Levels).
+!>
+!> The new nodes are the last NewNodeCnt nodes of Mesh. Each new node lying on
+!> an edge or a quad face of the old mesh is identified by its parents, the
+!> corner nodes of that edge or face: a neighbour holding the same corners
+!> (by global number) holds the same node. The new nodes get their holder
+!> lists (owner first) and global numbers following those of the old nodes,
+!> and are then reordered by ascending global number; Reorder returns the
+!> permutation to the caller.
+!--------------------------------------------------------------------
+   SUBROUTINE SParGlobalNumbering( Mesh, OldMesh, NewNodeCnt, Reorder, &
+       nParents, Parents )
 !-----------------------------------------------------------------------
     USE GeneralUtils
 !-----------------------------------------------------------------------
      TYPE(Mesh_t) :: Mesh, OldMesh
-     INTEGER, TARGET :: NewNodeCnt,Reorder(:)
+     INTEGER :: NewNodeCnt          !< Number of new nodes, the last ones of Mesh
+     INTEGER :: Reorder(:)          !< (out) new local order of the nodes
+     INTEGER :: nParents(:)         !< (NewNodeCnt) #parents; 0 = inside an element
+     INTEGER :: Parents(:,:)        !< (:,NewNodeCnt) local indexes of the parents
 !-----------------------------------------------------------------------
-
-     INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
-     INTEGER :: ierr
-
-     INTEGER, POINTER :: oldnodes(:), oldnodes2(:), newnodes(:), &
-          newnodes2(:), parentnodes(:,:), tosend(:), toreceive(:), &
-          list1(:), list2(:)
-     LOGICAL :: Found, AllReceived
-
-     TYPE(CommonList_t) :: commonlist, cgorder
-     TYPE Node_t
-        TYPE(CommonList_t) :: ElementIndexes
-     END TYPE Node_t
-     TYPE(Node_t), POINTER :: Node(:)
-
-     TYPE Request_t
-        TYPE(CommonList_t) :: DATA
-     END TYPE Request_t
-     TYPE(Request_t), POINTER :: Request1(:), Request2(:)
-
-     LOGICAL, POINTER :: IsNeighbour(:)
-
-     TYPE(Element_t), POINTER :: Element
-
-     INTEGER, PARAMETER :: MaxIterates = 10
-     INTEGER :: i,j,k,l,m,mm,n,nn,MinProc,MaxLcl,MaxGlb,InterfaceNodes
-     INTEGER :: LIndex(100), IntN, Gindex, k1, k2, Iterate, p, q
-     INTEGER :: DataSize, TmpArray(3),ddd
-     INTEGER, POINTER :: IntArray(:),IntCnts(:),GIndices(:),Gorder(:)
-     real(kind=dp) :: tstart
-
+     TYPE(NeighbourList_t), ALLOCATABLE :: Holders(:)
+     INTEGER, ALLOCATABLE :: gnum(:), IntCnts(:), Gorder(:)
+     LOGICAL, ALLOCATABLE :: IsNeighbour(:)
+     INTEGER :: i, j, k, n, MaxLcl, MaxGlb, ierr
 !-----------------------------------------------------------------------
-     CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
-tstart = realtime()
+     n = Mesh % NumberOfNodes - NewNodeCnt + 1   ! first new node
 
-     Iterate = 0
-! XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-! YOU, YES YOU  DO SOMETHING ABOUT THIS
-!     The size of the biggest pack to send is:
-!     3*sizeof(int)*Number of new interface nodes
-     CALL CheckBuffer(10000000)
-! XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-!
-!    find least numbered of the active procs:
-!    ----------------------------------------
-     MinProc = 0
+     ! The partitions we share nodes with, from the mesh itself:
+     ! ParEnv % IsNeighbour may be a solver's subset.
+     ALLOCATE( IsNeighbour(ParEnv % PEs) )
+     i = MeshNeighbours( OldMesh, IsNeighbour )
 
-     IF ( ASSOCIATED(ParEnv % IsNeighbour) ) THEN
-       IsNeighbour => ParEnv % IsNeighbour
-     ELSE
-       ALLOCATE(IsNeighbour(ParEnv % PEs))
-       IsNeighbour = .FALSE.
-       DO i=1,OldMesh % NumberOfNodes
-         IF ( OldMesh % ParallelInfo % GInterface(i) ) THEN
-           DO j=1,SIZE(OldMesh % ParallelInfo % NeighbourList(i) % Neighbours)
-             IsNeighbour(OldMesh % ParallelInfo % &
-               NeighbourList(i) % Neighbours(j)+1) = .TRUE.
-           END DO
-         END IF
-       END DO
-       IsNeighbour(ParEnv % myPE+1) = .FALSE.
-     END IF
-!
-!    Our maximum global node index:
-!    -------------------------------
-     MaxLcl = MAXVAL( Mesh % ParallelInfo % GlobalDOFs )
-     MaxGlb = MaxLcl
-     n = Mesh % NumberOfNodes - NewNodeCnt + 1
+     ! The new nodes are numbered after the old ones:
+     MaxLcl = 0
+     IF ( n > 1 ) MaxLcl = MAXVAL( Mesh % ParallelInfo % GlobalDOFs(1:n-1) )
+     CALL MPI_ALLREDUCE( MaxLcl, MaxGlb, 1, MPI_INTEGER, MPI_MAX, &
+         ELMER_COMM_WORLD, ierr )
 
-!    Allocate space for local tables:
-!    --------------------------------
-     ALLOCATE( newnodes( ParEnv % PEs ), &
-          newnodes2( ParEnv % PEs ), &
-          oldnodes( ParEnv % PEs ), &
-          oldnodes2( ParEnv % PEs ), &
-          tosend( ParEnv % PEs ), &
-          toreceive( ParEnv % PEs ), &
-          parentnodes( Mesh % NumberOfNodes,2 ) )
+     ALLOCATE( Holders(NewNodeCnt), gnum(NewNodeCnt) )
+     CALL SParNumberSharedEntities( Holders, gnum, Mesh, nParents(1:NewNodeCnt), &
+         Parents(:,1:NewNodeCnt), IsNeighbour, 1480, 'SParGlobalNumbering' )
 
-     newnodes    = 0
-     newnodes2   = 0
-     oldnodes    = 0
-     oldnodes2   = 0
-     tosend      = 0
-     toreceive   = 0
-     parentnodes = 0
-
-     ALLOCATE( Request1(ParEnv % PEs) )
-     ALLOCATE( Request2(ParEnv % PEs) )
-!    DO i = 1, ParEnv % PEs
-!       Request1(i) % DATA => NULL()
-!       Request2(i) % DATA => NULL()
-!    END DO
-
-     !
-     ! Prepare the inverse connection table for nodes and elements:
-     !-------------------------------------------------------------
-     ALLOCATE( Node( Mesh % NumberOfNodes ) )
-!    DO i = 1,Mesh % NumberOfNodes
-!       Node(i) % ElementIndexes => NULL()
-!    END DO
-
-     DO i = 1,Mesh % NumberOfBulkElements
-        Element => Mesh % Elements(i)
-        DO j = 1,SIZE( Element % NodeIndexes )
-           k = Element % NodeIndexes(j)
-           CALL AddToCommonList2( Node(k) % ElementIndexes, i )
-        END DO
+     DO i = 1, NewNodeCnt
+       j = n + i - 1
+       Mesh % ParallelInfo % GlobalDOFs(j) = MaxGlb + gnum(i)
+       IF ( ASSOCIATED( Mesh % ParallelInfo % NeighbourList(j) % Neighbours ) ) &
+         DEALLOCATE( Mesh % ParallelInfo % NeighbourList(j) % Neighbours )
+       Mesh % ParallelInfo % NeighbourList(j) % Neighbours => Holders(i) % Neighbours
+       Mesh % ParallelInfo % GInterface(j) = SIZE( Holders(i) % Neighbours ) > 1
      END DO
-     !
-     ! Test write to a ep-file (please don't delete these lines, they might prove useful... :)
-     !-----------------------------------------------------------------------------------------
-     !PRINT *,'PE:',ParEnv % MyPE,'write ep...'
-     !j = 10+ParEnv%MyPE
-     !OPEN(unit=j)
-     !WRITE(j,*) Mesh % NumberOfNodes, &
-     !     Mesh % NumberOfBulkElements, 1, 1, 'scalar: interface'
-     !DO i = 1,Mesh % NumberOfNodes
-     !   WRITE(j,*) Mesh % Nodes % x(i), Mesh % Nodes % y(i), Mesh % Nodes % z(i)
-     !END DO
-     !DO i = 1, mesh % numberofbulkelements
-     !   WRITE(j,*) 'body1 504', Mesh % Elements(i) % NodeIndexes-1
-     !END DO
-     !DO i = 1,Mesh % nodes % numberOfnodes
-     !   IF( Mesh %ParallelInfo % GInterface(i) ) THEN
-     !      WRITE(j,*) 1
-     !   ELSE
-     !     WRITE(j,*) 0
-     !   END IF
-     !END DO
-     !CLOSE(j)
+     DEALLOCATE( Holders, gnum, IsNeighbour )
 
-     !
-     ! Find neighbours and parent nodes for all new interface nodes:
-     ! =============================================================
-     !
-     ! Loop over all new nodes:
-     !--------------------------
-     DO i = n, Mesh % NumberOfNodes
-        IF( .NOT. Mesh % ParallelInfo % GInterface(i) ) CYCLE
-        !
-        ! This is an interface node:
-        !---------------------------
-        list1 => NULL() ! list of PEs related to parent node 1
-        list2 => NULL() ! list of PEs related to parent node 2
-!       commonlist => NULL() ! intersection of list1 and list2
-        commonlist % count = 0
-        !
-        ! Go through all new elements connected to node i:
-        !--------------------------------------------------
-        DO j = 1,  Node(i) % ElementIndexes % Count
-           Element => Mesh % Elements( Node(i) % ElementIndexes % clist(j) )
-           !
-           ! Loop over all nodes of element j:
-           !----------------------------------
-           DO k = 1,SIZE( Element % NodeIndexes )
-              !
-              ! Search for parent nodes l that generated node i:
-              !--------------------------------------------------
-              l = Element % NodeIndexes(k)
-              IF( l >= n ) CYCLE ! parents have local number < n
-              IF( .NOT. Mesh % ParallelInfo % GInterface(l) ) CYCLE
-              IF( ANY( parentnodes(i,:)==l) ) CYCLE ! already found
-              !
-              ! Construct the parent table:
-              !----------------------------
-              IF( parentnodes(i,1)==0 ) THEN
-                 parentnodes(i,1) = l
-                 ! This is the list of PEs sharing parent node 1:
-                 list1 => Mesh % ParallelInfo % NeighbourList(l) % Neighbours
-              ELSE
-                 parentnodes(i,2) = l
-                 ! This is the list of PEs sharing parent node 2:
-                 list2 => Mesh % ParallelInfo % NeighbourList(l) % Neighbours
-              END IF
-           END DO
-        END DO
-        !
-        ! Determine the intersection of the PE-lists:
-        !--------------------------------------------
-        IF( ASSOCIATED(list1) .AND. ASSOCIATED(list2) ) THEN
-!          IF(ASSOCIATED(commonlist)) DEALLOCATE(commonlist)
-           commonlist % count = 0
-           DO p = 1,SIZE(list1)
-              DO q = 1,SIZE(list2)
-                 IF( list1(p) == list2(q)) &
-                      CALL AddToCommonList2( commonlist, list1(p) )
-              END DO
-           END DO
-           !
-           ! Now, we should have a list of PEs common to the parents:
-           !----------------------------------------------------------
-!          IF( .NOT.ASSOCIATED(commonlist) ) CYCLE
-           IF( CommonList % count == 0) cycle
-
-           !
-           ! If everything went ok and the mesh data was unique, there
-           ! are only two PEs common to both parents. If not, that's bad:
-           !------------------------------------------------------------
-           !IF( SIZE(commonlist) > 2 ) THEN
-           !   WRITE(*,'(A,I4,A,I6,A,2I6,A,2I6,A,10I4)') &
-           !        'SParGlobalNumbering: PE:', ParEnv % MyPE+1, &
-           !        ' Unable to determine owner for node(loc):', i, &
-           !        ' Data not unique. Masters(loc):', parentnodes(i,:), &
-           !        ' (glob):', Mesh % ParallelInfo % GlobalDOFs(parentnodes(i,:)), &
-           !        ' Commonlist:', commonlist+1
-           !END IF
-           !
-           ! Node i is given to the smallest numbered PE common to the parents:
-           !-------------------------------------------------------------------
-           ALLOCATE( gindices( commonlist % count ) )
-           gindices = commonlist % clist(1:commonlist % count)
-!          DEALLOCATE( commonlist )
-           CALL SORT( SIZE(gindices), gindices )
-           IF( ASSOCIATED( Mesh % ParallelInfo % NeighbourList(i) % Neighbours ) ) &
-              DEALLOCATE( Mesh % ParallelInfo % NeighbourList(i) % Neighbours )
-           Mesh % ParallelInfo % NeighbourList(i) % Neighbours => Gindices
-        ELSE
-           !
-           ! Either list1 or list2 is empty. That's really bad:
-           !---------------------------------------------------
-           WRITE(*,'(A,I4,A,I6)') 'SParIterGlobalNumbering: PE:', ParEnv % MyPE+1, &
-                ' Could not determine owner for node(loc)=', i
-           CALL MPI_FINALIZE( ierr )
-        END IF
-        !
-        ! Finalize by sorting the parent table:
-        !---------------------------------------
-        CALL Sort( 2, parentnodes(i,:) )
-     END DO
-
-!************************************************************************************
-10   CONTINUE
-     !
-     ! Iteratively update and correct the neighbour-lists and number the new nodes:
-     !==============================================================================
-     !
-     ! Begin iteration (if the mesh was good, then only one round is needed):
-     !-----------------------------------------------------------------------
-     DO i = 1, ParEnv % PEs
-!       IF( ASSOCIATED(Request1(i) % DATA) ) DEALLOCATE( Request1(i) % DATA )
-!       IF( ASSOCIATED(Request2(i) % DATA) ) DEALLOCATE( Request2(i) % DATA )
-!       Request1(i) % DATA => NULL() ! buffer for data exchange
-!       Request2(i) % DATA => NULL() ! buffer for data exchange
-        Request1(i) % data % count = 0
-        Request2(i) % data % count = 0
-     END DO
-     !
-     ! Count the current situation in what comes to nodes owned by us:
-     !----------------------------------------------------------------
-     oldnodes = 0
-     newnodes = 0
-     j = ParEnv % MyPE
-     DO i = 1, Mesh % NumberOfNodes
-        k = Mesh % ParallelInfo % NeighbourList(i) % Neighbours(1)
-        IF( k /= j ) CYCLE
-        IF( Mesh % ParallelInfo % GlobalDOFs(i)  > 0 ) THEN
-           oldnodes(j+1) = oldnodes(j+1)+1
-        ELSE
-           newnodes(j+1) = newnodes(j+1)+1
-        END IF
-     END DO
-     !
-     ! Distribute the knowledge about ownerships (here, assumig all active):
-     !----------------------------------------------------------------------
-     oldnodes2 = 0
-     CALL MPI_ALLREDUCE( oldnodes, oldnodes2, ParEnv % PEs, &   ! <- fix
-          MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-
-     newnodes2 = 0
-     CALL MPI_ALLREDUCE( newnodes, newnodes2, ParEnv % PEs, &   ! <- fix
-          MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-     !
-     ! Number the new nodes:
-     !----------------------
-     j = ParEnv % MyPE
-     ! Start numbering from index k:
-     k = SUM( oldnodes2 ) + SUM( newnodes2(1:j) ) + 1
-     DO i = 1, Mesh % NumberOfNodes
-        l = Mesh % ParallelInfo % NeighbourList(i) % Neighbours(1)
-        IF( l /= j ) CYCLE
-        IF( Mesh % ParallelInfo % GlobalDOFs(i) == 0 ) THEN
-           Mesh % ParallelInfo % GlobalDOFs(i) = k
-           k = k+1
-        END IF
-     END DO
-     !
-     ! Some new interface nodes may still lack a global number, if
-     ! we are not the owner of these nodes. Hence, we'll have to make
-     ! a query to all neighbour PEs to find these numbers.
-     !===============================================================
-     !
-     ! Determine the size of data to exchange between neighbours:
-     !-----------------------------------------------------------
-     tosend = 0
-     toreceive = 0
-     DO i = n, Mesh % NumberOfNodes
-        IF( Mesh % ParallelInfo % GInterface(i) ) THEN
-           j = Mesh % ParallelInfo % Neighbourlist(i) % Neighbours(1)
-           IF( j /= ParEnv % MyPE ) THEN
-              toreceive(j+1) = toreceive(j+1)+1
-           ELSE
-              DO j = 2,SIZE(Mesh % ParallelInfo % NeighbourList(i) % Neighbours )
-                 k = Mesh % ParallelInfo % NeighbourList(i) % Neighbours(j)
-                 tosend(k+1) = tosend(k+1)+1
-              END DO
-           END IF
-        END IF
-     END DO
-     !
-     ! Distribute the interface data:
-     !--------------------------------
-     DO i = 1, ParEnv % PEs
-        IF( i-1 == ParEnv % MyPE ) CYCLE
-        IF( .NOT. IsNeighbour(i) ) CYCLE
-
-        CALL MPI_BSEND( tosend(i), 1, MPI_INTEGER, i-1, 100, ELMER_COMM_WORLD, ierr)
-        IF( tosend(i) < 1 ) CYCLE
-
-        DataSize = 3*tosend(i)
-        ALLOCATE( gindices(DataSize) )
-        k = 1
-        DO l = n, Mesh % NumberOfNodes
-           IF( .NOT.( Mesh % ParallelInfo % GInterface(l) ) ) CYCLE
-           m = Mesh % ParallelInfo % NeighbourList(l) % Neighbours(1)
-           IF( m /= ParEnv % MyPE ) CYCLE
-
-           DO m = 2,SIZE( Mesh % ParallelInfo % NeighbourList(l) % Neighbours )
-              mm = Mesh % ParallelInfo % NeighbourList(l) % Neighbours(m)
-              IF( mm+1 /= i ) CYCLE
-              gindices(k) = Mesh % ParallelInfo % GlobalDOFs(l)
-              gindices(k+1) = Mesh % ParallelInfo % GlobalDOFs(parentnodes(l,1))
-              gindices(k+2) = Mesh % ParallelInfo % GlobalDOFs(parentnodes(l,2))
-              k = k+3
-           END DO
-        END DO
-
-        CALL MPI_BSEND( gindices, DataSize, MPI_INTEGER, i-1, 400, ELMER_COMM_WORLD, ierr )
-
-        DEALLOCATE( gindices )
-     END DO
-     !
-     ! Retrieve missing interface node numbers from our neighbours:
-     !--------------------------------------------------------------
-     DO i = 1, ParEnv % PEs
-        IF( i-1 == ParEnv % MyPE ) CYCLE
-        IF( .NOT. IsNeighbour(i) ) CYCLE
-
-        CALL MPI_RECV( DataSize, 1, MPI_INTEGER, i-1, 100, ELMER_COMM_WORLD, status, ierr )
-        !IF( DataSize /= toreceive(i) ) THEN
-        !   WRITE(*,'(A,I4,A,I4,A,I5,A,I5)') 'SParGlobalNumbering: PE:',ParEnv % MyPE+1, &
-        !        ' Disagreement about data size with PE:', i, ' Expecting:',toreceive(i), &
-        !        ' Actually got:', DataSize
-        !END IF
-        IF( DataSize < 1 ) CYCLE
-
-        ALLOCATE( gindices(3*DataSize) ) ! work space
-        CALL MPI_RECV( gindices, 3*DataSize, MPI_INTEGER, i-1, 400, ELMER_COMM_WORLD, status, ierr )
-
-        DO k = n, Mesh % NumberOfnodes
-           IF( .NOT. Mesh % ParallelInfo % GInterface(k) ) CYCLE
-           IF( Mesh % ParallelInfo % GlobalDOFs(k) > 0 ) CYCLE
-
-           DO l = 1, DataSize
-              m = 3*l-2
-              IF( Mesh % ParallelInfo % GlobalDOFs(parentnodes(k,1)) == gindices(m+1) .AND. &
-                  Mesh % ParallelInfo % GlobalDOFs(parentnodes(k,2)) == gindices(m+2) .OR. &
-                  Mesh % ParallelInfo % GlobalDOFs(parentnodes(k,1)) == gindices(m+2) .AND. &
-                  Mesh % ParallelInfo % GlobalDOFs(parentnodes(k,2)) == gindices(m+1) ) THEN
-                 Mesh % ParallelInfo % GlobalDOFs(k) = gindices(m) ! global DOF number
-                 gindices(m) = 0 ! mark used
-                 EXIT
-              END IF
-           END DO
-        END DO
-
-        !
-        ! PROBLEM CASE 1: Received too much data
-        ! =======================================
-        ! It is possible that we actually got too much data, because one or more PEs
-        ! ennareously think of us as their neighbour. In this case, we will have to
-        ! inform these PEs about the situation and ask them to remove us from their
-        ! neighbour lists:
-        !----------------------------------------------------------------------------
-        DO l=1,DataSize
-           IF( gindices(3*l-2)>0 ) THEN
-              !WRITE(*,'(A,I5,A,I8,A,2I8)') 'SParGlobalNumbering: PE',ParEnv % MyPE+1, &
-              !     ' Got unexpected global data for node(glob):',gindices(3*l-2),&
-              !     ' Parent nodes(glob):', gindices(3*l-1), gindices(3*l)
-              !PRINT *,'Sending a request to',i,'to remove me from the neighnour list.'
-              !
-              ! Request PE=i to remove us from the neighbour list:
-              !----------------------------------------------------
-              CALL AddToCommonList2( Request1(i) % DATA, gindices(3*l-2) )  ! i-node
-              CALL AddToCommonList2( Request1(i) % DATA, gindices(3*l-1) )  ! parent 1
-              CALL AddToCommonList2( Request1(i) % DATA, gindices(3*l-0) )  ! parent 2
-           END IF
-        END DO
-        DEALLOCATE( gindices )
-     END DO
-     !
-     ! PROBLEM CASE 2: Data not sufficient
-     ! ===================================
-     ! We should have received unique global dof-numbers from the owners of the
-     ! corresponding interface nodes. If we did not, our own neighbour list is
-     ! too long and we have a false idea about the owner. In this case, we will
-     ! have to ask all possible neighbours to check if they have the node, and if
-     ! they don't, ask them to return a request to be removed from our neighbour list:
-     !---------------------------------------------------------------------------------
-     DO i = n, Mesh % NumberOfNodes
-       IF( Mesh % ParallelInfo % GlobalDOFs(i) <= 0 ) THEN
-
-          !WRITE(*,'(A,I5,A,I8,A,2I8)') 'SParGlobalNumbering: PE',ParEnv % MyPE+1, &
-          !     ' Did not receive global number for node(loc):', i, ' Parents nodes(glob):', &
-          !     Mesh % ParallelInfo % GlobalDOFs( parentnodes(i,:) )
-          !PRINT *,'Have to inform the following PEs:', &
-          !     Mesh % ParallelInfo % NeighbourList(i) % Neighbours +1
-
-          DO j = 1,SIZE( Mesh % ParallelInfo % NeighbourList(i) % Neighbours )
-             k = Mesh % ParallelInfo % NeighbourList(i) % Neighbours(j)
-             IF( k == ParEnv % MyPE ) CYCLE
-
-             TmpArray(1) = Mesh % ParallelInfo % GlobalDOFs( i )
-             TmpArray(2) = Mesh % ParallelInfo % GlobalDOFs( parentnodes(i,1) )
-             TmpArray(3) = Mesh % ParallelInfo % GlobalDOFs( parentnodes(i,2) )
-             CALL AddToCommonList2( Request2(k+1) % DATA, TmpArray(1) )
-             CALL AddToCommonList2( Request2(k+1) % DATA, TmpArray(2) )
-             CALL AddToCommonList2( Request2(k+1) % DATA, TmpArray(3) )
-          END DO
-        END IF
-     END DO
-
-     !
-     ! Send the query (CASE 2):
-     !--------------------------
-!ddd = 0
-     DO i = 1, ParEnv % PEs
-        IF( i-1 == ParEnv % MyPE ) CYCLE
-        IF( .NOT. IsNeighbour(i) ) CYCLE
-
-        DataSize = 0
-!       IF( ASSOCIATED( Request2(i) % DATA ) ) DataSize = SIZE( Request2(i) % DATA )
-        DataSize = Request2(i) % Data % Count
-!ddd = ddd+DataSize
-
-        !CALL MPI_SEND( DataSize, 1, MPI_INTEGER, i-1, 900, ELMER_COMM_WORLD, ierr)
-        CALL MPI_BSEND( DataSize, 1, MPI_INTEGER, i-1, 900, ELMER_COMM_WORLD, ierr)
-        IF( DataSize < 1 ) CYCLE
-
-        CALL MPI_BSEND( Request2(i) % DATA % clist, DataSize, MPI_INTEGER, i-1, 950, ELMER_COMM_WORLD, ierr)
-     END DO
-!print *,'*****',ParEnv % MyPE+1,ddd
-     !
-     ! Receive the query (CASE 2):
-     !----------------------------
-     DO i = 1, ParEnv % PEs
-        IF( i-1 == ParEnv % MyPE ) CYCLE
-        IF( .NOT. IsNeighbour(i) ) CYCLE
-
-        CALL MPI_RECV( DataSize, 1, MPI_INTEGER, i-1, 900, ELMER_COMM_WORLD, status, ierr )
-        IF( DataSize < 1 ) CYCLE
-
-        ALLOCATE( IntArray(DataSize) )
-        CALL MPI_RECV( IntArray, DataSize, MPI_INTEGER, i-1, 950, ELMER_COMM_WORLD, status, ierr )
-
-        DO q = 1, DataSize/3
-           TmpArray = IntArray(3*q-2:3*q)
-           !
-           !PRINT *,'SParGlobalNumbering: PE',ParEnv % MyPE+1,' received a query from PE',i, &
-           !     ' which asks if Im the owner of parents(glob):', TmpArray(2), TmpArray(3)
-           !
-           ! Ok, lets see if we have the parents requested:
-           !-----------------------------------------------
-           mm = 0
-           nn = 0
-           DO j = n, Mesh % NumberOfNodes
-              IF( .NOT. Mesh % ParallelInfo % GInterface(j)) CYCLE
-              mm = 0
-              nn = 0
-              DO k = 1,Node(j) % ElementIndexes % count
-                 l = Node(j) % ElementIndexes % clist(k)
-                 Element => Mesh % Elements(l)
-                 IF( ANY(Mesh % ParallelInfo % GlobalDOFs(Element % NodeIndexes) == TmpArray(2)) ) mm = 1
-                 IF( ANY(Mesh % ParallelInfo % GlobalDOFs(Element % NodeIndexes) == TmpArray(3)) ) nn = 1
-              END DO
-              IF( mm==1 .AND. nn==1 ) THEN
-                 !PRINT *,'Ok, ive got it. node(loc):',j,'(glob):',mesh % parallelInfo % GlobalDOFs(j)
-                 EXIT
-              END IF
-           END DO
-
-           IF( .NOT.(mm==1 .AND. nn==1) ) THEN
-              !PRINT *,'Nope, I do not have it. Sending back request to remove me from the neighbour list.'
-              CALL AddToCommonList2( Request1(i) % DATA, TmpArray(1) )
-              CALL AddToCommonList2( Request1(i) % DATA, TmpArray(2) )
-              CALL AddToCommonList2( Request1(i) % DATA, TmpArray(3) )
-           END IF
-        END DO
-        DEALLOCATE( IntArray )
-     END DO
-     !
-     ! Send the removal requests to all neighbours (CASE 1):
-     !------------------------------------------------------
-     DO i = 1, ParEnv % PEs
-        IF( i-1 == ParEnv % MyPE ) CYCLE
-        IF( .NOT. IsNeighbour(i) ) CYCLE
-
-        DataSize = 0
-!       IF( ASSOCIATED( Request1(i) % DATA ) ) DataSize = SIZE( Request1(i) % DATA )
-        DataSize = Request1(i) % data % count
-        CALL MPI_BSEND( DataSize, 1, MPI_INTEGER, i-1, 700, ELMER_COMM_WORLD, ierr)
-        IF( DataSize < 1 ) CYCLE
-        CALL MPI_BSEND( Request1(i) % DATA % clist, DataSize, MPI_INTEGER, i-1, 1800, ELMER_COMM_WORLD, ierr )
-     END DO
-
-     !
-     ! Receive the removal requests and update the neighbour lists (CASE 1):
-     !----------------------------------------------------------------------
-     Gorder=>Null()
-     DO i = 1, ParEnv % PEs
-        IF( i-1 == ParEnv % MyPE ) CYCLE
-        IF( .NOT. IsNeighbour(i) ) CYCLE
-
-        CALL MPI_RECV( DataSize, 1, MPI_INTEGER, i-1, 700, ELMER_COMM_WORLD, status, ierr )
-        IF( DataSize < 1 ) CYCLE
-
-        ALLOCATE( IntArray(DataSize) )
-        CALL MPI_RECV( IntArray, DataSize, MPI_INTEGER, i-1, 1800, ELMER_COMM_WORLD, status, ierr )
-
-        mm = DataSize/3
-        DO nn = 1,mm
-           TmpArray = IntArray(3*nn-2:3*nn)
-           !PRINT *,'SParGlobalNumbering: PE',ParEnv % MyPE+1,' got a message from PE',i, &
-           !     ' which asks to be removed from the neighbour list of node(glob):', &
-           !     TmpArray(1), 'Parents(glob):', TmpArray(2), TmpArray(3)
-           DO j = n, Mesh % NumberOfNodes
-              IF( Mesh % ParallelInfo % GlobalDOFs(j) == TmpArray(1)) THEN
-                 ! Check also for parents to avoid screwing up anything:
-                 IF( .NOT.( mesh % parallelinfo % globaldofs(parentnodes(j,1)) == TmpArray(2) .AND. &
-                      mesh % parallelinfo % globaldofs(parentnodes(j,2)) == TmpArray(3) ) ) CYCLE
-                 !PRINT *,'Ok, found it. Local number is', j
-                 !PRINT *,'Neighbours were:', Mesh % ParallelInfo % NeighbourList(j) % Neighbours+1
-                 !
-                 ! Removing:
-                 !----------
-!                IF( ASSOCIATED(gorder)) DEALLOCATE( gorder )
-!                gorder => NULL()
-                 cgorder % count = 0
-                 DO k = 1,SIZE( Mesh % ParallelInfo % NeighbourList(j) % Neighbours )
-                    l = Mesh % ParallelInfo % NeighbourList(j) % Neighbours(k)
-                    IF( l == i-1 ) CYCLE
-                    CALL AddToCommonList2(cgorder, l)
-                 END DO
-                 DEALLOCATE( Mesh % ParallelInfo % NeighbourList(j) % Neighbours )
-                 ALLOCATE(IntCnts(cgorder % count))
-                 intCnts = cgorder % clist(1:cgorder % count)
-!                IF (ASSOCIATED(gorder)) DEALLOCATE( gorder )
-                 cgorder % count = 0
-                 Mesh % ParallelInfo % NeighbourList(j) % Neighbours => IntCnts
-                 !PRINT *,'Updated neighbours:', Mesh % ParallelInfo % NeighbourList(j) % Neighbours+1
-                 EXIT
-              END IF
-           END DO
-        END DO
-        IF(ASSOCIATED(Intarray)) DEALLOCATE( IntArray )
-     END DO
-     !
-     ! Make sure that all nodes have a global number:
-     !-----------------------------------------------
-     Found = .FALSE.
-     DO i = 1,Mesh % NumberOfNodes
-        IF( Mesh % ParallelInfo % GlobalDOFs(i) < 1 ) THEN
-           Found = .TRUE.
-           !WRITE(*,'(A,I4)') 'SParIterGlobalNumbering: PE:', ParEnv % MyPE+1, &
-           !     ' No global number for node(loc):',i
-           IF( ASSOCIATED( mesh % parallelinfo % neighbourlist(i) % neighbours ) ) THEN
-              !PRINT *, 'Owners:', Mesh % ParallelInfo % NeighbourList(i) % Neighbours+1
-           ELSE
-              CALL AddToCommonList( Mesh % ParallelInfo % NeighbourList(i) % Neighbours, ParEnv % MyPE )
-           END IF
-        END IF
-
-        ! Check also the neighbour lists:
-        !--------------------------------
-        IF( ASSOCIATED( Mesh % ParallelInfo % NeighbourList(i) % Neighbours ) ) THEN
-           IF( SIZE(Mesh % ParallelInfo % NeighbourList(i) % Neighbours) < 1 ) THEN
-              WRITE(Message,'(A,I0,A,I0)') 'PE ',ParEnv % MyPE+1,': node ',i
-              CALL Warn('SParGlobalNumbering','Node missing owner: '//TRIM(Message))
-           END IF
-
-           IF (ANY(Mesh % ParallelInfo % NeighbourList(i) % Neighbours < 0 ) .OR. &
-                ANY(Mesh % ParallelInfo % NeighbourList(i) % Neighbours > ParEnv % PEs-1 ) ) THEN
-              WRITE(Message,'(A,I0,A,I0)') 'PE ',ParEnv % MyPE+1,': node ',i
-              CALL Warn('SParGlobalNumbering','Node has bad owner, resetting to self: '//TRIM(Message))
-              Mesh % ParallelInfo % NeighbourList(i) % Neighbours(1) = ParEnv % MyPE
-           END IF
-        ELSE
-           WRITE(Message,'(A,I0,A,I0)') 'PE ',ParEnv % MyPE+1,': node ',i
-           CALL Warn('SParGlobalNumbering','Node missing owner: '//TRIM(Message))
-        END IF
-     END DO
-
-     oldnodes = 0 ! workspace
-     IF( Found ) oldnodes( ParEnv % MyPE+1 ) = 1
-     oldnodes2 = 0
-     CALL MPI_ALLREDUCE( oldnodes, oldnodes2, ParEnv % PEs, MPI_INTEGER, MPI_SUM, ELMER_COMM_WORLD, ierr )
-     j = SUM( oldnodes2 )
-
-     IF( j < 1 ) GOTO 20
-     !IF( ParEnv % MyPE==0 ) &
-     !     write(*,'(A,I6,A)') 'SParIterGlobalNumbering:  Numbering not consistent, re-iterating...'
-     Iterate = Iterate+1
-     IF(Iterate > MaxIterates ) THEN
-        WRITE(*,'(A,I6,A)') 'SParIterGlobalNumbering: PE: ', ParEnv % MyPE+1,'Max iterations exceeded'
-        CALL MPI_FINALIZE( ierr )
-     END IF
-     DO i = n, Mesh % NumberOfNodes
-        Mesh % ParallelInfo % GlobalDOFs(i) = 0
-     END DO
-     GOTO 10
-
-20   CONTINUE
-     IF( ParEnv % MyPE==0 ) &
-          WRITE(*,'(A,I6,A)') 'SParIterGlobalNumbering:  Numbering seems consistent, advancing...'
-
-     ! Deallocate temp arrays:
-     !------------------------
-     DEALLOCATE( oldnodes, oldnodes2, newnodes, newnodes2, &
-          parentnodes, tosend, toreceive )
-
-     DO i = 1,Mesh % NumberOfNodes
-!      DEALLOCATE( Node(i) % ElementIndexes )
-       IF (ASSOCIATED( Node(i) % ElementIndexes % Clist)) &
-          DEALLOCATE(Node(i) % ElementIndexes % Clist)
-     END DO
-     DEALLOCATE(Node)
-
-     DO i = 1, ParEnv % PEs
-       IF(ASSOCIATED(Request1(i) % Data % Clist)) &
-         DEALLOCATE(Request1(i) % Data % Clist)
-
-       IF(ASSOCIATED(Request2(i) % Data % Clist)) &
-         DEALLOCATE(Request2(i) % Data % Clist)
-!      IF( ASSOCIATED(Request1(i) % DATA) ) DEALLOCATE(Request1(i) % DATA)
-!      IF( ASSOCIATED(Request2(i) % DATA) ) DEALLOCATE(Request2(i) % DATA)
-     END DO
-!    DEALLOCATE( Request1, Request2 )
-
-
-     !-------------------------------------------------------------------
-     ! Now, the numbering should be unique. It remains to sort the nodes.
-     !-------------------------------------------------------------------
-!
-!    Sort our own nodes according to ascending global order:
+!    Sort the new nodes according to ascending global order:
 !    -------------------------------------------------------
      ALLOCATE( IntCnts(NewNodeCnt), Gorder(NewNodeCnt) )
-     Gorder = (/ (i,i=1,NewNodeCnt) /)
+     Gorder = [ (i,i=1,NewNodeCnt) ]
 
      CALL SortI( NewNodeCnt, Mesh % ParallelInfo % GlobalDOFs(n:), Gorder )
 
@@ -2188,14 +1621,7 @@ tstart = realtime()
         Gorder(IntCnts(k)) = k
      END DO
 
-     DEALLOCATE( IntCnts )
-     IF ( .NOT. ASSOCIATED(Parenv % IsNeighbour,IsNeighbour) ) &
-       DEALLOCATE(isNeighbour)
-
-     CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
-!print*,'globnum: ', parenv % mype, RealTime()-tstart; call flush(6)
-
-     RETURN
+     DEALLOCATE( IntCnts, Gorder )
 
 CONTAINS
 
@@ -2297,13 +1723,12 @@ END  SUBROUTINE SParIterAllReduceOR
 
     ! Local variables
 
-    INTEGER :: i, j, n, sz, req_cnt, ierr, sproc, &
+    INTEGER :: i, n, req_cnt, ierr, sproc, &
          destproc, rows, cols, TotalSize
 
     INTEGER, ALLOCATABLE :: requests(:), &
             recv_rows(:), recv_cols(:), neigh(:)
 
-    INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
   !*********************************************************************
   n = ParEnvNeighbourCount( ParEnv )
   ALLOCATE( neigh(n) )
@@ -2327,7 +1752,6 @@ END  SUBROUTINE SParIterAllReduceOR
       totalsize = totalsize + 3*rows + 1 + cols
     END IF
   END DO
-  CALL CheckBuffer( totalsize+n+n*MPI_BSEND_OVERHEAD )
 
   !
   ! Receive interface sizes:
@@ -2341,7 +1765,7 @@ END  SUBROUTINE SParIterAllReduceOR
   DO i=1,n
     destproc = neigh(i)
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
-    CALL MPI_BSEND( rows, 1, MPI_INTEGER, &
+    CALL ElmerBsend( rows, 1, MPI_INTEGER, &
            destproc, 2000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
@@ -2365,7 +1789,7 @@ END  SUBROUTINE SParIterAllReduceOR
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
     IF (rows>0) THEN
       cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
-      CALL MPI_BSEND( cols,1, MPI_INTEGER, &
+      CALL ElmerBsend( cols,1, MPI_INTEGER, &
            destproc, 2001, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -2402,7 +1826,7 @@ END  SUBROUTINE SParIterAllReduceOR
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
     IF ( rows>0 ) THEN
        cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
-       CALL MPI_BSEND( NbsIfMatrix(destproc+1) % GRows, &
+       CALL ElmerBsend( NbsIfMatrix(destproc+1) % GRows, &
             rows, MPI_INTEGER, destproc, 1002, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -2427,7 +1851,7 @@ END  SUBROUTINE SParIterAllReduceOR
     destproc = neigh(i)
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
     IF ( rows>0 ) THEN
-       CALL MPI_BSEND( NbsIfMatrix(destproc+1) % Rows, &
+       CALL ElmerBsend( NbsIfMatrix(destproc+1) % Rows, &
             rows+1, MPI_INTEGER, destproc, 1003, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -2455,7 +1879,7 @@ END  SUBROUTINE SParIterAllReduceOR
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
     IF ( rows>0 ) THEN
        cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
-       CALL MPI_BSEND( NbsIfMatrix(destproc+1) % Cols, &
+       CALL ElmerBsend( NbsIfMatrix(destproc+1) % Cols, &
             cols, MPI_INTEGER, destproc, 1004, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -2480,7 +1904,7 @@ END  SUBROUTINE SParIterAllReduceOR
     destproc = neigh(i)
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
     IF ( rows>0 ) THEN
-       CALL MPI_BSEND( NbsIfMatrix(destproc+1) % RowOwner, &
+       CALL ElmerBsend( NbsIfMatrix(destproc+1) % RowOwner, &
             rows, MPI_INTEGER, destproc, 1005, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -2717,9 +2141,17 @@ END SUBROUTINE ExchangeInterfaces
 !> cannot disagree about what is in flight. Sender and receiver both fall back
 !> to the whole block whenever the check fails, so a real matrix, or a complex
 !> one laid out some other way, goes over exactly as before.
+!>
+!> The structure (GRows, Rows, Cols) of a block only changes when the matrix
+!> is split again, so it need not travel on every exchange. With Cache (the
+!> structure last received from each neighbour) and StructNew (our own blocks
+!> have not been sent since they were built) the header also carries "I need
+!> your structure" and "mine is new", and a link carries structure only when
+!> either end says so. Both ends see both flags, so they agree per link. A
+!> values-only link takes its structure from Cache.
 !*********************************************************************
   SUBROUTINE ExchangeIfvalues( NbsIfMatrix, RecvdIfMatrix, &
-             NeedMass, NeedDamp, NeedPrec, NeedILU, Complex )
+             NeedMass, NeedDamp, NeedPrec, NeedILU, Complex, Cache, StructNew )
     USE Types
     IMPLICIT NONE
 
@@ -2727,21 +2159,23 @@ END SUBROUTINE ExchangeInterfaces
 
     LOGICAL :: NeedMass, NeedDamp,NeedPrec,NeedILU
     LOGICAL, OPTIONAL :: Complex
+    TYPE(GlueRecvCacheT), OPTIONAL :: Cache(:)
+    LOGICAL, OPTIONAL :: StructNew
     TYPE (BasicMatrix_t), DIMENSION(:) :: NbsIfMatrix, RecvdIfMatrix
 
     ! Local variables
 
-    INTEGER :: i, j, n, sz, req_cnt, ierr, sproc, &
+    INTEGER :: i, n, req_cnt, ierr, sproc, &
          destproc, rows, cols, TotalSize
     LOGICAL :: TryHalve
 
     INTEGER, ALLOCATABLE :: requests(:), &
             recv_rows(:), recv_cols(:), neigh(:), &
             full_rows(:), full_cols(:), shdr(:,:), rhdr(:,:)
-    LOGICAL, ALLOCATABLE :: SendHalf(:), RecvHalf(:)
+    LOGICAL, ALLOCATABLE :: SendHalf(:), RecvHalf(:), SendStruct(:), RecvStruct(:)
     TYPE (HalfIf_t), ALLOCATABLE :: Snd(:), Rcv(:)
+    INTEGER :: j, nj, kb
 
-    INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
   !*********************************************************************
   n = ParEnvNeighbourCount( ParEnv )
   ALLOCATE( neigh(n) )
@@ -2795,7 +2229,6 @@ END SUBROUTINE ExchangeInterfaces
       totalsize = totalsize + 12 + 3*4*rows + 4 + 5*cols
     END IF
   END DO
-  CALL CheckBuffer(totalsize+n*MPI_BSEND_OVERHEAD)
 
   !
   ! Exchange interface sizes. One header carries the row count, the value
@@ -2803,10 +2236,11 @@ END SUBROUTINE ExchangeInterfaces
   ! sent rather than what the block holds:
   !--------------------------
   ALLOCATE( recv_rows(n), recv_cols(n), requests(n), &
-            full_rows(n), full_cols(n), shdr(3,n), rhdr(3,n) )
+            full_rows(n), full_cols(n), shdr(5,n), rhdr(5,n), &
+            SendStruct(n), RecvStruct(n) )
 
   DO i=1,n
-    CALL MPI_iRECV( rhdr(1,i), 3, MPI_INTEGER, neigh(i), &
+    CALL MPI_iRECV( rhdr(1,i), 5, MPI_INTEGER, neigh(i), &
          2000, ELMER_COMM_WORLD, requests(i), ierr )
   END DO
 
@@ -2823,7 +2257,16 @@ END SUBROUTINE ExchangeInterfaces
     END IF
     shdr(1,i) = rows
     shdr(2,i) = cols
-    CALL MPI_BSEND( shdr(1,i), 3, MPI_INTEGER, &
+    ! 4: we need this neighbour's structure, 5: ours is new to it
+    shdr(4,i) = 1
+    IF ( PRESENT(Cache) ) THEN
+      IF ( ALLOCATED(Cache(destproc+1) % Rows) ) shdr(4,i) = 0
+    END IF
+    shdr(5,i) = 1
+    IF ( PRESENT(StructNew) ) THEN
+      IF ( .NOT. StructNew ) shdr(5,i) = 0
+    END IF
+    CALL ElmerBsend( shdr(1,i), 5, MPI_INTEGER, &
            destproc, 2000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll(n, requests, MPI_STATUSES_IGNORE, ierr)
@@ -2832,6 +2275,8 @@ END SUBROUTINE ExchangeInterfaces
     recv_rows(i) = rhdr(1,i)
     recv_cols(i) = rhdr(2,i)
     RecvHalf(i)  = rhdr(3,i) /= 0
+    SendStruct(i) = rhdr(4,i) /= 0 .OR. shdr(5,i) /= 0
+    RecvStruct(i) = shdr(4,i) /= 0 .OR. rhdr(5,i) /= 0
     full_rows(i) = recv_rows(i)
     full_cols(i) = recv_cols(i)
     IF ( RecvHalf(i) ) THEN
@@ -2839,6 +2284,12 @@ END SUBROUTINE ExchangeInterfaces
       full_cols(i) = 2*recv_cols(i)
     END IF
   END DO
+
+  IF ( n > 0 ) THEN
+    WRITE( Message,'(A,I0,A,I0)') 'Interface blocks sent with structure: ', &
+        COUNT(SendStruct),' of ',n
+    CALL Info('ExchangeIfValues',Message,Level=8)
+  END IF
 
   !----------------------------------------------------------------------
   !
@@ -2881,6 +2332,11 @@ END SUBROUTINE ExchangeInterfaces
        IF ( RecvHalf(i) ) CALL AllocHalfIf( Rcv(i), recv_rows(i), recv_cols(i), &
               NeedMass, NeedDamp, NeedPrec, NeedILU )
 
+       IF ( .NOT. RecvStruct(i) ) THEN
+         CALL StructFromCache( Cache(sproc+1), RecvdIfMatrix(sproc+1), i )
+         CYCLE
+       END IF
+
        req_cnt = req_cnt+1
        IF ( RecvHalf(i) ) THEN
          CALL MPI_iRECV( Rcv(i) % GRows, recv_rows(i), MPI_INTEGER, &
@@ -2895,12 +2351,12 @@ END SUBROUTINE ExchangeInterfaces
   DO i = 1, n
     destproc = neigh(i)
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
-    IF ( rows>0 ) THEN
+    IF ( rows>0 .AND. SendStruct(i) ) THEN
        IF ( SendHalf(i) ) THEN
-         CALL MPI_BSEND( Snd(i) % GRows, rows/2, MPI_INTEGER, &
+         CALL ElmerBsend( Snd(i) % GRows, rows/2, MPI_INTEGER, &
               destproc, 2002, ELMER_COMM_WORLD, ierr )
        ELSE
-         CALL MPI_BSEND( NbsIfMatrix(destproc+1) % GRows, &
+         CALL ElmerBsend( NbsIfMatrix(destproc+1) % GRows, &
               rows, MPI_INTEGER, destproc, 2002, ELMER_COMM_WORLD, ierr )
        END IF
     END IF
@@ -2912,7 +2368,7 @@ END SUBROUTINE ExchangeInterfaces
   req_cnt = 0
   DO i = 1, n
      sproc = neigh(i)
-     IF ( full_rows(i)>0 ) THEN
+     IF ( full_rows(i)>0 .AND. RecvStruct(i) ) THEN
        req_cnt = req_cnt+1
        IF ( RecvHalf(i) ) THEN
          CALL MPI_iRECV( Rcv(i) % Rows, recv_rows(i)+1, MPI_INTEGER, &
@@ -2927,12 +2383,12 @@ END SUBROUTINE ExchangeInterfaces
   DO i = 1, n
     destproc = neigh(i)
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
-    IF ( rows>0 ) THEN
+    IF ( rows>0 .AND. SendStruct(i) ) THEN
        IF ( SendHalf(i) ) THEN
-         CALL MPI_BSEND( Snd(i) % Rows, rows/2+1, MPI_INTEGER, &
+         CALL ElmerBsend( Snd(i) % Rows, rows/2+1, MPI_INTEGER, &
               destproc, 2003, ELMER_COMM_WORLD, ierr )
        ELSE
-         CALL MPI_BSEND( NbsIfMatrix(destproc+1) % Rows, &
+         CALL ElmerBsend( NbsIfMatrix(destproc+1) % Rows, &
               rows+1, MPI_INTEGER, destproc, 2003, ELMER_COMM_WORLD, ierr )
        END IF
     END IF
@@ -2944,7 +2400,7 @@ END SUBROUTINE ExchangeInterfaces
   req_cnt = 0
   DO i = 1, n
      sproc = neigh(i)
-     IF ( full_rows(i)>0 ) THEN
+     IF ( full_rows(i)>0 .AND. RecvStruct(i) ) THEN
        req_cnt = req_cnt+1
        IF ( RecvHalf(i) ) THEN
          CALL MPI_iRECV( Rcv(i) % Cols, recv_cols(i), MPI_INTEGER, &
@@ -2959,13 +2415,13 @@ END SUBROUTINE ExchangeInterfaces
   DO i = 1, n
     destproc = neigh(i)
     rows = NbsIfMatrix(destproc+1) % NumberOfRows
-    IF ( rows>0 ) THEN
+    IF ( rows>0 .AND. SendStruct(i) ) THEN
        cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
        IF ( SendHalf(i) ) THEN
-         CALL MPI_BSEND( Snd(i) % Cols, cols/2, MPI_INTEGER, &
+         CALL ElmerBsend( Snd(i) % Cols, cols/2, MPI_INTEGER, &
               destproc, 2004, ELMER_COMM_WORLD, ierr )
        ELSE
-         CALL MPI_BSEND( NbsIfMatrix(destproc+1) % Cols, &
+         CALL ElmerBsend( NbsIfMatrix(destproc+1) % Cols, &
               cols, MPI_INTEGER, destproc, 2004, ELMER_COMM_WORLD, ierr )
        END IF
     END IF
@@ -2995,10 +2451,10 @@ END SUBROUTINE ExchangeInterfaces
     IF ( rows>0 ) THEN
        cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
        IF ( SendHalf(i) ) THEN
-         CALL MPI_BSEND( Snd(i) % Values, cols/2, MPI_DOUBLE_PRECISION, &
+         CALL ElmerBsend( Snd(i) % Values, cols/2, MPI_DOUBLE_PRECISION, &
               destproc, 2005, ELMER_COMM_WORLD, ierr )
        ELSE
-         CALL MPI_BSEND( NbsIfMatrix(destproc+1) % Values, &
+         CALL ElmerBsend( NbsIfMatrix(destproc+1) % Values, &
               cols, MPI_DOUBLE_PRECISION, destproc, 2005, ELMER_COMM_WORLD, ierr )
        END IF
     END IF
@@ -3029,10 +2485,10 @@ END SUBROUTINE ExchangeInterfaces
       IF ( rows>0 ) THEN
          cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
          IF ( SendHalf(i) ) THEN
-           CALL MPI_BSEND( Snd(i) % PrecValues, cols/2, &
+           CALL ElmerBsend( Snd(i) % PrecValues, cols/2, &
                 MPI_DOUBLE_PRECISION, destproc, 2006, ELMER_COMM_WORLD, ierr )
          ELSE
-           CALL MPI_BSEND( NbsIfMatrix(destproc+1) % PrecValues, &
+           CALL ElmerBsend( NbsIfMatrix(destproc+1) % PrecValues, &
                 cols, MPI_DOUBLE_PRECISION, destproc, 2006, ELMER_COMM_WORLD, ierr )
          END IF
       END IF
@@ -3063,10 +2519,10 @@ END SUBROUTINE ExchangeInterfaces
       IF ( rows>0 ) THEN
          cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
          IF ( SendHalf(i) ) THEN
-           CALL MPI_BSEND( Snd(i) % MassValues, cols/2, &
+           CALL ElmerBsend( Snd(i) % MassValues, cols/2, &
                 MPI_DOUBLE_PRECISION, destproc, 2007, ELMER_COMM_WORLD, ierr )
          ELSE
-           CALL MPI_BSEND( NbsIfMatrix(destproc+1) % MassValues, &
+           CALL ElmerBsend( NbsIfMatrix(destproc+1) % MassValues, &
                 cols, MPI_DOUBLE_PRECISION, destproc, 2007, ELMER_COMM_WORLD, ierr )
          END IF
       END IF
@@ -3098,10 +2554,10 @@ END SUBROUTINE ExchangeInterfaces
       IF ( rows>0 ) THEN
          cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
          IF ( SendHalf(i) ) THEN
-           CALL MPI_BSEND( Snd(i) % DampValues, cols/2, &
+           CALL ElmerBsend( Snd(i) % DampValues, cols/2, &
                 MPI_DOUBLE_PRECISION, destproc, 2008, ELMER_COMM_WORLD, ierr )
          ELSE
-           CALL MPI_BSEND( NbsIfMatrix(destproc+1) % DampValues, &
+           CALL ElmerBsend( NbsIfMatrix(destproc+1) % DampValues, &
                 cols, MPI_DOUBLE_PRECISION, destproc, 2008, ELMER_COMM_WORLD, ierr )
          END IF
       END IF
@@ -3133,10 +2589,10 @@ END SUBROUTINE ExchangeInterfaces
       IF ( rows>0 ) THEN
          cols = NbsIfMatrix(destproc+1) % Rows(rows+1)-1
          IF ( SendHalf(i) ) THEN
-           CALL MPI_BSEND( Snd(i) % ILUValues, cols/2, &
+           CALL ElmerBsend( Snd(i) % ILUValues, cols/2, &
                 MPI_DOUBLE_PRECISION, destproc, 2009, ELMER_COMM_WORLD, ierr )
          ELSE
-           CALL MPI_BSEND( NbsIfMatrix(destproc+1) % ILUValues, &
+           CALL ElmerBsend( NbsIfMatrix(destproc+1) % ILUValues, &
                 cols, MPI_DOUBLE_PRECISION, destproc, 2009, ELMER_COMM_WORLD, ierr )
          END IF
       END IF
@@ -3157,8 +2613,44 @@ END SUBROUTINE ExchangeInterfaces
          NeedMass, NeedDamp, NeedPrec, NeedILU )
   END DO
 
+  IF ( PRESENT(StructNew) ) StructNew = .FALSE.
+
   DEALLOCATE( requests, neigh, recv_rows, recv_cols, &
-              full_rows, full_cols, shdr, rhdr, SendHalf, RecvHalf, Snd, Rcv )
+              full_rows, full_cols, shdr, rhdr, SendHalf, RecvHalf, Snd, Rcv, &
+              SendStruct, RecvStruct )
+
+CONTAINS
+
+  !> Fill the structure of a block arriving without one from what was
+  !> received last time, and the odd-row structure too if it comes halved.
+  SUBROUTINE StructFromCache( C, M, i )
+    TYPE(GlueRecvCacheT) :: C
+    TYPE(BasicMatrix_t) :: M
+    INTEGER :: i
+
+    IF ( SIZE(C % GRows) /= full_rows(i) .OR. SIZE(C % Cols) /= full_cols(i) ) THEN
+      WRITE( Message,'(A,I0,A,4(1X,I0))') 'Interface block from PE ',neigh(i), &
+          ' does not match the stored structure:', full_rows(i), full_cols(i), &
+          SIZE(C % GRows), SIZE(C % Cols)
+      CALL Fatal('ExchangeIfValues',Message)
+    END IF
+
+    M % Rows  = C % Rows
+    M % Cols  = C % Cols
+    M % GRows = C % GRows
+
+    IF ( .NOT. RecvHalf(i) ) RETURN
+    kb = 1
+    DO j = 1, recv_rows(i)
+      Rcv(i) % Rows(j)  = kb
+      Rcv(i) % GRows(j) = C % GRows(2*j-1)
+      nj = C % Rows(2*j) - C % Rows(2*j-1)
+      Rcv(i) % Cols(kb:kb+nj-1) = C % Cols(C % Rows(2*j-1):C % Rows(2*j)-1)
+      kb = kb + nj
+    END DO
+    Rcv(i) % Rows(recv_rows(i)+1) = kb
+  END SUBROUTINE StructFromCache
+
 !*********************************************************************
 END SUBROUTINE ExchangeIfValues
 !*********************************************************************
@@ -3179,9 +2671,8 @@ SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
   TYPE(vBuff_t), ALLOCATABLE :: recv_buf(:), send_buf(:)
 
   ! Local variables
-  INTEGER :: i, j, k, n, datalen, ierr, sproc, destproc, ind, req_cnt,oper
-  INTEGER :: owner, request, totalsize
-  INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
+  INTEGER :: i, j, n, datalen, ierr, sproc, destproc, ind, req_cnt, oper
+  INTEGER :: owner, totalsize
 
   INTEGER, ALLOCATABLE :: requests(:), recv_size(:), &
         send_size(:), perm(:), neigh(:), Replications(:)
@@ -3245,7 +2736,6 @@ SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
   END DO
 
   totalsize = SUM(send_size)
-  CALL CheckBuffer( 3*totalsize+n*MPI_BSEND_OVERHEAD )
 
   !
   ! Receive interface sizes:
@@ -3260,7 +2750,7 @@ SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
   ! Send interface sizes:
   !--------------------------
   DO i=1,n
-    CALL MPI_BSEND( send_size(i), 1, MPI_INTEGER, neigh(i), &
+    CALL ElmerBsend( send_size(i), 1, MPI_INTEGER, neigh(i), &
           3000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
@@ -3283,7 +2773,7 @@ SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-       CALL MPI_BSEND( send_buf(i) % ind, datalen, &
+       CALL ElmerBsend( send_buf(i) % ind, datalen, &
           MPI_INTEGER, destproc, 3001, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3307,7 +2797,7 @@ SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-       CALL MPI_BSEND( send_buf(i) % vec, datalen, &
+       CALL ElmerBsend( send_buf(i) % vec, datalen, &
           MPI_DOUBLE_PRECISION, destproc, 3002, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3370,9 +2860,8 @@ SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
   TYPE(vBuff_t), ALLOCATABLE :: recv_buf(:), send_buf(:)
 
   ! Local variables
-  INTEGER :: i, j, k, n, datalen, ierr, sproc, destproc, ind, req_cnt,oper
-  INTEGER :: owner, request, totalsize
-  INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
+  INTEGER :: i, j, n, datalen, ierr, sproc, destproc, ind, req_cnt, oper
+  INTEGER :: owner, totalsize
 
   INTEGER, ALLOCATABLE :: requests(:), recv_size(:), &
         send_size(:), perm(:), neigh(:)
@@ -3433,7 +2922,6 @@ SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
   END DO
 
   totalsize = SUM(send_size)
-  CALL CheckBuffer( 3*totalsize+n*MPI_BSEND_OVERHEAD )
 
   !
   ! Receive interface sizes:
@@ -3448,7 +2936,7 @@ SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
   ! Send interface sizes:
   !--------------------------
   DO i=1,n
-    CALL MPI_BSEND( send_size(i), 1, MPI_INTEGER, neigh(i), &
+    CALL ElmerBsend( send_size(i), 1, MPI_INTEGER, neigh(i), &
           3000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
@@ -3471,7 +2959,7 @@ SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-       CALL MPI_BSEND( send_buf(i) % ind, datalen, &
+       CALL ElmerBsend( send_buf(i) % ind, datalen, &
           MPI_INTEGER, destproc, 3001, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3495,7 +2983,7 @@ SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-       CALL MPI_BSEND( send_buf(i) % ivec, datalen, &
+       CALL ElmerBsend( send_buf(i) % ivec, datalen, &
           MPI_INTEGER, destproc, 3002, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3549,8 +3037,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
 
   ! Local variables
   INTEGER :: i, j, k, n, datalen, ierr, sproc, destproc, ind, req_cnt,oper
-  INTEGER :: owner, request, totalsize
-  INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
+  INTEGER :: owner, totalsize
 
   INTEGER, ALLOCATABLE :: requests(:), recv_size(:), &
         send_size(:), OwnerPerm(:), neigh(:)
@@ -3615,7 +3102,6 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
   END DO
 
   totalsize = SUM(send_size)
-  CALL CheckBuffer( 3*totalsize+n*MPI_BSEND_OVERHEAD )
 
   !
   ! Receive interface sizes:
@@ -3630,7 +3116,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
   ! Send interface sizes:
   !--------------------------
   DO i=1,n
-    CALL MPI_BSEND( send_size(i), 1, MPI_INTEGER, neigh(i), &
+    CALL ElmerBsend( send_size(i), 1, MPI_INTEGER, neigh(i), &
         3000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
@@ -3653,7 +3139,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-      CALL MPI_BSEND( send_buf(i) % ind, datalen, &
+      CALL ElmerBsend( send_buf(i) % ind, datalen, &
           MPI_INTEGER, destproc, 3001, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3677,7 +3163,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-      CALL MPI_BSEND( send_buf(i) % vec, datalen, &
+      CALL ElmerBsend( send_buf(i) % vec, datalen, &
           MPI_DOUBLE_PRECISION, destproc, 3002, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3730,9 +3216,8 @@ SUBROUTINE ExchangeRHSIf( SourceMatrix, SplittedMatrix, &
   ! Local variables
   TYPE(vBuff_t), ALLOCATABLE :: recv_buf(:), send_buf(:)
 
-  INTEGER :: i, j, k, n, datalen, ierr, sproc, destproc, ind, req_cnt
-  INTEGER :: owner, request, totalsize
-  INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
+  INTEGER :: i, j, n, datalen, ierr, sproc, destproc, ind, req_cnt
+  INTEGER :: owner, totalsize
 
   INTEGER, ALLOCATABLE :: requests(:), recv_size(:), &
         send_size(:), perm(:), neigh(:)
@@ -3791,7 +3276,6 @@ SUBROUTINE ExchangeRHSIf( SourceMatrix, SplittedMatrix, &
   END DO
 
   totalsize = SUM(send_size)
-  CALL CheckBuffer( 3*totalsize+3*n*MPI_BSEND_OVERHEAD )
 
   !
   ! Receive interface sizes:
@@ -3806,7 +3290,7 @@ SUBROUTINE ExchangeRHSIf( SourceMatrix, SplittedMatrix, &
   ! Send interface sizes:
   !--------------------------
   DO i=1,n
-    CALL MPI_BSEND( send_size(i), 1, MPI_INTEGER, neigh(i), &
+    CALL ElmerBsend( send_size(i), 1, MPI_INTEGER, neigh(i), &
          3100, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
@@ -3829,7 +3313,7 @@ SUBROUTINE ExchangeRHSIf( SourceMatrix, SplittedMatrix, &
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-       CALL MPI_BSEND( send_buf(i) % ind, datalen, &
+       CALL ElmerBsend( send_buf(i) % ind, datalen, &
           MPI_INTEGER, destproc, 3101, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3853,7 +3337,7 @@ SUBROUTINE ExchangeRHSIf( SourceMatrix, SplittedMatrix, &
     destproc = neigh(i)
     datalen = send_size(i)
     IF ( datalen > 0 ) THEN
-       CALL MPI_BSEND( send_buf(i) % vec, datalen, &
+       CALL ElmerBsend( send_buf(i) % vec, datalen, &
           MPI_DOUBLE_PRECISION, destproc, 3102, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -3914,12 +3398,11 @@ SUBROUTINE ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
 
   TYPE(vBuff_t), ALLOCATABLE :: recv_buf(:)
 
-  INTEGER :: i, j, k, n, datalen, ierr, sproc, destproc, ind, req_cnt
-  INTEGER :: owner, request, totalsize
-  INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
+  INTEGER :: i, j, n, datalen, ierr, sproc, destproc, ind, req_cnt
+  INTEGER :: totalsize
 
   INTEGER, ALLOCATABLE :: requests(:), recv_size(:), &
-        send_size(:), perm(:), neigh(:)
+        perm(:), neigh(:)
   !*********************************************************************
 
   n = ParEnvNeighbourCount( ParEnv )
@@ -3951,7 +3434,6 @@ SUBROUTINE ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
        END IF
      END IF
   END DO
-  CALL CheckBuffer( totalsize + n + 3*n*MPI_BSEND_OVERHEAD )
 
   DO i = 1,n
     CALL MPI_iRECV( recv_size(i), 1, MPI_INTEGER, &
@@ -3966,7 +3448,7 @@ SUBROUTINE ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
     IF ( ALLOCATED(CurrRBuf % ResInd) ) &
       datalen = SIZE(CurrRBuf % ResInd)
 
-    CALL MPI_BSEND( datalen, 1, MPI_INTEGER, &
+    CALL ElmerBsend( datalen, 1, MPI_INTEGER, &
          destproc, 9000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
@@ -3991,7 +3473,7 @@ SUBROUTINE ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
     IF ( ALLOCATED(CurrRBuf % ResInd) ) THEN
       datalen = SIZE(CurrRBuf % Resind)
       IF ( datalen > 0 ) THEN
-         CALL MPI_BSEND( CurrRBuf % resind, datalen, &
+         CALL ElmerBsend( CurrRBuf % resind, datalen, &
             MPI_INTEGER, destproc, 9001, ELMER_COMM_WORLD, ierr )
       END IF
     END IF
@@ -4018,7 +3500,7 @@ SUBROUTINE ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
     IF ( ALLOCATED(CurrRBuf % ResInd) ) THEN
       datalen = SIZE(CurrRBuf % Resind)
       IF ( datalen > 0 ) THEN
-         CALL MPI_BSEND( CurrRBuf % resval, datalen, &
+         CALL ElmerBsend( CurrRBuf % resval, datalen, &
             MPI_DOUBLE_PRECISION, destproc, 9002, ELMER_COMM_WORLD, ierr )
       END IF
     END IF
@@ -4069,16 +3551,14 @@ SUBROUTINE BuildRevVecIndices( SplittedMatrix )
 
   ! Local variables
 
-  INTEGER :: i, j, k, m, n, VecLen, ind, ierr, destproc, sproc, TotLen
+  INTEGER :: i, j, k, m, n, VecLen, ind, ierr, sproc
 
   TYPE (BasicMatrix_t), POINTER :: CurrIf
   TYPE(Matrix_t), POINTER :: InsideMatrix
 
   INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
   INTEGER :: TotalSize, count
-  LOGICAL :: Found
-  INTEGER, POINTER :: RevBuff(:),RevInd(:)
-  INTEGER, DIMENSION(:), ALLOCATABLE :: GIndices,RowOwner,neigh,L
+  INTEGER, DIMENSION(:), ALLOCATABLE :: GIndices,neigh,L,nidx
 
   TYPE(iBuff_t), ALLOCATABLE :: sbuf(:)
   REAL(KIND=dp) :: tt
@@ -4096,34 +3576,27 @@ tt = realTime()
     END IF
   END DO
 
-  count = 0
-  totalsize = 0
-  DO i = 1, n
-    CurrIf => SplittedMatrix % IfMatrix(neigh(i)+1)
-    DO j=1,n
-      DO k=1,CurrIf % NumberOfRows
-        IF (CurrIf % RowOwner(k)==neigh(j)) totalsize=totalsize+1
-      END DO
-      count = count+2
-      totalsize=totalsize+1
-    END DO
+  ! Neighbour index of each partition, 0 for the others
+  ALLOCATE( nidx(0:ParEnv % PEs-1) )
+  nidx = 0
+  DO j = 1, n
+    nidx(neigh(j)) = j
   END DO
-  CALL CheckBuffer( totalsize+n+MPI_BSEND_OVERHEAD*count*n )
 
-  InsideMatrix => SplittedMatrix % InsideMatrix
-
+  ! Interface rows owned by each neighbour, in the order of the blocks
   L = 0
   DO i = 1, n
      CurrIf => SplittedMatrix % IfMatrix(neigh(i)+1)
-     DO j=1,n
-        destproc = neigh(j)
-        DO k=1,CurrIf % NumberOfRows
-           IF ( CurrIf % RowOwner(k) == destproc ) THEN
-              L(j) = L(j) + 1
-           END IF
-        END DO
+     DO k=1,CurrIf % NumberOfRows
+        j = nidx( CurrIf % RowOwner(k) )
+        IF ( j > 0 ) L(j) = L(j) + 1
      END DO
   END DO
+
+  count = 2*n*n
+  totalsize = SUM(L) + n*n
+
+  InsideMatrix => SplittedMatrix % InsideMatrix
 
   DO i=1,n
     IF ( L(i) > 0 ) ALLOCATE( sbuf(i) % ibuf(L(i)) )
@@ -4132,23 +3605,21 @@ tt = realTime()
   L = 0
   DO i = 1, n
      CurrIf => SplittedMatrix % IfMatrix(neigh(i)+1)
-     DO j=1,n
-        destproc = neigh(j)
-        DO k=1,CurrIf % NumberOfRows
-           IF ( CurrIf % RowOwner(k) == destproc ) THEN
-              L(j) = L(j) + 1
-              sbuf(j) % ibuf(L(j)) = CurrIf % GRows(k)
-           END IF
-        END DO
+     DO k=1,CurrIf % NumberOfRows
+        j = nidx( CurrIf % RowOwner(k) )
+        IF ( j > 0 ) THEN
+           L(j) = L(j) + 1
+           sbuf(j) % ibuf(L(j)) = CurrIf % GRows(k)
+        END IF
      END DO
   END DO
 
   DO i=1,n
-    CALL MPI_BSEND( L(i), 1, MPI_INTEGER, neigh(i), 4000, &
+    CALL ElmerBsend( L(i), 1, MPI_INTEGER, neigh(i), 4000, &
                 ELMER_COMM_WORLD, ierr )
 
     IF ( L(i) > 0 ) THEN
-       CALL MPI_BSEND( sbuf(i) % ibuf, L(i), MPI_INTEGER, neigh(i), &
+       CALL ElmerBsend( sbuf(i) % ibuf, L(i), MPI_INTEGER, neigh(i), &
                4001, ELMER_COMM_WORLD, ierr )
     END IF
   END DO
@@ -4306,9 +3777,30 @@ SUBROUTINE SParActiveSUM(tsum, oper)
      CALL MPI_ALLREDUCE( ssum, tsum, 1, MPI_DOUBLE_PRECISION, &
             MPI_SUM, comm, ierr )
      tsum = tsum / nact
+   CASE DEFAULT
+     WRITE(Message,'(A,I0)') 'Unknown reduction operator: ', oper
+     CALL Fatal('SParActiveSUM', Message)
   END SELECT
 !*********************************************************************
 END SUBROUTINE SParActiveSUM
+!*********************************************************************
+
+
+!*********************************************************************
+!> Sum of several reals over the active partitions in one reduction.
+!*********************************************************************
+SUBROUTINE SParActiveSUMVec(tsum, n)
+   INTEGER :: n
+   REAL(KIND=dp) :: tsum(n)
+!*********************************************************************
+   INTEGER :: ierr, comm
+
+   comm = ParEnv % ActiveComm
+   IF( COUNT(ParEnv % Active) <= 0 ) comm = ELMER_COMM_WORLD
+   CALL MPI_ALLREDUCE( MPI_IN_PLACE, tsum, n, MPI_DOUBLE_PRECISION, &
+       MPI_SUM, comm, ierr )
+!*********************************************************************
+END SUBROUTINE SParActiveSUMVec
 !*********************************************************************
 
 
@@ -4336,6 +3828,9 @@ SUBROUTINE SParActiveSUMInt(tsum, oper)
      CALL MPI_ALLREDUCE( isum, tsum, 1, MPI_INTEGER, MPI_MIN, comm, ierr )
    CASE(2)
      CALL MPI_ALLREDUCE( isum, tsum, 1, MPI_INTEGER, MPI_MAX, comm, ierr )
+   CASE DEFAULT
+     WRITE(Message,'(A,I0)') 'Unsupported reduction operator: ', oper
+     CALL Fatal('SParActiveSUMInt', Message)
   END SELECT
 !*********************************************************************
 END SUBROUTINE SParActiveSUMInt
@@ -4402,11 +3897,19 @@ SUBROUTINE SParActiveSUMComplex(tsum, oper)
      ELSE
        ssum = CMPLX( 0.0_dp, 0.0_dp )
      END IF
+
+   CASE(3)
+     ssum = tsum
+
+   CASE DEFAULT
+     WRITE(Message,'(A,I0)') 'Unknown reduction operator: ', oper
+     CALL Fatal('SParActiveSUMComplex', Message)
    END SELECT
 
    ! We have defined "ssum" such that MPI_SUM gives the desired operation always.
    CALL MPI_ALLREDUCE( ssum, tsum, 1, MPI_DOUBLE_COMPLEX, &
        MPI_SUM, comm, ierr )
+   IF( oper == 3 ) tsum = tsum / nact
 
 !*********************************************************************
 END SUBROUTINE SParActiveSUMComplex
@@ -4433,7 +3936,6 @@ FUNCTION SParDotProd( ndim, x, xind, y, yind ) RESULT(dres)
 
   ! Local variables
 
-  REAL(KIND=dp) :: s
   INTEGER :: i
 
   !*********************************************************************
@@ -4483,7 +3985,7 @@ END FUNCTION SParDotProd
       LOGICAL, INTENT(inout) :: vec_out(:)
       LOGICAL, INTENT(in), OPTIONAL :: vec_in(:)
 !-------------------------------------------------------------------------------
-      INTEGER :: i,j,k
+      INTEGER :: i, j
 !-------------------------------------------------------------------------------
       j = 0
       DO i=1,A % NumberOfRows
@@ -4518,7 +4020,6 @@ FUNCTION MaskedSParDotProd( ndim, x, xind, y, yind ) RESULT(dres)
 
   ! Local variables
 
-  REAL(KIND=dp) :: s
   INTEGER :: i
   TYPE(Matrix_t), POINTER :: A
   LOGICAL, ALLOCATABLE :: SkipMask(:)
@@ -4919,6 +4420,7 @@ SUBROUTINE ParEnvFinalize()
   INTEGER :: ierr
 
   !*********************************************************************
+  CALL ElmerBsendFlush()
   CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
 
 #ifdef HAVE_XIOS
@@ -4959,7 +4461,7 @@ FUNCTION SearchNode( ParallelInfo, QueriedNode, First, Last,Order ) RESULT ( Ind
 
   ! Local variables
 
-  INTEGER :: Lower, Upper, Lou, i, U, L
+  INTEGER :: Lower, Upper, U, L
 
   !*********************************************************************
 
@@ -5047,7 +4549,7 @@ FUNCTION SearchIAItem( N, IArray, Item, SortOrder, sIndx ) RESULT ( Indx )
 
   IMPLICIT NONE
 
-  INTEGER :: Item, Indx, i
+  INTEGER :: Item, Indx
   INTEGER :: N
   INTEGER, DIMENSION(:) :: IArray
   INTEGER, OPTIONAL :: SortOrder(:), sIndx
@@ -5114,7 +4616,6 @@ FUNCTION SearchIAItemLinear( N, IArray, Item ) RESULT ( Indx )
 
   ! Local variables
 
-  INTEGER :: Lower, Upper, lou
   !*********************************************************************
 
   Indx = -1

@@ -112,7 +112,7 @@ Boundary Condition 2
    Radiation Target Body =  -1
 End
 
-Solver 1 :: Reference Norm = Real 180.435264497
+Solver 1 :: Reference Norm = Real 180.442954
 Solver 1 :: Reference Norm Tolerance = Real 1.0e-3
 RUN
 

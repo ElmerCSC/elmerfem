@@ -178,11 +178,10 @@
       END IF
 
       ALLOCATE(BB(6,ParEnv % PEs))
-      CALL CheckBuffer(ParEnv % PEs*(6+MPI_BSEND_OVERHEAD))
       DO i=1,ParEnv % PEs
         IF ( Parenv % mype == i-1 .OR. .NOT. ParEnv % Active(i) ) CYCLE
         proc = i-1
-        CALL MPI_BSEND( myBB, 6, MPI_DOUBLE_PRECISION, proc, &
+        CALL ElmerBsend( myBB, 6, MPI_DOUBLE_PRECISION, proc, &
                  999, ELMER_COMM_WORLD, ierr )
       END DO
       DO i=1,COUNT(ParEnv % Active)-1
@@ -192,7 +191,6 @@
         BB(:,proc+1) = myBB
       END DO
 
-      CALL CheckBuffer(Parenv % PEs*(n*(3 * 2 + 2)+MPI_BSEND_OVERHEAD)) !3 x double precision coord, 2 x count
 
       IF ( n==0 ) THEN
         ! We have found all nodes, nothing to do except sent the info to others!
@@ -201,7 +199,7 @@
         DO i=1,ParEnv % PEs
           IF ( Parenv % mype == i-1 .OR. .NOT. ParEnv % Active(i) ) CYCLE
           proc = i-1
-          CALL MPI_BSEND( n, 1, MPI_INTEGER, proc, &
+          CALL ElmerBsend( n, 1, MPI_INTEGER, proc, &
                 1001, ELMER_COMM_WORLD, ierr )
         END DO
       ELSE
@@ -254,18 +252,18 @@
 
           ! send count...
           ! -------------
-          CALL MPI_BSEND( npart, 1, MPI_INTEGER, proc, &
+          CALL ElmerBsend( npart, 1, MPI_INTEGER, proc, &
                   1001, ELMER_COMM_WORLD, ierr )
 
           IF ( npart==0 ) CYCLE
 
           ! ...and points
           ! -------------
-          CALL MPI_BSEND( xpart, npart, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( xpart, npart, MPI_DOUBLE_PRECISION, proc, &
                   1002, ELMER_COMM_WORLD, ierr )
-          CALL MPI_BSEND( ypart, npart, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( ypart, npart, MPI_DOUBLE_PRECISION, proc, &
                   1003, ELMER_COMM_WORLD, ierr )
-          CALL MPI_BSEND( zpart, npart, MPI_DOUBLE_PRECISION, proc, &
+          CALL ElmerBsend( zpart, npart, MPI_DOUBLE_PRECISION, proc, &
                   1004, ELMER_COMM_WORLD, ierr )
 
           DEALLOCATE(xpart,ypart,zpart)
@@ -320,7 +318,6 @@
 
       !For each node, we send a single integer perm and
       !a real(dp) per variable. Also sending two counts
-      CALL CheckBuffer(SIZE(ProcRecv) * maxrecv * ((2 * nvars) + 1) + 2)
 
       ! Check the received points and extract values for the to-be-interpolated-
       ! variables, if we have the points within our domain:
@@ -332,7 +329,7 @@
         n = ProcRecv(i) % n
 
         IF ( n==0 ) THEN
-          CALL MPI_BSEND( n, 1, MPI_INTEGER, proc, 2001, ELMER_COMM_WORLD, ierr )
+          CALL ElmerBsend( n, 1, MPI_INTEGER, proc, 2001, ELMER_COMM_WORLD, ierr )
           CYCLE
         END IF
 
@@ -377,7 +374,7 @@
 
         nfound = COUNT(FoundNodesPar)
 
-        CALL MPI_BSEND( nfound, 1, MPI_INTEGER, proc, 2001, ELMER_COMM_WORLD, ierr )
+        CALL ElmerBsend( nfound, 1, MPI_INTEGER, proc, 2001, ELMER_COMM_WORLD, ierr )
 
         ! send interpolated values back to the owner:
         ! -------------------------------------------
@@ -406,11 +403,11 @@
             END DO
           END DO
 
-          CALL MPI_BSEND( vperm, nfound, MPI_INTEGER, proc, &
+          CALL ElmerBsend( vperm, nfound, MPI_INTEGER, proc, &
                 2002, ELMER_COMM_WORLD, ierr )
 
           DO j=1,nvars
-            CALL MPI_BSEND( vstore(:,j), nfound, MPI_DOUBLE_PRECISION, proc, &
+            CALL ElmerBsend( vstore(:,j), nfound, MPI_DOUBLE_PRECISION, proc, &
                        2002+j, ELMER_COMM_WORLD, ierr )
           END DO
 

@@ -924,9 +924,9 @@ CONTAINS
           IF(G % NumberOfRows>=i) j = G % Rows(i+1)-G % Rows(i)
 
           IF(ParEnv % IsNeighbour(i)) THEN
-            CALL MPI_BSEND( j,1,MPI_INTEGER,i-1,130,CollMatrix % Comm,ierr )
+            CALL ElmerBsend( j,1,MPI_INTEGER,i-1,130,CollMatrix % Comm,ierr )
             IF (j>0) THEN
-              CALL MPI_BSEND(G % Cols(G % Rows(i):),j,MPI_INTEGER,i-1,131,CollMatrix % Comm,ierr )
+              CALL ElmerBsend(G % Cols(G % Rows(i):),j,MPI_INTEGER,i-1,131,CollMatrix % Comm,ierr )
             END IF
           ELSE
             ! Constraint rows are owned here for a partition that is not a
@@ -1040,13 +1040,13 @@ CONTAINS
          dof = ParallelInfo % GlobalDOFs(k)
          DO i=2,SIZE(p)
            IF(.NOT.ParEnv % Active(p(i)+1)) CYCLE
-           CALL MPI_BSEND(dof, 1, MPI_INTEGER, imemb(p(i)), 501, comm, ierr)
+           CALL ElmerBsend(dof, 1, MPI_INTEGER, imemb(p(i)), 501, comm, ierr)
          END DO
 
          dof = 0
          DO i=0,np-1
            IF(ANY(memb(i)==p)) CYCLE
-           CALL MPI_BSEND(dof, 1, MPI_INTEGER, i, 501, comm, ierr)
+           CALL ElmerBsend(dof, 1, MPI_INTEGER, i, 501, comm, ierr)
          END DO
        END IF
 
@@ -1586,13 +1586,15 @@ CONTAINS
 
 
 !-------------------------------------------------------------------------------
-    SUBROUTINE ParallelGlobalNumbering(Mesh,OldMesh,NewNodes,Reorder)
+    SUBROUTINE ParallelGlobalNumbering(Mesh,OldMesh,NewNodes,Reorder,nParents,Parents)
 !-------------------------------------------------------------------------------
        TYPE(Mesh_t) :: Mesh, OldMesh
        INTEGER :: NewNodes,Reorder(:)
+       INTEGER :: nParents(:)   !< #parent nodes of each new node, 0 = inside an element
+       INTEGER :: Parents(:,:)  !< local indexes of the parents (edge or face corners)
 !-------------------------------------------------------------------------------
 #ifdef PARALLEL_FOR_REAL
-        CALL SparGlobalNumbering( Mesh,OldMesh,NewNodes,Reorder )
+        CALL SparGlobalNumbering( Mesh,OldMesh,NewNodes,Reorder,nParents,Parents )
 #endif
 !-------------------------------------------------------------------------------
     END SUBROUTINE ParallelGlobalNumbering
