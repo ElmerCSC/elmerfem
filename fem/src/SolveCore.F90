@@ -5675,10 +5675,11 @@ RECURSIVE SUBROUTINE SolveWithLinearRestriction( StiffMatrix, ForceVector, &
   INTEGER :: NumberOfRows, NumberOfValues, MultiplierDOFs, istat, NoEmptyRows
   INTEGER :: i, j, k, l, m, n, p,q, ix, Loop, colj, nIter
   TYPE(Variable_t), POINTER :: MultVar, iterV
-  REAL(KIND=dp) :: scl, rowsum, Relax, val
+  REAL(KIND=dp) :: scl, rowsum, Relax, val, RegEps, RegSum, RegDiag
   LOGICAL :: Found, ExportMultiplier, NotExplicit, Refactorize, EnforceDirichlet, &
       NonEmptyRow, ComplexSystem, ConstraintScaling, UseTranspose, EliminateConstraints, &
       SkipConstraints, ResidualMode, BackRotation, SkipLoads, CalcLoads
+  INTEGER :: NoRegRows
   INTEGER, POINTER :: UseIPerm(:), UsePerm(:)
   REAL(KIND=dp), POINTER :: UseDiag(:)
   LOGICAL  :: Parallel, UseTreeGauge, NeedMassDampValues, DoOwnScaling
@@ -5877,6 +5878,30 @@ RECURSIVE SUBROUTINE SolveWithLinearRestriction( StiffMatrix, ForceVector, &
       IF(Found) RestMatrix % Values = RestMatrix % Values * rowsum
     END IF
 
+    RegEps = ListGetConstReal(Params, 'Redundant Constraint Epsilon',Found)
+    IF(.NOT. Found ) THEN
+      ! Only direct solvers need this by default. Krylov methods can deal with a consistent
+      ! singular system, but the tiny pivot would spoil the ILU preconditioners.
+      RegEps = 0.0_dp
+      str = ListGetString(Params,'Linear System Solver',Found)
+      IF( Found ) THEN
+        IF( str == 'direct' ) RegEps = 1.0e-8_dp
+      END IF
+    END IF
+    NoRegRows = 0
+
+    ! Mean diagonal of the free dofs, only to set the size of the regularization
+    RegDiag = 0.0_dp
+    IF( RegEps > 0.0_dp .AND. EnforceDirichlet ) THEN
+      n = 0
+      DO i=1,StiffMatrix % NumberOfRows
+        IF( StiffMatrix % ConstrainedDOF(i) ) CYCLE
+        RegDiag = RegDiag + ABS( StiffMatrix % Values( StiffMatrix % Diag(i) ) )
+        n = n + 1
+      END DO
+      IF( n > 0 ) RegDiag = RegDiag / n
+    END IF
+
     ALLOCATE( iperm(SIZE(Solver % Variable % Perm)) )
     iperm = 0
     DO i=1,SIZE(Solver % Variable % Perm)
@@ -5979,6 +6004,26 @@ RECURSIVE SUBROUTINE SolveWithLinearRestriction( StiffMatrix, ForceVector, &
                 CALL ZeroRow(CollectionMatrix,k)
                 CollectionVector(k) = 0
                 CALL SetMatrixElement(CollectionMatrix,k,k,1._dp)
+              ELSE IF( RegEps > 0.0_dp ) THEN
+                ! The constraint of a fixed edge (or face) dof is redundant if the meshes match, but
+                ! otherwise it is needed. Hence do not drop it but add a tiny diagonal -d such that the
+                ! Lagrange multiplier is unique. The size is relative to the Schur complement B*A^(-1)*B^T.
+                ! If all dofs of the row are fixed (in this partition) use the mean diagonal instead.
+                RegSum = 0.0_dp
+                rowsum = 0.0_dp
+                DO j=RestMatrix % Rows(i),RestMatrix % Rows(i+1)-1
+                  colj = RestMatrix % Cols(j)
+                  IF( colj <= 0 .OR. colj > StiffMatrix % NumberOfRows ) CYCLE
+                  rowsum = rowsum + RestMatrix % Values(j)**2
+                  IF( StiffMatrix % ConstrainedDOF(colj) ) CYCLE
+                  val = ABS( StiffMatrix % Values( StiffMatrix % Diag(colj) ) )
+                  IF( val > 0.0_dp ) RegSum = RegSum + RestMatrix % Values(j)**2 / val
+                END DO
+                IF( RegSum <= 0.0_dp .AND. RegDiag > 0.0_dp ) RegSum = rowsum / RegDiag
+                IF( RegSum > 0.0_dp ) THEN
+                  CALL AddToMatrixElement(CollectionMatrix,k,k,-RegEps*RegSum)
+                  NoRegRows = NoRegRows + 1
+                END IF
               END IF
             END IF
           END IF
@@ -6003,6 +6048,10 @@ RECURSIVE SUBROUTINE SolveWithLinearRestriction( StiffMatrix, ForceVector, &
     IF( NoEmptyRows > 0 ) THEN
       CALL Info(Caller,'Constraint Matrix has '//I2S(NoEmptyRows)// &
           ' empty rows out of '//I2S(RestMatrix % NumberOfRows),Level=6 )
+    END IF
+
+    IF( NoRegRows > 0 ) THEN
+      CALL Info(Caller,'Regularized constraints of fixed edge dofs: '//I2S(NoRegRows),Level=6 )
     END IF
 
     CALL Info(Caller,'Finished Adding ConstraintMatrix',Level=12)
