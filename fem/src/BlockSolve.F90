@@ -1737,7 +1737,7 @@ CONTAINS
 
         u = SUM( IP % u ) / IP % n
         v = SUM( IP % v ) / IP % n
-        w = IP % w(k)
+        w = SUM( IP % w ) / IP % n
 
         IF (PiolaVersion) THEN
           stat = EdgeElementInfo( Element, Nodes, u, v, w, &
