@@ -302,9 +302,10 @@ view factors.
 
 The view factors are saved to the file `ViewFactors.dat` in the mesh directory
 (radiator factors to `RadiatorFactors.dat`), and **read from there on the next run
-if the file exists**. The solver does not know if the file is out of date. After changing
-the mesh, the radiating boundaries or any of the accuracy options, remove the file
-or give
+if the file exists**. If it does not exist, there is a message (a warning, if the name
+of the file was given), and the factors are computed. The solver does not know if the
+file is out of date. After changing the mesh, the radiating boundaries or any of the
+accuracy options, remove the file or give
 
     Compute View Factors = Logical True
 

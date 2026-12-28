@@ -2235,16 +2235,16 @@
 
 
      SUBROUTINE CheckFactorsFilesExist()
-       LOGICAL :: FilesExist, Found
+       LOGICAL :: FilesExist, Found, Given
        INTEGER :: RadiationBody
        CHARACTER(:), ALLOCATABLE :: ViewFactorsFile, RadiatorFactorsFile, &
-            OutputName
+            OutputName, Missing
 
        IF( DiffuseGrayRadiationFound ) THEN
          FilesExist = .TRUE.
          DO RadiationBody = 1, MaxRadiationBody
-           ViewFactorsFile = GetString(Model % Simulation,'View Factors',Found)
-           IF ( .NOT.Found ) ViewFactorsFile = 'ViewFactors.dat'
+           ViewFactorsFile = GetString(Model % Simulation,'View Factors',Given)
+           IF ( .NOT.Given ) ViewFactorsFile = 'ViewFactors.dat'
            ViewFactorsFile = SuffixedName(ViewFactorsFile,VFSuffix)
 
            IF ( LEN_TRIM(MeshDirName) > 0 ) THEN
@@ -2255,16 +2255,22 @@
            END IF
            IF(RadiationBody > 1) OutputName = OutputName//I2S(RadiationBody)
            INQUIRE(FILE=OutputName,EXIST=Found)
-           IF(.NOT. Found) FilesExist = .FALSE.
+           IF(.NOT. Found) THEN
+             IF( FilesExist ) Missing = OutputName
+             FilesExist = .FALSE.
+           END IF
          END DO
-         IF(.NOT. FilesExist) ComputeViewFactors = .TRUE.
+         IF(.NOT. FilesExist) THEN
+           IF( FirstTime .AND. .NOT. ComputeViewFactors ) CALL MissingFile('View factors',Missing,Given)
+           ComputeViewFactors = .TRUE.
+         END IF
        END IF
 
        IF( RadiatorsFound ) THEN
          FilesExist = .TRUE.
          DO RadiationBody = 1, MaxRadiationBody
-           RadiatorFactorsFile = GetString(Model % Simulation,'Radiator Factors',Found)
-           IF ( .NOT.Found ) RadiatorFactorsFile = 'RadiatorFactors.dat'
+           RadiatorFactorsFile = GetString(Model % Simulation,'Radiator Factors',Given)
+           IF ( .NOT.Given ) RadiatorFactorsFile = 'RadiatorFactors.dat'
            RadiatorFactorsFile = SuffixedName(RadiatorFactorsFile,RadSuffix)
 
            IF ( LEN_TRIM(RadDirName) > 0 ) THEN
@@ -2275,9 +2281,15 @@
            END IF
            IF(RadiationBody > 1) OutputName = OutputName//I2S(RadiationBody)
            INQUIRE(FILE=OutputName,EXIST=Found)
-           IF(.NOT. Found) FilesExist = .FALSE.
+           IF(.NOT. Found) THEN
+             IF( FilesExist ) Missing = OutputName
+             FilesExist = .FALSE.
+           END IF
          END DO
-         IF(.NOT. FilesExist) ComputeRadiatorFactors = .TRUE.
+         IF(.NOT. FilesExist) THEN
+           IF( FirstTime .AND. .NOT. ComputeRadiatorFactors ) CALL MissingFile('Radiator factors',Missing,Given)
+           ComputeRadiatorFactors = .TRUE.
+         END IF
        END IF
 
        ! The tasks must agree on what to compute
@@ -2286,6 +2298,21 @@
        IF( ParallelScalar( MERGE(1.0_dp,0.0_dp,ComputeRadiatorFactors),'max') > 0.5_dp ) &
            ComputeRadiatorFactors = .TRUE.
      END SUBROUTINE CheckFactorsFilesExist
+
+
+     ! Tell that the factors are computed, as there is no file. If the name of the file
+     ! was given it may be misspelled.
+     !---------------------------------------------------------------------------
+     SUBROUTINE MissingFile( What, FileName, Given )
+       CHARACTER(*) :: What, FileName
+       LOGICAL :: Given
+
+       IF( Given ) THEN
+         CALL Warn(Caller,What//' file does not exist, computing the factors: '//TRIM(FileName))
+       ELSE
+         CALL Info(Caller,What//' file does not exist, computing the factors: '//TRIM(FileName),Level=4)
+       END IF
+     END SUBROUTINE MissingFile
 
 
      ! This is an add-on for including point like radiators into the system.
