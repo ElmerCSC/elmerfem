@@ -9153,6 +9153,7 @@ CONTAINS
           CALL Info('GeneratePeriodicProjectors','Deallocating conforming data of wrong size!',Level=20)
           DEALLOCATE( Mesh % PeriodicPerm )
           DEALLOCATE( Mesh % PeriodicFlip )
+          DEALLOCATE( Mesh % PeriodicZero )
         END IF
       END IF
 
@@ -9161,11 +9162,13 @@ CONTAINS
         CALL Info('GeneratePeriodicProjectors','Allocating for conforming data!',Level=20)
         ALLOCATE( Mesh % PeriodicPerm(n) )
         ALLOCATE( Mesh % PeriodicFlip(n) )
+        ALLOCATE( Mesh % PeriodicZero(n) )
       END IF
       PerPerm => Mesh % PeriodicPerm
       PerPerm = 0
       PerFlip => Mesh % PeriodicFlip
       PerFlip = .FALSE.
+      Mesh % PeriodicZero = .FALSE.
 
       DO i = 1,Model % NumberOfBCs
         k = ListGetInteger( Model % BCs(i) % Values, 'Conforming BC', Found )
@@ -9799,6 +9802,20 @@ CONTAINS
 
       IF( eind == EdgeIndsM(mini) ) THEN
         samecount = samecount + 1
+
+        ! The edge is mapped to itself, e.g. it is on the rotation axis. If the sign changes
+        ! the dofs must be zero. The mapping may also reverse the direction of the edge,
+        ! which affects only the first dof.
+        IF( .NOT. ( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) ) CYCLE
+        coordprod = (EdgeX(1,i1)-EdgeX(2,i1)) * (EdgeMX(1,mini)-EdgeMX(2,mini)) + &
+            (EdgeY(1,i1)-EdgeY(2,i1)) * (EdgeMY(1,mini)-EdgeMY(2,mini))
+        IF(dim==3) coordprod = coordprod + &
+            (EdgeZ(1,i1)-EdgeZ(2,i1)) * (EdgeMZ(1,mini)-EdgeMZ(2,mini))
+        DO i=1,edofs
+          IF( AntiPer .NEQV. ( i == 1 .AND. coordprod < 0 ) ) THEN
+            Mesh % PeriodicZero(n0 + edofs*(eind-1) + i) = .TRUE.
+          END IF
+        END DO
         CYCLE
       END IF
 
@@ -10457,6 +10474,11 @@ CONTAINS
       ! Assume that the closest node is a hit
       IF( j1 == BMesh2 % InvPerm(mini) ) THEN
         samecount = samecount + 1
+
+        ! The node is mapped to itself. If the sign changes the dof must be zero.
+        IF( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) THEN
+          IF( AntiPeriodic ) Mesh % PeriodicZero(j1) = .TRUE.
+        END IF
         CYCLE
       END IF
 

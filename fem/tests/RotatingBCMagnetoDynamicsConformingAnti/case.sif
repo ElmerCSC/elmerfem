@@ -336,6 +336,8 @@ Boundary Condition 12
   P {e} = real 0
 End 
 
+! Note: these boundaries include the node on the axis where antiperiodicity requires P=-P=0.
+! Hence P=1 is physically impossible there, and the solver gives a warning about it.
 Boundary Condition 13
   Name = "EndZ-Hot"
   Target Boundaries(1) = 15
@@ -351,7 +353,8 @@ Boundary Condition 14
 End 
  
 
-Solver 2 :: Reference Norm = 3.19638930E-03
+! The reference changed (from 3.19638930E-03) when the antiperiodic edges on the axis were set to zero.
+Solver 2 :: Reference Norm = 3.19690106E-03
 
 
 
