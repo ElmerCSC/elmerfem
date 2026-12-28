@@ -493,3 +493,4 @@ The directory `fem/tests` has examples of most features:
 | `radiation_viewfactor_methods` | Integration and shadowing options |
 | `radiation_viewfactor_distributed` | Distributed view factors |
 | `radiation_viewfactor_tasks` | Number of tasks and threads |
+
