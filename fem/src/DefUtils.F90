@@ -3601,8 +3601,8 @@ CONTAINS
    REAL(KIND=dp) :: FORCE(1), Dts(16)
    LOGICAL :: ConstantDt, Found, HasMass, HasFCT
    TYPE(Variable_t), POINTER :: DtVar
-   SAVE STIFF, MASS, X
    REAL(KIND=dp), ALLOCATABLE :: STIFF(:,:),MASS(:,:), X(:,:)
+   SAVE STIFF, MASS, X
 
    !$OMP THREADPRIVATE(SaveValues)
 
