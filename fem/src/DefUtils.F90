@@ -211,7 +211,7 @@ CONTAINS
     ! this function's very first call at once, keeping the race window
     ! reliably open. Always taking the critical section is the safe fix
     ! (see the analogous fix to Ip2DgFieldInElementInit in
-    ! InterpolateMeshToMesh.F90, confirmed by test to resolve a ~14% crash
+    ! Ip2DgFieldInElement.F90, confirmed by test to resolve a ~14% crash
     ! rate in IpVariable4); the cost is negligible next to the per-element
     ! work GetIndexStore/GetPermIndexStore callers already do.
     !$OMP CRITICAL

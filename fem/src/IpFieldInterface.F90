@@ -1,6 +1,6 @@
 !------------------------------------------------------------------------------
 !> The explicit interface to Ip2DgFieldInElement, which is an external
-!> procedure in InterpolateMeshToMesh.F90.
+!> procedure in Ip2DgFieldInElement.F90.
 !>
 !> That routine has to stay external: it needs Integration and
 !> ElementDescription, while one of its callers is Lists.F90, which sits below
