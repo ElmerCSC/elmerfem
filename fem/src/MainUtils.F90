@@ -463,6 +463,7 @@ CONTAINS
 !------------------------------------------------------------------------------
    SUBROUTINE SwapMesh(Model,Mesh,Name,ExtMesh)
 !------------------------------------------------------------------------------
+     USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
      TYPE(Model_t) :: Model
      TYPE(Mesh_t), POINTER :: Mesh
      CHARACTER(LEN=*), OPTIONAL :: Name
@@ -473,23 +474,6 @@ CONTAINS
      LOGICAL :: Found, Transient
      TYPE(Solver_t), POINTER :: Solver
 !------------------------------------------------------------------------------
-
-  INTERFACE
-    SUBROUTINE InterpolateMeshToMesh( OldMesh, NewMesh, OldVariables, &
-        NewVariables, UseQuadrantTree, Projector, MaskName, UnfoundNodes )
-      USE Lists
-      USE SParIterComm
-      USE Interpolation
-      USE CoordinateSystems
-      USE MeshBasics, ONLY: ReleaseMesh
-      TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-      TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-      LOGICAL, OPTIONAL :: UseQuadrantTree
-      TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-      CHARACTER(LEN=*),OPTIONAL :: MaskName
-      LOGICAL, POINTER, OPTIONAL :: UnfoundNodes(:)
-    END SUBROUTINE InterpolateMeshToMesh
-  END INTERFACE
 
 
      Def_Dofs = -1;

@@ -68,6 +68,7 @@ END SUBROUTINE Mesh2MeshSolver_Init0
 SUBROUTINE Mesh2MeshSolver( Model,Solver,dt,TransientSimulation )
 !------------------------------------------------------------------------------
   USE DefUtils
+  USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -90,23 +91,6 @@ SUBROUTINE Mesh2MeshSolver( Model,Solver,dt,TransientSimulation )
   INTEGER :: i, j, n, NoVar
   LOGICAL :: Found, GotMaskName, AdditiveMode, DoAdd, DoIt
   REAL(KIND=dp), ALLOCATABLE :: TmpSol(:)
-
-  INTERFACE
-    SUBROUTINE InterpolateMeshToMesh( OldMesh, NewMesh, OldVariables, &
-        NewVariables, UseQuadrantTree, Projector, MaskName, UnfoundNodes )
-      USE Lists
-      USE SParIterComm
-      USE Interpolation
-      USE CoordinateSystems
-      USE MeshBasics, ONLY: ReleaseMesh
-      TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-      TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-      LOGICAL, OPTIONAL :: UseQuadrantTree
-      TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-      CHARACTER(LEN=*),OPTIONAL :: MaskName
-      LOGICAL, POINTER, OPTIONAL :: UnfoundNodes(:)
-    END SUBROUTINE InterpolateMeshToMesh
-  END INTERFACE
 
 
   CALL Info('Mesh2MeshSolver','Mapping result between meshes')

@@ -59,6 +59,7 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE ReMesh( Model,Solver)
 !------------------------------------------------------------------------------
+    USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
     IMPLICIT NONE
     TYPE(Solver_t), TARGET :: Solver
     TYPE( Model_t ) :: Model
@@ -83,19 +84,6 @@ CONTAINS
     TYPE(Solver_t), POINTER :: pSolver
     INTEGER :: VisitedCount = 0, RemeshInterval
     CHARACTER(*), PARAMETER :: Caller = 'ReMesh'
-
-    INTERFACE
-      SUBROUTINE InterpolateMeshToMesh( OldMesh, NewMesh, OldVariables, &
-          NewVariables, UseQuadrantTree, Projector, MaskName, UnfoundNodes )
-        USE Types
-        TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-        TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-        LOGICAL, OPTIONAL :: UseQuadrantTree
-        LOGICAL, POINTER, OPTIONAL :: UnfoundNodes(:)
-        CHARACTER(LEN=*),OPTIONAL :: MaskName
-        TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-      END SUBROUTINE InterpolateMeshToMesh
-    END INTERFACE
 
     SAVE VisitedCount
 

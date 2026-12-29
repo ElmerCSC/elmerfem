@@ -27,6 +27,7 @@
 SUBROUTINE GmshOutputReader( Model,Solver,dt,TransientSimulation )
 !------------------------------------------------------------------------------
   USE DefUtils
+  USE MeshInterpolationInterface, ONLY : InterpolateMeshToMeshQ
   USE SaveUtils
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -65,20 +66,6 @@ SUBROUTINE GmshOutputReader( Model,Solver,dt,TransientSimulation )
   TYPE(VariableArray_t) :: VarArray(20)
 
   CHARACTER(*), PARAMETER :: Caller = 'GmshOutputReader'
-
-  INTERFACE
-    SUBROUTINE InterpolateMeshToMeshQ( OldMesh, NewMesh, OldVariables, NewVariables, &
-        UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes )
-      USE Types
-      TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-      TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-      LOGICAL, OPTIONAL :: UseQuadrantTree,FoundNodes(:)
-      CHARACTER(LEN=*),OPTIONAL :: MaskName
-      TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-      INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)
-      LOGICAL, OPTIONAL :: KeepUnfoundNodes
-    END SUBROUTINE InterpolateMeshToMeshQ
-  END INTERFACE
 
 
   SAVE AllocationsDone

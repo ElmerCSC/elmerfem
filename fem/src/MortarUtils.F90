@@ -8423,6 +8423,7 @@ CONTAINS
   FUNCTION PeriodicProjectorSolver( Model, Mesh, This, Trgt, cdim, &
       Galerkin ) RESULT(Projector)
 !------------------------------------------------------------------------------
+    USE MeshInterpolationInterface, ONLY : WeightedProjector
     TYPE(Model_t) :: Model
     TYPE(Mesh_t), TARGET :: Mesh
     INTEGER :: This, Trgt
@@ -8443,20 +8444,6 @@ CONTAINS
     CHARACTER(MAX_NAME_LEN) :: FilePrefix
     CHARACTER(*), PARAMETER :: Caller="PeriodicProjector"
 
-    INTERFACE
-      FUNCTION WeightedProjector(BMesh2, BMesh1, InvPerm2, InvPerm1, &
-          UseQuadrantTree, Repeating, AntiRepeating, PeriodicScale, &
-          NodalJump ) &
-         RESULT ( Projector )
-        USE Types
-        TYPE(Mesh_t) :: BMesh1, BMesh2
-        REAL(KIND=dp) :: PeriodicScale
-        INTEGER :: InvPerm1(:), InvPerm2(:)
-        LOGICAL :: UseQuadrantTree, Repeating, AntiRepeating
-        TYPE(Matrix_t), POINTER :: Projector
-        LOGICAL :: NodalJump
-      END FUNCTION WeightedProjector
-    END INTERFACE
 !------------------------------------------------------------------------------
     Projector => NULL()
     IF ( This <= 0  ) RETURN

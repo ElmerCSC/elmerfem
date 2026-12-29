@@ -71,6 +71,7 @@
 SUBROUTINE TwoMeshes( Model,Solver,dt,TransientSimulation )
 !------------------------------------------------------------------------------
   USE DefUtils
+  USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
   USE CRSMatrix
   USE GeneralUtils
   USE ElementDescription
@@ -114,24 +115,6 @@ SUBROUTINE TwoMeshes( Model,Solver,dt,TransientSimulation )
       TopNodes, BotNodes, TopMaskName, BotMaskName, Height, HeightPerm, &
       STIFF, FORCE, FirstTime, FSTop, FSBot, TotalLoss, PreNodes, PostNodes, &
       FirstBCVar, LastBodyVar
-
-  INTERFACE
-     SUBROUTINE InterpolateMeshToMesh( OldMesh, NewMesh, OldVariables, &
-          NewVariables, UseQuadrantTree, Projector, MaskName, UnfoundNodes )
-       !------------------------------------------------------------------------------
-       USE Lists
-       USE SParIterComm
-       USE Interpolation
-       USE CoordinateSystems
-       !-------------------------------------------------------------------------------
-       TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-       TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-       LOGICAL, OPTIONAL :: UseQuadrantTree
-       LOGICAL, POINTER, OPTIONAL :: UnfoundNodes(:)
-       TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-       CHARACTER(LEN=*),OPTIONAL :: MaskName
-     END SUBROUTINE InterpolateMeshToMesh
-  END INTERFACE
 
 !------------------------------------------------------------------------------
   

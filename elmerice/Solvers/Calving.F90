@@ -64,6 +64,7 @@ END SUBROUTINE Find_Calving_Init0
 SUBROUTINE Find_Calving (Model, Solver, dt, TransientSimulation )
 
    USE types
+   USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
    USE CoordinateSystems
    USE SolverUtils
    USE ElementDescription
@@ -141,24 +142,6 @@ SUBROUTINE Find_Calving (Model, Solver, dt, TransientSimulation )
         EvalMesh, Material, EvalNodes, NodeNeighbours, NumNeighbours, Mesh0, Nodes0, &
         TimeSinceLast, BasalCrevasseModel, PlaneStressOnly, Cauchy, SolverParams, OldWay, &
         BasalFS, BasalFSVarName
-
-   INTERFACE
-      SUBROUTINE InterpolateMeshToMesh( OldMesh, NewMesh, OldVariables, &
-           NewVariables, UseQuadrantTree, Projector, MaskName, UnfoundNodes )
-        !------------------------------------------------------------------------------
-        USE Lists
-        USE SParIterComm
-        USE Interpolation
-        USE CoordinateSystems
-        !-------------------------------------------------------------------------------
-        TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-        TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-        LOGICAL, OPTIONAL :: UseQuadrantTree
-        LOGICAL, POINTER, OPTIONAL :: UnfoundNodes(:)
-        TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-        CHARACTER(LEN=*),OPTIONAL :: MaskName
-      END SUBROUTINE InterpolateMeshToMesh
-   END INTERFACE
 
    rt0 = RealTime() !time it!
 

@@ -1609,25 +1609,13 @@ CONTAINS
     FUNCTION MeshProjector( Mesh1, Mesh2, &
          UseQuadrantTree, Trans ) RESULT( ProjectorMatrix )
 !------------------------------------------------------------------------------
+       USE MeshInterpolationInterface, ONLY : InterpolateMeshToMeshQ
        TYPE(Mesh_t) :: Mesh1, Mesh2
        LOGICAL, OPTIONAL :: UseQuadrantTree,Trans
        TYPE(Matrix_t), POINTER :: ProjectorMatrix
 !------------------------------------------------------------------------------
        TYPE(Projector_t), POINTER :: Projector
 !------------------------------------------------------------------------------
-       INTERFACE
-         SUBROUTINE InterpolateMeshToMeshQ( OldMesh, NewMesh, OldVariables, NewVariables, &
-             UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes )
-           USE Types
-           TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-           TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-           LOGICAL, OPTIONAL :: UseQuadrantTree,FoundNodes(:)
-           CHARACTER(LEN=*),OPTIONAL :: MaskName
-           TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-           INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)
-           LOGICAL, OPTIONAL :: KeepUnfoundNodes
-         END SUBROUTINE InterpolateMeshToMeshQ
-       END INTERFACE
 
        IF ( PRESENT(UseQuadrantTree) ) THEN
           CALL InterpolateMeshToMeshQ( Mesh1, Mesh2, &
@@ -1659,6 +1647,7 @@ CONTAINS
     RECURSIVE FUNCTION VariableGet( Variables, Name, ThisOnly, MaskName, UnfoundFatal, &
            DoInterp ) RESULT(Var)
 !------------------------------------------------------------------------------
+      USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
       TYPE(Variable_t), POINTER :: Variables
       CHARACTER(LEN=*) :: Name
       LOGICAL, OPTIONAL :: ThisOnly
@@ -1675,18 +1664,6 @@ CONTAINS
       REAL(KIND=dp) :: t1
       CHARACTER(:), ALLOCATABLE :: tmpname
 !------------------------------------------------------------------------------
-      INTERFACE
-        SUBROUTINE InterpolateMeshToMesh( OldMesh, NewMesh, OldVariables, &
-            NewVariables, UseQuadrantTree, Projector, MaskName, UnfoundNodes )
-          USE Types
-          TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
-          TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
-          LOGICAL, OPTIONAL :: UseQuadrantTree
-          LOGICAL, POINTER, OPTIONAL :: UnfoundNodes(:)
-          CHARACTER(LEN=*),OPTIONAL :: MaskName
-          TYPE(Projector_t), POINTER, OPTIONAL :: Projector
-        END SUBROUTINE InterpolateMeshToMesh
-      END INTERFACE
 !------------------------------------------------------------------------------
 
 
