@@ -72,7 +72,9 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
   vertexErr = CheckVertexIntegral(gxiStd)
   edgeErr = CheckEdgeIntegral(gxiStd)
   polyErr = CheckPolyQuadrature()
-  momentErr = CheckOppositeEdgeMoment()
+  momentErr = CheckOppositeEdgeMoment(0.55_dp, 0.80_dp, 12)
+  ! Equal exponents and odd order put a Jacobi node exactly at the midpoint.
+  momentErr = MAX(momentErr, CheckOppositeEdgeMoment(0.5_dp, 0.5_dp, 5))
   scaleErr = CheckMeixnerScaling(gxiStd)
   faceErr = CheckFaceEdgeOrthogonalization(gxiPiola)
   volErr = CheckVolumeEdgeOrthogonalization(gxiPiola)
@@ -215,17 +217,17 @@ CONTAINS
 
   ! Independent opposite-edge moment: integral of baseA^pA baseB^pB over the
   ! reference tetrahedron equals Beta(nuA, nuB) with pA=nuA-2, pB=nuB-2.
-  REAL(KIND=dp) FUNCTION CheckOppositeEdgeMoment()
+  REAL(KIND=dp) FUNCTION CheckOppositeEdgeMoment(nuA, nuB, n)
+    REAL(KIND=dp), INTENT(IN) :: nuA, nuB
+    INTEGER, INTENT(IN) :: n
     INTEGER :: nPts, ipt
     REAL(KIND=dp), ALLOCATABLE :: xi(:,:), wt(:)
-    REAL(KIND=dp) :: nuA, nuB, pA, pB, baseA, baseB, total, exact
+    REAL(KIND=dp) :: pA, pB, baseA, baseB, total, exact
 
-    nuA = 0.55_dp
-    nuB = 0.80_dp
     pA = nuA - 2.0_dp
     pB = nuB - 2.0_dp
     CALL SB_ClassPairRule(SB_CLASS_EDGE, 0, 1, pA, &
-        SB_CLASS_EDGE, 2, 3, pB, 12, xi, wt, nPts)
+        SB_CLASS_EDGE, 2, 3, pB, n, xi, wt, nPts)
     total = 0.0_dp
     DO ipt = 1, nPts
       baseA = 1.0_dp - xi(0,ipt) - xi(1,ipt)

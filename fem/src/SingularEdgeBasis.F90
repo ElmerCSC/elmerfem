@@ -1031,103 +1031,38 @@ CONTAINS
     END DO
   END SUBROUTINE GradedDuffyRule
 
-  PURE SUBROUTINE JacobiMonicEval(n, beta, x, val, der, prev)
+!> Gauss-Jacobi rule on [0,1] with weight t^alpha (1-t)^beta.
+  SUBROUTINE GaussJacobi01Both(n, alpha, beta, x, w)
     INTEGER, INTENT(IN) :: n
-    REAL(dp), INTENT(IN) :: beta, x
-    REAL(dp), INTENT(OUT) :: val, der, prev
-    REAL(dp) :: pm1, p0, dm1, d0, p1, d1, a, b
-    INTEGER :: k
-    pm1 = 0.0_dp
-    p0 = 1.0_dp
-    dm1 = 0.0_dp
-    d0 = 0.0_dp
-    prev = 1.0_dp
-    DO k = 0, n - 1
-      IF (k == 0 .AND. ABS(beta) < 1.0e-14_dp) THEN
-        a = 0.0_dp
-      ELSE
-        a = beta * beta / ((2.0_dp * k + beta) * (2.0_dp * k + beta + 2.0_dp))
-      END IF
-      IF (k == 0) THEN
-        b = 0.0_dp
-      ELSE
-        b = 4.0_dp * k * k * (k + beta) ** 2 / &
-            ((2.0_dp * k + beta) ** 2 * ((2.0_dp * k + beta) ** 2 - 1.0_dp))
-      END IF
-      p1 = (x - a) * p0 - b * pm1
-      d1 = p0 + (x - a) * d0 - b * dm1
-      pm1 = p0
-      p0 = p1
-      dm1 = d0
-      d0 = d1
-      IF (k == n - 2) prev = p1
-    END DO
-    val = p0
-    der = d0
-  END SUBROUTINE JacobiMonicEval
-
-!------------------------------------------------------------------------------
-!> Gauss-Jacobi nodes and weights on [0,1] for weight eta^beta.
-!------------------------------------------------------------------------------
-  SUBROUTINE GaussJacobi01(n, beta, x, w)
-    INTEGER, INTENT(IN) :: n
-    REAL(dp), INTENT(IN) :: beta
+    REAL(dp), INTENT(IN) :: alpha, beta
     REAL(dp), INTENT(OUT) :: x(n), w(n)
-    INTEGER :: i, j, k, m, nroot
-    REAL(dp) :: xa, xb, fa, fb, xm, fm, val, der, prev, h, bcoef
-    REAL(dp), ALLOCATABLE :: xr(:)
+    REAL(dp) :: offdiag(n), vectors(n,n), work(MAX(1,2*n-2))
+    REAL(dp) :: ab, t, mass
+    INTEGER :: k, info
 
-    IF (ABS(beta) < 1.0e-14_dp) THEN
+    IF (n < 1 .OR. alpha <= -1.0_dp .OR. beta <= -1.0_dp) &
+        CALL SB_Error('invalid Gauss-Jacobi order or exponent')
+    IF (alpha == 0.0_dp .AND. beta == 0.0_dp) THEN
       CALL GaussLegendre01(n, x, w)
       RETURN
     END IF
 
-    ALLOCATE(xr(n))
-    m = MAX(256, 64 * n)
-    nroot = 0
-    xa = -1.0_dp
-    CALL JacobiMonicEval(n, beta, xa, fa, der, prev)
-    DO j = 1, m
-      xb = -1.0_dp + 2.0_dp * REAL(j, dp) / REAL(m, dp)
-      CALL JacobiMonicEval(n, beta, xb, fb, der, prev)
-      IF (fa * fb < 0.0_dp) THEN
-        DO k = 1, 80
-          xm = 0.5_dp * (xa + xb)
-          CALL JacobiMonicEval(n, beta, xm, fm, der, prev)
-          IF (fa * fm <= 0.0_dp) THEN
-            xb = xm
-            fb = fm
-          ELSE
-            xa = xm
-            fa = fm
-          END IF
-          IF (xb - xa <= 1.0e-15_dp) EXIT
-        END DO
-        nroot = nroot + 1
-        xr(nroot) = 0.5_dp * (xa + xb)
-        xa = xb
-        fa = fb
-      ELSE
-        xa = xb
-        fa = fb
-      END IF
-      IF (nroot == n) EXIT
-    END DO
-    IF (nroot < n) CALL SB_Error('GaussJacobi01 failed to find all nodes')
-
-    h = 2.0_dp ** (beta + 1.0_dp) / (beta + 1.0_dp)
+    ! Golub-Welsch with the Jacobi recurrence shifted to [0,1].
+    ab = alpha + beta
+    x(1) = (1.0_dp + alpha) / (2.0_dp + ab)
     DO k = 1, n - 1
-      bcoef = 4.0_dp * k * k * (k + beta) ** 2 / &
-          ((2.0_dp * k + beta) ** 2 * ((2.0_dp * k + beta) ** 2 - 1.0_dp))
-      h = h * bcoef
+      t = 2.0_dp * k + ab
+      x(k+1) = 0.5_dp * (1.0_dp + (alpha-beta)*ab / (t*(t+2.0_dp)))
+      ! Cancel (1+ab)/(t-1) analytically at k=1, including ab=-1.
+      offdiag(k) = (k+alpha)*(k+beta) / (t*t*(t+1.0_dp))
+      IF (k > 1) offdiag(k) = offdiag(k) * k*(k+ab) / (t-1.0_dp)
+      offdiag(k) = SQRT(offdiag(k))
     END DO
-    DO i = 1, n
-      CALL JacobiMonicEval(n, beta, xr(i), val, der, prev)
-      x(i) = 0.5_dp * (xr(i) + 1.0_dp)
-      w(i) = h / (der * prev) * 2.0_dp ** (-(beta + 1.0_dp))
-    END DO
-    DEALLOCATE(xr)
-  END SUBROUTINE GaussJacobi01
+    CALL DSTEQR('I', n, x, offdiag, vectors, n, work, info)
+    IF (info /= 0) CALL SB_Error('Gauss-Jacobi eigensolve failed')
+    mass = EXP(LOG_GAMMA(1.0_dp+alpha) + LOG_GAMMA(1.0_dp+beta) - LOG_GAMMA(2.0_dp+ab))
+    w = mass * vectors(1,:)**2
+  END SUBROUTINE GaussJacobi01Both
 
 !------------------------------------------------------------------------------
 !> Graded Duffy rule on a reference triangle.
@@ -1189,11 +1124,11 @@ CONTAINS
         END DO
         alpha = -1.0_dp
       ELSE
-        CALL GaussJacobi01(n, alpha, eta, weta)
+        CALL GaussJacobi01Both(n, alpha, 0.0_dp, eta, weta)
       END IF
     CASE (2)
       alpha = 2.0_dp * nu - 1.0_dp
-      CALL GaussJacobi01(n, alpha, eta, weta)
+      CALL GaussJacobi01Both(n, alpha, 0.0_dp, eta, weta)
     END SELECT
 
     idx = 0
@@ -3954,157 +3889,6 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       SB_FracExp = f - 1.0_dp
     END IF
   END FUNCTION SB_FracExp
-
-!------------------------------------------------------------------------------
-!> Log gamma for positive real arguments (Lanczos approximation).
-!------------------------------------------------------------------------------
-  PURE REAL(dp) FUNCTION SB_LogGamma(z) RESULT(res)
-    REAL(dp), INTENT(IN) :: z
-    REAL(dp) :: zz, x, tmp
-    REAL(dp), PARAMETER :: C(0:8) = [0.99999999999980993_dp, &
-        676.5203681218851_dp, -1259.1392167224028_dp, &
-        771.32342877765313_dp, -176.61502916214059_dp, &
-        12.507343278686905_dp, -0.13857109526572012_dp, &
-        9.9843695780195716e-6_dp, 1.5056327351493116e-7_dp]
-    INTEGER :: k
-    IF (z < 0.5_dp) THEN
-      res = LOG(ACOS(-1.0_dp) / SIN(ACOS(-1.0_dp) * z)) - &
-          SB_LogGamma(1.0_dp - z)
-      RETURN
-    END IF
-    zz = z - 1.0_dp
-    x = C(0)
-    DO k = 1, 8
-      x = x + C(k) / (zz + REAL(k, dp))
-    END DO
-    tmp = zz + 7.5_dp
-    res = 0.5_dp * LOG(2.0_dp * ACOS(-1.0_dp)) + &
-        (zz + 0.5_dp) * LOG(tmp) - tmp + LOG(x)
-  END FUNCTION SB_LogGamma
-
-!> Beta function for positive real arguments.
-  PURE REAL(dp) FUNCTION SB_Beta(a, b)
-    REAL(dp), INTENT(IN) :: a, b
-    SB_Beta = EXP(SB_LogGamma(a) + SB_LogGamma(b) - SB_LogGamma(a + b))
-  END FUNCTION SB_Beta
-
-!------------------------------------------------------------------------------
-!> Monic Jacobi polynomial with weight (1-x)^A (1+x)^B on [-1,1].
-!------------------------------------------------------------------------------
-  PURE SUBROUTINE JacobiMonicEvalBoth(n, AJ, BJ, x, val, der, prev)
-    INTEGER, INTENT(IN) :: n
-    REAL(dp), INTENT(IN) :: AJ, BJ, x
-    REAL(dp), INTENT(OUT) :: val, der, prev
-    REAL(dp) :: pm1, p0, dm1, d0, p1, d1, ca, cb, LL, num, den
-    INTEGER :: k
-    pm1 = 0.0_dp
-    p0 = 1.0_dp
-    dm1 = 0.0_dp
-    d0 = 0.0_dp
-    prev = 1.0_dp
-    DO k = 0, n - 1
-      IF (k == 0) THEN
-        ca = (BJ - AJ) / (AJ + BJ + 2.0_dp)
-      ELSE
-        ca = (BJ * BJ - AJ * AJ) / ((2.0_dp * k + AJ + BJ) * &
-            (2.0_dp * k + AJ + BJ + 2.0_dp))
-      END IF
-      IF (k == 0) THEN
-        cb = 0.0_dp
-      ELSE
-        LL = 2.0_dp * k + AJ + BJ
-        num = 4.0_dp * k * (k + AJ) * (k + BJ) * (k + AJ + BJ)
-        den = LL * LL * (LL + 1.0_dp) * (LL - 1.0_dp)
-        IF (ABS(LL - 1.0_dp) < 1.0e-14_dp .AND. &
-            ABS(k + AJ + BJ) < 1.0e-14_dp) THEN
-          cb = 4.0_dp * k * (k + AJ) * (k + BJ) / (LL * LL * (LL + 1.0_dp))
-        ELSE
-          cb = num / den
-        END IF
-      END IF
-      p1 = (x - ca) * p0 - cb * pm1
-      d1 = p0 + (x - ca) * d0 - cb * dm1
-      pm1 = p0
-      p0 = p1
-      dm1 = d0
-      d0 = d1
-      IF (k == n - 2) prev = p1
-    END DO
-    val = p0
-    der = d0
-  END SUBROUTINE JacobiMonicEvalBoth
-
-!------------------------------------------------------------------------------
-!> Gauss-Jacobi nodes and weights on [0,1] for weight t^alpha (1-t)^beta.
-!------------------------------------------------------------------------------
-  SUBROUTINE GaussJacobi01Both(n, alpha, beta, x, w)
-    INTEGER, INTENT(IN) :: n
-    REAL(dp), INTENT(IN) :: alpha, beta
-    REAL(dp), INTENT(OUT) :: x(n), w(n)
-    INTEGER :: i, j, k, m, nroot
-    REAL(dp) :: xa, xb, fa, fb, xm, fm, val, der, prev, h, bcoef
-    REAL(dp) :: A, B, L
-    REAL(dp), ALLOCATABLE :: xr(:)
-
-    IF (ABS(alpha) < 1.0e-14_dp .AND. ABS(beta) < 1.0e-14_dp) THEN
-      CALL GaussLegendre01(n, x, w)
-      RETURN
-    END IF
-
-    A = beta
-    B = alpha
-    ALLOCATE(xr(n))
-    m = MAX(256, 64 * n)
-    nroot = 0
-    xa = -1.0_dp
-    CALL JacobiMonicEvalBoth(n, A, B, xa, fa, der, prev)
-    DO j = 1, m
-      xb = -1.0_dp + 2.0_dp * REAL(j, dp) / REAL(m, dp)
-      CALL JacobiMonicEvalBoth(n, A, B, xb, fb, der, prev)
-      IF (fa * fb < 0.0_dp) THEN
-        DO k = 1, 80
-          xm = 0.5_dp * (xa + xb)
-          CALL JacobiMonicEvalBoth(n, A, B, xm, fm, der, prev)
-          IF (fa * fm <= 0.0_dp) THEN
-            xb = xm
-            fb = fm
-          ELSE
-            xa = xm
-            fa = fm
-          END IF
-          IF (xb - xa <= 1.0e-15_dp) EXIT
-        END DO
-        nroot = nroot + 1
-        xr(nroot) = 0.5_dp * (xa + xb)
-        xa = xb
-        fa = fb
-      ELSE
-        xa = xb
-        fa = fb
-      END IF
-      IF (nroot == n) EXIT
-    END DO
-    IF (nroot < n) CALL SB_Error('GaussJacobi01Both failed to find all nodes')
-
-    h = 2.0_dp ** (A + B + 1.0_dp) * SB_Beta(A + 1.0_dp, B + 1.0_dp)
-    DO k = 1, n - 1
-      L = 2.0_dp * k + A + B
-      IF (ABS(L - 1.0_dp) < 1.0e-14_dp .AND. &
-          ABS(k + A + B) < 1.0e-14_dp) THEN
-        bcoef = 4.0_dp * k * (k + A) * (k + B) / (L * L * (L + 1.0_dp))
-      ELSE
-        bcoef = 4.0_dp * k * (k + A) * (k + B) * (k + A + B) / &
-            (L * L * (L + 1.0_dp) * (L - 1.0_dp))
-      END IF
-      h = h * bcoef
-    END DO
-    DO i = 1, n
-      CALL JacobiMonicEvalBoth(n, A, B, xr(i), val, der, prev)
-      x(i) = 0.5_dp * (xr(i) + 1.0_dp)
-      w(i) = h / (der * prev) * 2.0_dp ** (-(alpha + beta + 1.0_dp))
-    END DO
-    DEALLOCATE(xr)
-  END SUBROUTINE GaussJacobi01Both
 
 !------------------------------------------------------------------------------
 !> Maximum polynomial degree of the singular basis components for SB_Order.
