@@ -978,7 +978,8 @@ MODULE Types
 
      TYPE(BoundaryInfo_t),  POINTER :: BoundaryInfo => NULL()
 
-     INTEGER :: ElementIndex=-1, GElementIndex=-1, PartIndex=-1, NDOFs=0, BDOFs=0, DGDOFs=0
+     INTEGER :: ElementIndex=-1, GElementIndex=-1, PartIndex=-1, NDOFs=0, BDOFs=0, DGDOFs=0, SBDOFs=0
+     INTEGER :: SBPhiDOFs=0
      INTEGER, DIMENSION(:), POINTER CONTIG :: &
          NodeIndexes => NULL(), EdgeIndexes   => NULL(), &
          FaceIndexes => NULL(), BubbleIndexes => NULL(), &
@@ -1124,6 +1125,8 @@ MODULE Types
                 NumberOfFaces, NumberOfBoundaryElements, MeshDim = 0, MaxDim = 0, PassBCcnt=0
      INTEGER :: MinEdgeDOFs, MinFaceDOFs
      INTEGER :: MaxElementNodes, MaxElementDOFs, MaxEdgeDOFs, MaxFaceDOFs, MaxBDOFs
+     INTEGER :: MaxPhiEdgeDOFs = 0, MaxPhiFaceDOFs = 0, MaxPhiBubbleDOFs = 0
+     INTEGER :: MaxSBEdgeDOFs = 0, MaxSBFaceDOFs = 0, MaxSBBubbleDOFs = 0
      INTEGER :: MaxNDOFs ! The maximum of nodal DOFs per node (created with a flag "n:")
 
      LOGICAL :: EntityWeightsComputed
