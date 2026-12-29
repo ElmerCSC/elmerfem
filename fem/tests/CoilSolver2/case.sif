@@ -1,3 +1,8 @@
+! Open coil: the potential is fixed to 0 and 1 at the Coil Start and Coil End boundaries.
+! The potential is scaled to Desired Coil Current = 1 and the current density is then
+! normalized to its average magnitude (Normalize Coil Current). Constant conductivity.
+! P.R. 07.10.2015
+
 Check Keywords "Warn"
 
 Header

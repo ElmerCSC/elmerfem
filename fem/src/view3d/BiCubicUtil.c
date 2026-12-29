@@ -545,7 +545,8 @@ Blocking of the view between the elements is resolved by ray traceing.
 24 Aug 1995
 
 *******************************************************************************/
-void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB )
+void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB,
+                   struct ShaftList *Cands)
 {
     double FX,FY,FZ,DX,DY,DZ,U,V,Hit,W;
     double F,Fa,Fb,EA,PI=2*acos(0.0);
@@ -603,9 +604,9 @@ void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Leve
             FY = BiCubicValue( U,V,AY );
             FZ = BiCubicValue( U,V,AZ );
 
-	    W = U;
-            U = 1-V;
-            V = 1-W;
+            /* the other end independently: tied to the first one the rays would
+               sample only a part of the paths between the patches */
+            U = vrand(); V = vrand();
 
             DX = BiCubicValue( U,V,BX ) - FX;
             DY = BiCubicValue( U,V,BY ) - FY;
@@ -674,9 +675,9 @@ void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Leve
             }
         }
 
-        BiCubicComputeViewFactors( GB->Left, GB->Left, Level+1 );
-        BiCubicComputeViewFactors( GB->Right,GB->Right,Level+1 );
-        BiCubicComputeViewFactors( GB->Left, GB->Right,Level+1 );
+        BiCubicComputeViewFactors( GB->Left, GB->Left, Level+1,Cands );
+        BiCubicComputeViewFactors( GB->Right,GB->Right,Level+1,Cands );
+        BiCubicComputeViewFactors( GB->Left, GB->Right,Level+1,Cands );
     }
     else if ( Fa > Fb )
     {
@@ -695,8 +696,8 @@ void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Leve
             }
         }
 
-        BiCubicComputeViewFactors( GA,GB->Left,Level+1 );
-        BiCubicComputeViewFactors( GA,GB->Right,Level+1 );
+        BiCubicComputeViewFactors( GA,GB->Left,Level+1,Cands );
+        BiCubicComputeViewFactors( GA,GB->Right,Level+1,Cands );
     } else
     {
         if ( !GA->Left ) BiCubicSubdivide( GA, Level,1 );
@@ -714,8 +715,8 @@ void BiCubicComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int Leve
             }
         }
 
-        BiCubicComputeViewFactors( GA->Left,GB,Level+1 );
-        BiCubicComputeViewFactors( GA->Right,GB,Level+1 );
+        BiCubicComputeViewFactors( GA->Left,GB,Level+1,Cands );
+        BiCubicComputeViewFactors( GA->Right,GB,Level+1,Cands );
     }
 #endif
 }

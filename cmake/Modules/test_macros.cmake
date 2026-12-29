@@ -347,6 +347,51 @@ MACRO(RUN_ELMER_TEST)
 ENDMACRO()
 
 
+# Run ViewFactors for the case named in ELMERSOLVER_STARTINFO, before the solver,
+# with the same number of MPI tasks and OpenMP threads the solver gets.  The
+# factors do not depend on either.
+#
+# A failure is fatal: the solver would notice the missing file and quietly run a
+# serial ViewFactors itself, so the test would pass without testing this.
+MACRO(EXECUTE_VIEWFACTORS)
+  SET(_vf_cmd ${VIEWFACTORS_BIN})
+  IF(WITH_MPI AND ${MPIEXEC_NTASKS} GREATER 1)
+    SET(_vf_cmd "${MPIEXEC}" ${MPIEXEC_NUMPROC_FLAG} ${MPIEXEC_NTASKS} ${MPIEXEC_PREFLAGS} ${VIEWFACTORS_BIN} ${MPIEXEC_POSTFLAGS})
+  ENDIF()
+
+  # As in RUN_ELMER_TEST
+  IF(WITH_MPI AND NOT DEFINED ENV{OMP_WAIT_POLICY})
+    SET(ENV{OMP_WAIT_POLICY} "PASSIVE")
+  ENDIF()
+  IF(NOT DEFINED ENV{OMP_NUM_THREADS})
+    cmake_host_system_information(RESULT _vf_cpus QUERY NUMBER_OF_PHYSICAL_CORES)
+    MATH(EXPR _vf_threads "${_vf_cpus} / ${MPIEXEC_NTASKS}")
+    IF(_vf_threads LESS 1)
+      SET(_vf_threads 1)
+    ENDIF()
+    SET(ENV{OMP_NUM_THREADS} ${_vf_threads})
+  ENDIF()
+
+  # Launcher failures are retried once, see RUN_ELMER_TEST
+  FOREACH(_vf_attempt 1 2)
+    EXECUTE_PROCESS(COMMAND ${_vf_cmd}
+      RESULT_VARIABLE _vf_result
+      OUTPUT_VARIABLE _vf_stdout
+      ERROR_VARIABLE _vf_stderr)
+    IF(NOT (_vf_attempt EQUAL 1 AND _vf_stderr MATCHES
+        "Failed to post close command|unable to tear down the job tree|in pmix_ptl_base_"))
+      BREAK()
+    ENDIF()
+  ENDFOREACH()
+  FILE(WRITE "viewfactors-stdout_${MPIEXEC_NTASKS}.log" "${_vf_stdout}")
+  FILE(WRITE "viewfactors-stderr_${MPIEXEC_NTASKS}.log" "${_vf_stderr}")
+  IF(NOT _vf_result EQUAL 0)
+    MESSAGE(FATAL_ERROR "ViewFactors with ${MPIEXEC_NTASKS} tasks failed with "
+      "'${_vf_result}'\n${_vf_stdout}\n${_vf_stderr}")
+  ENDIF()
+ENDMACRO()
+
+
 MACRO(EXECUTE_ELMER_SOLVER SIFNAME)
   SET(ENV{ELMER_HOME} "${BINARY_DIR}/fem/src")
   SET(ENV{ELMER_LIB} "${BINARY_DIR}/fem/src/modules")

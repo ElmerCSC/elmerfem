@@ -1,0 +1,114 @@
+! Two closed coils like in CoilSolverTwoLoops, but the load is given as voltage:
+! Desired Coil Voltage = 2 for coil 1 and 3 for coil 2. The two potential fields are first matched in current,
+! then scaled using the potential jump at the cuts. The maximum of CoilCurrent is saved with SaveScalars.
+! P.R. 29.12.2026
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "TwoLoops"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Output Intervals(1) = 1
+  Steady State Max Iterations = 1
+
+!  Filename Numbering = Logical True
+  Post File = "case.vtu"
+
+! Increase mesh density
+  Mesh Levels = 2
+End
+
+Body 1
+  Target Bodies = 2 
+  Equation = 1
+  Material = 1
+End
+
+Body 2
+  Target Bodies = 5
+  Equation = 1
+  Material = 1
+End
+
+Body 3
+  Target Bodies(4) = 1 3 4 6
+  Equation = 2
+End
+
+Equation 1 
+  Name = "CoilSolver"
+  Active Solvers(2) = 1 2
+End 
+
+Equation 2
+  Name = "NoEquations"
+End 
+
+
+
+Solver 1
+  Equation = "CoilSolver"
+
+  Procedure = "CoilSolver" "CoilSolver"
+
+  Linear System Solver = "Iterative"
+  Linear System Preconditioning = ilu2
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1e-10
+  Linear System Iterative Method = BiCGStabL
+  Linear System Residual Output = 20
+  Steady State Convergence Tolerance = 1e-06
+
+  Optimize Bandwidth = False
+
+  Normalize Coil Current = False
+  Nonlinear System Consistent Norm = True
+
+  Coil Closed = True
+
+  Save Coil Set = Logical True
+  Save Coil Index = Logical True
+End
+
+
+
+Solver 2
+  Equation = SaveScalars
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "scalars.dat"
+  Parallel Reduce = Logical True
+
+  Variable 1 = CoilCurrent
+  Operator 1 = max
+
+  Show Norm Index = Integer 1
+End
+
+
+
+Material 1
+  Density = 1.0
+End
+
+Component 1 
+  Name = String "CoilA"
+  Coil Type = String "test"
+  Master Bodies(1) = Integer 1
+  Desired Coil Voltage = Real 2.0
+End 
+
+Component 2 
+  Name = String "CoilB"
+  Coil Type = String "test"
+  Master Bodies(1) = Integer 2
+  Desired Coil Voltage = Real 3.0
+End 
+ 
+
+Solver 1 :: Reference Norm = 1.46574274E+00
+Solver 2 :: Reference Norm = 2.89848849E-01

@@ -1,0 +1,64 @@
+! Save the intersections of a line and the element edges for nodal elements. In parallel the
+! line crosses the partition interfaces, and each point should still be saved just once.
+! The norm is the sum of the temperatures at the points, the same for any partitioning.
+
+Header
+  Mesh DB "." "sq"
+End
+
+Simulation
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Volumetric Heat Source = Real 1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Heat Conductivity = Real 1.0
+  Density = Real 1.0
+  Heat Capacity = Real 1.0
+End
+
+Solver 1
+  Equation = Heat
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-12
+End
+
+Solver 2
+  Exec Solver = After All
+  Equation = SaveLine
+  Procedure = "SaveData" "SaveLine"
+  Filename = "g.dat"
+  Show Norm Index = 8
+  Variable 1 = Coordinate 2
+  Variable 2 = Temperature
+  Polyline Coordinates(2,2) = Real 0.02 0.03 0.97 0.91
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Temperature = Real 0.0
+End
+
+Solver 2 :: Reference Norm = 9.263053096
+Solver 2 :: Reference Norm Tolerance = 1.0e-7

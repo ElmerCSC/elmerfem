@@ -2680,14 +2680,37 @@ END SUBROUTINE LocalConstraintMatrix
        IF(AmsAny) THEN
          BLOCK
            COMPLEX(KIND=dp) :: am, aw, ac, atot(3,3)
+           REAL(KIND=dp) :: muams, beta, betas
+           REAL(KIND=dp), PARAMETER :: AmsRegCoeff = 1.0d-6
            INTEGER :: idim, jdim
+
+           ! In the tensor reluctivity cases the scalar mu has not been evaluated.
+           ! Use the mean of the diagonal as the isotropic reluctivity of the nodal matrices.
+           IF( .NOT. HasHBCurve .AND. TensorMu ) THEN
+             muams = ( A_t(1,1) + A_t(2,2) + A_t(3,3) ) / 3
+           ELSE
+             muams = mu
+           END IF
+
+           ! Standard AMS design: the nodal vector matrix is the Laplacian of the curl
+           ! coefficient (reluctivity) plus the mass term with beta, and the scalar matrix is
+           ! the Poisson matrix with beta, where beta is the coefficient of the mass term in
+           ! the edge system, i.e. conductivity/dt in transient runs (first order estimate of
+           ! the time discretization) plus the mass regularization, if used.
+           beta = 0.0_dp
+           IF( Transient .AND. .NOT. EigenSystem .AND. NonStranded ) &
+               beta = ( C(1,1) + C(2,2) + C(3,3) ) / ( 3 * dt )
+           IF( RegularizeWithMass ) beta = beta + REAL(mass_reg_epsilon)
+           ! Tiny reluctivity-scaled regularization (mu/h^2) where beta vanishes, e.g.
+           ! in air or in static problems, as the pure Poisson matrix would be singular.
+           betas = beta + AmsRegCoeff * muams / MAX(ABS(detJ), TINY(detJ))**(2.0_dp/3)
 
            DO p = 1,n
              DO q = 1,n
                IF( ASSOCIATED( AmsMat ) ) THEN
                  IF(AmsCurlCurlForm) THEN
-                   ! The grad-div operator is now zero.
-                   am = 0.0_dp
+                   ! The grad-div operator is now zero, only the mass term is left.
+                   am = betas * Basis(p) * Basis(q)
 
                    atot(1,1) = dBasisdx(q,3) * dBasisdx(p,3) + dBasisdx(q,2) * dBasisdx(p,2)
                    atot(1,2) = -dBasisdx(q,1) * dBasisdx(p,2)
@@ -2702,10 +2725,10 @@ END SUBROUTINE LocalConstraintMatrix
                    atot(3,3) = dBasisdx(q,1) * dBasisdx(p,1) + dBasisdx(q,2) * dBasisdx(p,2)
 
                    ! Multiply after creating the curl-curl because of so many terms...
-                   atot = weight * mu * atot
+                   atot = weight * muams * atot
                  ELSE
                    ! grad-div operator
-                   am = mu * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                   am = muams * SUM(dBasisdx(p,:)*dBasisdx(q,:)) + beta * Basis(p) * Basis(q)
                    atot = 0.0_dp
                  END IF
 
@@ -2725,8 +2748,8 @@ END SUBROUTINE LocalConstraintMatrix
               END IF
 
               IF( ASSOCIATED( AmsScalMat ) ) THEN
-                am = mu * SUM(dBasisdx(p,:)*dBasisdx(q,:))
-                AmsSTIFF2(p,q) = weight * am
+                am = betas * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                AmsSTIFF2(p,q) = AmsSTIFF2(p,q) + weight * am
               END IF
             END DO
           END DO

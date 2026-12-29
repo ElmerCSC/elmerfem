@@ -585,7 +585,11 @@ CONTAINS
         Delta = 0
       END IF
 
-      IF(delta==0) THEN
+      ! Branch on the scheme, as Time2ndOrder() does, not on Delta: generalized-alpha
+      ! with rinf = 0 has Delta = 0 too, and taking the Bossak branch for it left
+      ! column 6 (and so the column 7 Time2ndOrder reads) at its initial value,
+      ! which made the scheme first order.
+      IF(param_b<0) THEN
         DO i=1,n
           dx = x(i) - prevx(i,3)
           v = prevx(i,4)

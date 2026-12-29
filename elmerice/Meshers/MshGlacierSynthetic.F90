@@ -41,6 +41,7 @@
 !> 
 PROGRAM  MshGlacierSynthetic 
 USE types
+USE Messages
 !
 IMPLICIT NONE 
 !
@@ -78,8 +79,7 @@ IF (.NOT.Serial) THEN
    ELSE IF (Np < 10000) THEN
       WRITE(iNp,'(i4.4)')Np
    ELSE
-      WRITE(*,*)'Work for a number of partitions < 1000'
-      ERROR STOP
+      CALL Fatal('MshGlacierSynthetic','Work for a number of partitions < 1000')
    END IF
    iNp = ADJUSTL(iNp)
 END IF
@@ -124,15 +124,13 @@ DO k = 1, Np
    IF (k==1) THEN
       IF (ANY(ABS(z)>AEPS)) THEN ! 3D Case
          IF (ANY(z > 1.0_dp).OR.ANY(z<0.0_dp)) THEN
-            WRITE(*,*)'For 3D geometry, the initial mesh must fulfil 0 < z < 1'
-            ERROR STOP
+            CALL Fatal('MshGlacierSynthetic','For 3D geometry, the initial mesh must fulfil 0 < z < 1')
          END IF
          dim = 3
          WRITE(*,*)'Initial mesh verified, found to be a 3D geometry'
       ELSE ! 2D Case
          IF (ANY(y > 1.0_dp).OR.ANY(y<0.0_dp)) THEN
-            WRITE(*,*)'For 2D geometry, the initial mesh must fulfil 0 < y < 1'
-            ERROR STOP
+            CALL Fatal('MshGlacierSynthetic','For 2D geometry, the initial mesh must fulfil 0 < y < 1')
          END IF
          dim = 2
          WRITE(*,*)'Initial mesh verified, found to be a 2D geometry'
@@ -150,8 +148,7 @@ DO k = 1, Np
          zb = fbed(x(i),y(i))
       END IF 
       IF ((zs-zb).LE.0.0) THEN 
-         WRITE(*,*)'NEGATIVE OR NULL THICKNESS!!!'
-         ERROR STOP
+         CALL Fatal('MshGlacierSynthetic','Negative or null thickness')
       END IF 
 
       IF (dim==2) THEN

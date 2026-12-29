@@ -149,6 +149,10 @@ void ShaftInitBoxes( int N, Geometry_t *El )
     RTElementBBox = (BBox_t *)malloc( N*sizeof(BBox_t) );
     RTElementNof  = N;
 
+    if ( RTOccluder ) free( RTOccluder );
+    RTOccluder = (Occluder_t *)malloc( N*sizeof(Occluder_t) );
+    for( i=0; i<N; i++ ) RTOccluder[i].Ok = OccluderPrepare( &El[i],&RTOccluder[i] );
+
     for( i=0; i<N; i++ )
     {
         BBox_t *B = &RTElementBBox[i];
@@ -254,7 +258,7 @@ static void TryHullPlane( Shaft_t *S, ContourTarget_t *A, ContourTarget_t *B,
     if ( neg ) { for( k=0; k<3; k++ ) n[k] = -n[k]; d = -d; }
 
     for( k=0; k<3; k++ ) S->N[S->NP][k] = n[k];
-    S->D[S->NP] = d - S->Tol;
+    S->D[S->NP] = d + S->Tol;
     S->NP++;
 }
 
@@ -294,11 +298,17 @@ int ShaftInit( Shaft_t *S, ContourTarget_t *A, ContourTarget_t *B )
         for( k=0; k<3; k++ ) CB[k] += B->V[i][k]/B->NV;
     }
 
-    /* a blocker has to be strictly inside, so back the planes off by a
-       tolerance scaled to the shaft itself */
+    /* a blocker has to be strictly inside: one that only touches the hull
+       blocks nothing.  So move the planes and the box inwards by a tolerance
+       scaled to the shaft itself.  In a regular mesh most of the elements
+       next to a shaft do touch it, and would otherwise all be candidates. */
     tol = MAX( S->BBox.XMax-S->BBox.XMin,
           MAX( S->BBox.YMax-S->BBox.YMin, S->BBox.ZMax-S->BBox.ZMin ) );
     S->Tol = 1.0e-8*tol + SC_EPS;
+
+    S->BBox.XMin += S->Tol; S->BBox.XMax -= S->Tol;
+    S->BBox.YMin += S->Tol; S->BBox.YMax -= S->Tol;
+    S->BBox.ZMin += S->Tol; S->BBox.ZMax -= S->Tol;
 
     S->A = *A;
     S->B = *B;
@@ -325,33 +335,48 @@ int ShaftInit( Shaft_t *S, ContourTarget_t *A, ContourTarget_t *B )
 /*
  * Exact rejection of a single shadow element.
  *
- * A segment from A to B crosses the element's plane only if A and B are on
- * opposite sides of it.  If every vertex of both patches is on one side, no
- * ray between them can meet the element and it cannot block, whatever its
- * extent.  A patch's own element, and everything coplanar with either patch,
- * falls out of this as the degenerate case where one side is the plane
- * itself: grazing does not block.
+ * A segment from A to B crosses the element's plane only if its ends are on
+ * opposite sides of it.  Without a vertex of A and a vertex of B strictly on
+ * opposite sides no ray between them can meet the element and it cannot
+ * block, whatever its extent.  A patch's own element, and everything coplanar
+ * with either patch, falls out of this as the degenerate case: grazing does
+ * not block.
+ *
+ * What is left is tested against the hull planes by its corners, which for a
+ * tilted element is sharper than the bounding box.
  */
 static int CannotBlock( Shaft_t *S, int j )
 {
-    ContourTarget_t T;
+    Occluder_t *O = &RTOccluder[j];
     double t;
-    int i,k,pos = 0,neg = 0;
+    int i,k,posA = 0,negA = 0,posB = 0,negB = 0;
 
-    if ( !ContourPrepare( &RTElements[j],&T ) ) return FALSE;   /* keep it */
+    if ( !O->Ok ) return FALSE;                  /* keep it */
 
-    for( i=0; i<S->A.NV+S->B.NV; i++ )
+    for( i=0; i<S->A.NV; i++ )
     {
-        double *x = (i < S->A.NV) ? S->A.V[i] : S->B.V[i-S->A.NV];
-
         t = 0.0;
-        for( k=0; k<3; k++ ) t += T.N[k]*(x[k]-T.V[0][k]);
-
-        if ( t >  S->Tol ) pos++;
-        if ( t < -S->Tol ) neg++;
+        for( k=0; k<3; k++ ) t += O->T.N[k]*(S->A.V[i][k]-O->T.V[0][k]);
+        if ( t >  S->Tol ) posA = 1;
+        if ( t < -S->Tol ) negA = 1;
     }
+    for( i=0; i<S->B.NV; i++ )
+    {
+        t = 0.0;
+        for( k=0; k<3; k++ ) t += O->T.N[k]*(S->B.V[i][k]-O->T.V[0][k]);
+        if ( t >  S->Tol ) posB = 1;
+        if ( t < -S->Tol ) negB = 1;
+    }
+    if ( !( (posA && negB) || (negA && posB) ) ) return TRUE;
 
-    return !( pos && neg );
+    for( k=0; k<S->NP; k++ )
+    {
+        for( i=0; i<O->T.NV; i++ )
+           if ( S->N[k][0]*O->T.V[i][0] + S->N[k][1]*O->T.V[i][1]
+              + S->N[k][2]*O->T.V[i][2] >= S->D[k] ) break;
+        if ( i == O->T.NV ) return TRUE;
+    }
+    return FALSE;
 }
 
 static int Walk( Shaft_t *S, VolumeBounds_t *Volume, int *List, int n, int MaxN )
@@ -389,13 +414,95 @@ static int Walk( Shaft_t *S, VolumeBounds_t *Volume, int *List, int n, int MaxN 
 
 /*
  * Collect the candidate blockers of the shaft into List.  Returns the count,
- * or -1 when there are more than MaxN of them.
+ * or -1 when there are more than MaxN of them.  When the candidates of an
+ * enclosing shaft are known, they are filtered in place of walking the tree.
  */
-int ShaftCandidates( Shaft_t *S, int *List, int MaxN )
+int ShaftCandidates( Shaft_t *S, ShaftList_t *Parent, int *List, int MaxN )
 {
+    int i,j,n = 0;
+
     if ( !VolumeBounds || !RTElementBBox ) return 0;
-    return Walk( S,VolumeBounds,List,0,MaxN );
+    if ( !Parent ) return Walk( S,VolumeBounds,List,0,MaxN );
+
+    for( i=0; i<Parent->n; i++ )
+    {
+        j = Parent->List[i];
+        if ( !BoxInShaft(S,&RTElementBBox[j]) || CannotBlock(S,j) ) continue;
+        if ( n >= MaxN ) return -1;
+        List[n++] = j;
+    }
+    return n;
 }
 
+/*
+ * What is worth doing for the rays of one patch pair, in units of one ray
+ * against one element: RC_SHAFT is about the price of a shaft.  RC_TREE is
+ * the smallest Nrays*sqrt(elements) for walking the tree with the shaft
+ * instead of with every ray; a ray meets of the order of sqrt(elements)
+ * cells of a tree built over a surface.
+ */
+#define RC_SHAFT 128
+#define RC_TREE 70
 
+static int RaysOnly( void ) { return !ClipShadows && !ShaftStats; }
 
+static int TreeIsCheaper( void )
+{
+    return ShaftRayCull != 1 && Nrays*sqrt((double)RTElementNof) < RC_TREE;
+}
+
+/*
+ * The candidate blockers of a pair about to be resolved, stored in Cand.
+ * Returns their number, or -1 when they are not known.  For ray casting the
+ * list of the parents will do, when filtering it costs more than it saves.
+ * TA and TB are set only when the clipping needs them.
+ */
+int ShaftPair( Geometry_t *GA, Geometry_t *GB, ShaftList_t *Parent,
+                 int *Cand, ContourTarget_t *TA, ContourTarget_t *TB )
+{
+    Shaft_t S;
+
+    if ( RaysOnly() )
+    {
+        if ( !ShaftRayCull ) return -1;
+        if ( Parent ? Nrays*Parent->n < RC_SHAFT : TreeIsCheaper() )
+        {
+            if ( !Parent ) return -1;
+            memcpy( Cand,Parent->List,Parent->n*sizeof(int) );
+            return Parent->n;
+        }
+    }
+
+    if ( !ContourPrepare(GA,TA) || !ContourPrepare(GB,TB) ) return -1;
+    if ( !ShaftInit(&S,TA,TB) ) return -1;
+    return ShaftCandidates( &S,Parent,Cand,SC_MAXCAND );
+}
+
+/*
+ * The candidates to hand down when the pair (GA,GB) is subdivided: Parent
+ * filtered to the shaft of this pair, stored in Own.  Returns NULL when they
+ * are not known, and the subpatches then start from the tree.
+ *
+ * Blocked is set when a single element hides the patches from each other, so
+ * that nothing below this pair needs to be looked at.  Only for clipping: the
+ * ray casting must keep drawing the same random numbers.
+ */
+ShaftList_t *ShaftNarrow( Geometry_t *GA, Geometry_t *GB,
+                ShaftList_t *Parent, ShaftList_t *Own, int *Blocked )
+{
+    ContourTarget_t TA,TB;
+    Shaft_t S;
+
+    *Blocked = FALSE;
+    if ( Parent && Parent->n == 0 ) return Parent;
+    if ( RaysOnly() && Parent && Nrays*Parent->n < RC_SHAFT ) return Parent;
+
+    if ( !ContourPrepare(GA,&TA) || !ContourPrepare(GB,&TB) ) return Parent;
+    if ( !ShaftInit(&S,&TA,&TB) ) return Parent;
+
+    Own->n = ShaftCandidates( &S,Parent,Own->List,SC_MAXCAND );
+    if ( Own->n < 0 ) return Parent;
+
+    if ( ClipShadows ) *Blocked = ClipBlocked( &TA,&TB,Own->List,Own->n );
+    return Own;
+}

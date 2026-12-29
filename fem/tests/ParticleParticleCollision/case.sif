@@ -1,0 +1,95 @@
+! Ten pairs of particles collide during one timestep. In the beginning the particles of a pair
+! are several elements away from each other, and some of them on different sides of the periodic
+! boundary. The coefficient of restitution is 0.5, hence exactly half of the speed is left.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 1
+  Timestep Sizes = Real 0.4
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+Solver 1
+  Equation = "ParticleDynamics"
+  Procedure = "ParticleDynamics" "ParticleDynamics"
+
+  Number of Particles = Integer 20
+  Coordinate Initialization Method = String "given"
+  Initial Coordinate(20,2) = Real \
+    0.13 0.053 \
+    0.02 0.153 \
+    0.38 0.253 \
+    0.25 0.353 \
+    0.61 0.453 \
+    0.44 0.553 \
+    0.79 0.653 \
+    0.68 0.753 \
+    0.01 0.853 \
+    0.87 0.953 \
+    0.91 0.053 \
+    0.24 0.153 \
+    0.16 0.253 \
+    0.47 0.353 \
+    0.39 0.453 \
+    0.66 0.553 \
+    0.57 0.653 \
+    0.9 0.753 \
+    0.79 0.853 \
+    0.09 0.953
+  Initial Velocity(20,2) = Real \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0 \
+    1 0 \
+    -1 0
+
+  Simulation Timestep Sizes = Logical True
+  Max Timestep Intervals = Integer 2
+  Particle Accurate Always = Logical True
+
+  Particle Mass = Real 1.0
+  Particle Radius = Real 0.01
+
+  Particle Particle Collision = Logical True
+  True Collision Mode = Logical True
+  Particle Bounciness = Real 0.5
+  Box Particle Periodic = Logical True
+End
+
+Solver 1 :: Reference Norm = Real 0.5

@@ -1028,8 +1028,10 @@ CONTAINS
      INTEGER, PARAMETER :: A=ICHAR('A'),Z=ICHAR('Z'),U2L=ICHAR('a')-ICHAR('A'),Tab=9
      INTEGER :: tninlen
      CHARACTER(LEN=MAXLEN) :: tmatcstr, tcmdstr
+     CHARACTER(LEN=:), ALLOCATABLE :: shiftbuf
+     INTEGER :: linelen = 0, nread
 
-     SAVE ReadStr, ValueStarts, Prefix, OpenSection, IncludeUnit, IncludePath
+     SAVE ReadStr, linelen, ValueStarts, Prefix, OpenSection, IncludeUnit, IncludePath
 !------------------------------------------------------------------------------
 
      IF ( PRESENT(literal) ) literal=.FALSE.
@@ -1055,31 +1057,53 @@ CONTAINS
         tmpstr = ''
         DO WHILE( .TRUE. )
           IF ( IncludeUnit < IncludeUnitBase ) THEN
-            READ( IncludeUnit,'(A)',IOSTAT=ios ) readstr
+            CALL ReadLineInto( IncludeUnit, readstr, linelen, ios )
             IF ( ios /= 0 ) THEN
               CLOSE(IncludeUnit)
               IncludeUnit = IncludeUnit+1
-              READ( IncludeUnit,'(A)',IOSTAT=ios ) readstr
+              CALL ReadLineInto( IncludeUnit, readstr, linelen, ios )
               IF ( ios /= 0 ) GO TO 10
             END IF
           ELSE
-            READ( Unit,'(A)',IOSTAT=ios ) readstr
+            CALL ReadLineInto( Unit, readstr, linelen, ios )
             IF ( ios /= 0 ) GO TO 10
           END IF
 
-          readstr = ADJUSTL(readstr)
+          i = 1
+          DO WHILE( i <= linelen )
+            IF ( readstr(i:i) /= ' ' ) EXIT
+            i = i + 1
+          END DO
+          IF( i > 1 ) THEN
+            IF( i <= linelen ) THEN
+              shiftbuf = readstr(i:linelen)
+              readstr(1:LEN(shiftbuf)) = shiftbuf
+              linelen = LEN(shiftbuf)
+            ELSE
+              linelen = 0
+            END IF
+          END IF
+          DO WHILE( linelen > 0 )
+            IF ( readstr(linelen:linelen) /= ' ' ) EXIT
+            linelen = linelen - 1
+          END DO
+          IF ( linelen < MAXLEN ) readstr(linelen+1:MIN(linelen+2,MAXLEN)) = ' '
 
           DO k=1,ilen
-            j = ICHAR(readstr(k:k))
-            IF ( j >= A .AND. j<= Z ) THEN
-              tmpstr(k:k) = CHAR(j+U2L)
+            IF( k <= linelen ) THEN
+              j = ICHAR(readstr(k:k))
+              IF ( j >= A .AND. j<= Z ) THEN
+                tmpstr(k:k) = CHAR(j+U2L)
+              ELSE
+                tmpstr(k:k) = readstr(k:k)
+              END IF
             ELSE
-              tmpstr(k:k) = readstr(k:k)
+              tmpstr(k:k) = ' '
             END IF
           END DO
 
           IF ( SEQL(tmpstr, 'include path') ) THEN
-            k = LEN_TRIM(readstr)
+            k = linelen
             includePath(1:k-ilen-1) = readstr(ilen+2:k)
             tmpstr = ''
           ELSE
@@ -1089,16 +1113,15 @@ CONTAINS
 
         IF ( SEQL(tmpstr, 'include ') ) THEN
           IncludeUnit = IncludeUnit-1
+          inlen = linelen
 
-          CALL Info('OpenIncludeFile','Trying to include file: '//TRIM(readstr(9:)),Level=10)
-
-          inlen = LEN_TRIM(readstr)
+          CALL Info('OpenIncludeFile','Trying to include file: '//TRIM(readstr(9:inlen)),Level=10)
 
           i = INDEX( readstr(1:inlen), '$' )
           IF ( i>0 .AND. i<inlen ) THEN
             CALL TrimMatcExpression()
             CALL Info('ReadAndTrim','Include file after MATC trimming: '&
-                //TRIM(readstr(9:)),Level=6)
+                //TRIM(readstr(9:inlen)),Level=6)
           END IF
 
           i = INDEX( readstr(1:inlen),'#')
@@ -1106,30 +1129,41 @@ CONTAINS
 #ifdef HAVE_LUA
             CALL TrimLuaExpression()
             CALL Info('ReadAndTrim','Include file after LUA trimming: '&
-                //TRIM(readstr(9:)),Level=6)
+                //TRIM(readstr(9:inlen)),Level=6)
 #else
             CALL Fatal('ReadAndTrim','LUA not included, cannot continue')
 #endif
           END IF
 
-          CALL OpenIncludeFile( IncludeUnit, TRIM(readstr(9:)), IncludePath )
+          CALL OpenIncludeFile( IncludeUnit, TRIM(readstr(9:inlen)), IncludePath )
 
-          READ( IncludeUnit,'(A)',IOSTAT=ios ) readstr
+          CALL ReadLineInto( IncludeUnit, readstr, linelen, ios )
           IF ( ios /= 0 ) THEN
             CLOSE(IncludeUnit)
             IncludeUnit = IncludeUnit+1
-            READ( Unit,'(A)',IOSTAT=ios ) readstr
+            CALL ReadLineInto( Unit, readstr, linelen, ios )
             IF ( ios /= 0 ) GO TO 10
           END IF
         END IF
-        ninlen = LEN_TRIM(readstr)
+        DO WHILE( linelen > 0 )
+          IF ( readstr(linelen:linelen) /= ' ' ) EXIT
+          linelen = linelen - 1
+        END DO
+        IF ( linelen < MAXLEN ) readstr(linelen+1:MIN(linelen+2,MAXLEN)) = ' '
+        ninlen = linelen
      ELSE
-        inlen = LEN_TRIM(readstr)
+        inlen = linelen
         ninlen = inlen-ValueStarts+1
         IF ( Prefix == ' ' ) THEN
-           readstr = readstr(ValueStarts:inlen)
+           shiftbuf = readstr(ValueStarts:inlen)
+           readstr(1:LEN(shiftbuf)) = shiftbuf
+           linelen = LEN(shiftbuf)
+           IF ( linelen < MAXLEN ) readstr(linelen+1:MIN(linelen+2,MAXLEN)) = ' '
         ELSE IF ( Prefix == '::' ) THEN
-           readstr = readstr(ValueStarts:inlen)
+           shiftbuf = readstr(ValueStarts:inlen)
+           readstr(1:LEN(shiftbuf)) = shiftbuf
+           linelen = LEN(shiftbuf)
+           IF ( linelen < MAXLEN ) readstr(linelen+1:MIN(linelen+2,MAXLEN)) = ' '
            OpenSection = .TRUE.
            Prefix = ' '
         ELSE
@@ -1141,8 +1175,11 @@ CONTAINS
                  readstr(i:i) = ' '
               END IF
            END DO
-           ninlen = ninlen + LEN_TRIM(Prefix) + 1
-           readstr = TRIM(Prefix) // ' ' // readstr(ValueStarts:inlen)
+           shiftbuf = TRIM(Prefix) // ' ' // readstr(ValueStarts:inlen)
+           readstr(1:LEN(shiftbuf)) = shiftbuf
+           linelen = LEN(shiftbuf)
+           ninlen = linelen
+           IF ( linelen < MAXLEN ) readstr(linelen+1:MIN(linelen+2,MAXLEN)) = ' '
         END IF
      END IF
 
@@ -1159,17 +1196,22 @@ CONTAINS
        IF ( .NOT. InsideQuotes .AND. readstr(i:i) == CHAR(92) .AND. i==inlen ) THEN
           readstr(i:i) = ' '
           IF ( IncludeUnit < IncludeUnitBase ) THEN
-            READ( IncludeUnit,'(A)',END=10,ERR=10 ) readstr(i+1:MAXLEN)
+            CALL ReadLineInto( IncludeUnit, readstr(i+1:MAXLEN), nread, ios )
           ELSE
-            READ( Unit,'(A)',END=10,ERR=10 ) readstr(i+1:MAXLEN)
+            CALL ReadLineInto( Unit, readstr(i+1:MAXLEN), nread, ios )
           END IF
-          DO j=LEN(readstr),i+1,-1
+          IF( ios /= 0 ) GO TO 10
+          j = i + nread
+          DO WHILE( j > i )
              IF ( readstr(j:j) /= ' ' ) EXIT
+             j = j - 1
           END DO
-          inlen = inlen + j-i
+          inlen = j
+          IF ( inlen < MAXLEN ) readstr(inlen+1:MIN(inlen+2,MAXLEN)) = ' '
        END IF
        i = i + 1
      END DO
+     linelen = inlen
 
      i = INDEX( readstr(1:inlen), '#' )
      IF ( i>0 .AND. i<inlen .AND. DoEval ) THEN
@@ -1331,7 +1373,8 @@ CONTAINS
            END IF
          END DO
          inlen = m-1
-         readstr(inlen+1:) = ' '
+         linelen = inlen
+         IF ( inlen < MAXLEN ) readstr(inlen+1:MIN(inlen+2,MAXLEN)) = ' '
        END IF
 
      END SUBROUTINE TrimMatcExpression
@@ -1405,11 +1448,45 @@ CONTAINS
          first_bang = .false.
        END DO
        inlen = m-1
-       readstr(inlen+1:) = ' '
+       linelen = inlen
+       IF ( inlen < MAXLEN ) readstr(inlen+1:MIN(inlen+2,MAXLEN)) = ' '
      END SUBROUTINE TrimLuaExpression
 #endif
 
    END FUNCTION ReadAndTrim
+!------------------------------------------------------------------------------
+!>  Read one record from Unit without blank-filling a full-size buffer. Line
+!>  receives the first LEN(Line) characters of the record and nread is the
+!>  number stored. ios is zero on success, also when the record ends at the
+!>  buffer boundary.
+!------------------------------------------------------------------------------
+   SUBROUTINE ReadLineInto( Unit, Line, nread, ios )
+     USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: iostat_eor
+!------------------------------------------------------------------------------
+     INTEGER, INTENT(IN) :: Unit
+     CHARACTER(LEN=*), INTENT(INOUT) :: Line
+     INTEGER, INTENT(OUT) :: nread, ios
+!------------------------------------------------------------------------------
+     CHARACTER(LEN=256) :: chunk
+     INTEGER :: k
+
+     nread = 0
+     DO
+       chunk = ' '
+       READ( Unit, '(A)', ADVANCE='NO', SIZE=k, IOSTAT=ios ) chunk
+       IF( k > 0 .AND. nread < LEN(Line) ) THEN
+         k = MIN( k, LEN(Line) - nread )
+         Line(nread+1:nread+k) = chunk(1:k)
+         nread = nread + k
+       END IF
+       IF( ios == 0 ) CYCLE
+       IF( ios == iostat_eor ) THEN
+         ios = 0
+         EXIT
+       END IF
+       EXIT
+     END DO
+   END SUBROUTINE ReadLineInto
 !------------------------------------------------------------------------------
 
 

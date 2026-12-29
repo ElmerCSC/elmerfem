@@ -1,0 +1,109 @@
+! Exact solution for a massive coil in the electrodynamics (second order in time) model.
+!
+! A slab 0<x<2, 0<y<0.5 is one massive conductor, driven by a voltage source V(t)=2t
+! through the circuit. With sigma = nu = 1 and eps = 0.25 the solution is
+!   A(x,t) = t^2 - t - (x-1)^2/2,   E_z = V - dA/dt = 1,   J = sigma E + eps dE/dt = 1,
+! so -nu A_xx = J holds and the circuit current is I = J * area = 1.
+! A has constant acceleration and V is linear in time, so Bossak reproduces it exactly
+! once the initial velocity (-1) and acceleration (2) are given. The test checks the
+! d(grad V)/dt coupling in the field equation, which must go with eps and not sigma:
+! with sigma there, max A comes out 0.76 instead of 0 at t=1.
+
+Check Keywords "Warn"
+INCLUDE circuit.definitions
+
+Header
+  Mesh DB "." "slab"
+End
+
+Simulation
+  Max Output Level = 3
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestepping Method = Bossak
+  Timestep Sizes = 0.1
+  Timestep Intervals = 10
+  Steady State Max Iterations = 1
+End
+
+Solver 1
+  Exec Solver = Always
+  Equation = Circuits
+  Variable = X
+  No Matrix = Logical True
+  Procedure = "CircuitsAndDynamics" "CircuitsAndDynamics"
+End
+
+Solver 2
+  Equation = "Mag"
+  Variable = A
+  Procedure = "MagnetoDynamics2D" "MagnetoDynamics2D"
+  Electrodynamics Model = Logical True
+  Export Lagrange Multiplier = Logical True
+  Linear System Solver = Direct
+End
+
+Solver 3
+  Exec Solver = Always
+  Equation = Circuits Output
+  Procedure = "CircuitsAndDynamics" "CircuitsOutput"
+End
+
+Solver 4
+  Exec Solver = Always
+  Equation = "sv"
+  Procedure = "SaveData" "SaveScalars"
+  Variable 1 = A
+  Operator 1 = min
+  Operator 2 = max
+  ! column 6 is i_component(1), exactly 1
+  Show Norm Index = 6
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Material 1
+  Reluctivity = Real 1.0
+  Electric Conductivity = Real 1.0
+  Permittivity = Real 0.25
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  A = Variable Coordinate 1
+    Real MATC "-0.5*(tx-1)^2"
+  A Velocity = Real -1.0
+  A Acceleration = Real 2.0
+End
+
+Component 1
+  Name = String slab
+  Master Bodies = Integer 1
+  Coil Type = String massive
+End
+
+Body Force 1
+  vsource = Variable time
+    Real MATC "2*tx"
+End
+
+Boundary Condition 1
+  Target Boundaries(2) = 2 4
+  A = Variable time
+    Real MATC "tx^2-tx-0.5"
+End
+
+! The A norm includes the four circuit unknowns (i_s=i_c=1, v_s=v_c=2), so the
+! exact value is sqrt((sum_i A_i^2 + 10)/31) with A_i = -(x_i-1)^2/2 on the 27 nodes.
+Solver 2 :: Reference Norm = 6.24092082E-01
+Solver 2 :: Reference Norm Tolerance = 1.0e-8
+Solver 4 :: Reference Norm = 1.0
+Solver 4 :: Reference Norm Tolerance = 1.0e-8

@@ -50,6 +50,7 @@
      USE SolverBasics
      USE MaterialModels
      USE Integration
+     USE SegmentSearch
 
      IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -71,20 +72,18 @@
      LOGICAL :: GotIt, Convect, ExtractAllocated = .FALSE., DistanceAllocated=.FALSE.
      INTEGER, POINTER :: SurfPerm(:)
      REAL(KIND=dp), POINTER :: Surface(:),Distance(:)
-     REAL(KIND=dp), ALLOCATABLE :: ZeroNodes(:,:,:), Direction(:)
-     REAL(KIND=dp), ALLOCATABLE :: send(:),recv(:),recZeroNodes(:,:,:)
+     REAL(KIND=dp), ALLOCATABLE :: Segments(:,:)  ! x0,y0,x1,y1,direction
+     TYPE(SegmentTree_t) :: Tree
      INTEGER, POINTER :: DistancePerm(:)
-     INTEGER :: ZeroLevels, ReinitializeInterval, ExtractInterval, &
-             & ierr, request, recZeroLevels,aux,nPEs
-     INTEGER,ALLOCATABLE,SAVE :: pZeroLevels(:),disps(:)
+     INTEGER :: ZeroLevels, ReinitializeInterval, ExtractInterval
      LOGICAL :: Reinitialize, Extrct
-     LOGICAL,SAVE :: Parallel
+     LOGICAL :: Parallel
      REAL(KIND=dp) :: Relax, dt, r, NarrowBand, DsMax
      REAL(KIND=dp), ALLOCATABLE :: ElemVelo(:,:), SurfaceFlux(:)
      REAL(KIND=dp) :: at,totat,st,totst
      CHARACTER(LEN=MAX_NAME_LEN) :: LevelSetVariableName
 
-     SAVE ElementNodes, ElemVelo, Direction, ZeroNodes, TimesVisited, &
+     SAVE ElementNodes, ElemVelo, TimesVisited, &
          Distance, DistancePerm, ExtractAllocated, DistanceAllocated
 
 !------------------------------------------------------------------------------
@@ -137,27 +136,18 @@
      IF(.NOT. GotIt) NarrowBand = HUGE(NarrowBand)
      dsMax = 0.0d0
      dt = Timestep
+     Parallel = ( ParEnv % PEs > 1 )
 
 
 !------------------------------------------------------------------------------
 !    Allocate some permanent storage, this is done first time only
 !------------------------------------------------------------------------------
      IF ( .NOT. ExtractAllocated ) THEN
-       Parallel = ( ParEnv % PEs > 1 )
-       IF (Parallel) ALLOCATE(pZeroLevels(ParEnv % PEs),disps(ParEnv % PEs))
-
        N = Solver % Mesh % MaxElementNodes
        ALLOCATE( ElementNodes % x( N ), ElementNodes % y( N ), ElementNodes % z( N ),   &
-           ElemVelo( 2, N), ZeroNodes(Solver % Mesh % NumberOfBulkElements,2,2), &
-           STAT=istat )
+           ElemVelo( 2, N), STAT=istat )
        IF ( istat /= 0 ) THEN
          CALL Fatal( 'LevelSetDistance', 'Memory allocation error 1.' )
-       END IF
-       IF( Convect ) THEN
-         ALLOCATE( Direction( Solver % Mesh % NumberOfBulkElements), STAT=istat )
-       END IF
-       IF ( istat /= 0 ) THEN
-         CALL Fatal( 'LevelSetDistance', 'Memory allocation error 2.' )
        END IF
        ExtractAllocated = .TRUE.
      END IF
@@ -172,50 +162,21 @@
 
      st = CPUTime()
 
+     ! A quad may include two segments
+     ALLOCATE( Segments(5,2*Solver % Mesh % NumberOfBulkElements), STAT=istat )
+     IF ( istat /= 0 ) CALL Fatal( 'LevelSetDistance', 'Memory allocation error 2.' )
+
      CALL ExtractZeroLevel()
 
      st = CPUTIme()-st
      WRITE(Message,'(a,F8.2)') 'Zero level extracted in time (s):',st
      CALL Info( 'LevelSetDistance',Message, Level=4 )
-     recZeroLevels = ZeroLevels
 
-     ! BEGIN of SENDING-RECEIVING ZeroLevels array
-     IF (Parallel) THEN
-#if 0
-       BLOCK
-         INTEGER status(MPI_STATUS_SIZE)
-
-         nPEs=ParEnv % PEs
-         CALL MPI_AllGather(ZeroLevels,1,MPI_INTEGER,pZeroLevels,1,MPI_INTEGER,ELMER_COMM_WORLD, ierr)
-         recZeroLevels = SUM(pZeroLevels(1:nPEs))
-         ALLOCATE(send(ZeroLevels),recv(recZeroLevels),recZeroNodes(recZeroLevels,2,2))
-         disps(1)=0
-         Do i=2,nPes
-           disps(i)=disps(i-1)+pZeroLevels(i-1)
-         END DO
-         DO i=1,2
-           DO j=1,2
-             IF (ZeroLevels > 0) send(1:ZeroLevels) = ZeroNodes(1:ZeroLevels,i,j)
-             CALL MPI_AllGatherv(send,ZeroLevels,MPI_DOUBLE_PRECISION,recv,&
-                 pZeroLevels,disps,MPI_DOUBLE_PRECISION,ELMER_COMM_WORLD, ierr)
-             recZeroNodes(1:recZeroLevels,i,j) = recv(1:recZeroLevels)
-           END DO
-         END DO
-
-         ZeroLevels=recZeroLevels
-         IF (SIZE(ZeroNodes,1) < ZeroLevels) THEN
-           DEALLOCATE(ZeroNodes)
-           ALLOCATE(ZeroNodes(ZeroLevels,2,2))
-         END IF
-         ZeroNodes(1:ZeroLevels,1:2,1:2) = recZeroNodes(1:recZeroLevels,1:2,1:2)
-
-         DEALLOCATE(send,recv,recZeroNodes)
-       END BLOCK
-#else
-       CALL Fatal('LevelSetDistance','Subroutine not compiled with MPI!')
-#endif
-     ENDIF
-     ! END of SENDING-RECEIVING ZeroLevels array
+     ! The closest segment may be in any partition, hence everybody needs all of them.
+     IF( Parallel ) THEN
+       CALL GatherSegmentData( ZeroLevels, Segments )
+       dsMax = ParallelReduction( dsMax, 2 )
+     END IF
 
      IF( ZeroLevels == 0) THEN
        CALL Warn('LevelSetDistance','The does not seem to be a zero level-set present, exiting...')
@@ -255,19 +216,25 @@
 !    Compute the signed distance
 !------------------------------------------------------------------------------
      st = CPUTIme()
+     CALL BuildSegmentTree( Tree, ZeroLevels, Segments )
+
      IF(Convect) THEN
        DO i=1,Solver % Mesh % NumberOfNodes
          IF( DistancePerm(i) == 0 .OR. SurfPerm(i) == 0 ) CYCLE
          Distance(DistancePerm(i)) =  ComputeDistanceWithDirection( Solver % Mesh % Nodes % x(i), &
-             Solver % Mesh % Nodes % y(i), 0.0d0, Surface(SurfPerm(i)) )
+             Solver % Mesh % Nodes % y(i), Surface(SurfPerm(i)) )
        END DO
      ELSE
        DO i=1,Solver % Mesh % NumberOfNodes
          IF( DistancePerm(i) == 0 ) CYCLE
          Distance(DistancePerm(i)) =  ComputeDistance( Solver % Mesh % Nodes % x(i), &
-             Solver % Mesh % Nodes % y(i), 0.0d0 )
+             Solver % Mesh % Nodes % y(i) )
        END DO
-       WHERE( Surface < 0 ) Distance = -Distance
+       ! The two fields may have different permutations
+       DO i=1,Solver % Mesh % NumberOfNodes
+         IF( DistancePerm(i) == 0 .OR. SurfPerm(i) == 0 ) CYCLE
+         IF( Surface(SurfPerm(i)) < 0 ) Distance(DistancePerm(i)) = -Distance(DistancePerm(i))
+       END DO
      END IF
 
      n = Solver % Mesh % NumberOfNodes
@@ -282,15 +249,19 @@
      ELSE
        ! Update also the previous timesteps so that the differentials remain
        ! unchanged. Otherwise spurious effects are introduced.
+       j = 0
        IF(ASSOCIATED(SurfSol % PrevValues)) THEN
          j = MIN(2, SIZE(SurfSol % PrevValues,2) )
-         IF( ReinitializeInterval > j) THEN
-           DO i=1,j
-             SurfSol % PrevValues(:,i) = SurfSol % PrevValues(:,i) + Distance - Surface
-           END DO
-         END IF
+         IF( ReinitializeInterval <= j ) j = 0
        END IF
-       Surface = Distance
+       DO i=1,Solver % Mesh % NumberOfNodes
+         k = SurfPerm(i)
+         l = DistancePerm(i)
+         IF( k == 0 .OR. l == 0 ) CYCLE
+         IF( j > 0 ) SurfSol % PrevValues(k,1:j) = &
+             SurfSol % PrevValues(k,1:j) + Distance(l) - Surface(k)
+         Surface(k) = Distance(l)
+       END DO
      END IF
 
      st = CPUTIme()-st
@@ -336,10 +307,13 @@ CONTAINS
     Filename = ListGetString(Params,'Filename',FileSave )
 
     IF(FileSave) THEN
+      ! Each partition saves its own part of the zero levelset
+      IF( Parallel ) Filename = TRIM(Filename)//'.'//I2S(ParEnv % MyPe)
       FileNumber = ListGetLogical(Params,'Filename Numbering',GotIt)
       FileAppend = ListGetLogical(Params,'File Append',GotIt)
 
       IF( FileNumber ) THEN
+        IF( Parallel ) Filename = TRIM(Filename)//'.'
         WRITE( Filename,'(A,I0)') TRIM(Filename),VisitedTimes
         OPEN (NEWUNIT=IOUnit,FILE=Filename)
       ELSE IF(FileAppend .AND. VisitedTimes > 1) THEN
@@ -353,6 +327,7 @@ CONTAINS
     SurfPerm => SurfSol % Perm
 
     ZeroLevels = 0
+    m = NumberOfFields
     DO i=1,Solver % Mesh % NumberOfBulkElements
 
       Element => Solver % Mesh % Elements(i)
@@ -424,6 +399,7 @@ CONTAINS
         IF(ds1 < AEPS) CYCLE
 
         ZeroLevels = ZeroLevels + 1
+        Segments(5,ZeroLevels) = 0.0_dp
 
         IF(Convect) THEN
 
@@ -443,9 +419,9 @@ CONTAINS
           aid = r1x * r2y - r2x * r1y
           ds2 = SQRT( r2x*r2x + r2y*r2y)
 
-          Direction( ZeroLevels ) = aid / (ds1 * ds2)
+          Segments(5,ZeroLevels) = aid / (ds1 * ds2)
           IF( Maxsrf < 0.0) THEN
-            Direction( ZeroLevels ) = -Direction( ZeroLevels )
+            Segments(5,ZeroLevels) = -Segments(5,ZeroLevels)
           END IF
 
           r1x = SUM(w0 * ElemVelo(1,LocalInd)) * dt
@@ -457,15 +433,15 @@ CONTAINS
           ds2 = SQRT( r2x*r2x + r2y*r2y)
           dsmax = MAX(dsmax, MAX(ds1, ds2) )
 
-          ZeroNodes(ZeroLevels,1,1) = x0 + r1x
-          ZeroNodes(ZeroLevels,1,2) = y0 + r1y
-          ZeroNodes(ZeroLevels,2,1) = x1 + r2x
-          ZeroNodes(ZeroLevels,2,2) = y1 + r2y
+          Segments(1,ZeroLevels) = x0 + r1x
+          Segments(2,ZeroLevels) = y0 + r1y
+          Segments(3,ZeroLevels) = x1 + r2x
+          Segments(4,ZeroLevels) = y1 + r2y
         ELSE
-          ZeroNodes(ZeroLevels,1,1) = x0
-          ZeroNodes(ZeroLevels,1,2) = y0
-          ZeroNodes(ZeroLevels,2,1) = x1
-          ZeroNodes(ZeroLevels,2,2) = y1
+          Segments(1,ZeroLevels) = x0
+          Segments(2,ZeroLevels) = y0
+          Segments(3,ZeroLevels) = x1
+          Segments(4,ZeroLevels) = y1
         END IF
 
 
@@ -605,7 +581,7 @@ CONTAINS
         ELSE
           PRINT *,'TriangleIsoLineWeights: this should not occur'
           PRINT *,s(1),s(2),s(3)
-          ERROR STOP
+          CALL Fatal('TriangleIsoLineWeights','This should not occur')
         END IF
       END IF
 !------------------------------------------------------------------------------
@@ -614,53 +590,31 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-!> Computes the distance from the given zero levelset given by ZeroNodes.
+!> Computes the distance from the zero levelset.
 !------------------------------------------------------------------------------
-   FUNCTION ComputeDistance(xp,yp,zp) RESULT(dist)
+   FUNCTION ComputeDistance(xp,yp) RESULT(dist)
 !------------------------------------------------------------------------------
-     REAL(KIND=dp) :: xp,yp,zp,dist
+     REAL(KIND=dp) :: xp,yp,dist
 !------------------------------------------------------------------------------
-     REAL(KIND=dp) :: x0,y0,x1,y1,a,b,c,d,s,x,y
-     INTEGER :: i,j,k,n
+     REAL(KIND=dp) :: dist2,s
+     INTEGER :: i
 !------------------------------------------------------------------------------
-     dist = HUGE(dist)
-     DO i=1,ZeroLevels
-       x0 = ZeroNodes(i,1,1)
-       y0 = ZeroNodes(i,1,2)
-
-       x1 = ZeroNodes(i,2,1)
-       y1 = ZeroNodes(i,2,2)
-
-       a = xp - x0
-       b = x0 - x1
-       d = y0 - y1
-       c = yp - y0
-       s = b**2 + d**2
-
-       x = x0
-       y = y0
-       IF ( s > 10*AEPS ) THEN
-         s = MIN( MAX( -(a*b + c*d) / s, 0.0d0), 1.0d0 )
-         x = (1-s) * x0 + s * x1
-         y = (1-s) * y0 + s * y1
-       END IF
-
-       dist = MIN( dist, SQRT( (xp - x)**2 + (yp - y)**2 ) )
-     END DO
+     CALL NearestSegment(Tree,xp,yp,i,dist2,s)
+     dist = SQRT(dist2)
 !------------------------------------------------------------------------------
    END FUNCTION ComputeDistance
 !------------------------------------------------------------------------------
 
 
 !------------------------------------------------------------------------------
-!> Computes the signed distance from the given zero levelset given by ZeroNodes.
+!> Computes the signed distance from the zero levelset using the direction of the segments.
 !------------------------------------------------------------------------------
-   FUNCTION ComputeDistanceWithDirection(xp,yp,zp,prevdist) RESULT(mindist)
+   FUNCTION ComputeDistanceWithDirection(xp,yp,prevdist) RESULT(mindist)
 !------------------------------------------------------------------------------
-     REAL(KIND=dp) :: xp,yp,zp,prevdist,mindist
+     REAL(KIND=dp) :: xp,yp,prevdist,mindist
 !------------------------------------------------------------------------------
-     REAL(KIND=dp) :: x0,y0,x1,y1,a,b,c,d,s,dist,r1x,r1y,r2x,r2y,angle,angle0,x,y
-     INTEGER :: i,j,k,n
+     REAL(KIND=dp) :: s,dist2,angle
+     INTEGER :: i
 !------------------------------------------------------------------------------
 
      IF(prevdist - dsmax > narrowband) THEN
@@ -671,55 +625,13 @@ CONTAINS
        RETURN
      END IF
 
-     mindist = HUGE(mindist)
-     angle0 = 0.0d0
+     ! Favor parents with clear angles
+     CALL NearestSegment(Tree,xp,yp,i,dist2,s,AEPS)
+     mindist = SQRT(dist2)
 
-     DO i=1,ZeroLevels
-       x0 = ZeroNodes(i,1,1)
-       y0 = ZeroNodes(i,1,2)
-
-       x1 = ZeroNodes(i,2,1)
-       y1 = ZeroNodes(i,2,2)
-
-       a = xp - x0
-       b = x0 - x1
-       d = y0 - y1
-       c = yp - y0
-       s = b**2 + d**2
-
-       x = x0
-       y = y0
-       IF ( s > 10*AEPS ) THEN
-         s = MIN( MAX( -(a*b + c*d) / s, 0.0d0), 1.0d0 )
-         x = (1-s) * x0 + s * x1
-         y = (1-s) * y0 + s * y1
-       END IF
-
-       dist = SQRT( (xp - x)**2 + (yp - y)**2 )
-
-
-       IF(dist <= (ABS(mindist) + AEPS) ) THEN
-
-         r1x = x1 - x0
-         r1y = y1 - y0
-         r2x = xp - x0
-         r2y = yp - y0
-
-         angle = r1x * r2y - r2x * r1y
-
-         ! Favor parents with clear angles
-         IF( dist < (ABS(mindist) - AEPS) .OR. (ABS(angle) > ABS(angle0)) ) THEN
-           IF(Direction(i) * angle < 0.0) THEN
-             mindist = -dist
-           ELSE
-             mindist = dist
-           END IF
-           angle0 = angle
-         END IF
-
-       END IF
-
-      END DO
+     angle = (Segments(3,i)-Segments(1,i)) * (yp-Segments(2,i)) - &
+         (xp-Segments(1,i)) * (Segments(4,i)-Segments(2,i))
+     IF( Segments(5,i) * angle < 0.0_dp ) mindist = -mindist
 !------------------------------------------------------------------------------
     END FUNCTION ComputeDistanceWithDirection
 !------------------------------------------------------------------------------

@@ -1,0 +1,6 @@
+include(test_macros)
+execute_process(COMMAND ${ELMERGRID_BIN} 1 2 square)
+if(MPIEXEC_NTASKS GREATER 1)
+  execute_process(COMMAND ${ELMERGRID_BIN} 2 2 square -partdual -metis ${MPIEXEC_NTASKS} 3)
+endif()
+RUN_ELMER_TEST()

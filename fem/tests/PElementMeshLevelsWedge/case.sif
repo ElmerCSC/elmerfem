@@ -1,0 +1,67 @@
+! p:3 wedges on a mesh that has been split once. In parallel the new nodes at
+! the centers of the shared quad faces must be found although the mesh also has
+! triangular faces, that get no center node.
+! The signs of the p:3 dofs depend on the node numbering but the norm does not,
+! so the norm is the same in serial and in parallel.
+
+Header
+  Mesh DB "." "wedge"
+End
+
+Simulation
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+  Mesh Levels = Integer 2
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Volumetric Heat Source = Variable Coordinate
+    Real MATC "sin(3*tx(0))*cos(2*tx(1))*(1+tx(2)*tx(2))"
+End
+
+Equation 1
+  Active Solvers(1) = 1
+  Element = "p:3"
+End
+
+Material 1
+  Heat Conductivity = Real 1.0
+  Density = Real 1.0
+  Heat Capacity = Real 1.0
+End
+
+Solver 1
+  Equation = Heat
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Vector Assembly = Logical True
+  Bubbles in Global System = Logical True
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-12
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Temperature = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  Heat Flux = Variable Coordinate
+    Real MATC "tx(0)*tx(0)-2*tx(1)+sin(4*tx(2)+tx(0))"
+End
+
+Solver 1 :: Reference Norm = 5.6471595E-01
+Solver 1 :: Reference Norm Tolerance = 1.0e-7

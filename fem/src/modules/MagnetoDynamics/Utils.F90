@@ -182,10 +182,14 @@ CONTAINS
 !------------------------------------------------------------------------------
 
     IF ( FirstTime ) THEN
-      Avacuum = GetConstReal( CurrentModel % Constants, &
-              'Permeability of Vacuum', Found )
-      IF (.NOT. Found ) Avacuum = PI * 4.0d-7
-      FirstTime = .FALSE.
+      !$omp critical(reluctivity_r_init)
+      IF ( FirstTime ) THEN
+        Avacuum = GetConstReal( CurrentModel % Constants, &
+                'Permeability of Vacuum', Found )
+        IF (.NOT. Found ) Avacuum = PI * 4.0d-7
+        FirstTime = .FALSE.
+      END IF
+      !$omp end critical(reluctivity_r_init)
     END IF
 
     Acoef(1:n) = GetReal( Material, 'Relative Permeability', Found )
@@ -224,10 +228,14 @@ CONTAINS
 !------------------------------------------------------------------------------
 
     IF ( FirstTime ) THEN
-      Avacuum = GetConstReal( CurrentModel % Constants, &
-              'Permeability of Vacuum', Found )
-      IF(.NOT. Found ) Avacuum = PI * 4.0d-7
-      FirstTime = .FALSE.
+      !$omp critical(reluctivity_c_init)
+      IF ( FirstTime ) THEN
+        Avacuum = GetConstReal( CurrentModel % Constants, &
+                'Permeability of Vacuum', Found )
+        IF(.NOT. Found ) Avacuum = PI * 4.0d-7
+        FirstTime = .FALSE.
+      END IF
+      !$omp end critical(reluctivity_c_init)
     END IF
 
     Acoef(1:n) = GetReal( Material, 'Relative Permeability', Found )
@@ -269,14 +277,18 @@ CONTAINS
 !------------------------------------------------------------------------------
 
     IF ( FirstTime ) THEN
-      nu_vacuum = GetConstReal( CurrentModel % Constants, &
-              'Permeability of Vacuum', Found )
-      IF (.NOT. Found ) THEN
-        nu_vacuum = 1.0d0/(PI * 4.0d-7)
-      ELSE
-        nu_vacuum =  1.0d0/nu_vacuum
+      !$omp critical(reluctivity_tensor_r_init)
+      IF ( FirstTime ) THEN
+        nu_vacuum = GetConstReal( CurrentModel % Constants, &
+                'Permeability of Vacuum', Found )
+        IF (.NOT. Found ) THEN
+          nu_vacuum = 1.0d0/(PI * 4.0d-7)
+        ELSE
+          nu_vacuum =  1.0d0/nu_vacuum
+        END IF
+        FirstTime = .FALSE.
       END IF
-      FirstTime = .FALSE.
+      !$omp end critical(reluctivity_tensor_r_init)
     END IF
 
     CALL GetRealArray( Material, Acoef, 'Reluctivity', Found )
@@ -302,21 +314,26 @@ CONTAINS
     LOGICAL, INTENT(OUT) :: Found
 !-------------------------------------------------------------------------------
     LOGICAL :: Found_im
-    REAL(KIND=dp), POINTER :: work(:,:,:) => NULL()
+    REAL(KIND=dp), POINTER :: work(:,:,:)
     INTEGER :: n1, n2, n3
     REAL(KIND=dp), SAVE :: nu_vacuum
     LOGICAL, SAVE :: FirstTime = .TRUE.
 !------------------------------------------------------------------------------
+    NULLIFY(work)
 
     IF ( FirstTime ) THEN
-      nu_vacuum = GetConstReal( CurrentModel % Constants, &
-              'Permeability of Vacuum', Found )
-      IF (.NOT. Found ) THEN
-        nu_vacuum = 1.0d0/(PI * 4.0d-7)
-      ELSE
-        nu_vacuum =  1.0d0/nu_vacuum
+      !$omp critical(reluctivity_tensor_c_init)
+      IF ( FirstTime ) THEN
+        nu_vacuum = GetConstReal( CurrentModel % Constants, &
+                'Permeability of Vacuum', Found )
+        IF (.NOT. Found ) THEN
+          nu_vacuum = 1.0d0/(PI * 4.0d-7)
+        ELSE
+          nu_vacuum =  1.0d0/nu_vacuum
+        END IF
+        FirstTime = .FALSE.
       END IF
-      FirstTime = .FALSE.
+      !$omp end critical(reluctivity_tensor_c_init)
     END IF
 
     IF (ASSOCIATED(Acoef)) DEALLOCATE(Acoef)
@@ -505,9 +522,9 @@ CONTAINS
      DO i=0, ParEnv % PEs-1
        IF(i==ParEnv % myPE) CYCLE
        k = i+1
-       CALL MPI_BSEND( ii(k),1,MPI_INTEGER,i,110,Solver % matrix % comm,ierr )
+       CALL ElmerBsend( ii(k),1,MPI_INTEGER,i,110,Solver % matrix % comm,ierr )
        IF( ii(k) > 0 ) THEN
-         CALL MPI_BSEND( s_e(1:ii(k),k),ii(k),MPI_INTEGER,i,111,solver % matrix % comm,ierr )
+         CALL ElmerBsend( s_e(1:ii(k),k),ii(k),MPI_INTEGER,i,111,solver % matrix % comm,ierr )
        END IF
      END DO
 
@@ -607,9 +624,9 @@ CONTAINS
 
       DO i=Parenv % mype+1,Parenv % PEs-1
         k = i+1
-        CALL MPI_BSEND( ii(k),1,MPI_INTEGER,i,112,Solver % matrix % comm,ierr )
+        CALL ElmerBsend( ii(k),1,MPI_INTEGER,i,112,Solver % matrix % comm,ierr )
         IF( ii(k) > 0 ) THEN
-          CALL MPI_BSEND( s_e(1:ii(k),k),ii(k),MPI_INTEGER,i,113,solver % matrix % comm,ierr )
+          CALL ElmerBsend( s_e(1:ii(k),k),ii(k),MPI_INTEGER,i,113,solver % matrix % comm,ierr )
         END IF
       END DO
 
@@ -629,9 +646,9 @@ CONTAINS
 
       DO i=Parenv % mype+1,Parenv % PEs-1
         k = i+1
-        CALL MPI_BSEND( ii(k),1,MPI_INTEGER,i,114,Solver % matrix % comm,ierr )
+        CALL ElmerBsend( ii(k),1,MPI_INTEGER,i,114,Solver % matrix % comm,ierr )
         IF( ii(k) > 0 ) THEN
-          CALL MPI_BSEND( s_e(1:ii(k),k),ii(k),MPI_INTEGER,i,115,solver % matrix % comm,ierr )
+          CALL ElmerBsend( s_e(1:ii(k),k),ii(k),MPI_INTEGER,i,115,solver % matrix % comm,ierr )
         END IF
       END DO
     END IF

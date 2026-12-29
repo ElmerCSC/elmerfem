@@ -73,6 +73,7 @@ jobs:
             qt6-declarative:p
             qwt-qt6:p
             vtk:p
+            python:p
             adios2:p
             anari-sdk:p 
             boost:p

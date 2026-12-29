@@ -1,0 +1,66 @@
+! p:4 bricks with vectorized assembly.
+! The order of the nodes in the partitions is reversed in runtest.cmake, so that
+! the local node numbers are not in the order of the global ones. The directions of
+! the edge and face functions must follow the global numbers, or the partitions do
+! not agree on the shared dofs. The reference norm is the serial one.
+
+Header
+  Mesh DB "." "hex"
+End
+
+Simulation
+  Coordinate System = Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Volumetric Heat Source = Variable Coordinate
+    Real MATC "sin(3*tx(0))*cos(2*tx(1))*(1+tx(2)*tx(2))"
+End
+
+Equation 1
+  Active Solvers(1) = 1
+  Element = "p:4"
+End
+
+Material 1
+  Heat Conductivity = Real 1.0
+  Density = Real 1.0
+  Heat Capacity = Real 1.0
+End
+
+Solver 1
+  Equation = Heat
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Vector Assembly = Logical True
+  Bubbles in Global System = Logical True
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-12
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Temperature = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  Heat Flux = Variable Coordinate
+    Real MATC "tx(0)*tx(0)-2*tx(1)+sin(4*tx(2)+tx(0))"
+End
+
+Solver 1 :: Reference Norm = 5.7926407E-01
+Solver 1 :: Reference Norm Tolerance = 1.0e-7

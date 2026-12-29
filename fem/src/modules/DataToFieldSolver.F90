@@ -237,6 +237,7 @@ CONTAINS
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Element_t), POINTER :: CurrentElement
     INTEGER :: Success, DataColumn, IOUnit
+    REAL(KIND=dp), ALLOCATABLE :: NewForce(:), NewWeight(:)
 
 
     SAVE :: AllocationsDone, ElementIndex, Basis, dBasisdx, ElementNodes
@@ -247,6 +248,14 @@ CONTAINS
     ALLOCATE(ElementNodes % x(n), ElementNodes % y(n), ElementNodes % z(n), &
         Basis(n), dBasisdx(n,3) )
 
+
+    ! Only the new contributions are summed up over the partitions
+    ALLOCATE( NewForce( SIZE(ForceVector) ) )
+    NewForce = 0.0_dp
+    IF( GivenNormalize ) THEN
+      ALLOCATE( NewWeight( SIZE(WeightVector) ) )
+      NewWeight = 0.0_dp
+    END IF
 
     GlobalCoords(3) = 0.0_dp
     dim = CoordinateSystemDimension()
@@ -302,15 +311,22 @@ CONTAINS
         !-------------------------------------------------------------------------
         weight = Basis(i)
 
-        ForceVector( j ) = ForceVector( j ) + weight * val
+        NewForce( j ) = NewForce( j ) + weight * val
         IF( GivenNormalize ) THEN
-          WeightVector( j ) = WeightVector( j ) + weight
+          NewWeight( j ) = NewWeight( j ) + weight
         END IF
 
       END DO
     END DO
 
     CLOSE(IOUnit)
+
+    CALL SumSharedNodes( Mesh, NewForce, FieldPerm )
+    ForceVector = ForceVector + NewForce
+    IF( GivenNormalize ) THEN
+      CALL SumSharedNodes( Mesh, NewWeight, FieldPerm )
+      WeightVector = WeightVector + NewWeight
+    END IF
 
     CALL Info('DataToFieldSolver','Done reading data points',Level=12)
 
@@ -507,9 +523,8 @@ CONTAINS
       BLOCK
         REAL(KIND=dp) :: s1, s2
         s1 = SUM( NodalWeight )
-        s2 = SUM( WeightVector )
         s1 = ParallelReduction(s1)
-        s2 = ParallelReduction(s2)
+        s2 = SumOwnedNodes( Solver % Mesh, WeightVector, WeightPerm )
         WeightCorr = s1 / s2
       END BLOCK
     ELSE
@@ -563,6 +578,18 @@ CONTAINS
       ELSE
         Wmat = NodalWeight(i)
         Wrhs = NodalWeight(i) * val
+      END IF
+
+      ! The given fields have the full value in each partition. As the contributions of the
+      ! partitions are summed up in the linear system, only the owner may add them. The
+      ! nodal weight is computed here and has only the local contribution.
+      IF( .NOT. IsOwnedNode( Solver % Mesh, i ) ) THEN
+        IF( GivenNormalize ) THEN
+          Wmat = 0.0_dp
+          Wrhs = 0.0_dp
+        ELSE IF( NodalNormalize ) THEN
+          Wrhs = 0.0_dp
+        END IF
       END IF
 
       IF( GlobalNormalize ) THEN

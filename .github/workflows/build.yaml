@@ -26,14 +26,11 @@ jobs:
       fail-fast: false
 
       matrix:
-        compiler: [gcc]
-        fc: [gfortran]
-        mpi: [with]
-        openmp: [with]
         include:
           - os: ubuntu-26.04
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -41,7 +38,8 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=ON"
           - os: ubuntu-26.04
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: without
@@ -49,7 +47,8 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=ON"
           - os: ubuntu-26.04
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -57,7 +56,8 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
           - os: ubuntu-26.04-arm
             compiler: gcc
-            compiler-pkgs: "g++ gcc"
+            compiler-pkgs: "g++ gcc gfortran"
+            fc: "gfortran"
             cc: "gcc"
             cxx: "g++"
             mpi: with
@@ -65,7 +65,8 @@ jobs:
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
           - os: ubuntu-26.04
             compiler: clang
-            compiler-pkgs: "clang"
+            compiler-pkgs: "clang gfortran"
+            fc: "gfortran"
             cc: "clang"
             cxx: "clang++"
             mpi: with
@@ -74,9 +75,9 @@ jobs:
           - os: ubuntu-26.04
             compiler: flang
             compiler-pkgs: "clang-21 flang-21"
+            fc: "flang-21"
             cc: "clang-21"
             cxx: "clang++-21"
-            fc: "flang-21"
             mpi: without
             openmp: without
             openmp-cmake-flags: "-DWITH_OpenMP=OFF"
@@ -102,10 +103,26 @@ jobs:
         with:
           submodules: recursive
 
-      - name: install dependencies
+      - name: restore apt cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          # Note: The `key` never matches exactly.
+          #       Always use the latest cache that prefix-matches the `restore-key`.
+          key: ${{ matrix.os }}-apt-${{ matrix.mpi }}-${{ matrix.compiler }}
+          restore-keys: |
+            ${{ matrix.os }}-apt-${{ matrix.mpi }}-${{ matrix.compiler }}-
+
+      - name: populate apt cache
         run: |
-          sudo apt -qq update
-          sudo apt install -y ${{ matrix.compiler-pkgs }} cmake gfortran \
+          sudo mkdir -p /var/cache/apt/archives
+          sudo cp ${RUNNER_TEMP}/apt-archives/*.deb /var/cache/apt/archives/ || true
+
+      - name: install dependencies
+        id: apt-pkg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.compiler-pkgs }} cmake \
             libopenblas-dev \
             libarpack2-dev $([ "${{ matrix.mpi }}" == "with" ] && echo "libparpack2-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libhypre-dev") \
@@ -120,11 +137,30 @@ jobs:
             $([ "${{ matrix.mpi }}" == "with" ] && echo "trilinos-all-dev libptscotch-dev") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "libnetcdff-dev")
 
+          # copy downloaded packages to writable location for cache
+          mkdir -p ${RUNNER_TEMP}/apt-archives
+          cp /var/cache/apt/archives/*.deb ${RUNNER_TEMP}/apt-archives/ || true
+
+          # save hash of .deb packages for storing cache
+          find ${RUNNER_TEMP}/apt-archives -name '*.deb' -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            | sha256sum \
+            | cut -d' ' -f1 \
+            | sed 's/^/hash=/' >> "$GITHUB_OUTPUT"
+
+      - name: save apt cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: ${{ matrix.os }}-apt-${{ matrix.mpi }}-${{ matrix.compiler }}-${{ steps.apt-pkg.outputs.hash }}
+
       - name: restore Qwt 6.3.0 from cache
         id: qwt-cache
         uses: actions/cache/restore@v6
         with:
-          path: /usr/local/qwt-6.3.0
+          path: ${{ github.workspace }}/qwt-6.3.0-install
           key: ${{ matrix.os }}-qwt-6.3.0-qt6
 
       - name: build Qwt 6.3.0
@@ -149,23 +185,26 @@ jobs:
           cd qwt-6.3.0
           # Disable Designer plugin & examples to cut build time in half
           sed -i 's/QWT_CONFIG     += QwtDesigner/# QWT_CONFIG     += QwtDesigner/' qwtconfig.pri
+          # Install Qwt6 in a location that has write privileges without super user
+          # (for GitHub cache restore)
+          sed -i "s|QWT_INSTALL_PREFIX .*|QWT_INSTALL_PREFIX = ${{ github.workspace }}/qwt-6.3.0-install|" qwtconfig.pri
           qmake6 qwt.pro
           make -j$(nproc)
           echo "::endgroup::"
           echo "::group::Install Qwt6"
-          sudo make install
+          make install
           echo "::endgroup::"
 
       - name: store Qwt 6.3.0 in cache
         if: steps.qwt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: /usr/local/qwt-6.3.0
+          path: ${{ github.workspace }}/qwt-6.3.0-install
           key: ${{ steps.qwt-cache.outputs.cache-primary-key }}
 
       - name: register Qwt 6.3.0 library path
         run: |
-          echo "/usr/local/qwt-6.3.0/lib" | sudo tee /etc/ld.so.conf.d/qwt-qt6.conf
+          echo "${{ github.workspace }}/qwt-6.3.0-install/lib" | sudo tee /etc/ld.so.conf.d/qwt-qt6.conf
           sudo ldconfig
 
       - name: configure
@@ -192,8 +231,8 @@ jobs:
             $([ "${{ matrix.compiler }}" == "gcc" ] && [ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_ROCALUTION=ON" || echo "-DWITH_ROCALUTION=OFF") \
             $([ "${{ matrix.mpi }}" == "with" ] && echo "-DWITH_ElmerIce=ON" || echo "-DWITH_ElmerIce=OFF") \
             -DWITH_ELMERGUI=ON -DWITH_QT6=ON \
-            -DQWT_INCLUDE_DIR=/usr/local/qwt-6.3.0/include \
-            -DQWT_LIBRARY=/usr/local/qwt-6.3.0/lib/libqwt.so \
+            -DQWT_INCLUDE_DIR=${{ github.workspace }}/qwt-6.3.0-install/include \
+            -DQWT_LIBRARY=${{ github.workspace }}/qwt-6.3.0-install/lib/libqwt.so \
             -DWITH_VTK=ON \
             -DWITH_OCC=ON \
             -DWITH_MATC=ON \

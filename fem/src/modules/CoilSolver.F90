@@ -194,10 +194,10 @@ SUBROUTINE CoilSolver( Model,Solver,dt,TransientSimulation )
   TYPE(ValueList_t), POINTER :: Params, CoilList, BC
   REAL(KIND=dp) :: CoilCrossSection,InitialCurrent, Coeff, val, x0
   REAL(KIND=dp), ALLOCATABLE :: DesiredCoilCurrent(:), DesiredCurrentDensity(:),&
-      CoilHelicity(:),CoilNormals(:,:)
+      DesiredCoilVoltage(:),CoilHelicity(:),CoilNormals(:,:)
   LOGICAL :: Found, CoilClosed, CoilAnisotropic, UseDistance, FixConductivity, &
       FitCoil, SelectNodes, CalcCurr, UseUnityCond, ThisIsCoil
-  LOGICAL, ALLOCATABLE :: GotCurr(:), GotDens(:), NormalizeCoil(:), CoilBodies(:)
+  LOGICAL, ALLOCATABLE :: GotCurr(:), GotDens(:), GotVoltage(:), NormalizeCoil(:), CoilBodies(:)
   REAL(KIND=dp) :: CoilCenter(3), CoilNormal(3), CoilTangent1(3), CoilTangent2(3), &
       MinCurr(3),MaxCurr(3),TmpCurr(3)
   INTEGER, ALLOCATABLE :: CoilIndex(:)
@@ -275,6 +275,10 @@ SUBROUTINE CoilSolver( Model,Solver,dt,TransientSimulation )
     MaxNonlinIter = 1
   END IF
 
+  ! These are only associated for closed coils.
+  PotVarB => NULL()
+  PotSelect => NULL()
+
   PotVarA => VariableGet( Mesh % Variables,'CoilPot' )
   ALLOCATE( SetA(nsize) )
   SetA = 0
@@ -328,16 +332,18 @@ SUBROUTINE CoilSolver( Model,Solver,dt,TransientSimulation )
 
   MaxNoCoils = MAX( 1, Model % NumberOfComponents )
   ALLOCATE( DesiredCoilCurrent( MaxNoCoils ), DesiredCurrentDensity(MaxNoCoils), &
-      GotCurr( MaxNoCoils ), GotDens( MaxNoCoils), NormalizeCoil(MaxNoCoils), &
+      DesiredCoilVoltage( MaxNoCoils), GotCurr( MaxNoCoils ), GotDens( MaxNoCoils), &
+      GotVoltage( MaxNoCoils), NormalizeCoil(MaxNoCoils), &
       CoilHelicity(MaxNoCoils),CoilNormals(MaxNoCoils,3))
   DesiredCoilCurrent = 0.0_dp
   GotCurr = .FALSE.
   GotDens = .FALSE.
+  GotVoltage = .FALSE.
   NormalizeCoil = .FALSE.
   CoilHelicity = 0.0_dp
   CoilNormals = 0.0_dp
 
-  ALLOCATE( CoilIndex(SIZE(LoadVar % Perm)))
+  ALLOCATE( CoilIndex(nsize) )
   CoilIndex = 0
 
   ! These are different for different coils, would there be many
@@ -427,6 +433,15 @@ SUBROUTINE CoilSolver( Model,Solver,dt,TransientSimulation )
     DesiredCurrentDensity(NoCoils) = ListGetCReal( CoilList,'Desired Current Density',Found)
     IF(.NOT. Found ) DesiredCurrentDensity(NoCoils) = 1.0_dp
     GotDens(NoCoils) = Found
+
+    DesiredCoilVoltage(NoCoils) = ListGetCReal( CoilList,'Desired Coil Voltage',Found)
+    IF(.NOT. Found ) DesiredCoilVoltage(NoCoils) = 1.0_dp
+    GotVoltage(NoCoils) = Found
+
+    IF( GotVoltage(NoCoils) .AND. GotCurr(NoCoils) ) THEN
+      CALL Warn(Caller,'Both > Desired Coil Current < and > Desired Coil Voltage < given for coil '&
+          //I2S(NoCoils)//', using the voltage!')
+    END IF
 
     NormalizeCoil(NoCoils) = ListGetLogical( CoilList,'Normalize Coil Current',Found )
     IF(.NOT. Found ) THEN
@@ -547,9 +562,11 @@ SUBROUTINE CoilSolver( Model,Solver,dt,TransientSimulation )
 
       PotVar % Values = SolVar % Values
 
-      CALL ScalePotential()
-
+      CALL ScalePotential(Part)
     END DO
+
+    ! If we have asked for voltage to be scaled, let's do it after both halves have been computed and matched.
+    CALL ScaleVoltage()
   END DO
 
 
@@ -654,7 +671,7 @@ SUBROUTINE CoilSolver( Model,Solver,dt,TransientSimulation )
       i = ParallelReduction(i,1)
       IF(i==ParEnv % MyPe) THEN
         ! Set just one Dirichlet node.
-        ! This is always set in the 1st partition.
+        ! This is always set in the 1st active partition.
         CALL UpdateDirichletDof(Solver % Matrix, 1, 0._dp)
       END IF
     END IF
@@ -807,8 +824,10 @@ CONTAINS
      DO e=1,Active
        Element => GetActiveElement(e)
        n  = GetElementNOFNodes()
-       IF( ALL( TargetBodies /= Element % BodyId ) ) CYCLE
-       CoilIndex( Element % NodeIndexes ) = NoCoils
+       IF( ALL( TargetBodies /= Element % BodyId ) ) CYCLE       
+       IF( ANY( Perm( Element % NodeIndexes ) == 0 ) ) CYCLE
+
+       CoilIndex( Perm( Element % NodeIndexes ) ) = NoCoils
 
        IF( ASSOCIATED( CoilIndexVar ) ) THEN
          n = CoilIndexVar % Perm( Element % ElementIndex )
@@ -1118,8 +1137,9 @@ CONTAINS
       n = Element % Type % NumberOfNodes
 
       ! Study the elements belonging to the coil under study
-      IF( SelectNodes ) THEN
-        IF( ANY( CoilIndex(Indexes) /= NoCoils ) ) CYCLE
+      IF( SelectNodes ) THEN        
+        IF( ANY( Perm(Indexes) == 0 ) ) CYCLE
+        IF( ANY( CoilIndex(Perm(Indexes)) /= NoCoils ) ) CYCLE
       END IF
 
       WrongSide = .FALSE.
@@ -1240,7 +1260,7 @@ CONTAINS
       ! Study the elements belonging to the coil under study
       IF( ANY( pIndexes(1:n) == 0 ) ) CYCLE
       IF( SelectNodes ) THEN
-        IF( ANY( CoilIndex(Indexes) /= NoCoils ) ) CYCLE
+        IF( ANY( CoilIndex(pIndexes(1:n)) /= NoCoils ) ) CYCLE
       END IF
       DO i=1,n
         ! Mark a node in the coil with a unique identifier. We choose the global node index for that.
@@ -1283,9 +1303,6 @@ CONTAINS
           IF(j==0) CYCLE
           k = MeshPiece(j)
           IF(k==0) CYCLE
-          IF(SelectNodes) THEN
-!            IF(CoilIndex(Indexes(i)) /= NoCoils) CYCLE
-          END IF
           IF(GotAny) THEN
             MinIndex = MIN(MinIndex,k)
             MaxIndex = MAX(MaxIndex,k)
@@ -1305,9 +1322,6 @@ CONTAINS
           IF(j==0) CYCLE
           k = MeshPiece(j)
           IF(k==0) CYCLE
-          IF(SelectNodes) THEN
-!            IF(CoilIndex(Indexes(i)) /= NoCoils) CYCLE
-          END IF
           MeshPiece(j) = MaxIndex
         END DO
       END DO
@@ -1940,18 +1954,19 @@ CONTAINS
 ! Scale the potential such that the total current is the desired one.
 ! The scaling uses the feature where the nodal current is computed from
 ! r=Ax-b where the components of r are the nodal currents corresponding to
-! the enforces Dirichlet conditions.
+! the enforced Dirichlet conditions.
 !-----------------------------------------------------------------------------
-  SUBROUTINE ScalePotential()
-
+  SUBROUTINE ScalePotential(Part)
+    INTEGER :: Part
+    
     REAL(KIND=dp) :: InitialCurrent,possum, negsum, sumerr
     INTEGER :: i,j,k,Coil,nsize,posi,negi, sgn
     LOGICAL :: DoIt, Fail
-
+    
     CALL Info(Caller,'Performing scaling of potential for desired current for '//I2S(NoCoils)//' coil',Level=30)
 
-    nsize = SIZE( LoadVar % Perm )
     Fail = .FALSE.
+    nsize = SIZE( Perm )
 
     DO Coil = 1, NoCoils
       IF( NoCoils > 1 ) THEN
@@ -1967,7 +1982,7 @@ CONTAINS
       negi = 0
 
       DO i=1,nsize
-        j = LoadVar % Perm(i)
+        j = Perm(i)
         IF( j == 0 ) CYCLE
 
         IF( ParEnv % PEs > 1 ) THEN
@@ -1976,7 +1991,7 @@ CONTAINS
         END IF
 
         IF( NoCoils > 1 ) THEN
-          IF( CoilIndex(i) /= Coil ) CYCLE
+          IF( CoilIndex(j) /= Coil ) CYCLE
         END IF
 
         ! Note that the narrow part of the gap is omitted and here only
@@ -2038,7 +2053,15 @@ CONTAINS
           //I2S(Coil)//':',InitialCurrent
       CALL Info(Caller,Message,Level=5)
 
-
+      IF( GotVoltage(Coil) ) THEN
+        IF( Part == 1 ) THEN
+          ! If we set the voltage, we need to ensure that the two parts first have
+          ! exactly the same current. Set the current of the first part to be the target.
+          DesiredCoilCurrent(Coil) = InitialCurrent
+          CYCLE
+        END IF
+      END IF
+        
       ! Scale the potential such that the current is as desired
       ! The current scales linearly with the potential.
       Coeff = DesiredCoilCurrent(Coil) / InitialCurrent
@@ -2050,9 +2073,9 @@ CONTAINS
         PotVar % Values = Coeff * PotVar % Values
       ELSE
         DO i=1,nsize
-          IF( CoilIndex(i) == Coil ) THEN
-            j = PotVar % Perm(i)
-            IF( j == 0 ) CYCLE
+          j = Perm(i)
+          IF( j == 0 ) CYCLE
+          IF( CoilIndex(j) == Coil ) THEN
             PotVar % Values( j ) = Coeff * PotVar % Values( j )
           END IF
         END DO
@@ -2069,6 +2092,124 @@ CONTAINS
   END SUBROUTINE ScalePotential
 
 
+
+
+  ! Scale the potential such that the full potential is the desired one also for closed loops.
+  !-----------------------------------------------------------------------------
+  SUBROUTINE ScaleVoltage()
+
+    REAL(KIND=dp) :: possum, negsum, mins, maxs, potA, potB, dpot
+    INTEGER :: j, Coil, posi, negi, elem
+
+    
+    CALL Info(Caller,'Performing scaling of potential for desired voltage',Level=20)
+
+    DO Coil = 1, NoCoils
+      IF(.NOT. GotVoltage(Coil)) CYCLE
+      
+      IF( NoCoils > 1 ) THEN
+        CALL Info(Caller,'Scaling coil number: '//I2S(Coil))
+      END IF
+
+      IF(.NOT. ASSOCIATED(PotSelect)) THEN
+        ! This is the simple case when coil is closed.
+        ! We used potential difference of one to set the field up, now just multiply it. 
+        Coeff = DesiredCoilVoltage(Coil)
+        GOTO 10
+      END IF
+      
+      ! Evaluate the positive and negative currents
+      ! As the total current vanishes these should be roughly the same
+      ! but with different signs.
+      possum = 0.0_dp
+      negsum = 0.0_dp
+      posi = 0
+      negi = 0
+
+      Active = GetNOFActive()
+      DO elem=1,Active
+        Element => GetActiveElement(elem)
+        n  = GetElementNOFNodes()
+
+        IF( NoCoils > 1 ) THEN
+          IF( ANY( Perm( Element % NodeIndexes ) == 0 ) ) CYCLE
+          IF( ANY( CoilIndex( Perm ( Element % NodeIndexes ) ) /= Coil ) ) CYCLE
+        END IF
+        
+        ! The two potential fields are shared where there is a sign change
+        mins = MINVAL( PotSelect % Values( PotSelect % Perm(Element % NodeIndexes)) )
+        maxs = MAXVAL( PotSelect % Values( PotSelect % Perm(Element % NodeIndexes)) )       
+        IF(mins*maxs >= 0.0_dp) CYCLE
+
+        ! We could perhaps use weight by volume to find the voltage jump, but
+        ! for simplicity we just take one observation from each element that lies on the interface.
+        potA = SUM( PotVarA % Values( Perm( Element % NodeIndexes ) ) ) / n
+        potB = SUM( PotVarB % Values( Perm( Element % NodeIndexes ) ) ) / n
+        dpot = potA - potB
+
+        IF(dpot > 0 ) THEN
+          possum = possum + dpot 
+          posi = posi + 1
+        ELSE 
+          negsum = negsum + dpot 
+          negi = negi + 1
+        END IF
+      END DO
+      
+      IF( ParEnv % PEs > 1 ) THEN
+        possum = ParallelReduction( possum )
+        negsum = ParallelReduction( negsum )
+        posi = ParallelReduction( posi )
+        negi = ParallelReduction( negi )
+      END IF
+      
+      IF( posi == 0 ) THEN
+        CALL Fatal(Caller,'No positive potential differences in coil '//I2S(Coil)//'!')
+      END IF
+      IF( negi == 0 ) THEN
+        CALL Fatal(Caller,'No negative potential differences in coil '//I2S(Coil)//'!')
+      END IF
+
+      CALL Info(Caller,'Positive dVoltage hits: '//I2S(posi),Level=12)
+      CALL Info(Caller,'Negative dVoltage hits: '//I2S(negi),Level=12)
+      
+      ! Take average of both negative and positive dVoltage, and their absolute sum is the current voltage. 
+      possum = possum / posi
+      negsum = negsum / negi
+
+      WRITE (Message,'(A,ES12.4)') 'Positive coil difference:',possum
+      CALL Info(Caller,Message,Level=12)
+
+      WRITE (Message,'(A,ES12.4)') 'Negative coil difference:',negsum
+      CALL Info(Caller,Message,Level=12)
+
+      ! Scale the potential such that the real voltage becomes the desired voltage.
+      IF( possum - negsum <= EPSILON( possum ) ) THEN
+        CALL Fatal(Caller,'Potential difference of coil '//I2S(Coil)//' is too small for scaling!')
+      END IF
+      Coeff = DesiredCoilVoltage(Coil) / (possum - negsum)
+
+10    WRITE( Message,'(A,ES12.4)') 'Coil voltage '//I2S(Coil)//' multiplier:',Coeff
+      CALL Info(Caller,Message,Level=5)
+
+      ! Finally, multiply the potentials of this coil           
+      DO j=1,SIZE(PotVarA % Values) 
+        IF( NoCoils > 1 ) THEN
+          IF( CoilIndex(j) /= Coil ) CYCLE
+        END IF
+        PotVarA % Values( j ) = Coeff * PotVarA % Values( j )
+        IF(ASSOCIATED(PotVarB) ) THEN
+          PotVarB % Values( j ) = Coeff * PotVarB % Values( j )
+        END IF
+      END DO
+    END DO
+
+    CALL Info(Caller,'Scaling of voltage finished',Level=20)
+
+  END SUBROUTINE ScaleVoltage
+  
+
+  
 
 ! Normalize the current density to a given length
 ! When using this feature the potential can no longer be used
@@ -2128,7 +2269,8 @@ CONTAINS
           nd = GetElementNOFDOFs()
 
           IF( NoCoils > 1 ) THEN
-            IF( ANY( CoilIndex( Element % NodeIndexes ) /= Coil ) ) CYCLE
+            IF( ANY( Perm( Element % NodeIndexes ) == 0 ) ) CYCLE
+            IF( ANY( CoilIndex( Perm ( Element % NodeIndexes ) ) /= Coil ) ) CYCLE
           END IF
 
           CALL GetElementNodes( Nodes )
@@ -2180,11 +2322,13 @@ CONTAINS
       IF( ASSOCIATED( FluxVar ) ) THEN
         ! Now perform the normalization of the nodal field
         DO i = 1, Solver % Mesh % NumberOfNodes
-          IF( NoCoils > 1 ) THEN
-            IF( CoilIndex(i) /= Coil ) CYCLE
-          END IF
           j = FluxVar % Perm(i)
           IF( j == 0 ) CYCLE
+          IF( NoCoils > 1 ) THEN
+            ! CoilIndex follows the permutation of the solver, not that of FluxVar.
+            IF( Perm(i) == 0 ) CYCLE
+            IF( CoilIndex(Perm(i)) /= Coil ) CYCLE
+          END IF
 
           LocalCurr(1:dim) = FluxVar % Values( dim*(j-1)+1: dim*(j-1)+dim )
 
@@ -2209,10 +2353,12 @@ CONTAINS
         DO elem=1,Active
           Element => GetActiveElement(elem)
           n  = GetElementNOFNodes()
-          IF( NoCoils > 1 ) THEN
-            IF( ANY( CoilIndex( Element % NodeIndexes ) /= Coil ) ) CYCLE
-          END IF
 
+          IF( NoCoils > 1 ) THEN
+            IF(ANY(Perm(Element % NodeIndexes) == 0) ) CYCLE          
+            IF( ANY( CoilIndex(Perm(Element % NodeIndexes)) /= Coil ) ) CYCLE
+          END IF
+                      
           DO i=1,n
             j = FluxVarE % Perm( Element % DGIndexes(i) )
             IF( j == 0 ) CYCLE

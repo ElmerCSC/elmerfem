@@ -52,6 +52,9 @@ MODULE ParticleUtils
   USE MeshBasics, ONLY : FindMeshEdges
   USE GeneralUtils
   USE SaveUtils
+  USE SParIterComm, ONLY : MeshNeighbours
+  USE ParallelUtils, ONLY : ParallelSumNodalVector
+!$ USE omp_lib
 
   IMPLICIT NONE
 
@@ -79,20 +82,15 @@ MODULE ParticleUtils
     INTEGER, POINTER :: Partition(:) => NULL()
     INTEGER, POINTER :: Group(:) => NULL()
 
-    ! Data structure for the particle-particle interaction
-    INTEGER :: MaxClosestParticles
-    LOGICAL :: NeighbourTable = .FALSE.
-    INTEGER, POINTER :: ClosestNode(:) => NULL()
-    INTEGER, POINTER :: ClosestParticle(:) => NULL()
-    INTEGER, POINTER :: NoClosestParticle(:) => NULL()
-    INTEGER, POINTER :: CumClosestParticle(:) => NULL()
-
     ! Mark the internal elements without any interface nodes
     LOGICAL, POINTER :: InternalElements(:) => NULL()
 
     ! Local and global bounding boxes
     REAL(KIND=dp) :: LocalMinCoord(3), LocalMaxCoord(3)
     REAL(KIND=dp) :: GlobalMinCoord(3), GlobalMaxCoord(3)
+
+    ! Length of the period in each direction, zero if not periodic
+    REAL(KIND=dp) :: PeriodicLength(3) = 0.0_dp
 
   END TYPE Particle_t
 
@@ -116,9 +114,144 @@ MODULE ParticleUtils
 
   TYPE(Particle_t), TARGET, SAVE :: GlobalParticles
 
+  ! Regular grid for the search of the interacting particles, set in CreateNeighbourList.
+  ! The particles in cell i are Particle(First(i):First(i+1)-1).
+  TYPE, PRIVATE :: NeighbourGrid_t
+    REAL(KIND=dp) :: Range = 0.0_dp, MinCoord(3) = 0.0_dp, Size(3) = 1.0_dp
+    INTEGER :: n(3) = 1
+    INTEGER, ALLOCATABLE :: First(:), Particle(:)
+    REAL(KIND=dp), ALLOCATABLE :: Coord(:,:)
+  END TYPE NeighbourGrid_t
+  TYPE(NeighbourGrid_t), PRIVATE, SAVE :: Grid
+
+  ! Settings of the particle search, set in InitParticleMarch and only read after that.
+  TYPE, PRIVATE :: MarchSettings_t
+    LOGICAL :: Initialized = .FALSE., StopAtFace = .FALSE., Robust = .TRUE.
+    INTEGER :: MaxTrials = 0, DebugNo = 0, DebugPart = 0
+    REAL(KIND=dp) :: Eps = 1.0d-8
+    INTEGER, ALLOCATABLE :: BCType(:)
+  END TYPE MarchSettings_t
+  TYPE(MarchSettings_t), PRIVATE, SAVE :: March
+
+  INTEGER, PARAMETER, PRIVATE :: BC_NONE = 0, BC_OUTLET = 1, BC_WALL = 2, &
+      BC_REFLECT = 3, BC_TANGENT = 4, BC_INTERACT = 5
+
+  ! Element nodes for each thread. Not THREADPRIVATE since its allocatable components are
+  ! shared in Windows (GCC/emutls bug, see DefUtils). Indexed by the thread number, and
+  ! allocated only outside parallel regions.
+  INTEGER, PARAMETER, PRIVATE :: NODES_INFO = 1, NODES_MARCH = 2, NODES_FACE = 3, &
+      NODES_INSIDE = 4, NODES_ENTRY = 5, NODES_PATH = 6
+  TYPE, PRIVATE :: ThreadNodes_t
+    TYPE(Nodes_t) :: Nodes(6)
+    INTEGER :: Pad(32) = 0   ! keep the threads on different cache lines
+  END TYPE ThreadNodes_t
+  TYPE(ThreadNodes_t), ALLOCATABLE, TARGET, PRIVATE, SAVE :: ThreadNodes(:)
+
 
 
 CONTAINS
+
+
+  !> Is this partition the owner of the node?
+  !--------------------------------------------------------------------------
+  FUNCTION IsOwnedNode( Mesh, node ) RESULT ( Owned )
+    TYPE(Mesh_t) :: Mesh
+    INTEGER :: node
+    LOGICAL :: Owned
+
+    Owned = .TRUE.
+    IF( ParEnv % PEs == 1 ) RETURN
+    IF( .NOT. ASSOCIATED( Mesh % ParallelInfo % NeighbourList ) ) RETURN
+    Owned = ( Mesh % ParallelInfo % NeighbourList(node) % Neighbours(1) == ParEnv % MyPe )
+  END FUNCTION IsOwnedNode
+
+
+  !> Sum of the values over the nodes that are owned by the partitions.
+  !--------------------------------------------------------------------------
+  FUNCTION SumOwnedNodes( Mesh, x, Perm ) RESULT ( s )
+    TYPE(Mesh_t) :: Mesh
+    REAL(KIND=dp) :: x(:), s
+    INTEGER, POINTER :: Perm(:)
+    INTEGER :: i,j
+
+    s = 0.0_dp
+    DO i=1,Mesh % NumberOfNodes
+      j = i
+      IF( ASSOCIATED( Perm ) ) j = Perm(i)
+      IF( j == 0 ) CYCLE
+      IF( IsOwnedNode( Mesh, i ) ) s = s + x(j)
+    END DO
+    s = ParallelReduction( s )
+  END FUNCTION SumOwnedNodes
+
+
+  !> Sum up the contributions of the partitions at the shared nodes. As a result each
+  !> partition has the full value. All partitions take part in this independent of the
+  !> parallel environment of the solver, which may be missing if there is no matrix.
+  !--------------------------------------------------------------------------
+  SUBROUTINE SumSharedNodes( Mesh, x, Perm )
+    TYPE(Mesh_t) :: Mesh
+    REAL(KIND=dp) :: x(:)
+    INTEGER, POINTER :: Perm(:)
+
+    TYPE(ParEnv_t) :: SaveParEnv
+    INTEGER, POINTER :: NodePerm(:)
+    INTEGER :: i
+
+    IF( ParEnv % PEs == 1 ) RETURN
+    IF( .NOT. ASSOCIATED( Mesh % ParallelInfo % NeighbourList ) ) RETURN
+
+    ALLOCATE( NodePerm( SIZE( Mesh % ParallelInfo % NeighbourList ) ) )
+    NodePerm = 0
+    DO i=1,Mesh % NumberOfNodes
+      NodePerm(i) = i
+      IF( ASSOCIATED( Perm ) ) NodePerm(i) = Perm(i)
+    END DO
+
+    SaveParEnv = ParEnv
+    ParEnv % ActiveComm = ELMER_COMM_WORLD
+    ALLOCATE( ParEnv % Active(ParEnv % PEs), ParEnv % IsNeighbour(ParEnv % PEs) )
+    ParEnv % Active = .TRUE.
+    ParEnv % NumOfNeighbours = MeshNeighbours( Mesh, ParEnv % IsNeighbour )
+
+    CALL ParallelSumNodalVector( Mesh, x, NodePerm )
+
+    DEALLOCATE( ParEnv % Active, ParEnv % IsNeighbour )
+    ParEnv = SaveParEnv
+    DEALLOCATE( NodePerm )
+  END SUBROUTINE SumSharedNodes
+
+
+  !> Allocate the work space for each thread. This must be called before
+  !> any parallel region where the particles are treated.
+  !--------------------------------------------------------------------------
+  SUBROUTINE InitParticleThreads()
+    INTEGER :: n
+
+    n = 1
+!$  IF( omp_in_parallel() ) RETURN
+!$  n = omp_get_max_threads()
+
+    IF( ALLOCATED( ThreadNodes ) ) THEN
+      IF( SIZE( ThreadNodes ) >= n ) RETURN
+      DEALLOCATE( ThreadNodes )
+    END IF
+    ALLOCATE( ThreadNodes(n) )
+  END SUBROUTINE InitParticleThreads
+
+
+  !> Work space for element nodes of the current thread.
+  !--------------------------------------------------------------------------
+  FUNCTION GetThreadNodes( Purpose ) RESULT ( Nodes )
+    INTEGER :: Purpose
+    TYPE(Nodes_t), POINTER :: Nodes
+    INTEGER :: i
+
+    IF( .NOT. ALLOCATED( ThreadNodes ) ) CALL InitParticleThreads()
+    i = 1
+!$  i = omp_get_thread_num() + 1
+    Nodes => ThreadNodes(i) % Nodes(Purpose)
+  END FUNCTION GetThreadNodes
 
 
 !----------------------------------------------------------------------------
@@ -314,7 +447,7 @@ CONTAINS
   !------------------------------------------------------------------
   SUBROUTINE AddParticleCoord(Particles,No,Coord)
     TYPE(Particle_t), POINTER :: Particles
-    INTEGER :: No, DerOrder
+    INTEGER :: No
     REAL(KIND=dp) :: Coord(3)
     INTEGER :: dim
     dim = Particles % dim
@@ -326,7 +459,7 @@ CONTAINS
   !-------------------------------------------------------------------
   SUBROUTINE AddParticleVelo(Particles,No,Coord)
     TYPE(Particle_t), POINTER :: Particles
-    INTEGER :: No, DerOrder
+    INTEGER :: No
     REAL(KIND=dp) :: Coord(3)
     INTEGER :: dim
     dim = Particles % dim
@@ -338,7 +471,7 @@ CONTAINS
   !-------------------------------------------------------------------
    SUBROUTINE AddParticleForce(Particles,No,Force)
     TYPE(Particle_t), POINTER :: Particles
-    INTEGER :: No, DerOrder
+    INTEGER :: No
     REAL(KIND=dp) :: Force(3)
     INTEGER :: dim
     dim = Particles % dim
@@ -566,7 +699,7 @@ CONTAINS
 
     TYPE(Mesh_t), POINTER :: Mesh
     REAL(KIND=dp) :: MinCoord(3), MaxCoord(3), s(3)
-    INTEGER :: ierr
+    INTEGER :: i, j, ierr, NoPeriodic, PeriodicDir(3)
 
     Mesh => GetMesh()
     IF( .NOT. ASSOCIATED( Mesh ) ) THEN
@@ -615,6 +748,14 @@ CONTAINS
     Particles % GlobalMinCoord = MinCoord
     Particles % GlobalMaxCoord = MaxCoord
 
+    ! The period is needed already before the particles are moved for the first time
+    CALL GetPeriodicDirections( PeriodicDir, NoPeriodic )
+    Particles % PeriodicLength = 0.0_dp
+    DO i=1,NoPeriodic
+      j = PeriodicDir(i)
+      Particles % PeriodicLength(j) = MaxCoord(j) - MinCoord(j)
+    END DO
+
     ! Create list of faces / edges
     !-------------------------------------------------------------------------
     Mesh => GetMesh()
@@ -631,6 +772,31 @@ CONTAINS
   END SUBROUTINE SetParticlePreliminaries
 
 
+  !> Directions in which the bounding box is periodic for the particles.
+  !---------------------------------------------------------
+  SUBROUTINE GetPeriodicDirections( PeriodicDir, NoPeriodic )
+    INTEGER :: PeriodicDir(3), NoPeriodic
+
+    TYPE(ValueList_t), POINTER :: Params
+    INTEGER, POINTER :: TmpInteger(:)
+    INTEGER :: i
+    LOGICAL :: Found
+
+    Params => ListGetSolverParams()
+    NoPeriodic = 0
+    PeriodicDir = 0
+
+    TmpInteger => ListGetIntegerArray( Params,'Box Periodic Directions',Found )
+    IF( Found ) THEN
+      NoPeriodic = SIZE( TmpInteger )
+      PeriodicDir(1:NoPeriodic) = TmpInteger(1:NoPeriodic)
+    ELSE IF( ListGetLogical( Params,'Box Particle Periodic',Found) ) THEN
+      NoPeriodic = CurrentModel % Solver % Mesh % MeshDim
+      PeriodicDir(1:NoPeriodic) = [ (i,i=1,NoPeriodic) ]
+    END IF
+  END SUBROUTINE GetPeriodicDirections
+
+
   !---------------------------------------------------------
   !> Subroutine allocate particles before launching them.
   !---------------------------------------------------------
@@ -642,7 +808,7 @@ CONTAINS
     REAL(KIND=dp), POINTER :: Velocity(:,:), Force(:,:), &
         Coordinate(:,:), PrevCoordinate(:,:), PrevVelocity(:,:)
     INTEGER, POINTER :: Status(:), ElementIndex(:), FaceIndex(:), NodeIndex(:), &
-                 Closest(:),Partition(:),Group(:)
+                 Partition(:),Group(:)
     INTEGER :: PrevNoParticles, dofs, No, n, dim, TimeOrder, n1, n2, AllocParticles
     INTEGER, ALLOCATABLE :: Perm(:)
 
@@ -656,7 +822,7 @@ CONTAINS
     AllocParticles = NoParticles
     IF( PrevNoParticles > 0 ) THEN
       ! In parallel have a small buffer so that we are not next step here again!
-      IF( ParEnv % PEs > 0 ) THEN
+      IF( ParEnv % PEs > 1 ) THEN
         AllocParticles = 1.02d0 * AllocParticles
       END IF
     END IF
@@ -694,11 +860,6 @@ CONTAINS
 
     IF( ASSOCIATED( PrevVelocity ) ) THEN
       ALLOCATE( Particles % PrevVelocity(AllocParticles,dofs) )
-    END IF
-
-    IF( Particles % NeighbourTable ) THEN
-      Closest => Particles % ClosestNode
-      ALLOCATE( Particles % ClosestNode(AllocParticles) )
     END IF
 
     IF( Particles % NumberOfGroups > 0 ) THEN
@@ -751,8 +912,6 @@ CONTAINS
 
       IF( ASSOCIATED( PrevVelocity ) ) &
         Particles % PrevVelocity(n1:n2,:) = PrevVelocity(Perm(n1:n2),:)
-      IF( Particles % NeighbourTable ) &
-          Particles % ClosestNode(n1:n2) = Closest(Perm(n1:n2))
       IF ( ASSOCIATED(NodeIndex) ) &
           Particles % NodeIndex(n1:n2) = NodeIndex(Perm(n1:n2))
       IF ( ASSOCIATED(Partition) ) &
@@ -769,9 +928,21 @@ CONTAINS
       DEALLOCATE( Status, FaceIndex, ElementIndex )
 
       IF( ASSOCIATED( PrevVelocity ) ) DEALLOCATE( PrevVelocity )
-      IF( Particles % NeighbourTable ) DEALLOCATE(Closest)
       IF ( ASSOCIATED(NodeIndex) ) DEALLOCATE(NodeIndex)
       IF ( ASSOCIATED(Partition) ) DEALLOCATE(Partition)
+      IF( ASSOCIATED( Group ) ) DEALLOCATE( Group )
+    ELSE
+      ! No particles to be copied but the old (empty) storage may still exist
+      IF( ASSOCIATED( Coordinate ) ) DEALLOCATE( Coordinate )
+      IF( ASSOCIATED( Velocity ) ) DEALLOCATE( Velocity )
+      IF( ASSOCIATED( Force ) ) DEALLOCATE( Force )
+      IF( ASSOCIATED( PrevCoordinate ) ) DEALLOCATE( PrevCoordinate )
+      IF( ASSOCIATED( Status ) ) DEALLOCATE( Status )
+      IF( ASSOCIATED( FaceIndex ) ) DEALLOCATE( FaceIndex )
+      IF( ASSOCIATED( ElementIndex ) ) DEALLOCATE( ElementIndex )
+      IF( ASSOCIATED( PrevVelocity ) ) DEALLOCATE( PrevVelocity )
+      IF( ASSOCIATED( NodeIndex ) ) DEALLOCATE( NodeIndex )
+      IF( ASSOCIATED( Partition ) ) DEALLOCATE( Partition )
       IF( ASSOCIATED( Group ) ) DEALLOCATE( Group )
     END IF
 
@@ -791,9 +962,6 @@ CONTAINS
 
     IF( ASSOCIATED( Particles % PrevVelocity ) ) &
       Particles % PrevVelocity(n1:n2,:) = 0.0_dp
-
-    IF( Particles % NeighbourTable ) &
-        Particles % ClosestNode(n1:n2) = 0
 
     IF( ASSOCIATED( Particles % NodeIndex) ) &
         Particles % NodeIndex(n1:n2) = 0
@@ -848,8 +1016,12 @@ CONTAINS
         //I2S(n2),Level=12)
 
     IF(n1 == 0 ) THEN
-      CALL Info('DeleteLostParticles','No particles need to be deleted',Level=12)
-      RETURN
+      IF( n2 == PrevNoParticles ) THEN
+        CALL Info('DeleteLostParticles','No particles need to be deleted',Level=12)
+        RETURN
+      END IF
+      ! Only the last particles are lost: nothing to reorder, just cut the tail
+      n1 = n2 + 1
     ELSE
       CALL Info('DeleteLostParticles','First particle with changed permutation: '&
           //I2S(n1),Level=12)
@@ -868,8 +1040,6 @@ CONTAINS
 
     IF( ASSOCIATED( Particles % PrevVelocity ) ) &
         Particles % PrevVelocity(n1:n2,:) = Particles % PrevVelocity(Perm(n1:n2),:)
-    IF( Particles % NeighbourTable ) &
-        Particles % ClosestNode(n1:n2) = Particles % ClosestNode(Perm(n1:n2))
     IF ( ASSOCIATED(Particles % NodeIndex) ) &
         Particles % NodeIndex(n1:n2) = Particles % NodeIndex(Perm(n1:n2))
     IF ( ASSOCIATED(Particles % Partition) ) &
@@ -892,8 +1062,6 @@ CONTAINS
 
        IF( ASSOCIATED( Particles % PrevVelocity ) ) &
            Particles % PrevVelocity(n2+1:PrevNoParticles,:) = 0._dp
-       IF( Particles % NeighbourTable ) &
-         Particles % ClosestNode(n2+1:PrevNoParticles) = 0
        IF ( ASSOCIATED(Particles % NodeIndex) ) &
           Particles % NodeIndex(n2+1:PrevNoParticles) = 0
        IF ( ASSOCIATED(Particles % Partition) ) &
@@ -920,14 +1088,11 @@ CONTAINS
     TYPE(Particle_t), POINTER :: Particles
     INTEGER :: NoParticles, No, DeletedParticles, dim, CumDeleted = 0, LimDeleted
     TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Element_t), POINTER :: BoundaryElement
-    REAL(KIND=dp) :: Dist, Coord(3), Normal(3), SqrtElementMetric
     REAL(KIND=dp), POINTER :: Basis(:)
-    TYPE(Nodes_t) :: BoundaryNodes
     INTEGER :: n
-    LOGICAL :: Stat, Visited = .FALSE.
+    LOGICAL :: Visited = .FALSE.
 
-    SAVE Visited, CumDeleted, BoundaryNodes, Basis
+    SAVE Visited, CumDeleted, Basis
 
 RETURN
 
@@ -1024,7 +1189,7 @@ RETURN
     IF ( ASSOCIATED(Particles % Partition) ) &
         DEALLOCATE( Particles % Partition )
 
-    IF ( Particles % NumberOfGroups > 0 ) &
+    IF ( ASSOCIATED( Particles % Group ) ) &
         DEALLOCATE( Particles % Group )
 
     IF( ASSOCIATED( Particles % Coordinate ) ) &
@@ -1042,6 +1207,9 @@ RETURN
     IF( ASSOCIATED( Particles % UVW ) ) &
         DEALLOCATE( Particles % UVW )
 
+    IF( ASSOCIATED( Particles % InternalElements ) ) &
+        DEALLOCATE( Particles % InternalElements )
+
     Particles % NumberOfParticles = 0
     Particles % MaxNumberOfParticles = 0
 
@@ -1057,17 +1225,20 @@ RETURN
 
     TYPE(ValueList_t), POINTER :: Params
     INTEGER, POINTER :: Status(:)
-    INTEGER :: i,j,NoParticles,ReleaseCount=0,ReleaseSet
+    INTEGER :: i,j,NoParticles,NoInitial=0,NoWaiting,ReleaseSet
     REAL(KIND=dp) :: ReleaseFraction
-    LOGICAL :: Found,Visited = .FALSE.
+    LOGICAL :: Found
 
-    SAVE Visited, ReleaseCount
+    SAVE NoInitial
 
     ! Check whether all particles have already been released
     !-------------------------------------------------------
     NoParticles = Particles % NumberOfParticles
-    IF( ReleaseCount >= NoParticles ) RETURN
+    NoWaiting = COUNT( Particles % Status(1:NoParticles) == PARTICLE_WAITING )
+    IF( NoWaiting == 0 ) RETURN
 
+    ! None has been released yet: memorize the size of the full set
+    IF( NoWaiting == NoParticles ) NoInitial = NoParticles
 
     ! Get the size of the current release set
     !-------------------------------------------------------
@@ -1078,11 +1249,11 @@ RETURN
       IF(.NOT. Found ) THEN
         RETURN
       ELSE
-        ReleaseSet = NINT( ReleaseFraction * NoParticles )
+        ReleaseSet = NINT( ReleaseFraction * NoInitial )
       END IF
     END IF
     CALL Info('ReleaseWaitingParticles','Releasing number of particles: '&
-        //I2S(ReleaseCount),Level=10)
+        //I2S(MIN(ReleaseSet,NoWaiting)),Level=10)
 
     IF( ReleaseSet <= 0 ) RETURN
 
@@ -1097,7 +1268,6 @@ RETURN
         IF( j == ReleaseSet ) EXIT
       END IF
     END DO
-    ReleaseCount = ReleaseCount + j
 
 
   END SUBROUTINE ReleaseWaitingParticles
@@ -1183,7 +1353,9 @@ RETURN
     ExcInfo % n = 0
 
     DO i=1,Particles % NumberOfParticles
-      IF( Particles % Status(i) /= PARTICLE_WALLBOUNDARY ) CYCLE
+      IF( Particles % Status(i) /= PARTICLE_PARTBOUNDARY ) CYCLE
+      ! Particles with non-positive face index have already been received here
+      IF( Particles % FaceIndex(i) <= 0 ) CYCLE
 
       IF ( dim==2 ) THEN
         Face => Mesh % Edges(Particles % FaceIndex(i))
@@ -1267,7 +1439,7 @@ RETURN
     END DO
 
     DO i=1,NoPartitions
-      CALL MPI_BSEND( ExcInfo(i) % n, 1, MPI_INTEGER, Neigh(i), &
+      CALL ElmerBsend( ExcInfo(i) % n, 1, MPI_INTEGER, Neigh(i), &
           1000, ELMER_COMM_WORLD, ierr )
     END DO
     CALL MPI_WaitAll( NoPartitions, Requests, MPI_STATUSES_IGNORE, ierr )
@@ -1303,6 +1475,7 @@ RETURN
 
     DO i=1,Particles % NumberOfParticles
       IF( Particles % Status(i) /= PARTICLE_PARTBOUNDARY ) CYCLE
+      IF( Particles % FaceIndex(i) <= 0 ) CYCLE
 
       IF ( dim==2 ) THEN
         Face => Mesh % Edges(Particles % FaceIndex(i))
@@ -1363,6 +1536,7 @@ RETURN
     ncompInt = 0
     IF ( ASSOCIATED(Particles % NodeIndex) ) ncompInt = ncompInt + 1
     IF ( ASSOCIATED(Particles % Partition) ) ncompInt = ncompInt + 1
+    IF ( ASSOCIATED(Particles % Group) ) ncompInt = ncompInt + 1
     ! status, elementindex & closestnode are recomputed, and hence not communicated
 
     CALL Info(Caller,'Transferring real entries between particles: '&
@@ -1372,7 +1546,6 @@ RETURN
 
 
     n = 2*(n + 2*ncomp + MPI_BSEND_OVERHEAD*2*NoPartitions)
-    CALL CheckBuffer(n)
 
     CALL Info(Caller,'Size of data buffer: ' &
         //I2S(n),Level=12)
@@ -1384,7 +1557,7 @@ RETURN
       n = ExcInfo(j) % n
       IF ( n<=0 ) CYCLE
 
-      CALL MPI_BSEND( ExcInfo(j) % Gindex, n, MPI_INTEGER, Neigh(j), &
+      CALL ElmerBsend( ExcInfo(j) % Gindex, n, MPI_INTEGER, Neigh(j), &
           1001, ELMER_COMM_WORLD, ierr )
 
       ALLOCATE(Buf(dim*n*ncomp))
@@ -1443,7 +1616,7 @@ RETURN
         Var => Var % Next
       END DO
 
-      CALL MPI_BSEND( Buf, m, MPI_DOUBLE_PRECISION, &
+      CALL ElmerBsend( Buf, m, MPI_DOUBLE_PRECISION, &
           Neigh(j), 1002, ELMER_COMM_WORLD, ierr )
 
       DEALLOCATE(Buf)
@@ -1466,7 +1639,14 @@ RETURN
             BufInt(m) = Particles % Partition(ExcInfo(j) % Particles(l))
          END DO
         END IF
-        CALL MPI_BSEND( BufInt, m, MPI_INTEGER, Neigh(j), 1003, ELMER_COMM_WORLD, ierr )
+
+        IF ( ASSOCIATED(Particles % Group) ) THEN
+          DO l=1,n
+            m = m + 1
+            BufInt(m) = Particles % Group(ExcInfo(j) % Particles(l))
+          END DO
+        END IF
+        CALL ElmerBsend( BufInt, m, MPI_INTEGER, Neigh(j), 1003, ELMER_COMM_WORLD, ierr )
 
         DEALLOCATE(BufInt)
       END IF
@@ -1531,6 +1711,8 @@ RETURN
         n_part = n_part+1
         Particles % Status(n_part) = PARTICLE_PARTBOUNDARY
         Particles % ElementIndex(n_part) = Parent % ElementIndex
+        ! Negative index tells that the particle has just entered through this face
+        Particles % FaceIndex(n_part) = -k
       END DO
 
       m = n*ncomp*dim
@@ -1643,6 +1825,16 @@ RETURN
          END DO
        END IF
 
+       IF( ASSOCIATED( Particles % Group ) ) THEN
+         q = 0
+         DO l=1,n
+           m = m + 1
+           IF(Failed(l)) CYCLE
+           q = q + 1
+           Particles % Group(n_part+q) = BufInt(m)
+         END DO
+       END IF
+
        DEALLOCATE(BufInt)
       END IF
 
@@ -1672,7 +1864,7 @@ RETURN
     FUNCTION SearchElement( N, IArray, Item ) RESULT(Indx)
       IMPLICIT NONE
 
-      INTEGER :: Item, Indx, i
+      INTEGER :: Item, Indx
       INTEGER :: N
       TYPE(Element_t) :: Iarray(:)
 
@@ -1812,7 +2004,7 @@ RETURN
     !--------------------------
     DO i=1,NoPartitions
       IF( i-1 == ParEnv % MyPe ) CYCLE
-      CALL MPI_BSEND( SentParts(i), 1, MPI_INTEGER, i-1, &
+      CALL ElmerBsend( SentParts(i), 1, MPI_INTEGER, i-1, &
           1000, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -1837,7 +2029,6 @@ RETURN
         //I2S(nReceived),Level=12)
 
     n = 2*(dofs*n + MPI_BSEND_OVERHEAD*2*NoPartitions)
-    CALL CheckBuffer(n)
 
     CALL Info('ParticleAdvectParallel','Buffer size for sending and receiving: ' &
         //I2S(n),Level=14)
@@ -1879,10 +2070,10 @@ RETURN
         END IF
       END DO
 
-      CALL MPI_BSEND( SentInt, m, MPI_INTEGER, j-1, &
+      CALL ElmerBsend( SentInt, m, MPI_INTEGER, j-1, &
           1001, ELMER_COMM_WORLD, ierr )
 
-      CALL MPI_BSEND( SentReal, dofs*m, MPI_DOUBLE_PRECISION, j-1, &
+      CALL ElmerBsend( SentReal, dofs*m, MPI_DOUBLE_PRECISION, j-1, &
           1002, ELMER_COMM_WORLD, ierr )
     END DO
 
@@ -2021,7 +2212,7 @@ RETURN
     END IF
 
 
-    IF( TotParticles > Cnt ) THEN
+    IF( ParEnv % PEs > 1 ) THEN
       ! Compute parallel sums
       DO j=1,dim
         MeanCoord(j) = ParallelReduction( MeanCoord(j) )
@@ -2109,13 +2300,13 @@ RETURN
     REAL(KIND=dp) :: CharSpeed
 
     REAL(KIND=dp) :: Velo(3),Speed,SumSpeed,MaxSpeed
-    INTEGER :: i,j,Cnt,NoParticles,dim,ParallelParticles
+    INTEGER :: i, Cnt, NoParticles, dim, ParallelParticles
     REAL(KIND=dp), POINTER :: Velocity(:,:)
     INTEGER, POINTER :: Status(:)
     TYPE(ValueList_t), POINTER :: Params
     LOGICAL :: Found, UseMaxSpeed, Visited = .FALSE.
 
-    SAVE Visited, MaxSpeed
+    SAVE Visited, UseMaxSpeed
 
     IF(.NOT. Visited ) THEN
       Params => ListGetSolverParams()
@@ -2137,6 +2328,8 @@ RETURN
     CharSpeed = 0.0_dp
     Velo = 0.0_dp
     Cnt = 0
+    SumSpeed = 0.0_dp
+    MaxSpeed = 0.0_dp
 
     ! Compute characteristic speed for square since it avoids taking the sqrt
     DO i=1,NoParticles
@@ -2154,12 +2347,13 @@ RETURN
       END IF
     END DO
 
-    IF( Cnt == 0 ) RETURN
+    ! All partitions must take part in the reductions, even those without particles
+    ParallelParticles = ParallelReduction( Cnt )
+    IF( ParallelParticles == 0 ) RETURN
 
     IF( UseMaxSpeed ) THEN
       CharSpeed = ParallelReduction( MaxSpeed, 2 )
     ELSE
-      ParallelParticles = ParallelReduction( Cnt )
       CharSpeed = ParallelReduction( SumSpeed ) / ParallelParticles
     END IF
     CharSpeed = SQRT( CharSpeed )
@@ -2180,7 +2374,6 @@ RETURN
   FUNCTION CharacteristicElementSize( Particles, No ) RESULT ( ElementSize )
 
     TYPE(Particle_t), POINTER :: Particles
-    REAL(KIND=dp) :: CharTime
     INTEGER, OPTIONAL :: No
 
     REAL(KIND=dp) :: ElementSize, u, v, w, DetJ, h0, h
@@ -2261,10 +2454,14 @@ RETURN
       IF( .NOT. ConstantDt ) SizeValues(t) = h
     END DO
 
-    ElementSizeMin = ParallelReduction( ElementSizeMin, 1 )
-    ElementSizeMax = ParallelReduction( ElementSizeMax, 2 )
-    ElementSizeAve = ParallelReduction( ElementSizeAve )
-    NoElems = ParallelReduction( NoElems )
+    ! When called for one particle this is not a collective operation, as some
+    ! partition may be without particles. Then only the local sizes are needed.
+    IF( ConstantDt ) THEN
+      ElementSizeMin = ParallelReduction( ElementSizeMin, 1 )
+      ElementSizeMax = ParallelReduction( ElementSizeMax, 2 )
+      ElementSizeAve = ParallelReduction( ElementSizeAve )
+      NoElems = ParallelReduction( NoElems )
+    END IF
 
     ElementSizeAve = ElementSizeAve / NoElems
 
@@ -2288,7 +2485,12 @@ RETURN
     IF(ConstantDt) THEN
        ElementSize =  h0
     ELSE
-      ElementSize =  SizeValues(No)
+      i = Particles % ElementIndex(No)
+      IF( i > 0 ) THEN
+        ElementSize = SizeValues(i)
+      ELSE
+        ElementSize = 0.0_dp
+      END IF
     END IF
 
     Visited = .TRUE.
@@ -2460,7 +2662,10 @@ RETURN
     CHARACTER(:), ALLOCATABLE :: InitMethod
     INTEGER :: i,j,k,l,n,vdofs,nonodes, InitStatus, TotParticles, No
     INTEGER, POINTER :: MaskPerm(:), InvPerm(:), NodeIndexes(:)
-    LOGICAL :: Found, GotIt, GotMask, RequirePositivity, GotWeight
+    INTEGER, ALLOCATABLE :: InitIndex(:)
+    INTEGER :: ElemPerm(CurrentModel % Solver % Mesh % MaxElementNodes)
+    CHARACTER(LEN=MAX_NAME_LEN) :: CoordInitMethod
+    LOGICAL :: GotIt, GotMask, RequirePositivity, GotWeight
     REAL(KIND=dp), POINTER :: InitialValues(:,:)
     REAL(KIND=dp) :: mass,boltz,temp,coeff,eps,frac,meanval
     REAL(KIND=dp) :: MinCoord(3), MaxCoord(3), Diam, DetJ, MinDetJ, MaxDetJ, &
@@ -2468,10 +2673,9 @@ RETURN
     REAL(KIND=dp), POINTER :: MaskVal(:)
     REAL(KIND=dp), ALLOCATABLE :: Weight(:)
     INTEGER :: nx,ny,nz,nmax,ix,iy,iz,ind
-    LOGICAL :: CheckForSize, Parallel, SaveParticleOrigin, AdvectorMode
+    LOGICAL :: CheckForSize, Parallel, SaveParticleOrigin, AdvectorMode, SameInAllPartitions
     LOGICAL, POINTER :: DoneParticle(:)
     CHARACTER(:), ALLOCATABLE :: VariableName
-    CHARACTER(LEN=MAX_NAME_LEN) :: AdvName
 
     CHARACTER(*), PARAMETER :: Caller = 'InitializeParticles'
 
@@ -2557,6 +2761,9 @@ RETURN
     ! Create the mask before deciding on the number which may be relative
     !-------------------------------------------------------------------------
     GotMask = .FALSE.
+    InvPerm => NULL()
+    nonodes = Mesh % NumberOfNodes
+    noelements = Mesh % NumberOfBulkElements
     VariableName = ListGetString( Params,'Initialization Condition Variable',GotIt )
     IF(GotIt) THEN
       RequirePositivity = .TRUE.
@@ -2583,7 +2790,10 @@ RETURN
         InvPerm => NULL()
       ELSE
         GotMask = .TRUE.
-        IF( InitMethod == 'nodal') THEN
+        IF( SEQL(InitMethod,'nodal') ) THEN
+          IF( MaskVar % TYPE /= Variable_on_nodes ) THEN
+            CALL Fatal(Caller,'Nodal initialization needs a nodal mask variable: '//TRIM(VariableName))
+          END IF
           ALLOCATE( InvPerm(SIZE(MaskPerm)) )
           InvPerm = 0
           j = 0
@@ -2600,7 +2810,7 @@ RETURN
 
           CALL Info(Caller,'Total nodes '//I2S(Mesh % NumberOfNodes)//&
               ' and masked nodes '//I2S(nonodes),Level=10)
-        ELSE IF( InitMethod == 'elemental') THEN
+        ELSE IF( SEQL(InitMethod,'elemental') ) THEN
           ALLOCATE( InvPerm( MAX( Mesh % NumberOfBulkElements, Mesh % NumberOfBoundaryElements ) ) )
           InvPerm = 0
 
@@ -2610,14 +2820,15 @@ RETURN
             NodeIndexes =>  Element % NodeIndexes
             n = Element % TYPE % NumberOfNodes
 
-            IF( i == Mesh % NumberOfBulkElements ) THEN
+            IF( i == Mesh % NumberOfBulkElements + 1 ) THEN
               IF( j > 0 ) EXIT
             END IF
 
-            IF( ANY( MaskPerm( NodeIndexes ) == 0 ) ) CYCLE
+            CALL GetFieldIndexes( MaskVar, Element, ElemPerm )
+            IF( ANY( ElemPerm(1:n) == 0 ) ) CYCLE
 
             IF( RequirePositivity ) THEN
-              meanval = SUM( MaskVal( MaskPerm( NodeIndexes ) ) )
+              meanval = SUM( MaskVal( ElemPerm(1:n) ) )
               IF( meanval < 0.0_dp ) CYCLE
             END IF
 
@@ -2631,9 +2842,6 @@ RETURN
               ' and masked elements '//I2S(noelements),Level=10)
         END IF
       END IF
-    ELSE
-      nonodes = Mesh % NumberOfNodes
-      noelements = Mesh % NumberOfBulkElements
     END IF
 
     GotWeight = ListCheckPresentAnyBodyForce(CurrentModel, &
@@ -2734,6 +2942,12 @@ RETURN
       END IF
     END IF
 
+    ! There may be nothing left after masking
+    IF( .NOT. AdvectorMode ) THEN
+      IF( SEQL(InitMethod,'nodal') .AND. nonodes == 0 ) NewParticles = 0
+      IF( SEQL(InitMethod,'elemental') .AND. noelements == 0 ) NewParticles = 0
+    END IF
+
     IF( ParEnv% PEs == 1 ) THEN
       TotParticles = NewParticles
     ELSE
@@ -2749,8 +2963,16 @@ RETURN
 
     !------------------------------------------------------------------------
     ! If there are no particles in this partition, nothing to do
+    ! except for the data structures that all partitions must agree on when
+    ! particles are exchanged.
     !-------------------------------------------------------------------------
-    IF( NewParticles == 0 ) RETURN
+    IF( NewParticles == 0 ) THEN
+      CALL AllocateParticles( Particles, 1 )
+      IF( .NOT. PRESENT( AppendParticles ) ) Particles % NumberOfParticles = 0
+      CALL AllocateParticleOrigin()
+      CALL InitializePathIntegrals()
+      RETURN
+    END IF
 
     !------------------------------------------------------------------------
     ! Interval of particles
@@ -2768,20 +2990,7 @@ RETURN
     !-------------------------------------------------------------------------
     CALL AllocateParticles( Particles, LastParticle )
 
-    IF( SaveParticleOrigin ) THEN
-      IF(.NOT. ASSOCIATED( Particles % NodeIndex ) ) THEN
-        ALLOCATE( Particles % NodeIndex( NewParticles ) )
-        Particles % NodeIndex = 0
-      END IF
-
-      IF( Parallel ) THEN
-        IF(.NOT. ASSOCIATED( Particles % Partition ) ) THEN
-          ALLOCATE( Particles % Partition( NewParticles ) )
-        END IF
-        Particles % Partition = ParEnv % MyPe + 1
-      END IF
-    END IF
-
+    CALL AllocateParticleOrigin()
 
     IF( Particles % NumberOfGroups > 0 ) THEN
       IF( .NOT. PRESENT( Group ) ) THEN
@@ -2796,16 +3005,19 @@ RETURN
     Coordinate => Particles % Coordinate
 
 
+    SameInAllPartitions = .FALSE.
+
     SELECT CASE ( InitMethod )
 
     CASE ('nodal ordered')
       CALL Info(Caller,'Initializing particles evenly among nodes',Level=10)
 
-      Particles % NumberOfParticles = NewParticles
+      ALLOCATE( InitIndex(NewParticles) )
       DO i=1,NewParticles
         k = Offset + i
-        j = (nonodes-1)*(i-1)/(NewParticles-1)+1
+        j = EvenIndex(i,NewParticles,nonodes)
         IF( GotMask ) j = InvPerm(j)
+        InitIndex(i) = j
         Coordinate(k,1) = Mesh % Nodes % x(j)
         Coordinate(k,2) = Mesh % Nodes % y(j)
         IF( dim == 3 ) Coordinate(k,3) = Mesh % Nodes % z(j)
@@ -2815,7 +3027,7 @@ RETURN
       CALL Info(Caller,&
           'Initializing particles randomly within elements',Level=10)
 
-      Particles % NumberOfParticles = NewParticles
+      ALLOCATE( InitIndex(NewParticles) )
 
       MaxDetJ = 0.0_dp
       MinDetJ = HUGE( MinDetJ )
@@ -2870,9 +3082,11 @@ RETURN
         CALL Info(Caller,Message,Level=8)
       END IF
 
-      IF( MaxWeight < 0.0 ) THEN
+      IF( GotWeight .AND. MaxWeight <= 0.0_dp ) THEN
         CALL Info(Caller,'No positive weight!')
-        RETURN
+        NewParticles = 0
+        LastParticle = Offset
+        Particles % NumberOfParticles = LastParticle
       END IF
 
       ! If all elements are of same size then no need to check for size
@@ -2883,7 +3097,7 @@ RETURN
       END IF
 
       i = 0
-      DO WHILE(.TRUE.)
+      DO WHILE( NewParticles > 0 )
 
         j = CEILING( NoElements * EvenRandom() )
         IF( GotMask ) j = InvPerm(j)
@@ -2928,6 +3142,7 @@ RETURN
         i = i + 1
         k = Offset + i
         Coordinate(k,1:dim) = Coord(1:dim)
+        InitIndex(i) = j
 
         ! Only a bulk element may own a particle
         IF( j <= Mesh % NumberOfBulkElements ) THEN
@@ -2942,16 +3157,15 @@ RETURN
           'Initializing particles evenly among elements',Level=10)
 
       NewParticles = MIN(NoElements,NewParticles)
-      Particles % NumberOfParticles = NewParticles
+      LastParticle = Offset + NewParticles
+      Particles % NumberOfParticles = LastParticle
+      ALLOCATE( InitIndex(NewParticles) )
 
       DO i=1,NewParticles
         k = Offset + i
-        j = (NoElements-1)*(i-1)/(NewParticles-1)+1
+        j = EvenIndex(i,NewParticles,NoElements)
         IF( GotMask ) j = InvPerm(j)
-
-        IF( j > Mesh % NumberOfBulkElements ) THEN
-          PRINT *,'j too large',j,i,k,(NoElements-1)*(i-1)/(NewParticles-1)+1
-        END IF
+        InitIndex(i) = j
 
         Element => Mesh % Elements(j)
         NodeIndexes =>  Element % NodeIndexes
@@ -2964,7 +3178,7 @@ RETURN
 
         ! Only a bulk element may own a particle
         IF( j <= Mesh % NumberOfBulkElements ) THEN
-          Particles % ElementIndex(i) = j
+          Particles % ElementIndex(k) = j
         END IF
       END DO
 
@@ -2980,9 +3194,10 @@ RETURN
         IF( dim == 3 ) Coordinate(j,3) = Mesh % Nodes % z(i)
 
         IF(vdofs>0) THEN
-          DO k=1,dim
-            Velocity(j,k) = VeloVar % Values(vdofs*(VeloVar % Perm(i)-1)+k)
-          END DO
+          IF( VeloVar % TYPE == Variable_on_nodes ) THEN
+            IF( VeloVar % Perm(i) > 0 ) Velocity(j,1:dim) = &
+                VeloVar % Values(vdofs*(VeloVar % Perm(i)-1)+1:vdofs*(VeloVar % Perm(i)-1)+dim)
+          END IF
         END IF
       END DO
 
@@ -3000,6 +3215,9 @@ RETURN
             IF(k==0) CYCLE
             Particles % ElementIndex(k) = i
             Particles % NodeIndex(k) = NodeIndexes(j)
+            IF( vdofs > 0 ) THEN
+              IF( VeloVar % TYPE /= Variable_on_nodes ) Velocity(k,1:dim) = ElementVelo( Element, j )
+            END IF
           END DO
         END DO
       END IF
@@ -3019,9 +3237,7 @@ RETURN
         Coordinate(No,1:dim) = Center(1:dim)
 
         IF(vdofs>0) THEN
-          DO j=1,dim
-            CenterVelo(j) = SUM( VeloVar % Values(vdofs*(VeloVar % Perm(NodeIndexes)-1)+j) ) / n
-          END DO
+          CenterVelo(1:dim) = ElementVelo( Element )
           Velocity(No,1:dim) = CenterVelo(1:dim)
         END IF
 
@@ -3043,9 +3259,6 @@ RETURN
         Debug = .FALSE.
 
         DO i=1,NoElements
-          No = AdvVar % Perm( i )
-          IF( No == 0 ) CYCLE
-
           Element => Mesh % Elements(i)
           NodeIndexes =>  Element % NodeIndexes
           n = Element % TYPE % NumberOfNodes
@@ -3066,7 +3279,7 @@ RETURN
           IP = GaussPoints(Element, m )
 
           DO j = 1, IP % n
-            stat = ElementInfo( Element, Nodes, IP % v(j), IP % u(j), IP % w(j), detJ, Basis )
+            stat = ElementInfo( Element, Nodes, IP % u(j), IP % v(j), IP % w(j), detJ, Basis )
             No = AdvVar % Perm(i) + j
 
             Coord(1) = SUM( Basis(1:n) * Nodes % x(1:n) )
@@ -3075,10 +3288,7 @@ RETURN
             Coordinate(No,1:dim) = Coord(1:dim)
 
             IF( vdofs > 0 ) THEN
-              DO l=1,dim
-                Velo(l) = SUM( Basis(1:n) * &
-                    VeloVar % Values(vdofs*(VeloVar % Perm(NodeIndexes)-1)+l ) )
-              END DO
+              CALL GetVectorFieldInMesh( VeloVar, Element, Basis, Velo )
               Velocity(No,1:dim) = Velo(1:dim)
             END IF
 
@@ -3119,9 +3329,7 @@ RETURN
             IF( dim == 3 ) Center(3) = SUM( Mesh % Nodes % z(NodeIndexes ) ) / n
 
             IF( vdofs > 0 ) THEN
-              DO j=1,dim
-                CenterVelo(j) = SUM( VeloVar % Values(vdofs*(VeloVar % Perm(NodeIndexes)-1)+j) ) / n
-              END DO
+              CenterVelo(1:dim) = ElementVelo( Element )
             END IF
           END IF
 
@@ -3139,9 +3347,7 @@ RETURN
             Coordinate(No,1:dim) = Coord(1:dim)
 
             IF( vdofs > 0 ) THEN
-              DO l=1,dim
-                Velo(l) = VeloVar % Values(vdofs*(VeloVar % Perm(k)-1)+l)
-              END DO
+              Velo(1:dim) = ElementVelo( Element, j )
               IF( GotScale ) THEN
                 Velo(1:dim) = CenterVelo(1:dim) + (Velo(1:dim) - CenterVelo(1:dim)) * DgScale
               END IF
@@ -3211,8 +3417,8 @@ RETURN
         DoneParticle = .FALSE.
         i =  0
         DO WHILE(.TRUE.)
-          ind = NINT( NewParticles * EvenRandom() + 0.5 )
-          IF( .NOT. DoneParticle(i) ) THEN
+          ind = NINT( nmax * EvenRandom() + 0.5 )
+          IF( .NOT. DoneParticle(ind) ) THEN
             DoneParticle(ind) = .TRUE.
             i = i + 1
             IF( i == NewParticles ) EXIT
@@ -3223,8 +3429,8 @@ RETURN
         DoneParticle = .TRUE.
         i = nmax
         DO WHILE(.TRUE.)
-          ind = NINT( NewParticles * EvenRandom() + 0.5 )
-          IF( DoneParticle(i) ) THEN
+          ind = NINT( nmax * EvenRandom() + 0.5 )
+          IF( DoneParticle(ind) ) THEN
             DoneParticle(ind) = .FALSE.
             i = i - 1
             IF( i == NewParticles ) EXIT
@@ -3256,6 +3462,14 @@ RETURN
       CALL Info(Caller,&
           'Initializing particles in a grid',Level=10)
 
+      ! With explicit limits the grid is the same in all partitions, otherwise the
+      ! limits are those of the partition.
+      SameInAllPartitions = .TRUE.
+      DO j=1,dim
+        IF( .NOT. ( ListCheckPresent( Params,'Min Initial Coordinate '//I2S(j) ) .AND. &
+            ListCheckPresent( Params,'Max Initial Coordinate '//I2S(j) ) ) ) SameInAllPartitions = .FALSE.
+      END DO
+
       nmax = nx * ny * nz
       IF( nmax /= NewParticles ) THEN
         CALL Fatal(Caller,'Wrong number of particles')
@@ -3280,6 +3494,7 @@ RETURN
 
     CASE DEFAULT
       CALL Info(Caller,'Initializing particles using given coordinates',Level=10)
+      SameInAllPartitions = .TRUE.
 
       InitialValues => ListGetConstRealArray(Params,'Initial Coordinate',gotIt)
       IF(gotIt) THEN
@@ -3333,6 +3548,7 @@ RETURN
         END IF
       END IF
 
+      CoordInitMethod = InitMethod
       InitMethod = ListGetString( Params,'Velocity Initialization Method',gotIt )
       IF( GotIt ) THEN
         coeff = ListGetCReal( Params,'Initial Velocity Amplitude',GotIt)
@@ -3345,11 +3561,19 @@ RETURN
           IF( vdofs == 0 ) THEN
             CALL Fatal(Caller,'Velocity variable needed for method >nodal velocity<')
           END IF
+          IF( .NOT. ( ALLOCATED( InitIndex ) .AND. SEQL(CoordInitMethod,'nodal') ) ) THEN
+            CALL Fatal(Caller,'Method >nodal velocity< needs coordinates initialized with >nodal ordered<')
+          END IF
+
+          IF( VeloVar % TYPE /= Variable_on_nodes ) THEN
+            CALL Fatal(Caller,'Method >nodal velocity< needs a nodal velocity variable')
+          END IF
 
           DO i=1,NewParticles
             k = Offset + i
-            l = Particles % NodeIndex(i)
+            l = InitIndex(i)
             l = VeloVar % Perm(l)
+            IF( l == 0 ) CYCLE
             DO j=1,dim
               Velocity(k,j) = VeloVar % Values(vdofs*(l-1)+j)
             END DO
@@ -3361,15 +3585,14 @@ RETURN
           IF( vdofs == 0 ) THEN
             CALL Fatal(Caller,'Velocity variable needed for method >elemental velocity<')
           END IF
+          IF( .NOT. ( ALLOCATED( InitIndex ) .AND. SEQL(CoordInitMethod,'elemental') ) ) THEN
+            CALL Fatal(Caller,'Method >elemental velocity< needs coordinates initialized in elements')
+          END IF
 
           DO i=1,NewParticles
             k = Offset + i
-            l = Particles % NodeIndex(i) ! now an elemental index
-            NodeIndexes => Mesh % Elements(l) % NodeIndexes
-            DO j=1,dim
-              Velocity(k,j) = SUM( VeloVar % Values(vdofs*(VeloVar % Perm(NodeIndexes)-1)+j) ) / &
-                  SIZE( NodeIndexes )
-            END DO
+            l = InitIndex(i)
+            Velocity(k,1:dim) = ElementVelo( Mesh % Elements(l) )
           END DO
 
         CASE ('thermal random')
@@ -3450,6 +3673,8 @@ RETURN
     END IF
 
 
+    IF( Parallel .AND. SameInAllPartitions ) CALL RemoveDuplicateParticles()
+
     ! Initialize coordinate with octree if requested
     !-------------------------------------------------------
     IF( ListGetLogical(Params,'Initial Coordinate Search',gotIt) ) THEN
@@ -3485,17 +3710,118 @@ RETURN
       Particles % PrevVelocity = Velocity
     END IF
 
-    ! Finally, add additional particle variables that are used for path integrals
-    IF( ListCheckPresentAnyBodyForce( CurrentModel,&
-        'Particle Distance Integral Source') ) THEN
-      CALL ParticleVariableCreate( Particles,'Particle Distance Integral' )
-      CALL ParticleVariableInitialize( Particles, Mesh,'Particle Distance Integral')
-    END IF
-    IF( ListCheckPresentAnyBodyForce( CurrentModel,&
-        'Particle Time Integral Source') ) THEN
-      CALL ParticleVariableCreate( Particles,'Particle Time Integral' )
-      CALL ParticleVariableInitialize( Particles, Mesh,'Particle Time Integral')
-    END IF
+    CALL InitializePathIntegrals()
+
+  CONTAINS
+
+    !> Spread n particles evenly over m nodes or elements. The product may be
+    !> too large for a default integer.
+    FUNCTION EvenIndex( i, n, m ) RESULT ( j )
+      INTEGER, INTENT(IN) :: i, n, m
+      INTEGER :: j
+      INTEGER, PARAMETER :: LongInt = SELECTED_INT_KIND(15)
+
+      j = 1 + INT( INT(m-1,LongInt) * (i-1) / MAX(1,n-1) )
+    END FUNCTION EvenIndex
+
+
+    !> Velocity in the given local node of the element, or in the element center.
+    !------------------------------------------------------------------------
+    FUNCTION ElementVelo( Element, node ) RESULT ( v )
+      TYPE(Element_t) :: Element
+      INTEGER, OPTIONAL :: node
+      REAL(KIND=dp) :: v(dim)
+      REAL(KIND=dp) :: Basis( Element % TYPE % NumberOfNodes ), v3(3)
+
+      IF( PRESENT( node ) ) THEN
+        Basis = 0.0_dp
+        Basis(node) = 1.0_dp
+      ELSE
+        Basis = 1.0_dp / Element % TYPE % NumberOfNodes
+      END IF
+      CALL GetVectorFieldInMesh( VeloVar, Element, Basis, v3 )
+      v = v3(1:dim)
+    END FUNCTION ElementVelo
+
+
+    !> The same particles were created in all partitions. Keep each of them only in
+    !> the first partition that has an element for it. Particles outside the mesh are
+    !> kept in the first partition. This must be called by all partitions.
+    SUBROUTINE RemoveDuplicateParticles()
+
+      INTEGER, ALLOCATABLE :: Owner(:), MyOwner(:), Elem(:)
+      INTEGER :: i, k, k2, m, ierr
+
+      ! This applies only if the partitions agree on the number of particles
+      IF( ParallelReduction( NewParticles, 1 ) /= ParallelReduction( NewParticles, 2 ) ) RETURN
+
+      ALLOCATE( Owner(NewParticles), MyOwner(NewParticles), Elem(NewParticles) )
+      MyOwner = ParEnv % PEs
+      Elem = 0
+
+      Coord = 0.0_dp
+      DO i=1,NewParticles
+        Coord(1:dim) = Coordinate(Offset+i,1:dim)
+        CALL LocateParticleInMeshOctree( Elem(i), Coord )
+        IF( Elem(i) > 0 ) MyOwner(i) = ParEnv % MyPe
+      END DO
+
+      CALL MPI_ALLREDUCE( MyOwner, Owner, NewParticles, MPI_INTEGER, &
+          MPI_MIN, ELMER_COMM_WORLD, ierr )
+      WHERE( Owner == ParEnv % PEs ) Owner = 0
+
+      m = 0
+      DO i=1,NewParticles
+        IF( Owner(i) /= ParEnv % MyPe ) CYCLE
+        m = m + 1
+        k = Offset + i
+        k2 = Offset + m
+        Coordinate(k2,:) = Coordinate(k,:)
+        Velocity(k2,:) = Velocity(k,:)
+        Particles % ElementIndex(k2) = Elem(i)
+      END DO
+
+      CALL Info(Caller,'Particles kept in this partition: '//I2S(m),Level=12)
+      NewParticles = m
+      LastParticle = Offset + m
+      Particles % NumberOfParticles = LastParticle
+    END SUBROUTINE RemoveDuplicateParticles
+
+
+    !> Memory of the initial partition and node of the particles
+    SUBROUTINE AllocateParticleOrigin()
+
+      IF(.NOT. SaveParticleOrigin ) RETURN
+
+      IF(.NOT. ASSOCIATED( Particles % NodeIndex ) ) THEN
+        ALLOCATE( Particles % NodeIndex( Particles % MaxNumberOfParticles ) )
+        Particles % NodeIndex = 0
+      END IF
+
+      IF( Parallel ) THEN
+        IF(.NOT. ASSOCIATED( Particles % Partition ) ) THEN
+          ALLOCATE( Particles % Partition( Particles % MaxNumberOfParticles ) )
+        END IF
+        Particles % Partition = ParEnv % MyPe + 1
+      END IF
+    END SUBROUTINE AllocateParticleOrigin
+
+
+    !> Particle variables that are used for path integrals.
+    !> This must be called by all partitions.
+    SUBROUTINE InitializePathIntegrals()
+
+      IF( ListCheckPresentAnyBodyForce( CurrentModel,&
+          'Particle Distance Integral Source') ) THEN
+        CALL ParticleVariableCreate( Particles,'Particle Distance Integral' )
+        CALL ParticleVariableInitialize( Particles, Mesh,'Particle Distance Integral')
+      END IF
+      IF( ListCheckPresentAnyBodyForce( CurrentModel,&
+          'Particle Time Integral Source') ) THEN
+        CALL ParticleVariableCreate( Particles,'Particle Time Integral' )
+        CALL ParticleVariableInitialize( Particles, Mesh,'Particle Time Integral')
+      END IF
+    END SUBROUTINE InitializePathIntegrals
 
   END SUBROUTINE InitializeParticles
 
@@ -3513,15 +3839,13 @@ RETURN
     REAL(KIND=dp) :: Rinit(3), Rfin(3), MinLambda
     TYPE(Element_t), POINTER :: FaceElement
 
-    TYPE(Element_t), POINTER :: FaceElement2
     TYPE(Element_t), POINTER   :: BoundaryElement
-    TYPE(Nodes_t), SAVE :: BoundaryNodes
-    REAL(KIND=dp) :: Lambda(6), PosEps, NegEps, Dist
-    INTEGER :: ElemDim, NoFaces, FaceIndex(6), i,j,n
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Success, AtBoundary, AtFace, Visited = .FALSE.
+    TYPE(Nodes_t), POINTER :: BoundaryNodes
+    REAL(KIND=dp) :: Lambda(6), PosEps, NegEps
+    INTEGER :: ElemDim, NoFaces, FaceIndex(6), i, j
 
 
+    BoundaryNodes => GetThreadNodes( NODES_FACE )
     PosEps = 1.0d-10
     NegEps = -1.0d-7
 
@@ -3604,15 +3928,14 @@ RETURN
     REAL(KIND=dp) :: Rinit(3), Rfin(3), MinLambda
     TYPE(Element_t), POINTER :: FaceElement
 
-    TYPE(Element_t), POINTER :: FaceElement2
     TYPE(Element_t), POINTER   :: BoundaryElement
-    TYPE(Nodes_t), SAVE :: BoundaryNodes
-    REAL(KIND=dp) :: Lambda, PosEps, NegEps, Dist
-    INTEGER :: ElemDim, NoFaces, i,j,n
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Success, AtBoundary, AtFace, Visited = .FALSE.
+    TYPE(Nodes_t), POINTER :: BoundaryNodes
+    REAL(KIND=dp) :: Lambda, PosEps, NegEps
+    INTEGER :: ElemDim, NoFaces, i, j
+    LOGICAL :: Success
 
 
+    BoundaryNodes => GetThreadNodes( NODES_FACE )
     PosEps = 1.0d-10
     NegEps = -1.0d-7
 
@@ -3672,14 +3995,14 @@ RETURN
     !---------------------------------------------------------------------------
     REAL(KIND=dp) :: Rinit(3), MinLambda
     TYPE(Element_t), POINTER   :: BoundaryElement
-    TYPE(Nodes_t), SAVE :: Nodes
+    TYPE(Nodes_t), POINTER :: Nodes
     REAL(KIND=dp) :: Lambda, Eps, Lambdas(6)
     INTEGER :: ElemDim, NoFaces, i,j,n,Hits
-    INTEGER, POINTER :: NodeIndexes(:)
-    LOGICAL :: Success, AtBoundary, AtFace, Visited = .FALSE., Outside
+    LOGICAL :: Success, Outside
     REAL(KIND=dp) :: minx,maxx,dx,mindist,dist
 
 
+    Nodes => GetThreadNodes( NODES_INSIDE )
     Inside = .FALSE.
 
     MinLambda = HUGE(MinLambda)
@@ -3791,12 +4114,9 @@ RETURN
     REAL(KIND=dp) :: GlobalCoords(3)
     REAL(KIND=dp), OPTIONAL :: LocalCoords(3)
 
-    TYPE(ValueList_t), POINTER :: Params
     TYPE(Mesh_t), POINTER :: Mesh
-    LOGICAL :: Hit, Stat
-    INTEGER :: i,j,k,n
+    INTEGER :: i, j, n
     TYPE(Nodes_t), SAVE :: ElementNodes
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Element_t), POINTER :: Element
     TYPE(Quadrant_t), POINTER, SAVE :: RootQuadrant =>NULL(), LeafQuadrant
     REAL(kind=dp) :: BoundingBox(6), eps2, eps1, uvw(3)
@@ -3862,6 +4182,48 @@ RETURN
   END SUBROUTINE LocateParticleInMeshOctree
 
 
+  !> Set the parameters of the particle search. These are the same for all particles.
+  !------------------------------------------------------------------------
+  SUBROUTINE InitParticleMarch()
+    TYPE(ValueList_t), POINTER :: Params, BC
+    INTEGER :: i
+    LOGICAL :: Found
+
+    IF( March % Initialized ) RETURN
+
+    Params => ListGetSolverParams()
+    March % Robust = ListGetLogical( Params,'Particle Locate Robust',Found)
+    IF(.NOT. Found) March % Robust = .TRUE.
+    March % StopAtFace = ListGetLogical( Params,'Particle Stop At Face',Found)
+    March % MaxTrials = ListGetInteger( Params,'Max Particle Search Trials',Found)
+    IF(.NOT. Found) March % MaxTrials = CurrentModel % Solver % Mesh % NumberOfBulkElements
+
+    March % DebugNo = ListGetInteger( Params,'Debug particle index',Found)
+    March % DebugPart = ListGetInteger( Params,'Debug particle partition',Found)
+
+    March % Eps = ListGetConstReal( Params,'Particle Hit Tolerance',Found)
+    IF(.NOT. Found) March % Eps = 1.0d-8
+
+    ALLOCATE( March % BCType( CurrentModel % NumberOfBCs ) )
+    March % BCType = BC_NONE
+    DO i=1,CurrentModel % NumberOfBCs
+      BC => CurrentModel % BCs(i) % Values
+      IF( ListGetLogical( BC,'Particle Outlet',Found ) ) THEN
+        March % BCType(i) = BC_OUTLET
+      ELSE IF( ListGetLogical( BC,'Particle Wall',Found ) ) THEN
+        March % BCType(i) = BC_WALL
+      ELSE IF( ListGetLogical( BC,'Particle Reflect',Found ) ) THEN
+        March % BCType(i) = BC_REFLECT
+      ELSE IF( ListGetLogical( BC,'Particle Tangent',Found ) ) THEN
+        March % BCType(i) = BC_TANGENT
+      ELSE IF( ListGetLogical( BC,'Particle Interact',Found ) ) THEN
+        March % BCType(i) = BC_INTERACT
+      END IF
+    END DO
+    March % Initialized = .TRUE.
+  END SUBROUTINE InitParticleMarch
+
+
   !------------------------------------------------------------------------
   !> Locate the particle using controlled marching from element to element.
   !> The crossing point between given trajectory and all face elements is
@@ -3870,7 +4232,7 @@ RETURN
   !-------------------------------------------------------------------------
   SUBROUTINE LocateParticleInMeshMarch( ElementIndex, Rinit, Rfin, Init, &
       ParticleStatus, AccurateAtFace, StopFaceIndex, Lambda, Velo, &
-      No, ParticleWallKernel, Particles )
+      No, ParticleWallKernel, Particles, Outlet )
 
     USE LinearAlgebra, ONLY : SolveLinsys2x2, SolveLinsys3x3
 
@@ -3885,6 +4247,7 @@ RETURN
     REAL(KIND=dp) :: Velo(3)
 
     INTEGER, OPTIONAL :: No
+    LOGICAL, OPTIONAL :: Outlet    ! Did the particle leave through an outlet?
     OPTIONAL :: ParticleWallKernel
 
     INTERFACE
@@ -3898,50 +4261,30 @@ RETURN
     END INTERFACE
 
   !-------------------------------------------------------------------------
-    TYPE(ValueList_t), POINTER :: Params, BC
     TYPE(Mesh_t), POINTER :: Mesh
-    REAL(KIND=dp) :: Rtmp(3), Normal(3), MinLambda, eps, UnitVector(3), ds2, &
+    REAL(KIND=dp) :: Rtmp(3), Normal(3), MinLambda, eps, ds2, &
        LocalCoord(3),Velo0(3)
-    LOGICAL :: Hit, DoInit, Stat, StopAtFace, AtWall, Visited = .FALSE.,&
-        Debug,UseCenter,GotBC,GotBC2,ParticleBounce, Robust, Inside
-    INTEGER :: i,j,k,n,dim,FaceIndex,MaxTrials,bc_id,cons_id,ElementIndex0,ParticleStatus0, &
-        DebugNo, DebugPart
-    INTEGER :: Problems(3), PrevNo
-    TYPE(Nodes_t), SAVE :: ElementNodes
-    INTEGER, POINTER :: NodeIndexes(:)
+    LOGICAL :: DoInit, StopAtFace, Debug, UseCenter, GotBC, GotBC2, &
+        ParticleBounce, Robust, Inside
+    INTEGER :: i, n, dim, MaxTrials, bc_id, cons_id, ParticleStatus0, BCType
+    TYPE(Nodes_t), POINTER :: ElementNodes
+    CHARACTER(LEN=MAX_NAME_LEN) :: Msg
     TYPE(Element_t), POINTER :: Element, FaceElement, LeftElement, RightElement, &
         NextElement, PrevElement
 
-    INTEGER, POINTER :: Neighbours(:)
-    INTEGER :: NextPartition, Counter = 0
-    LOGICAL, POINTER :: FaceInterface(:)
-
-    SAVE :: Mesh, StopAtFace, Debug, MaxTrials, Counter, PrevNo, Eps, Robust, Problems, &
-        DebugNo, DebugPart, dim
-
     Mesh => GetMesh()
-    Counter = Counter + 1
+    ElementNodes => GetThreadNodes( NODES_MARCH )
+    dim = Particles % dim
 
-    IF( .NOT. Visited ) THEN
-      Params => ListGetSolverParams()
-      Robust = ListGetLogical( Params,'Particle Locate Robust',stat)
-      IF(.NOT. Stat) Robust = .TRUE.
-      StopAtFace = ListGetLogical( Params,'Particle Stop At Face',Stat)
-      MaxTrials = ListGetInteger( Params,'Max Particle Search Trials',Stat)
-      IF(.NOT. Stat) MaxTrials = Mesh % NumberOfBulkElements
+    ! In a parallel region this has already been done
+    IF( .NOT. March % Initialized ) CALL InitParticleMarch()
+    Robust = March % Robust
+    StopAtFace = March % StopAtFace
+    MaxTrials = March % MaxTrials
+    Eps = March % Eps
+    IF( PRESENT( Outlet ) ) Outlet = .FALSE.
 
-      DebugNo = ListGetInteger( Params,'Debug particle index',Stat)
-      DebugPart = ListGetInteger( Params,'Debug particle partition',Stat)
-
-      dim = Particles % dim
-
-      Eps = ListGetConstReal( Params,'Particle Hit Tolerance',Stat)
-      IF(.NOT. Stat) Eps = 1.0d-8
-      Problems = 0
-      Visited = .TRUE.
-    END IF
-
-    Debug = ( No == DebugNo .AND. ParEnv % MyPe == DebugPart )
+    Debug = ( No == March % DebugNo .AND. ParEnv % MyPe == March % DebugPart )
 
     !--------------------------------------------------------------------
     ! This is a recursive algorithm that checks the intersections
@@ -3956,7 +4299,6 @@ RETURN
     ELSE
       UseCenter = .NOT. AccurateAtFace
     END IF
-    ElementIndex0 = ElementIndex
 
     IF(.NOT. UseCenter ) THEN
       ds2 = SUM( (Rinit - Rfin)**2 )
@@ -3972,6 +4314,7 @@ RETURN
     END IF
 
     NULLIFY( PrevElement )
+    NULLIFY( NextElement )
 
     ParticleStatus = PARTICLE_LOST
     StopFaceIndex = 0
@@ -3981,6 +4324,9 @@ RETURN
 
 
     DO i=1,MaxTrials
+
+      ! Make sure that a stale pointer from the previous trial is never used
+      NULLIFY( NextElement )
 
       ! Use the previous element center if the true path is of no importance
       !---------------------------------------------------------------------
@@ -4041,10 +4387,11 @@ RETURN
 
         cons_id = FaceElement % BoundaryInfo % Constraint
         GotBC = .FALSE.
+        BCType = BC_NONE
         IF ( cons_id > 0 ) THEN
           DO bc_id=1,CurrentModel % NumberOfBCs
             IF ( cons_id == CurrentModel % BCs(bc_id) % Tag ) THEN
-              BC => CurrentModel % BCs(bc_id) % Values
+              BCType = March % BCType(bc_id)
               GotBC = .TRUE.
               EXIT
             END IF
@@ -4061,14 +4408,15 @@ RETURN
         GotBC2 = GotBC
 
         IF( GotBC ) THEN
-          IF( ListGetLogical( BC,'Particle Outlet',Stat ) ) THEN
+          IF( BCType == BC_OUTLET ) THEN
+            IF( PRESENT( Outlet ) ) Outlet = .TRUE.
             ParticleStatus = PARTICLE_LOST
             EXIT
 
-          ELSE IF( ListGetLogical( BC,'Particle Wall',Stat ) ) THEN
+          ELSE IF( BCType == BC_WALL ) THEN
             ParticleStatus = PARTICLE_WALLBOUNDARY
 
-          ELSE IF( ListGetLogical( BC,'Particle Reflect',Stat ) ) THEN
+          ELSE IF( BCType == BC_REFLECT ) THEN
             ! First advance the particle to the point of collision
             Rtmp = Rtmp + MinLambda * (Rfin - Rtmp)
 
@@ -4078,10 +4426,9 @@ RETURN
             Normal = NormalVector( FaceElement, ElementNodes )
             Rfin = Rfin - 2*SUM((Rfin-Rtmp)*Normal)*Normal
 
-            ! Reorient the velocity vector
-            UnitVector = Rfin - Rtmp
-            UnitVector = UnitVector / SQRT( SUM( UnitVector** 2 ) )
-            Velo = UnitVector * SQRT( SUM( Velo**2) )
+            ! The normal component of velocity switches sign as well. Note that Rtmp
+            ! need not be on the true path and hence it does not give the direction.
+            Velo = Velo - 2*SUM(Velo*Normal)*Normal
 
             IF( Debug ) THEN
               PRINT *,'Reflected',i,MinLambda,EPSILON(MinLambda)
@@ -4095,7 +4442,7 @@ RETURN
 
             CYCLE
 
-          ELSE IF( ListGetLogical( BC,'Particle Tangent',Stat ) ) THEN
+          ELSE IF( BCType == BC_TANGENT ) THEN
             ! Get face nodes and normal vector
             CALL GetElementNodes(ElementNodes, FaceElement )
             Normal = NormalVector( FaceElement, ElementNodes, Check=.TRUE. )
@@ -4105,6 +4452,7 @@ RETURN
 
               IF( dim == 2 ) THEN
                 ! Corner node of face triangle
+                r0 = 0.0_dp
                 r0(1) = ElementNodes % x(1)
                 r0(2) = ElementNodes % y(1)
 
@@ -4134,6 +4482,7 @@ RETURN
 
               ELSE
                 ! Corner node of face triangle
+                r0 = 0.0_dp
                 r0(1) = ElementNodes % x(1)
                 r0(2) = ElementNodes % y(1)
                 r0(3) = ElementNodes % z(1)
@@ -4170,7 +4519,7 @@ RETURN
             END BLOCK
             CYCLE
 
-          ELSE IF( ListGetLogical( BC,'Particle Interact',Stat ) ) THEN
+          ELSE IF( BCType == BC_INTERACT ) THEN
             ParticleStatus0 = ParticleStatus
             Velo0 = Velo
 
@@ -4206,6 +4555,14 @@ RETURN
             END IF
             IF( StopAtFace .AND. .NOT. DoInit ) ParticleStatus = PARTICLE_FACEBOUNDARY
           ELSE
+            IF( IsPartitionInterface( Mesh, FaceElement, dim ) ) THEN
+              ! The particle continues in the neighbouring partition. Hence the target
+              ! and velocity must be kept as they are, only the face is needed.
+              ParticleStatus = PARTICLE_PARTBOUNDARY
+              StopFaceIndex = FaceElement % ElementIndex
+              Lambda = MinLambda
+              EXIT
+            END IF
             ParticleStatus = PARTICLE_WALLBOUNDARY
           END IF
         END IF
@@ -4236,6 +4593,8 @@ RETURN
       ! continue the search to new elements
       IF( .NOT. ASSOCIATED( NextElement ) ) THEN
         CALL Warn('LocateParticleInMeshMarch','Element not associated!')
+        ParticleStatus = PARTICLE_LOST
+        EXIT
       END IF
 
       IF( ASSOCIATED( NextElement, Element ) ) THEN
@@ -4256,7 +4615,6 @@ RETURN
         END IF
 
         IF( Inside ) THEN
-           Problems(1) = Problems(1) + 1
            CALL Warn('LocateParticleInMeshMarch','Elements are same, found in NextElement!')
           Element => NextElement
           ParticleStatus = PARTICLE_HIT
@@ -4275,15 +4633,13 @@ RETURN
         END IF
 
        IF( Inside ) THEN
-           Problems(2) = Problems(2) + 1
            CALL Warn('LocateParticleInMeshMarch','Elements are same, found in Element!')
            ParticleStatus = PARTICLE_HIT
           EXIT
         END IF
 
-        Problems(3) = Problems(3) + 1
-        WRITE(Message,'(A,3ES12.3)') 'Losing particle '//I2S(No)//' in: ',Rfin(1:3)
-        CALL Info('LocateParticlesInMesh',Message,Level=15)
+        WRITE(Msg,'(A,3ES12.3)') 'Losing particle '//I2S(No)//' in: ',Rfin(1:3)
+        CALL Info('LocateParticlesInMesh',Msg,Level=15)
 
         ParticleStatus = PARTICLE_LOST
         EXIT
@@ -4303,17 +4659,55 @@ RETURN
       ElementIndex = Element % ElementIndex
     END IF
 
-100 CONTINUE
-
-    ! This is just for debugging
-    IF( No < PrevNo .AND. Problems(3) > 0 ) THEN
-      WRITE( Message,'(A,3I0)') 'Problems in locating particles:',Problems
-      CALL Info('LocateParticleInMeshMarch',Message,Level=10)
-    END IF
-    Problems = 0
-    PrevNo = No
-
   END SUBROUTINE LocateParticleInMeshMarch
+!------------------------------------------------------------------------------
+
+
+  !> Is the given face (edge in 2D) shared with some other partition?
+  !------------------------------------------------------------------------
+  FUNCTION IsPartitionInterface( Mesh, Face, dim ) RESULT ( IsInterface )
+    TYPE(Mesh_t) :: Mesh
+    TYPE(Element_t) :: Face
+    INTEGER :: dim
+    LOGICAL :: IsInterface
+
+    IsInterface = .FALSE.
+    IF( ParEnv % PEs == 1 ) RETURN
+
+    IF( dim == 2 ) THEN
+      IsInterface = Mesh % ParallelInfo % EdgeInterface( Face % ElementIndex )
+    ELSE
+      IsInterface = Mesh % ParallelInfo % FaceInterface( Face % ElementIndex )
+    END IF
+  END FUNCTION IsPartitionInterface
+
+
+  !> A particle that was received from another partition starts from the point
+  !> where its path crossed the interface. If the crossing cannot be found
+  !> (for example, after a reflection) the return value is false.
+  !------------------------------------------------------------------------
+  FUNCTION InterfaceEntryPoint( Particles, Mesh, FaceIndex, Rinit, Rfin ) RESULT ( Found )
+    TYPE(Particle_t), POINTER :: Particles
+    TYPE(Mesh_t), POINTER :: Mesh
+    INTEGER :: FaceIndex
+    REAL(KIND=dp) :: Rinit(3), Rfin(3)
+    LOGICAL :: Found
+
+    TYPE(Element_t), POINTER :: Face
+    TYPE(Nodes_t), POINTER :: FaceNodes
+    REAL(KIND=dp) :: Lambda
+
+    IF( Particles % dim == 2 ) THEN
+      Face => Mesh % Edges( FaceIndex )
+    ELSE
+      Face => Mesh % Faces( FaceIndex )
+    END IF
+    FaceNodes => GetThreadNodes( NODES_ENTRY )
+    CALL GetElementNodes( FaceNodes, Face )
+    Lambda = LineFaceIntersection2( Face, FaceNodes, Rinit, Rfin, Found )
+    IF( Found ) Found = ( Lambda >= 0.0_dp .AND. Lambda <= 1.0_dp )
+    IF( Found ) Rinit = Rinit + Lambda * ( Rfin - Rinit )
+  END FUNCTION InterfaceEntryPoint
 
 
 
@@ -4343,8 +4737,8 @@ RETURN
     INTEGER :: PartitionChanges, Status, ElementIndex, No, &
                NoParticles, dim, ElementIndex0
     REAL(KIND=dp) :: Rinit(3), Rfin(3),Rfin0(3),Velo(3), Velo0(3), dtime, Speed
-    LOGICAL :: Stat, InitLocation, AccurateAtFace, AccurateAlways, AccurateNow, debug
-    INTEGER :: FaceIndex, FaceIndex0, Status0, InitStatus, MaxIter, Iter
+    LOGICAL :: Stat, InitLocation, AccurateAtFace, AccurateAlways, AccurateNow, AccurateFailed, debug, Outlet, Threaded
+    INTEGER :: FaceIndex, FaceIndex0, Status0, InitStatus, MaxIter, Iter, k
     REAL(KIND=dp) :: Lambda
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(ValueList_t), POINTER :: Params
@@ -4375,7 +4769,15 @@ RETURN
       END IF
     END IF
 
-    MaxIter = 10
+    CALL InitParticleThreads()
+    CALL InitParticleMarch()
+
+    ! The wall kernel accumulates results of its own and hence it cannot be called by many threads.
+    Threaded = .TRUE.
+    IF( PRESENT( ParticleWallKernel ) ) Threaded = .NOT. ANY( March % BCType == BC_INTERACT )
+
+    ! A particle may cross several partitions during one timestep
+    MaxIter = MAX( 10, ParEnv % PEs )
     Iter = 0
 
 100 NoParticles = Particles % NumberOfParticles
@@ -4385,6 +4787,9 @@ RETURN
 
     !Debug = ( iter > 8 )
 
+!$OMP PARALLEL DO IF(Threaded) SCHEDULE(DYNAMIC,64) DEFAULT(SHARED) &
+!$OMP& PRIVATE(No,Status,InitStatus,InitLocation,AccurateNow,AccurateFailed,Outlet,Velo,Velo0, &
+!$OMP&   Rinit,Rfin,Rfin0,Speed,Lambda,k,Status0,FaceIndex,FaceIndex0,ElementIndex,ElementIndex0)
     DO No = 1, NoParticles
 
       Status = Particles % Status( No )
@@ -4395,8 +4800,14 @@ RETURN
       IF( Status == PARTICLE_WALLBOUNDARY ) CYCLE
       IF( Status == PARTICLE_FIXEDCOORD ) CYCLE
 
+      ! These have not moved since they were last located. The previous coordinate is
+      ! not related to the current element any more, so they should not be located again.
+      IF( Status == PARTICLE_LOCATED .OR. Status == PARTICLE_HIT .OR. &
+          Status == PARTICLE_FACEBOUNDARY ) CYCLE
+
       IF( .NOT. Particles % DtConstant ) THEN
-        IF( ABS( DtVar % Values(No) ) < TINY( dtime ) ) CYCLE
+        IF( ABS( DtVar % Values(No) ) < TINY( dtime ) .AND. &
+            Status /= PARTICLE_PARTBOUNDARY ) CYCLE
       END IF
 
       IF ( PartitionChangesOnly .AND. Status /= PARTICLE_PARTBOUNDARY ) CYCLE
@@ -4408,6 +4819,8 @@ RETURN
       ELSE
         AccurateNow = AccurateAlways
       END IF
+      AccurateFailed = .FALSE.
+      FaceIndex = 0
       FaceIndex0 = 0
       ElementIndex0 = 0
 
@@ -4416,6 +4829,17 @@ RETURN
       Velo = GetParticleVelo( Particles, No )
       IF( AccurateNow ) Rinit = GetParticlePrevCoord( Particles, No )
       Rinit = GetParticlePrevCoord( Particles, No )
+
+      ! For particles coming from another partition the true path starts from the interface.
+      IF( AccurateNow .AND. InitStatus == PARTICLE_PARTBOUNDARY ) THEN
+        k = -Particles % FaceIndex(No)
+        IF( k > 0 ) THEN
+          AccurateNow = InterfaceEntryPoint( Particles, Mesh, k, Rinit, Rfin )
+        ELSE
+          AccurateNow = .FALSE.
+        END IF
+        AccurateFailed = .NOT. AccurateNow
+      END IF
       Speed = SQRT(SUM(Velo**2))
 
       IF( debug ) THEN
@@ -4427,11 +4851,21 @@ RETURN
 
       ! If the particle speed is located and its speed is zero this is not going anywhere...
       IF(Speed < EPSILON(Speed) ) THEN
-        IF( Status > PARTICLE_INITIATED ) CYCLE
+        IF( Status > PARTICLE_INITIATED .AND. Status /= PARTICLE_PARTBOUNDARY ) CYCLE
       END IF
 
       CALL LocateParticleInMeshMarch(ElementIndex, Rinit, Rfin, InitLocation, &
-          Status,AccurateNow, FaceIndex, Lambda, Velo, No, ParticleWallKernel, Particles )
+          Status,AccurateNow, FaceIndex, Lambda, Velo, No, ParticleWallKernel, Particles, Outlet )
+
+      ! The initial point may be outside the element if a collision model has modified it, for example.
+      ! Then the search from the element center is still able to find the particle.
+      !----------------------------------------------------------------------------
+      IF( AccurateNow .AND. Status == PARTICLE_LOST .AND. FaceIndex0 == 0 .AND. .NOT. Outlet ) THEN
+        Status = InitStatus
+        AccurateNow = .FALSE.
+        AccurateFailed = .TRUE.
+        GOTO 200
+      END IF
 
       IF( debug ) THEN
         PRINT *,parenv % mype, 'leaving No',No,'Element',ElementIndex,'Face',FaceIndex,'Status',Status
@@ -4443,7 +4877,9 @@ RETURN
       ! Note that if we want proper collisions they should be implemented below
       !----------------------------------------------------------------------------
       IF( .NOT. AccurateNow ) THEN
-        AccurateNow = AccurateAtFace .AND. FaceIndex > 0
+        ! A partition interface is not a true boundary, there the search just continues.
+        AccurateNow = AccurateAtFace .AND. FaceIndex > 0 .AND. &
+            Status /= PARTICLE_PARTBOUNDARY .AND. .NOT. AccurateFailed
 
         IF ( debug ) PRINT*,accuratenow, accurateatface, faceindex > 0
 
@@ -4477,7 +4913,7 @@ RETURN
       END IF
 
 
-      IF( ElementIndex == 0 ) THEN
+      IF( ElementIndex == 0 .AND. FaceIndex0 > 0 ) THEN
         Rfin = Rfin0
         Velo = Velo0
         ElementIndex = ElementIndex0
@@ -4499,6 +4935,7 @@ RETURN
 
       CALL SetParticleVelo( Particles, No, Velo  )
     END DO
+!$OMP END PARALLEL DO
 
     ! Change the partition in where the particles are located
     ! Only applies to parallel cases.
@@ -4530,17 +4967,15 @@ RETURN
     REAL(KIND=dp) :: GlobalCoord(:), SqrtElementMetric, LocalDistance
     REAL(KIND=dp) :: Basis(:)
     REAL(KIND=dp), OPTIONAL :: dBasisdx(:,:)
-    LOGICAL :: Stat, Debug
-    INTEGER :: Misses(2) = 0
+    LOGICAL :: Stat
+    INTEGER :: Misses(2) = 0, NoMisses
     CHARACTER(*), PARAMETER :: Caller = 'ParticleElementInfo'
 
     SAVE Misses
 
-    TYPE(Nodes_t) :: ElementNodes
+    TYPE(Nodes_t), POINTER :: ElementNodes
     REAL(KIND=dp) :: LocalCoord(3),u,v,w
     INTEGER :: n
-
-    SAVE ElementNodes
 
     IF(.NOT. ASSOCIATED(Element) ) THEN
       CALL Fatal('ParticleElementInfo','Element not associated!')
@@ -4552,6 +4987,7 @@ RETURN
     END IF
 
     n = Element % TYPE % NumberOfNodes
+    ElementNodes => GetThreadNodes( NODES_INFO )
     CALL GetElementNodes(ElementNodes,Element)
 
     Stat = PointInElement( Element, ElementNodes, &
@@ -4559,9 +4995,12 @@ RETURN
         LocalDistance = LocalDistance )
 
     IF( .NOT. Stat ) THEN
+!$OMP ATOMIC CAPTURE
       Misses(1) = Misses(1) + 1
+      NoMisses = Misses(1)
+!$OMP END ATOMIC
 
-      IF( MODULO( SUM( Misses ), 101 ) == 100 ) PRINT *,'Misses:',Misses
+      IF( MODULO( NoMisses, 101 ) == 100 ) PRINT *,'Misses:',Misses
 
       IF( .FALSE.) THEN
         IF( .NOT. Stat ) THEN
@@ -4583,10 +5022,53 @@ RETURN
 
     stat = ElementInfo( Element, ElementNodes, U, V, W, SqrtElementMetric, &
         Basis, dBasisdx )
-    IF(.NOT. Stat) Misses(2) = Misses(2) + 1
+    IF(.NOT. Stat) THEN
+!$OMP ATOMIC
+      Misses(2) = Misses(2) + 1
+    END IF
 
   END FUNCTION ParticleElementInfo
 
+
+
+  !-------------------------------------------------------------------------
+  !> Indexes of the values of a field in the nodes of an element. Zero means that
+  !> there is no value. An elemental field has the same value in each node.
+  !--------------------------------------------------------------------------
+  SUBROUTINE GetFieldIndexes( Var, Element, Ind )
+    TYPE(Variable_t) :: Var
+    TYPE(Element_t) :: Element
+    INTEGER :: Ind(:)
+    INTEGER :: n
+
+    n = Element % TYPE % NumberOfNodes
+    Ind(1:n) = 0
+
+    SELECT CASE( Var % TYPE )
+    CASE( Variable_on_nodes_on_elements )
+      IF( .NOT. ASSOCIATED( Element % DGIndexes ) ) RETURN
+      Ind(1:n) = Element % DGIndexes(1:n)
+
+    CASE( Variable_on_elements )
+      Ind(1:n) = Element % ElementIndex
+      IF( ASSOCIATED( Var % Perm ) ) THEN
+        IF( Element % ElementIndex > SIZE( Var % Perm ) ) THEN
+          Ind(1:n) = 0
+          RETURN
+        END IF
+      END IF
+
+    CASE( Variable_on_gauss_points )
+      CALL Fatal('GetFieldIndexes',&
+          'Integration point field cannot be evaluated at particles: '//TRIM(Var % Name))
+
+    CASE DEFAULT
+      Ind(1:n) = Element % NodeIndexes(1:n)
+    END SELECT
+
+    ! Some variables do not have permutation, most importantly the node coordinates
+    IF( ASSOCIATED( Var % Perm ) ) Ind(1:n) = Var % Perm( Ind(1:n) )
+  END SUBROUTINE GetFieldIndexes
 
 
   !-------------------------------------------------------------------------
@@ -4602,34 +5084,14 @@ RETURN
     REAL(KIND=dp) :: Basis(:), Velo(:)
     REAL(KIND=dp), OPTIONAL :: dBasisdx(:,:), GradVelo(:,:)
 
-    TYPE(Valuelist_t), POINTER :: Params
-    INTEGER, POINTER :: LocalPerm(:)
-    REAL(KIND=dp), POINTER :: LocalVelo(:,:)
-    INTEGER, POINTER :: NodeIndexes(:)
-    TYPE(Mesh_t), POINTER :: Mesh
+    INTEGER :: LocalPerm(Element % TYPE % NumberOfNodes)
+    REAL(KIND=dp) :: LocalVelo(Element % TYPE % NumberOfNodes,3)
     INTEGER :: Dofs
     REAL(KIND=dp) :: SumBasis
-    INTEGER :: i,j,k,n,npos,ind,dim
-    LOGICAL :: GotIt, InterfaceNodes
-    LOGICAL :: Visited
+    INTEGER :: i, j, k, n, npos, dim
+    LOGICAL :: GotIt
 
-
-    SAVE :: Visited, Dim, LocalVelo, LocalPerm, InterfaceNodes
-
-    IF(.NOT. Visited ) THEN
-      Mesh => GetMesh()
-      Params => ListGetSolverParams()
-      n = Mesh % MaxElementNodes
-      ALLOCATE( LocalPerm(n), LocalVelo(n,3) )
-
-      InterfaceNodes = GetLogical( Params,'Interface Nodes',GotIt)
-
-      LocalPerm = 0
-      LocalVelo = 0.0_dp
-      Dim = Mesh % MeshDim
-      Visited = .TRUE.
-    END IF
-
+    dim = CurrentModel % Solver % Mesh % MeshDim
     Velo = 0.0_dp
     IF( PRESENT( GradVelo ) ) GradVelo = 0.0_dp
 
@@ -4639,11 +5101,7 @@ RETURN
 
 
     n = Element % TYPE % NumberOfNodes
-    IF( Var % TYPE == Variable_on_nodes_on_elements ) THEN
-      LocalPerm(1:n) = Var % Perm( Element % DGIndexes )
-    ELSE
-      LocalPerm(1:n) = Var % Perm( Element % NodeIndexes )
-    END IF
+    CALL GetFieldIndexes( Var, Element, LocalPerm )
     npos = COUNT ( LocalPerm(1:n) > 0 )
 
 
@@ -4670,7 +5128,7 @@ RETURN
         END DO
       END DO
     ELSE
-      IF(.NOT. InterfaceNodes ) RETURN
+      IF(.NOT. ListGetLogical( ListGetSolverParams(),'Interface Nodes',GotIt) ) RETURN
 
       SumBasis = 0.0_dp
       DO i=1,n
@@ -4682,7 +5140,7 @@ RETURN
           END DO
         ELSE
           Basis(i) = 0.0_dp
-          LocalVelo(i,1:dim) = 0.0_dp
+          LocalVelo(i,1:dofs) = 0.0_dp
         END IF
       END DO
     END IF
@@ -4727,39 +5185,20 @@ RETURN
     REAL(KIND=dp) :: Basis(:), Pot
     REAL(KIND=dp), OPTIONAL :: dBasisdx(:,:), GradPot(:)
 
-    TYPE(Mesh_t), POINTER :: Mesh
-    INTEGER, POINTER :: LocalPerm(:)
-    REAL(KIND=dp), POINTER :: LocalField(:)
-    INTEGER :: i,j,n,dim
-    LOGICAL :: Visited
+    INTEGER :: LocalPerm(Element % TYPE % NumberOfNodes)
+    REAL(KIND=dp) :: LocalField(Element % TYPE % NumberOfNodes)
+    INTEGER :: i, n, dim
 
-
-    SAVE :: Visited, Mesh, Dim, LocalPerm, LocalField
-
-    IF(.NOT. Visited ) THEN
-      Mesh => GetMesh()
-      n = Mesh % MaxElementNodes
-      ALLOCATE( LocalPerm(n), LocalField(n) )
-      LocalPerm = 0
-      LocalField = 0.0_dp
-      Dim = Mesh % MeshDim
-      Visited = .TRUE.
-    END IF
-
+    dim = CurrentModel % Solver % Mesh % MeshDim
     Pot = 0.0_dp
     IF( PRESENT( GradPot ) ) GradPot = 0.0_dp
 
     IF(.NOT. ASSOCIATED( Var ) ) RETURN
 
     n = Element % TYPE % NumberOfNodes
-    IF( ASSOCIATED( Var % Perm ) ) THEN
-      LocalPerm(1:n) = Var % Perm( Element % NodeIndexes )
-      IF( .NOT. ALL ( LocalPerm(1:n) > 0 )) RETURN
-      LocalField(1:n) = Var % Values( LocalPerm(1:n) )
-    ELSE
-      ! Some variables do not have permutation, most importantly the node coordinates
-      LocalField(1:n) = Var % Values( Element % NodeIndexes )
-    END IF
+    CALL GetFieldIndexes( Var, Element, LocalPerm )
+    IF( .NOT. ALL ( LocalPerm(1:n) > 0 )) RETURN
+    LocalField(1:n) = Var % Values( LocalPerm(1:n) )
 
     Pot = SUM( Basis(1:n) * LocalField(1:n) )
 
@@ -4790,17 +5229,15 @@ RETURN
     REAL(KIND=dp), OPTIONAL :: AreaFraction
     LOGICAL :: Intersect
 
-    INTEGER, POINTER :: NodeIndexes(:)
     TYPE(Mesh_t), POINTER :: Mesh
-    REAL(KIND=dp) :: Dist, Normal(3), SumBasis
-    TYPE(ValueList_t), POINTER :: Material, Material2, BC
-    TYPE(Element_t), POINTER :: BoundaryElement, Left, Right
+    REAL(KIND=dp) :: Dist, Normal(3)
+    TYPE(Element_t), POINTER :: BoundaryElement, Left, Right, OtherElement
     TYPE(Nodes_t) :: BoundaryNodes
-    INTEGER :: i,j,k,n,imax,body_id,body_id2,mat_id,mat_id2,dim,ind
-    LOGICAL :: Visited
+    INTEGER :: i, j, imax, body_id, body_id2, mat_id, mat_id2, dim
+    REAL(KIND=dp) :: MinDist
+    LOGICAL :: Visited = .FALSE.
 
-
-    SAVE :: Visited, Mesh, Dim
+    SAVE :: Visited, Mesh, Dim, BoundaryNodes
 
     IF(.NOT. Visited ) THEN
       Mesh => GetMesh()
@@ -4817,7 +5254,8 @@ RETURN
     ! If the radius of the particle is zero then it sees only the properties of one point
     IF( Radius < TINY( Radius ) ) RETURN
 
-    n = BulkElement % TYPE % NumberOfNodes
+    BulkElement2 => NULL()
+    MinDist = Radius
     body_id = BulkElement % BodyId
     mat_id = ListGetInteger( CurrentModel % Bodies(body_id) % Values,'Material' )
 
@@ -4845,20 +5283,20 @@ RETURN
       IF(.NOT. (ASSOCIATED( Left ) .AND. ASSOCIATED( Right ) ) ) CYCLE
 
       IF( ASSOCIATED( BulkElement, Right ) ) THEN
-        BulkElement2 => Left
+        OtherElement => Left
       ELSE
-        BulkElement2 => Right
+        OtherElement => Right
       END IF
 
-      IF( .NOT. ASSOCIATED( BulkElement2 ) ) CYCLE
+      IF( .NOT. ASSOCIATED( OtherElement ) ) CYCLE
 
-      body_id2 = BulkElement2 % BodyId
+      body_id2 = OtherElement % BodyId
 
       IF( body_id2 > CurrentModel % NumberOfBodies ) THEN
         PRINT *,'BodyIds:',body_id,body_id2,CurrentModel % NumberOfBodies
-        PRINT *,'ElemIds:',BulkElement % ElementIndex, BulkElement2 % ElementIndex
+        PRINT *,'ElemIds:',BulkElement % ElementIndex, OtherElement % ElementIndex
         PRINT *,'Types:',BulkElement % TYPE % NumberOfNodes, &
-            BulkElement2 % TYPE % NumberOfNodes
+            OtherElement % TYPE % NumberOfNodes
         body_id2 = 0
       END IF
 
@@ -4874,27 +5312,30 @@ RETURN
       Dist = PointFaceDistance(BoundaryElement,BoundaryNodes,Coord,Normal)
       Dist = ABS( Dist )
 
-      ! Is is assumed that each element may only have one density interface
-      IF( Dist > Radius ) RETURN
-
-      IF( dim == 3 ) THEN
-        ! based on the formula of sphere-sphere intersection as in Wolfram MathWorld
-        VolumeFraction = (Radius + Dist / 2 ) * (Radius - Dist)**2 / Radius**3
-        IF( PRESENT( AreaFraction ) ) THEN
-          AreaFraction = ( 1.0_dp - Dist/Radius )/2.0_dp
-        END IF
-      ELSE
-        ! based on the formula of circle-circle intersection as in Wolfram MathWorld
-        VolumeFraction = ( ( Radius ** 2) * ACOS( Dist / Radius ) &
-            - Dist * SQRT( Radius ** 2 - Dist ** 2 ) ) / (PI * Radius**2)
-        IF( PRESENT( AreaFraction ) ) THEN
-          AreaFraction = ACOS( Dist / Radius ) / PI
-        END IF
-      END IF
-
-      !     PRINT *,'VolumeFraction:',VolumeFraction, Density
-      RETURN
+      ! Use the closest interface if there are many
+      IF( Dist > MinDist ) CYCLE
+      MinDist = Dist
+      BulkElement2 => OtherElement
+      Intersect = .TRUE.
     END DO
+
+    IF( .NOT. Intersect ) RETURN
+    Dist = MinDist
+
+    IF( dim == 3 ) THEN
+      ! The volume of a spherical cap relative to the sphere
+      VolumeFraction = (Radius + Dist / 2 ) * (Radius - Dist)**2 / (2 * Radius**3)
+      IF( PRESENT( AreaFraction ) ) THEN
+        AreaFraction = ( 1.0_dp - Dist/Radius )/2.0_dp
+      END IF
+    ELSE
+      ! The area of a circular segment relative to the circle
+      VolumeFraction = ( ( Radius ** 2) * ACOS( Dist / Radius ) &
+          - Dist * SQRT( Radius ** 2 - Dist ** 2 ) ) / (PI * Radius**2)
+      IF( PRESENT( AreaFraction ) ) THEN
+        AreaFraction = ACOS( Dist / Radius ) / PI
+      END IF
+    END IF
 
   END FUNCTION GetParticleElementIntersection
 
@@ -4919,9 +5360,8 @@ RETURN
     REAL(KIND=dp), POINTER :: ElemProperty(:)
     REAL(KIND=dp) :: Property2
     TYPE(ValueList_t), POINTER :: Material, Material2
-    INTEGER :: i,j,k,n,mat_id,mat_id2
-    LOGICAL :: Visited
-
+    INTEGER :: n, mat_id, mat_id2
+    LOGICAL :: Visited = .FALSE.
 
     SAVE :: Visited, Mesh, ElemProperty
 
@@ -4962,7 +5402,7 @@ RETURN
       n = BulkElement2 % TYPE % NumberOfNodes
       Material2 => CurrentModel % Materials(mat_id2) % Values
 
-      ElemProperty(1:n) = ListGetReal( Material,PropertyName,n,NodeIndexes)
+      ElemProperty(1:n) = ListGetReal( Material2,PropertyName,n,NodeIndexes)
 
       ! One cannot use the basis functions of the primary element.
       ! and this is valid for cases with constant material parameters.
@@ -4976,334 +5416,291 @@ RETURN
 
 
   !-------------------------------------------------------------
-  !> This routine creates the nearest neighbours for all nodes.
-  !> The particle-particle connections may then be found by going
-  !> through all the nodes of elements.
+  !> Creates a regular grid of the particles for the search of interacting pairs.
+  !> The size of the cells is at least the largest distance at which two particles may
+  !> interact during the timestep. Hence all the pairs are found in adjacent cells,
+  !> independently of the finite element mesh. Particles interact when their distance is
+  !> less than twice the radius. If "dt" is given, also their movement in it is accounted for.
+  !> Particles of other partitions and periodic images are included as ghost particles.
   !-------------------------------------------------------------
-  SUBROUTINE CreateNeighbourList( Particles )
+  SUBROUTINE CreateNeighbourList( Particles, Radius, dt )
 
     TYPE(Particle_t), POINTER :: Particles
+    REAL(KIND=dp) :: Radius
+    REAL(KIND=dp), OPTIONAL :: dt
 
-    INTEGER :: ElementIndex, dim
-    REAL(KIND=dp) :: Coord(3), dist, mindist
-    TYPE(ValueList_t), POINTER :: Params
-    TYPE(Mesh_t), POINTER :: Mesh
-    INTEGER :: i,j,k,n,node
-    TYPE(Nodes_t), SAVE :: ElementNodes
-    INTEGER, POINTER :: NodeIndexes(:)
-    TYPE(Element_t), POINTER :: Element
-    INTEGER :: NoNodes, NoParticles, MaxClosest
+    REAL(KIND=dp) :: v2max, Range, h, s(3)
+    INTEGER :: i, j, n, dim, c(3)
+    INTEGER, ALLOCATABLE :: Cell(:), Fill(:)
 
-    Mesh => GetMesh()
-    NoNodes = Mesh % NumberOfNodes
-    NoParticles = Particles % NumberOfParticles
     dim = Particles % dim
 
-    IF( .NOT. Particles % NeighbourTable ) THEN
-      ALLOCATE( Particles % NoClosestParticle( NoNodes ) )
-      ALLOCATE( Particles % CumClosestParticle( NoNodes+1 ) )
-      ALLOCATE( Particles % ClosestNode(NoParticles) )
-      Particles % NeighbourTable = .TRUE.
-    END IF
-
-    IF( SIZE( Particles % ClosestNode ) < NoParticles ) THEN
-      CALL Fatal('CreateNeighbourList','ClosestNode vector of wrong size')
-    END IF
-
-    ! First find the closest node to each particle
-    !-----------------------------------------------
-    Particles % ClosestNode = 0
-    Particles % NoClosestParticle = 0
-    DO i=1,NoParticles
-      IF( Particles % Status(i) >= PARTICLE_LOST ) CYCLE
-      IF( Particles % Status(i) < PARTICLE_INITIATED ) CYCLE
-
-      ElementIndex = Particles % ElementIndex(i)
-      Element => Mesh % Elements( ElementIndex )
-      n = GetElementNOFNodes(Element)
-      CALL GetElementNodes(ElementNodes,Element)
-      Coord(1:dim) = Particles % Coordinate(i,1:dim)
-
-      ! Find the minimum distance node (using squares is faster)
-      mindist = HUGE( mindist )
-      DO j=1,n
-        dist = ( ElementNodes % x(j) - Coord(1) )**2
-        dist = dist +  ( ElementNodes % y(j) - Coord(2) )**2
-        IF( dim == 3 ) THEN
-          dist = dist +  ( ElementNodes % z(j) - Coord(3) )**2
-        END IF
-        IF( dist < mindist ) THEN
-          mindist = dist
-          k = j
-        END IF
+    ! The same range must be used in all partitions
+    v2max = 0.0_dp
+    IF( PRESENT( dt ) ) THEN
+      DO i=1,Particles % NumberOfParticles
+        IF( .NOT. ParticleInteracts( Particles, i ) ) CYCLE
+        v2max = MAX( v2max, SUM( Particles % Velocity(i,1:dim)**2 ) )
       END DO
-      node = Element % NodeIndexes(k)
-      Particles % ClosestNode(i) = node
-      Particles % NoClosestParticle(node) = Particles % NoClosestParticle(node) + 1
+      IF( ParEnv % PEs > 1 ) v2max = ParallelReduction( v2max, 2 )
+      Range = 2 * ( Radius + SQRT( v2max ) * ABS( dt ) )
+    ELSE
+      Range = 2 * Radius
+    END IF
+    ! The pairs just at the range should not be lost by rounding errors
+    Range = ( 1.0_dp + 1.0e-8_dp ) * Range
+
+    CALL CreateGhostParticles( Particles, Range )
+
+    n = Particles % NumberOfParticles
+    Grid % Range = Range
+    Grid % n = 1
+    Grid % MinCoord = 0.0_dp
+    Grid % Size = 1.0_dp
+
+    ! The coordinates are copied since collisions modify the original ones
+    IF( ALLOCATED( Grid % Coord ) ) DEALLOCATE( Grid % Coord, Grid % Particle, Grid % First )
+    ALLOCATE( Grid % Coord(3,n), Grid % Particle(n), Cell(n) )
+    Grid % Coord = 0.0_dp
+    DO i=1,n
+      Grid % Coord(1:dim,i) = Particles % Coordinate(i,1:dim)
     END DO
 
+    Cell = 0
+    DO i=1,n
+      IF( ParticleInteracts( Particles, i ) ) Cell(i) = 1
+    END DO
 
-    ! For parallel computation create a secondary copy of the neighbouring particles
-    ! marked as ghost particle and update the total number.
-    !-------------------------------------------------------------------------------
-    CALL CreateGhostParticles( Particles )
+    IF( Range > 0.0_dp .AND. ANY( Cell > 0 ) ) THEN
+      DO j=1,dim
+        Grid % MinCoord(j) = MINVAL( Grid % Coord(j,:), Cell > 0 )
+        s(j) = MAXVAL( Grid % Coord(j,:), Cell > 0 ) - Grid % MinCoord(j)
+      END DO
 
-    Particles % FirstGhost = NoParticles + 1
-    IF( Particles % NumberOfParticles > NoParticles ) THEN
-      Particles % FirstGhost = NoParticles + 1
-      NoParticles = Particles % NumberOfParticles
+      ! Use larger cells if there would be many more of them than there are particles
+      h = Range
+      DO WHILE( PRODUCT( s(1:dim) / h + 1.0_dp ) > 2.0_dp * n + 100.0_dp )
+        h = 1.2_dp * h
+      END DO
+      DO j=1,dim
+        Grid % n(j) = MAX( 1, INT( s(j) / h ) )
+        IF( s(j) > 0.0_dp ) Grid % Size(j) = s(j) / Grid % n(j)
+      END DO
     END IF
 
-    ! Count the cumulative number of closest particles for given node
-    !-----------------------------------------------------------------
-    Particles % CumClosestParticle(1) = 1
-    MaxClosest = 0
-    DO i=1,NoNodes
-      j = Particles % NoClosestParticle(i)
-      MaxClosest = MAX( MaxClosest, j )
-      Particles % CumClosestParticle(i+1) = Particles % CumClosestParticle(i)+j
+    ! Order the particles by the cells
+    ALLOCATE( Grid % First( PRODUCT( Grid % n ) + 1 ) )
+    Grid % First = 0
+    DO i=1,n
+      IF( Cell(i) == 0 ) CYCLE
+      c = GridCell( Grid % Coord(:,i) )
+      Cell(i) = c(1) + Grid % n(1) * ( c(2) + Grid % n(2) * c(3) ) + 1
+      Grid % First( Cell(i) + 1 ) = Grid % First( Cell(i) + 1 ) + 1
     END DO
-    Particles % MaxClosestParticles = MaxClosest
-
-    ! And finally, add the closest neighbors to the table
-    !----------------------------------------------------------------
-    IF ( ASSOCIATED(Particles % ClosestParticle) ) &
-        DEALLOCATE(Particles % ClosestParticle )
-    ALLOCATE( Particles % ClosestParticle(Particles % CumClosestParticle(NoNodes+1)) )
-
-    Particles % NoClosestParticle = 0
-    Particles % ClosestParticle = 0
-    DO i=1,NoParticles
-      IF ( Particles % Status(i) == PARTICLE_LOST ) CYCLE
-      IF ( Particles % Status(i) < PARTICLE_INITIATED ) CYCLE
-      node = Particles % ClosestNode(i)
-      j = Particles % NoClosestParticle(node)
-      k = Particles % CumClosestParticle(node)
-      Particles % ClosestParticle(k+j) = i
-      Particles % NoClosestParticle(node) = j + 1
+    Grid % First(1) = 1
+    DO i=2,SIZE( Grid % First )
+      Grid % First(i) = Grid % First(i) + Grid % First(i-1)
+    END DO
+    ALLOCATE( Fill( SIZE( Grid % First ) ) )
+    Fill = Grid % First
+    DO i=1,n
+      j = Cell(i)
+      IF( j == 0 ) CYCLE
+      Grid % Particle( Fill(j) ) = i
+      Fill(j) = Fill(j) + 1
     END DO
 
   END SUBROUTINE CreateNeighbourList
 
 
-  SUBROUTINE CreateGhostParticles(Particles)
+  !> May the particle interact with other particles?
+  !------------------------------------------------------------
+  FUNCTION ParticleInteracts( Particles, No ) RESULT ( Active )
     TYPE(Particle_t), POINTER :: Particles
+    INTEGER :: No
+    LOGICAL :: Active
+
+    INTEGER :: Status
+
+    Status = Particles % Status(No)
+    Active = ( Status >= PARTICLE_INITIATED .AND. Status < PARTICLE_LOST ) .OR. &
+        Status == PARTICLE_GHOST
+  END FUNCTION ParticleInteracts
+
+
+  !> Indexes of the grid cell, starting from zero.
+  !------------------------------------------------------------
+  FUNCTION GridCell( Coord ) RESULT ( c )
+    REAL(KIND=dp) :: Coord(3)
+    INTEGER :: c(3)
+
+    c = MAX( 0, MIN( Grid % n - 1, INT( ( Coord - Grid % MinCoord ) / Grid % Size ) ) )
+  END FUNCTION GridCell
+
+
+  !------------------------------------------------------------
+  !> Create a copy of the particles that are within the given range of the particles of
+  !> another partition, or of the periodic images of particles. The ghost particles
+  !> follow the true particles.
+  !------------------------------------------------------------
+  SUBROUTINE CreateGhostParticles( Particles, Range )
+    TYPE(Particle_t), POINTER :: Particles
+    REAL(KIND=dp) :: Range
     !---------------------------------------------------------
-    INTEGER i,j,k,l,m,n,dim,NoPartitions, node, &
-        Proc, ierr, status(MPI_STATUS_SIZE), n_part, nReceived
+    TYPE Exchange_t
+      INTEGER :: n = 0
+      REAL(KIND=dp), ALLOCATABLE :: Buf(:,:)
+    END TYPE Exchange_t
 
-    INTEGER, ALLOCATABLE :: Perm(:), Indexes(:), Neigh(:), &
-        Recv_parts(:), Requests(:)
-    TYPE(Mesh_t), POINTER :: Mesh
+    TYPE(Exchange_t), ALLOCATABLE :: Send(:)
+    INTEGER, ALLOCATABLE :: Partner(:), RecvCount(:), Requests(:)
+    REAL(KIND=dp), ALLOCATABLE :: Box(:,:), Recv(:,:)
+    REAL(KIND=dp) :: LocalBox(6), Shift(3,27), x(3), Range2
+    INTEGER :: i, j, k, l, m, n, dim, me, NoShifts, NoPartners, NoGhosts, No, pass, &
+        ierr, status(MPI_STATUS_SIZE)
+    LOGICAL :: Near
 
-    TYPE(ParallelInfo_t), POINTER :: PI
-
-    LOGICAL, ALLOCATABLE :: IsNeighbour(:)
-    INTEGER, POINTER :: Neighbours(:), Closest(:)
-
-    TYPE ExchgInfo_t
-      INTEGER :: n=0
-      INTEGER, ALLOCATABLE :: Gindex(:), Particles(:)
-    END TYPE ExchgInfo_t
-
-    REAL(KIND=dp), ALLOCATABLE :: Buf(:)
-    TYPE(ExchgInfo_t), POINTER :: Info(:)
-    !--------------------------------------------------------
-
-    nReceived = 0
-    IF( ParEnv% PEs == 1 ) RETURN
-
-    Mesh => GetMesh()
     dim = Particles % dim
+    me = ParEnv % MyPe + 1
+    Particles % FirstGhost = Particles % NumberOfParticles + 1
 
-    ! Count & Identify neighbouring partitions:
-    ! -----------------------------------------
-    ALLOCATE(IsNeighbour(ParEnv % PEs))
-    NoPartitions = MeshNeighbours(Mesh,IsNeighbour)
-    ALLOCATE(Perm(ParEnv % PEs), Neigh(NoPartitions) )
-    Perm = 0
-
-    NoPartitions=0
-    DO i=1,ParEnv % PEs
-      IF ( i-1==ParEnv % Mype ) CYCLE
-      IF ( IsNeighbour(i) ) THEN
-        NoPartitions=NoPartitions+1
-        Perm(i) = NoPartitions
-        Neigh(NoPartitions) = i-1
-      END IF
-    END DO
-    DEALLOCATE(IsNeighbour)
-
-    ! Receive interface sizes:
-    !--------------------------
-    ALLOCATE( Recv_Parts(NoPartitions), Requests(NoPartitions) )
-    DO i=1,NoPartitions
-      CALL MPI_iRECV( Recv_Parts(i),1, MPI_INTEGER, Neigh(i), &
-          2000, ELMER_COMM_WORLD, requests(i), ierr )
+    ! All combinations of the periods, the first one being the particle itself.
+    NoShifts = 1
+    Shift = 0.0_dp
+    DO j=1,dim
+      IF( Particles % PeriodicLength(j) <= 0.0_dp ) CYCLE
+      Shift(:,NoShifts+1:2*NoShifts) = Shift(:,1:NoShifts)
+      Shift(j,NoShifts+1:2*NoShifts) = Particles % PeriodicLength(j)
+      Shift(:,2*NoShifts+1:3*NoShifts) = Shift(:,1:NoShifts)
+      Shift(j,2*NoShifts+1:3*NoShifts) = -Particles % PeriodicLength(j)
+      NoShifts = 3 * NoShifts
     END DO
 
-    PI => Mesh % ParallelInfo
+    IF( ParEnv % PEs == 1 .AND. NoShifts == 1 ) RETURN
+    IF( Range <= 0.0_dp ) RETURN
+    Range2 = Range**2
 
-    ! Exchange interface particles
-    ! ----------------------------
-    ALLOCATE(Info(NoPartitions))
-    DO i=1,NoPartitions
-      Info(i) % n = 0
+    ! Bounding boxes of the particles in each partition. An empty box has max < min.
+    !--------------------------------------------------------------------------------
+    LocalBox(1:3) = HUGE( 1.0_dp )
+    LocalBox(4:6) = -HUGE( 1.0_dp )
+    DO No=1,Particles % NumberOfParticles
+      IF( .NOT. ParticleInteracts( Particles, No ) ) CYCLE
+      x = GetParticleCoord( Particles, No )
+      LocalBox(1:3) = MIN( LocalBox(1:3), x )
+      LocalBox(4:6) = MAX( LocalBox(4:6), x )
     END DO
 
-    DO i=1,Particles % NumberOfParticles
-      IF ( Particles % Status(i) == PARTICLE_LOST ) CYCLE
-
-      node = Particles % ClosestNode(i)
-      IF ( .NOT. PI % GInterface(node) ) CYCLE
-      Neighbours => PI % NeighbourList(node) % Neighbours
-      DO j=1,SIZE(Neighbours)
-        proc = Neighbours(j)
-        IF ( Proc==Parenv % mype ) CYCLE
-        proc = Perm(proc+1)
-        IF ( Proc<=0 ) CYCLE
-        Info(proc) % n = Info(proc) % n+1
-      END DO
-    END DO
-
-    DO i=1,NoPartitions
-      CALL MPI_BSEND( Info(i) % n, 1, MPI_INTEGER, Neigh(i), &
-          2000, ELMER_COMM_WORLD, ierr )
-    END DO
-
-    !
-    ! Collect particles to be sent to neighbours:
-    ! -------------------------------------------
-    DO i=1,NoPartitions
-      IF ( Info(i) % n==0 ) CYCLE
-      ALLOCATE( Info(i) % Gindex(Info(i) % n), Info(i) % Particles(Info(i) % n) )
-      Info(i) % n = 0
-    END DO
-
-    DO i=1,Particles % NumberOfParticles
-      IF ( Particles % Status(i) == PARTICLE_LOST ) CYCLE
-
-      node = Particles % ClosestNode(i)
-      IF ( .NOT. PI % GInterface(node) ) CYCLE
-      Neighbours => PI % NeighbourList(node) % Neighbours
-      DO j=1,SIZE(Neighbours)
-        proc = Neighbours(j)
-        IF ( Proc==Parenv % mype ) CYCLE
-        proc = Perm(proc+1)
-        IF ( Proc<=0 ) CYCLE
-        Info(proc) % n = Info(proc) % n+1
-        Info(proc) % Particles(Info(proc) % n) = i
-        Info(proc) % Gindex(Info(proc) % n) = PI % GlobalDOFs(node)
-      END DO
-    END DO
-
-    n = 0
-    DO i=1,NoPartitions
-      n = n + Info(i) % n
-    END DO
-    n = 2*(n+2*(2*n*dim+n) + MPI_BSEND_OVERHEAD*2*NoPartitions)
-    CALL CheckBuffer(n)
-
-    ! Send particles:
-    ! ---------------
-    DO j=1,NoPartitions
-      n = Info(j) % n
-      IF ( n<=0 ) CYCLE
-
-      CALL MPI_BSEND( Info(j) % Gindex, n, MPI_INTEGER, &
-          Neigh(j), 2001, ELMER_COMM_WORLD, ierr )
-
-      ALLOCATE(Buf(2*n*dim+n))
-      m = 0
-      DO k=1,dim
-        DO l=1,n
-          m = m + 1
-          Buf(m) = Particles % Coordinate(Info(j) % Particles(l),k)
-        END DO
-      END DO
-!      DO l=1,n
-!        m = m + 1
-!        Buf(m) = Particles % Dt(Info(j) % Particles(l))
-!      END DO
-      IF ( ASSOCIATED(Particles % Velocity) ) THEN
-        DO k=1,dim
-          DO l=1,n
-            m = m + 1
-            Buf(m) = Particles % Velocity(Info(j) % Particles(l),k)
-          END DO
-        END DO
-      END IF
-      CALL MPI_BSEND( Buf, m, MPI_DOUBLE_PRECISION, &
-          Neigh(j), 2002, ELMER_COMM_WORLD, ierr )
-      DEALLOCATE(Buf)
-    END DO
-
-    CALL MPI_WaitAll( NoPartitions, Requests, MPI_STATUSES_IGNORE, ierr )
-    n = SUM(Recv_Parts)
-    IF ( Particles % NumberOfParticles+n > Particles % MaxNumberOfParticles ) THEN
-      CALL IncreaseParticles( Particles, Particles % NumberOfParticles+2*n - &
-          Particles % MaxNumberOfParticles )
+    ALLOCATE( Box(6,ParEnv % PEs) )
+    IF( ParEnv % PEs > 1 ) THEN
+      CALL MPI_ALLGATHER( LocalBox, 6, MPI_DOUBLE_PRECISION, Box, 6, MPI_DOUBLE_PRECISION, &
+          ELMER_COMM_WORLD, ierr )
+    ELSE
+      Box(:,1) = LocalBox
     END IF
 
-
-    ! Recv particles:
-    ! ---------------
-    DO i=1,NoPartitions
-      n = Recv_Parts(i)
-      IF ( n<=0 ) CYCLE
-
-      proc = Neigh(i)
-
-      ALLOCATE(Indexes(n))
-      CALL MPI_RECV( Indexes, n, MPI_INTEGER, proc, &
-          2001, ELMER_COMM_WORLD, status, ierr )
-
-      n_part=Particles % NumberOfParticles
-      DO j=1,n
-        n_part = n_part+1
-        Particles % Status(n_part) = PARTICLE_GHOST
-        node = SearchNode(PI,Indexes(j))
-        IF ( node<=0 ) ERROR STOP 'a'
-        Particles % ClosestNode(n_part) = node
-        Particles % NoClosestParticle(node) = &
-            Particles % NoClosestParticle(node) + 1
-      END DO
-      DEALLOCATE(Indexes)
-
-      m = n+n*dim
-      IF ( ASSOCIATED(Particles % Velocity) ) m=m+n*dim
-
-      ALLOCATE(Buf(m))
-      CALL MPI_RECV( Buf, m, MPI_DOUBLE_PRECISION, proc, &
-          2002, ELMER_COMM_WORLD, status, ierr )
-
-      n_part=Particles % NumberOfParticles
-      m = 0
-      DO k=1,dim
-        DO l=1,n
-          m = m + 1
-          Particles % Coordinate(n_part+l,k)=Buf(m)
+    ! Find the partitions to communicate with. The test is always made from the partition
+    ! with the smaller index so that both partitions agree on the outcome.
+    !--------------------------------------------------------------------------------
+    ALLOCATE( Partner(ParEnv % PEs) )
+    NoPartners = 0
+    IF( Box(1,me) <= Box(4,me) ) THEN
+      DO i=1,ParEnv % PEs
+        IF( Box(1,i) > Box(4,i) ) CYCLE
+        k = MIN( i, me )
+        l = MAX( i, me )
+        Near = .FALSE.
+        DO j=1,NoShifts
+          IF( i == me .AND. j == 1 ) CYCLE
+          x = MAX( 0.0_dp, Box(1:3,l) - Box(4:6,k) - Shift(:,j), &
+              Box(1:3,k) + Shift(:,j) - Box(4:6,l) )
+          IF( SUM( x**2 ) <= Range2 ) Near = .TRUE.
         END DO
+        IF( .NOT. Near ) CYCLE
+        NoPartners = NoPartners + 1
+        Partner(NoPartners) = i
       END DO
+    END IF
 
-      IF ( ASSOCIATED(Particles % Velocity) ) THEN
-        DO k=1,dim
-          DO l=1,n
-            m = m + 1
-            Particles % Velocity(n_part+l,k)=Buf(m)
+    ! Collect the coordinates and velocities, first just count them
+    !--------------------------------------------------------------------------------
+    ALLOCATE( Send(NoPartners), RecvCount(NoPartners), Requests(NoPartners) )
+    DO k=1,NoPartners
+      i = Partner(k)
+      DO pass=1,2
+        n = 0
+        DO No=1,Particles % NumberOfParticles
+          IF( .NOT. ParticleInteracts( Particles, No ) ) CYCLE
+          DO j=1,NoShifts
+            IF( i == me .AND. j == 1 ) CYCLE
+            x = GetParticleCoord( Particles, No ) + Shift(:,j)
+            IF( SUM( MAX( 0.0_dp, Box(1:3,i) - x, x - Box(4:6,i) )**2 ) > Range2 ) CYCLE
+            n = n + 1
+            IF( pass == 2 ) THEN
+              Send(k) % Buf(1:3,n) = x
+              Send(k) % Buf(4:6,n) = GetParticleVelo( Particles, No )
+            END IF
           END DO
         END DO
-      END IF
-      DEALLOCATE(Buf)
-      Particles % NumberOfParticles = Particles % NumberOfParticles+n
+        IF( pass == 1 ) ALLOCATE( Send(k) % Buf(6,n) )
+      END DO
+      Send(k) % n = n
     END DO
 
-    DEALLOCATE(Perm)
-    DO i=1,NoPartitions
-      IF ( Info(i) % n==0 ) CYCLE
-      DEALLOCATE( Info(i) % Gindex, Info(i) % Particles )
+    ! Exchange the number of ghosts
+    !--------------------------------------------------------------------------------
+    m = 0
+    DO k=1,NoPartners
+      IF( Partner(k) == me ) THEN
+        RecvCount(k) = Send(k) % n
+        CYCLE
+      END IF
+      m = m + 1
+      CALL MPI_IRECV( RecvCount(k), 1, MPI_INTEGER, Partner(k)-1, 2000, &
+          ELMER_COMM_WORLD, Requests(m), ierr )
     END DO
-    DEALLOCATE(Info, Recv_Parts, Neigh, Requests)
+    DO k=1,NoPartners
+      IF( Partner(k) == me ) CYCLE
+      CALL ElmerBsend( Send(k) % n, 1, MPI_INTEGER, Partner(k)-1, 2000, ELMER_COMM_WORLD, ierr )
+    END DO
+    IF( m > 0 ) CALL MPI_WAITALL( m, Requests, MPI_STATUSES_IGNORE, ierr )
+
+    DO k=1,NoPartners
+      IF( Partner(k) == me .OR. Send(k) % n == 0 ) CYCLE
+      CALL ElmerBsend( Send(k) % Buf, 6*Send(k) % n, MPI_DOUBLE_PRECISION, Partner(k)-1, 2001, &
+          ELMER_COMM_WORLD, ierr )
+    END DO
+
+    ! Add the ghosts after the true particles. Note that when more space is needed the lost
+    ! particles are deleted, which changes the number of particles.
+    !--------------------------------------------------------------------------------
+    NoGhosts = SUM( RecvCount(1:NoPartners) )
+    IF( Particles % NumberOfParticles + NoGhosts > Particles % MaxNumberOfParticles ) THEN
+      CALL IncreaseParticles( Particles, NoGhosts + NoGhosts / 5 + 10 )
+    END IF
+    Particles % FirstGhost = Particles % NumberOfParticles + 1
+
+    DO k=1,NoPartners
+      n = RecvCount(k)
+      IF( n == 0 ) CYCLE
+      IF( Partner(k) == me ) THEN
+        CALL MOVE_ALLOC( Send(k) % Buf, Recv )
+      ELSE
+        ALLOCATE( Recv(6,n) )
+        CALL MPI_RECV( Recv, 6*n, MPI_DOUBLE_PRECISION, Partner(k)-1, 2001, &
+            ELMER_COMM_WORLD, status, ierr )
+      END IF
+      DO i=1,n
+        No = Particles % NumberOfParticles + i
+        Particles % Coordinate(No,1:dim) = Recv(1:dim,i)
+        Particles % Velocity(No,1:dim) = Recv(4:3+dim,i)
+        Particles % Force(No,:) = 0.0_dp
+        Particles % Status(No) = PARTICLE_GHOST
+        Particles % ElementIndex(No) = 0
+      END DO
+      Particles % NumberOfParticles = Particles % NumberOfParticles + n
+      DEALLOCATE( Recv )
+    END DO
 
   END SUBROUTINE CreateGhostParticles
   !------------------------------------------------------------
@@ -5323,7 +5720,10 @@ RETURN
 
     IF ( FirstGhost <= NumberOfParticles ) THEN
       DO No = FirstGhost, NumberOfParticles
-        Particles % Status(No) = PARTICLE_LOST
+        Particles % Status(No) = PARTICLE_ALLOCATED
+        Particles % Coordinate(No,:) = 0.0_dp
+        Particles % Velocity(No,:) = 0.0_dp
+        Particles % Force(No,:) = 0.0_dp
       END DO
       Particles % NumberOfParticles = FirstGhost - 1
     END IF
@@ -5333,8 +5733,9 @@ RETURN
 
 
   !------------------------------------------------------------
-  !> For the first call of given node do the list, thereafter
-  !> Return the index until the list is finished.
+  !> For the first call of given particle do the list, thereafter
+  !> return the index until the list is finished. Each pair is given only once, for the
+  !> particle with the smaller index. The effect on the other one is just the opposite.
   !------------------------------------------------------------
   FUNCTION GetNextNeighbour( Particles, No ) RESULT ( No2 )
     IMPLICIT NONE
@@ -5342,67 +5743,53 @@ RETURN
     TYPE(Particle_t), POINTER :: Particles
     INTEGER :: No, No2
 
-    INTEGER :: PrevNo = 0
-    INTEGER, POINTER :: NodeIndexes(:), NeighbourList(:) => NULL(), TmpList(:) => NULL()
-    INTEGER :: i,j,k,n,ListSize,NoNeighbours,ElementIndex,Cnt
-    LOGICAL :: Visited = .FALSE.
-    TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Element_t), POINTER :: Element
+    INTEGER :: PrevNo = 0, NoNeighbours = 0, Cnt = 0
+    INTEGER, ALLOCATABLE :: NeighbourList(:), TmpList(:)
+    INTEGER :: i,j,k,l,c(3),c1(3),c2(3)
 
-    SAVE Visited,PrevNo,NeighbourList,ListSize,NoNeighbours,Cnt
+    SAVE PrevNo,NeighbourList,NoNeighbours,Cnt
 
     IF( PrevNo /= No ) THEN
       PrevNo = No
-      IF( .NOT. Visited ) THEN
-        Visited = .TRUE.
-        Mesh => GetMesh()
-        n = Mesh % MaxElementNodes
-        ListSize = n * Particles % MaxClosestParticles + 10
-        ALLOCATE( NeighbourList( ListSize ) )
-        NeighbourList = 0
-        Mesh => GetMesh()
-      END IF
-
-      Mesh => GetMesh()
-      ElementIndex = Particles % ElementIndex(No)
-      Element => Mesh % Elements( ElementIndex )
-      n = GetElementNOFNodes(Element)
-      NodeIndexes => Element % NodeIndexes
-
-      NoNeighbours = 0
-      DO i=1,n
-        j = NodeIndexes(i)
-
-        DO k=Particles % CumClosestParticle(j),Particles % CumClosestParticle(j+1)-1
-          No2 = Particles % ClosestParticle(k)
-
-          ! No self coupling in this list
-          IF( No2 == No ) CYCLE
-
-          ! Set symmetric forces Fij=-Fij so no need to go through twice
-          IF ( No2 < No ) CYCLE
-
-          NoNeighbours = NoNeighbours + 1
-
-          IF( NoNeighbours > ListSize ) THEN
-            ALLOCATE( TmpList( ListSize + 20 ) )
-            TmpList(1:ListSize) = NeighbourList
-            DEALLOCATE( NeighbourList )
-            NeighbourList => TmpList
-            ListSize = ListSize + 20
-            NULLIFY( TmpList )
-            CALL Info('GetNextNeighbour','Allocating more space: '//I2S(ListSize))
-          END IF
-
-          NeighbourList(NoNeighbours) = No2
-        END DO
-      END DO
       Cnt = 0
+      NoNeighbours = 0
+      IF( .NOT. ALLOCATED( NeighbourList ) ) ALLOCATE( NeighbourList(100) )
+
+      IF( Grid % Range > 0.0_dp .AND. ParticleInteracts( Particles, No ) ) THEN
+        c = GridCell( Grid % Coord(:,No) )
+        c1 = MAX( c-1, 0 )
+        c2 = MIN( c+1, Grid % n-1 )
+
+        DO k=c1(3),c2(3)
+          DO j=c1(2),c2(2)
+            ! The cells in the first direction follow each other
+            i = Grid % n(1) * ( j + Grid % n(2) * k ) + 1
+            DO l = Grid % First(i+c1(1)), Grid % First(i+c2(1)+1)-1
+              No2 = Grid % Particle(l)
+              IF( No2 <= No ) CYCLE
+              IF( SUM( ( Grid % Coord(:,No2) - Grid % Coord(:,No) )**2 ) > Grid % Range**2 ) CYCLE
+
+              IF( NoNeighbours == SIZE( NeighbourList ) ) THEN
+                ALLOCATE( TmpList( 2*NoNeighbours ) )
+                TmpList(1:NoNeighbours) = NeighbourList
+                CALL MOVE_ALLOC( TmpList, NeighbourList )
+              END IF
+              NoNeighbours = NoNeighbours + 1
+              NeighbourList(NoNeighbours) = No2
+            END DO
+          END DO
+        END DO
+
+        ! The order should not depend on the grid
+        IF( NoNeighbours > 1 ) CALL Sort( NoNeighbours, NeighbourList )
+      END IF
     END IF
 
     Cnt = Cnt + 1
     IF( Cnt > NoNeighbours ) THEN
       No2 = 0
+      ! The list is finished: the next call must create a new one, even for the same particle
+      PrevNo = 0
     ELSE
       No2 = NeighbourList( Cnt )
     END IF
@@ -5447,7 +5834,7 @@ RETURN
 
     DO No=1,Particles % NumberOfParticles
       IF ( Particles % Status(no) == PARTICLE_GHOST ) EXIT
-      IF ( Particles % Status(no) == PARTICLE_LOST  ) CYCLE
+      IF ( .NOT. ParticleInteracts( Particles, No ) ) CYCLE
 
       Coord = GetParticleCoord( Particles, No )
       Velo  = GetParticleVelo( Particles, No )
@@ -5465,6 +5852,8 @@ RETURN
         IF( Collision ) THEN
           CALL SetParticleCoord( Particles, No, Coord )
           CALL SetParticleCoord( Particles, No2, Coord2 )
+          CALL SetParticleVelo( Particles, No, Velo )
+          CALL SetParticleVelo( Particles, No2, Velo2 )
           CALL AddParticleForce( Particles, No, Force )
           CALL AddParticleForce( Particles, No2, Force2 )
         ELSE
@@ -5503,13 +5892,13 @@ RETURN
     INTEGER, OPTIONAL :: RKStepInput
 
     REAL(KIND=dp) :: dtime
-    TYPE(Variable_t), POINTER :: Var, TimeVar, DistVar, DtVar
-    LOGICAL :: GotVar, GotTimeVar, GotDistVar, MovingMesh
-    REAL(KIND=dp) :: ds, dCoord(3),Coord(3),Velo(3),Speed0,Speed
+    TYPE(Variable_t), POINTER :: TimeVar, DistVar, DtVar
+    LOGICAL :: GotTimeVar, GotDistVar, MovingMesh
+    REAL(KIND=dp) :: ds, dCoord(3),Velo(3),Speed0,Speed
     INTEGER :: dim, Status, TimeOrder, No, NoMoving
     TYPE(ValueList_t), POINTER :: Params
     INTEGER :: NoParticles, RKStep
-    LOGICAL :: Found, Visited = .FALSE.,RK2,HaveSpeed0
+    LOGICAL :: Visited = .FALSE., RK2, HaveSpeed0
 
     REAL(KIND=dp) :: mass, drag
     REAL(KIND=dp), POINTER :: massv(:), dragv(:)
@@ -5517,7 +5906,7 @@ RETURN
     INTEGER :: CurrGroup, PrevGroup, NoGroups
     CHARACTER(*), PARAMETER :: Caller = 'ParticleAdvanceTimestep'
 
-    SAVE TimeOrder, dim, Mass, Drag, Visited, dCoord, Coord, GotTimeVar, &
+    SAVE TimeOrder, dim, Mass, Drag, Visited, GotTimeVar, &
           GotDistVar, TimeVar, DtVar, DistVar, MovingMesh,Speed0,HaveSpeed0, Params
 
 
@@ -5526,8 +5915,6 @@ RETURN
       TimeOrder = Particles % TimeOrder
       dim = Particles % dim
 
-      dCoord = 0.0_dp
-      Coord = 0.0_dp
       Visited = .TRUE.
       MovingMesh = .FALSE.
 
@@ -5587,10 +5974,12 @@ RETURN
     END IF
     PrevGroup = -1
 
-
+    IF( TimeOrder < 0 .OR. TimeOrder > 2 ) CALL Fatal(Caller,'Unknown time order')
 
     ! Now move the particles
     !---------------------------
+!$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(No,Status,Velo,Speed,ds,dCoord,CurrGroup) &
+!$OMP& FIRSTPRIVATE(dtime,Mass,Drag,PrevGroup) REDUCTION(+:NoMoving)
     DO No=1, NoParticles
 
       Status = Particles % Status(No)
@@ -5630,11 +6019,9 @@ RETURN
             dtime * Particles % Force(No,:) / Mass
       ELSE IF( TimeOrder == 1 ) THEN
         Particles % Velocity(No,:) = Particles % Force(No,:) / Drag
-      ELSE IF( TimeOrder == 0 ) THEN
-        ! Velocity stays fixed
-        CONTINUE
       ELSE
-        CALL Fatal(Caller,'Unknown time order')
+        ! For zero order the velocity stays fixed
+        CONTINUE
       END IF
 
 
@@ -5672,6 +6059,7 @@ RETURN
         DistVar % Values(No) = DistVar % Values(No) + ds
       END IF
     END DO
+!$OMP END PARALLEL DO
 
     IF( Particles % DtConstant ) THEN
       Particles % Time = Particles % Time + Particles % dTime
@@ -5691,27 +6079,25 @@ RETURN
 
     TYPE(Variable_t), POINTER :: TimeIntegVar, DistIntegVar, DtVar, &
         PartTimeVar, MeshDtVar
-    LOGICAL :: GotVar, RK2
-    REAL(KIND=dp) :: ds,dtime,Coord(3),PrevCoord(3),LocalCoord(3),Velo(3),u,v,w,&
+    LOGICAL :: RK2
+    REAL(KIND=dp) :: ds,dtime,Coord(3),PrevCoord(3),dCoord(3),LocalCoord(3),Velo(3),u,v,w,&
         Source,PrevSource,detJ,RKCoeff,GradSource(3),MeshDt, dtRat, DummyVals(1)
     INTEGER :: dim, Status, RKStep
     TYPE(ValueList_t), POINTER :: Params
-    INTEGER :: NoParticles, No, n, NoVar, i, j, bf_id
+    INTEGER :: NoParticles, No, n, j, bf_id
     LOGICAL :: Found, Stat, Visited = .FALSE., UseDummy
-    TYPE(Nodes_t) :: Nodes
-    REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:)
-    INTEGER, POINTER :: Indexes(:)
-    TYPE(ValueList_t), POINTER :: BodyForce
-    TYPE(Element_t), POINTER :: Element
+    TYPE(Nodes_t), POINTER :: Nodes
+    REAL(KIND=dp) :: Basis(CurrentModel % Solver % Mesh % MaxElementNodes), &
+        dBasisdx(CurrentModel % Solver % Mesh % MaxElementNodes,3)
+    TYPE(Element_t), POINTER :: Element, OldElement
     TYPE(Mesh_t), POINTER :: Mesh
     LOGICAL :: TimeInteg = .FALSE., DistInteg = .FALSE., UseGradSource = .FALSE., TimeDepFields = .FALSE.
     TYPE(ValueHandle_t), SAVE :: TimeSource_h, DistSource_h
-    CHARACTER(:), ALLOCATABLE :: VariableName
     CHARACTER(*), PARAMETER :: Caller = 'ParticlePathIntegral'
 
 
-    SAVE TimeInteg, DistInteg, dim, Visited, Mesh, DtVar, Basis, Nodes, Params, &
-        TimeIntegVar, DistIntegVar, UseGradSource, dBasisdx, TimeDepFields, &
+    SAVE TimeInteg, DistInteg, dim, Visited, Mesh, DtVar, Params, &
+        TimeIntegVar, DistIntegVar, UseGradSource, TimeDepFields, &
         PartTimeVar, MeshDtVar, UseDummy
 
     CALL Info(Caller,'Integrating variables over the path',Level=12)
@@ -5749,14 +6135,6 @@ RETURN
       Params => ListGetSolverParams()
       Mesh => CurrentModel % Solver % Mesh
       dim = Particles % dim
-
-      n = Mesh % MaxElementNodes
-      ALLOCATE( Basis(n), Nodes % x(n), Nodes % y(n), Nodes % z(n), dBasisdx(n,3) )
-      Basis = 0.0_dp
-      Nodes % x = 0.0_dp
-      Nodes % y = 0.0_dp
-      Nodes % z = 0.0_dp
-      dBasisdx = 0.0_dp
 
       UseGradSource = ListGetLogical( Params,'Source Gradient Correction',Found)
       ! If the correction is not given follow the logic of velocity estimation
@@ -5811,7 +6189,8 @@ RETURN
       RKCoeff = 1.0
     END IF
 
-    IF( dim < 3 ) w = 0.0_dp
+    w = 0.0_dp
+    dtrat = 0.0_dp
 
     IF( Particles % DtConstant ) THEN
       dtime = RKCoeff * Particles % dTime
@@ -5821,7 +6200,12 @@ RETURN
       MeshDt = MeshDtVar % Values(1)
     END IF
 
-    j = 0
+    CALL InitParticleThreads()
+
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,64) DEFAULT(SHARED) &
+!$OMP& PRIVATE(No,Status,Coord,PrevCoord,dCoord,LocalCoord,Velo,u,v,Element,OldElement,Nodes,n,j, &
+!$OMP&   bf_id,Found,Stat,detJ,Basis,dBasisdx,DummyVals,Source,PrevSource,GradSource,ds) &
+!$OMP& FIRSTPRIVATE(w,dtime,dtrat)
     DO No=1, NoParticles
       Status = Particles % Status(No)
 
@@ -5847,19 +6231,15 @@ RETURN
       Velo(1:dim) = Particles % Velocity(No,:)
 
       Element => Mesh % Elements( Particles % ElementIndex(No) )
-      CurrentModel % CurrentElement => Element
+      OldElement => SetCurrentElement( Element )
 
       n = Element % TYPE % NumberOfNodes
-      Indexes => Element % NodeIndexes
-
-      Nodes % x(1:n) = Mesh % Nodes % x( Indexes )
-      Nodes % y(1:n) = Mesh % Nodes % y( Indexes )
-      Nodes % z(1:n) = Mesh % Nodes % z( Indexes )
+      Nodes => GetThreadNodes( NODES_PATH )
+      CALL GetElementNodes( Nodes, Element )
 
       bf_id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values, &
           'Body Force', Found )
       IF( .NOT. Found ) CYCLE
-      BodyForce => CurrentModel % BodyForces(bf_id) % Values
 
       IF( ASSOCIATED( Particles % uvw ) ) THEN
         u = Particles % uvw(No,1)
@@ -5881,7 +6261,16 @@ RETURN
         stat = ElementInfo( Element,Nodes,u,v,w,detJ,Basis)
       END IF
 
+      ! Vector from the current to the previous point. If the particle has been mapped
+      ! to the other side of a periodic box, use the true path.
       PrevCoord(1:dim) = Particles % PrevCoordinate(No,:)
+      dCoord(1:dim) = PrevCoord(1:dim) - Coord(1:dim)
+      DO j=1,dim
+        IF( ABS( dCoord(j) ) > 0.5_dp * Particles % PeriodicLength(j) .AND. &
+            Particles % PeriodicLength(j) > 0.0_dp ) THEN
+          dCoord(j) = dCoord(j) - SIGN( Particles % PeriodicLength(j), dCoord(j) )
+        END IF
+      END DO
 
       ! Path integral over time
       IF( TimeInteg ) THEN
@@ -5894,7 +6283,7 @@ RETURN
         IF( Found ) THEN
           IF ( UseGradSource ) THEN
             GradSource = ListGetElementRealGrad( TimeSource_h,dBasisdx,Element)
-            Source = Source + 0.5*SUM( GradSource(1:dim) * (PrevCoord(1:dim) - Coord(1:dim)) )
+            Source = Source + 0.5*SUM( GradSource(1:dim) * dCoord(1:dim) )
           END IF
 
           IF( TimeDepFields ) THEN
@@ -5905,7 +6294,7 @@ RETURN
             END IF
             IF ( UseGradSource ) THEN
               GradSource = ListGetElementRealGrad( TimeSource_h,dBasisdx,Element,tstep=-1)
-              PrevSource = PrevSource + 0.5*SUM( GradSource(1:dim) * (PrevCoord(1:dim) - Coord(1:dim)) )
+              PrevSource = PrevSource + 0.5*SUM( GradSource(1:dim) * dCoord(1:dim) )
             END IF
             TimeIntegVar % Values(No) = TimeIntegVar % Values(No) + dtime * &
                 ( (1-dtrat)*Source + dtrat * PrevSource )
@@ -5925,7 +6314,7 @@ RETURN
           ! If we have used quadtatic velocity correction at the previous point
           ! the current (or previous) velocity alone does not give the correct
           ! ds, but this does.
-          ds = SQRT(SUM((PrevCoord(1:dim) - Coord(1:dim))**2))
+          ds = SQRT(SUM(dCoord(1:dim)**2))
         END IF
 
         IF( UseDummy ) THEN
@@ -5938,7 +6327,7 @@ RETURN
         IF( Found ) THEN
           IF ( UseGradSource ) THEN
             GradSource = ListGetElementRealGrad( DistSource_h,dBasisdx,Element)
-            Source = Source + 0.5*SUM( GradSource(1:dim) * (PrevCoord(1:dim) - Coord(1:dim)) )
+            Source = Source + 0.5*SUM( GradSource(1:dim) * dCoord(1:dim) )
           END IF
           IF( TimeDepFields ) THEN
             IF( UseDummy ) THEN
@@ -5948,7 +6337,7 @@ RETURN
             END IF
             IF ( UseGradSource ) THEN
               GradSource = ListGetElementRealGrad( DistSource_h,dBasisdx,Element,tstep=-1)
-              PrevSource = PrevSource + 0.5*SUM( GradSource(1:dim) * (PrevCoord(1:dim) - Coord(1:dim)) )
+              PrevSource = PrevSource + 0.5*SUM( GradSource(1:dim) * dCoord(1:dim) )
             END IF
             DistIntegVar % Values(No) = DistIntegVar % Values(No) + ds * &
                 ( (1-dtrat)*Source + dtrat * PrevSource )
@@ -5959,6 +6348,7 @@ RETURN
       END IF
 
     END DO
+!$OMP END PARALLEL DO
 
   END SUBROUTINE ParticlePathIntegral
 
@@ -5973,19 +6363,16 @@ RETURN
 
     TYPE(Particle_t), POINTER :: Particles
 
-    TYPE(Solver_t), POINTER :: Solver
-    REAL(KIND=dp) :: Coord, Rad
+    REAL(KIND=dp) :: Coord
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(ValueList_t), POINTER :: Params
     REAL(KIND=dP) :: MinCoord(3), MaxCoord(3), EpsCoord
-    INTEGER :: i,j,k,dim, ierr, PeriodicDir(3),NoPeriodic
-    LOGICAL :: Mapped,Reflect,Found,SaveCount,Visited = .FALSE.
-    INTEGER :: Operations, No, NoParticles, Status, NoCount(6), NoStep
-    INTEGER, POINTER :: TmpInteger(:)
+    INTEGER :: i, j, k, dim, PeriodicDir(3), NoPeriodic
+    LOGICAL :: Mapped, Found, SaveCount, Visited = .FALSE.
+    INTEGER :: No, NoParticles, Status, NoCount(6), NoStep
     CHARACTER(:), ALLOCATABLE :: Filename
 
-    SAVE Visited, Reflect, PeriodicDir, NoPeriodic, MinCoord, MaxCoord, dim, &
-        SaveCount, NoCount, Filename, NoStep
+    SAVE Visited, PeriodicDir, NoPeriodic, MinCoord, MaxCoord, dim, SaveCount, NoCount, Filename, NoStep
 
     IF( .NOT. Visited ) THEN
       Visited = .TRUE.
@@ -5993,22 +6380,7 @@ RETURN
       Params => ListGetSolverParams()
       dim = Mesh % Meshdim
 
-      NoPeriodic = 0
-      PeriodicDir = 0
-
-      TmpInteger => ListGetIntegerArray( &
-          Params,'Box Periodic Directions',Found )
-      IF( Found ) THEN
-        NoPeriodic = SIZE( TmpInteger )
-        DO i=1,NoPeriodic
-          PeriodicDir(i) = TmpInteger(i)
-        END DO
-      ELSE IF( ListGetLogical( Params,'Box Particle Periodic',Found)) THEN
-        NoPeriodic = dim
-        DO i=1,dim
-          PeriodicDir(i) = i
-        END DO
-      END IF
+      CALL GetPeriodicDirections( PeriodicDir, NoPeriodic )
 
       MinCoord = Particles % GlobalMinCoord
       MaxCoord = Particles % GlobalMaxCoord
@@ -6075,16 +6447,18 @@ RETURN
   !> computationally more economic way and is ideal for testing
   !> purposes, at least.
   !---------------------------------------------------------------
-  SUBROUTINE ParticleBoxContact(Particles)
+  SUBROUTINE ParticleBoxContact(Particles, AfterMove)
 
     TYPE(Particle_t), POINTER :: Particles
+    !> Collisions are applied after the particles have been moved,
+    !> and contact forces before that.
+    LOGICAL :: AfterMove
 
-    TYPE(Solver_t), POINTER :: Solver
-    REAL(KIND=dp) :: Coord, Velo, Rad, Spring
+    REAL(KIND=dp) :: Coord, Rad, Spring
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(ValueList_t), POINTER :: Params
     REAL(KIND=dP) :: MinCoord(3), MaxCoord(3), eta
-    INTEGER :: i,j,k,dim, ierr,ContactDir(3)
+    INTEGER :: i, j, k, dim, ContactDir(3)
     LOGICAL :: Mapped,Found,CollisionBC,ContactBC,Visited = .FALSE.
     INTEGER :: No, NoParticles, Status, NoContact
     INTEGER, POINTER :: TmpInteger(:)
@@ -6143,6 +6517,7 @@ RETURN
     END IF
 
     IF( NoContact == 0) RETURN
+    IF( CollisionBC .NEQV. AfterMove ) RETURN
 
     NoParticles = Particles % NumberOfParticles
 
@@ -6208,16 +6583,14 @@ RETURN
     REAL(KIND=dp) :: dtout
 
     INTEGER :: No, Status
-    REAL(KIND=dp) :: dt,dt0,tfin,tprev,dsgoal,hgoal,dtmax,dtmin,dtup,dtlow, &
-        CharSpeed, CharTime, dtave, dtmax2, dtmin2
-    LOGICAL :: GotIt,TfinIs,NStepIs,DsGoalIs,HgoalIs,HgoalIsUniso,DtIs
-    INTEGER :: nstep, TimeStep, PrevTimeStep = -1, nset
+    REAL(KIND=dp) :: dt, dt0, tfin, tprev, dsgoal, hgoal, dtmax, dtmin, CharSpeed, CharTime, dtave, &
+        dtmax2, dtmin2
+    LOGICAL :: GotIt, TfinIs, DsGoalIs, HgoalIs, HgoalIsUniso, DtIs
+    INTEGER :: nstep, nset
     TYPE(ValueList_t), POINTER :: Params
     TYPE(Variable_t), POINTER :: TimeVar, DtVar
 
-    SAVE dt0,dsgoal,hgoal,dtmax,dtmin,DtIs,Nstep,&
-        tprev,Tfin,TfinIs,DsGoalIs,HgoalIs,HgoalIsUniso,PrevTimeStep, &
-        DtVar,TimeVar
+    SAVE dt0, dsgoal, hgoal, dtmax, dtmin, DtIs, Nstep, tprev, Tfin, TfinIs, DsGoalIs, HgoalIs, HgoalIsUniso, DtVar, TimeVar
 
 
     CALL Info('GetParticleTimestep','Setting timesteps for particles!',Level=20)
@@ -6298,7 +6671,7 @@ RETURN
 
       ! Constrain the timestep
       !------------------------------------------------------------------
-!     dt = MAX( MIN( dt, dtmax ), dtmin )
+      dt = MAX( MIN( dt, dtmax ), dtmin )
 
       ! Do not exceed the total integration time
       !-------------------------------------------
@@ -6416,10 +6789,9 @@ RETURN
     LOGICAL, OPTIONAL :: Output
     LOGICAL, OPTIONAL :: Secondary
 !------------------------------------------------------------------------------
-    TYPE(Variable_t), POINTER :: Variables, Var
+    TYPE(Variable_t), POINTER :: Var
     REAL(KIND=dp), POINTER :: Values(:)
     INTEGER :: Dofs2
-    LOGICAL :: stat
     INTEGER :: NoParticles
     TYPE(Mesh_t),POINTER :: Mesh
     TYPE(Solver_t),POINTER :: Solver
@@ -6595,7 +6967,7 @@ RETURN
 !------------------------------------------------------------------------------
       TYPE(Variable_t), POINTER :: Var
       REAL(KIND=dp), POINTER :: Values(:)
-      INTEGER :: i,j,k,OldSize
+      INTEGER :: i, k, OldSize
 !------------------------------------------------------------------------------
 
       oldsize = prevsize
@@ -6607,7 +6979,6 @@ RETURN
             EXIT
           END IF
         END DO
-        IF( oldsize < 1 ) oldsize = 1
         CALL Info('ParticleVariablesResize','Using compact size of: '//I2S(oldsize),Level=12)
       END IF
 
@@ -6656,9 +7027,9 @@ RETURN
 
     TYPE(Variable_t), POINTER :: TimeVar
     TYPE(ValueList_t), POINTER :: Params
-    CHARACTER(LEN=MAX_NAME_LEN) :: FilePrefix, FileName
+    CHARACTER(LEN=MAX_NAME_LEN) :: FilePrefix
     LOGICAL :: Found, NumberFilesByParticles, NumberFilesBySteps, ParticleMode
-    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:), Dist(:)
+    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:)
     REAL(KIND=dp) :: time
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, POINTER :: Status(:)
@@ -6961,6 +7332,7 @@ RETURN
 
         IF( GotDistVar ) WRITE (TableUnit,'(ES12.4)',ADVANCE='NO') PartDistVar % Values(No)
         IF( GotTimeVar ) WRITE (TableUnit,'(ES12.4)',ADVANCE='NO') PartTimeVar % Values(No)
+        WRITE( TableUnit,'(A)') ''
 
       ELSE
 
@@ -7111,16 +7483,14 @@ RETURN
     TYPE(ValueList_t), POINTER :: Params
     CHARACTER(:), ALLOCATABLE :: FilePrefix, FileNameGmsh, FileNameOut
     LOGICAL :: Found
-    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:), Dist(:)
+    REAL(KIND=dp), POINTER :: Coord(:,:), Velo(:,:)
     REAL(KIND=dp), POINTER :: CoordInit(:,:)
     REAL(KIND=dp) :: time
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, POINTER :: Status(:)
-    INTEGER :: i,j,k, dim, NoParticles, nStep
+    INTEGER :: i, k, dim, NoParticles, nStep
     INTEGER :: VisitedTimes = 0
     INTEGER, POINTER :: TimeSteps(:)
-    LOGICAL :: GotTimeVar, GotDistVar
-    TYPE(Variable_t), POINTER :: PartTimeVar, PartDistVar
 
     SAVE :: VisitedTimes, Params, FilePrefix, TimeVar, FileNameGmsh, CoordInit
 
@@ -7191,7 +7561,7 @@ RETURN
     nStep = SUM( TimeSteps )
 
     IF (VisitedTimes == nStep) THEN
-       WRITE( FileNameOut,'(A,A)') TRIM(FilePrefix),'_combined.pos";'
+       FileNameOut = TRIM(FilePrefix)//'_combined.pos";'
        WRITE( 10, '(A)') 'Combine TimeStepsByViewName;'
        WRITE( 10, '(A)', ADVANCE='NO') 'Save View [0] "'
        WRITE( 10, '(A)') FileNameOut
@@ -7225,22 +7595,20 @@ RETURN
 
     TYPE(ValueList_t),POINTER :: Params
     INTEGER, SAVE :: nTime = 0
-    LOGICAL :: GotIt, Parallel, FixedMeshend,SinglePrec
+    LOGICAL :: GotIt, Parallel, SinglePrec
 
     CHARACTER(:), ALLOCATABLE :: FilePrefix, BaseFile, OutputDirectory
     CHARACTER(MAX_NAME_LEN) :: VtuFile, PvtuFile
     TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Variable_t), POINTER :: Var
-    INTEGER :: i, j, k, Partitions, Part, ExtCount, FileindexOffSet, &
-        Status, MinSaveStatus, MaxSaveStatus, PrecBits, PrecSize, IntSize, &
-        iTime, SaveGroup
+    INTEGER :: i, Partitions, Part, ExtCount, FileindexOffSet, MinSaveStatus, MaxSaveStatus, &
+        PrecBits, PrecSize, IntSize, iTime, SaveGroup
     REAL(KIND=dp) :: SaveNodeFraction, LocalVal(3)
-    LOGICAL :: BinaryOutput,AsciiOutput,Found,Visited = .FALSE.,SaveFields
+    LOGICAL :: BinaryOutput, AsciiOutput, Found, SaveFields
     REAL(KIND=dp) :: DoubleWrk
     REAL :: SingleWrk
 
     TYPE(Solver_t), POINTER :: pSolver
-    INTEGER :: NumberOfNodes, ParallelNodes, Dim
+    INTEGER :: NumberOfNodes, Dim
 
     SAVE :: MinSaveStatus, MaxSaveStatus, FilePrefix
 
@@ -7296,7 +7664,8 @@ RETURN
 
     Partitions = ParEnv % PEs
     Part = ParEnv % MyPE
-    Parallel = (Partitions > 1) .OR. GetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = GetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = Parallel .OR. (Partitions > 1)
 
     Dim = Particles % dim
 
@@ -7361,8 +7730,8 @@ RETURN
     SUBROUTINE WriteVtuFile( VtuFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtuFile
       INTEGER, PARAMETER :: VtuUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution
-      INTEGER :: i,j,k,dofs,Rank,cumn,n,vari,sdofs,IsVector,Offset,PartDim
+      TYPE(Variable_t), POINTER :: Solution
+      INTEGER :: i, j, k, dofs, n, vari, sdofs, IsVector, Offset, PartDim
 
       CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
           FieldName2, BaseString
@@ -7378,7 +7747,7 @@ RETURN
       REAL(KIND=dp), POINTER :: Values(:),Values2(:),&
           Values3(:),VecValues(:,:),Basis(:)
       INTEGER, POINTER :: Ivalues(:)
-      REAL(KIND=dp) :: x,y,z,u,v,w,DetJ,val
+      REAL(KIND=dp) :: u, v, w, DetJ, val
       TYPE(Nodes_t) :: Nodes
       TYPE(Element_t), POINTER :: Element
       TYPE(Variable_t), POINTER :: ParticleVar
@@ -7968,12 +8337,10 @@ RETURN
     SUBROUTINE WritePvtuFile( VtuFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtuFile
       INTEGER, PARAMETER :: VtuUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution
-      INTEGER :: i,j,k,dofs,Rank,cumn,n,vari,sdofs
-      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
-          FieldName2
+      TYPE(Variable_t), POINTER :: Solution
+      INTEGER :: i, dofs, vari, sdofs
+      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName
       LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, ThisOnly
-      REAL(KIND=dp), POINTER :: ScalarValues(:), VectorValues(:,:)
 
 
       OPEN( UNIT=VtuUnit, FILE=VtuFile, STATUS='UNKNOWN' )
@@ -8078,10 +8445,10 @@ RETURN
         sdofs = dofs
         IF( AsciiOutput ) THEN
           WRITE( VtuUnit,'(A,I1,A)') '      <PDataArray type="Float'//I2S(PrecBits)//'" Name="&
-              '//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="ascii"/>'
+              &'//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="ascii"/>'
         ELSE
           WRITE( VtuUnit,'(A,I1,A)') '      <PDataArray type="Float'//I2S(PrecBits)//'" Name="&
-              '//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="appended"/>'
+              &'//TRIM(FieldName)//'" NumberOfComponents="',sdofs,'" format="appended"/>'
         END  IF
       END DO
 
@@ -8142,19 +8509,16 @@ RETURN
 
     TYPE(ValueList_t),POINTER :: Params
     INTEGER, SAVE :: nTime = 0
-    LOGICAL :: GotIt, Parallel, FixedMeshend
+    LOGICAL :: GotIt, Parallel
 
     CHARACTER(MAX_NAME_LEN), SAVE :: FilePrefix
     CHARACTER(MAX_NAME_LEN) :: VtiFile, PvtiFile
     TYPE(Mesh_t), POINTER :: Mesh
-    TYPE(Variable_t), POINTER :: Var
-    INTEGER :: i, j, k, Partitions, Part, ExtCount, FileindexOffSet, iTime
+    INTEGER :: Partitions, Part, ExtCount, FileindexOffSet, iTime
     CHARACTER(:), ALLOCATABLE :: Dir
-    REAL(KIND=dp) :: SaveNodeFraction
-    LOGICAL :: Found,BinaryOutput,AsciiOutput,SinglePrec,NoFileIndex, &
-        Visited = .FALSE.
+    LOGICAL :: BinaryOutput, AsciiOutput, SinglePrec, NoFileIndex
 
-    INTEGER :: NumberOfNodes, ParallelNodes, Dim
+    INTEGER :: NumberOfNodes, Dim
 
 
     Params => ListGetSolverParams()
@@ -8182,7 +8546,8 @@ RETURN
 
     Partitions = ParEnv % PEs
     Part = ParEnv % MyPE
-    Parallel = (Partitions > 1) .OR. ListGetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = ListGetLogical(Params,'Enforce Parallel format',GotIt)
+    Parallel = Parallel .OR. (Partitions > 1)
 
     Dim = Particles % dim
 
@@ -8227,19 +8592,18 @@ RETURN
     SUBROUTINE WriteVtiFile( VtiFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtiFile
       INTEGER, PARAMETER :: VtiUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution, Solution2
-      INTEGER :: i,j,k,l,dofs,Rank,cumn,n,vari,sdofs,ind,IsVector,IsAppend,GridPoints,Offset
+      TYPE(Variable_t), POINTER :: Solution, Solution2
+      INTEGER :: i, j, k, l, dofs, n, vari, sdofs, ind, IsVector, GridPoints, Offset
       CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
           FieldName2, BaseString
       CHARACTER(LEN=1024) :: OutStr
       CHARACTER :: lf
-      LOGICAL :: ScalarsExist, VectorsExist, Found, ParticleMode, ComponentVector, &
-          ComplementExists, ThisOnly, Stat, WriteData, WriteXML
+      LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, ComplementExists, ThisOnly, &
+          Stat, WriteData, WriteXML
       INTEGER, POINTER :: Perm(:), Perm2(:), Indexes(:)
       INTEGER, ALLOCATABLE :: ElemInd(:),ElemInd2(:)
-      REAL(KIND=dp), POINTER :: ScalarValues(:), VectorValues(:,:),Values(:),Values2(:),&
-          Values3(:),Basis(:)
-      REAL(KIND=dp) :: x,y,z,u,v,w,DetJ,val
+      REAL(KIND=dp), POINTER :: Values(:), Values2(:), Values3(:), Basis(:)
+      REAL(KIND=dp) :: u, v, w, DetJ, val
       REAL :: fvalue
       TYPE(Nodes_t) :: Nodes
       TYPE(Element_t), POINTER :: Element
@@ -8596,12 +8960,10 @@ RETURN
     SUBROUTINE WritePvtiFile( VtiFile )
       CHARACTER(LEN=*), INTENT(IN) :: VtiFile
       INTEGER, PARAMETER :: VtiUnit = 58
-      TYPE(Variable_t), POINTER :: Var, Solution
-      INTEGER :: i,j,k,dofs,Rank,cumn,n,vari,sdofs
-      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName, &
-          FieldName2
+      TYPE(Variable_t), POINTER :: Solution
+      INTEGER :: i, dofs, vari, sdofs
+      CHARACTER(:), ALLOCATABLE :: Txt, ScalarFieldName, VectorFieldName, FieldName
       LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, ThisOnly
-      REAL(KIND=dp), POINTER :: ScalarValues(:), VectorValues(:,:)
 
 
       OPEN( UNIT=VtiUnit, FILE=VtiFile, STATUS='UNKNOWN' )
@@ -8731,12 +9093,11 @@ RETURN
     LOGICAL :: TransientSimulation
 
     TYPE(Particle_t), POINTER :: Particles
-    LOGICAL :: Visited = .FALSE.
     TYPE(ValueList_t), POINTER :: Params
     CHARACTER(LEN=MAX_NAME_LEN) :: FileFormat
     LOGICAL :: VtuFormat, TableFormat, GmshFormat, AnyFormat, Found
 
-    SAVE :: TableFormat, VtuFormat, Visited
+    SAVE TableFormat, VtuFormat
 
 
     Particles => GlobalParticles

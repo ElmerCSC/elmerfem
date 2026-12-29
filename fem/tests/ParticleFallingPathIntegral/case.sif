@@ -62,6 +62,12 @@ Solver 1
   !Number of Particles = Integer $ nopart
   Coordinate Initialization Method = String "box uniform cubic"
   Particle Cell Radius = Real $rcell
+
+! With given limits the particles are the same for any number of partitions
+  Min Initial Coordinate 1 = Real 0.0
+  Max Initial Coordinate 1 = Real 1.0
+  Min Initial Coordinate 2 = Real 0.0
+  Max Initial Coordinate 2 = Real 1.0
   Initial Velocity(1,2) = Real 0.0 0.0
 
   Simulation Timestep Sizes = Logical True
@@ -98,6 +104,7 @@ Solver 2
 !  Exec Solver = never
   Equation = String "FitData"
   Procedure = File "DataToFieldSolver" "DataToFieldSolver"
+  Nonlinear System Consistent Norm = Logical True
   Variable = Fitted Field
 
 ! Basically solve: w*x = f
@@ -154,5 +161,5 @@ Boundary Condition 1
 End
 
 Solver 1 :: Reference Norm = 1.00000000E+00
-Solver 2 :: Reference Norm = 3.23528060E+00
+Solver 2 :: Reference Norm = 3.51195778E+00
 

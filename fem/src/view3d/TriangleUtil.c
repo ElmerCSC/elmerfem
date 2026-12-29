@@ -412,7 +412,8 @@ view between the elements is resolved by ray tracing.
 
 *******************************************************************************/
 void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
-                   int LevelA,int LevelB)
+                   int LevelA,int LevelB,
+                   struct ShaftList *Cands)
 {
     double F,Fa,Fb,EA,PI=2*acos(0.0);
     double FX,FY,FZ,DX,DY,DZ,U,V,Hit,W;
@@ -486,16 +487,11 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
         int Clipped = FALSE, HaveShaft = FALSE, nc = -1;
         int Cand[SC_MAXCAND];
         ContourTarget_t TA,TB;
-        Shaft_t Sh;
 
         if ( (ShaftRayCull || ShaftStats || ClipShadows) && GA != GB )
         {
-            if ( ContourPrepare(GA,&TA) && ContourPrepare(GB,&TB) &&
-                    ShaftInit(&Sh,&TA,&TB) )
-            {
-                nc = ShaftCandidates( &Sh,Cand,SC_MAXCAND );
-                HaveShaft = ( nc >= 0 );
-            }
+            nc = ShaftPair( GA,GB,Cands,Cand,&TA,&TB );
+            HaveShaft = ( nc >= 0 );
         }
 
         if ( ShaftStats ) ShaftCountAdd( HaveShaft ? nc : -3 );
@@ -519,6 +515,9 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
                 if ( nc > 0 && !((Fa<FactorEPS/2 || PatchSmall(GB,LevelB,R2,0.5)) &&
                                  (Fb<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5))) )
                     goto subdivide;
+
+                /* one blocker hides it all: a common case, and cheap to see */
+                if ( ClipBlocked( &TA,&TB,Cand,nc ) ) return;
 
                 F = 0.0;
                 Clipped = TRUE;
@@ -559,7 +558,9 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
         }
 
         Hit = Nrays;
-        for( i=0; i<Nrays; i++ )
+        if ( ShaftRayCull && HaveShaft && nc == 0 && !ShaftStats )
+            vrand_skip_rays();                       /* nothing to hit */
+        else for( i=0; i<Nrays; i++ )
         {
             U = vrand(); V=vrand();
             while( U+V>1.0 ) { U=1-U; V =1-V; }
@@ -568,7 +569,9 @@ void TriangleComputeViewFactors(Geometry_t *GA,Geometry_t *GB,
             FY = TriangleValue(U,V,AY);
             FZ = TriangleValue(U,V,AZ);
 
-            W=U; U = 1-V; V=1-W;
+            /* the other end independently: tied to the first one the rays would
+               sample only a part of the paths between the patches */
+            U = vrand(); V = vrand();
             if ( GB->GeometryType == GEOMETRY_TRIANGLE )
               while( U+V>1.0 ) { U =1-U; V=1-V; }
 
@@ -658,6 +661,17 @@ store:
 
 subdivide:
 
+    /* the subpatches can only be blocked by what may block their parents */
+    ShaftList_t Own, *Sub = Cands;
+
+    if ( GA != GB && (ClipShadows || ShaftRayCull) )
+    {
+        int Blocked;
+
+        Sub = ShaftNarrow( GA,GB,Cands,&Own,&Blocked );
+        if ( Blocked ) return;
+    }
+
     if ( GA == GB )
     {
         if ( !GB->Left ) TriangleSubdivide( GB,LevelB,1 );
@@ -675,9 +689,9 @@ subdivide:
             }
         }
 
-        TriangleComputeViewFactors( GB->Left, GB->Left, LevelB+1,LevelB+1 );
-        TriangleComputeViewFactors( GB->Right,GB->Right,LevelB+1,LevelB+1 );
-        TriangleComputeViewFactors( GB->Left, GB->Right,LevelB+1,LevelB+1 );
+        TriangleComputeViewFactors( GB->Left, GB->Left, LevelB+1,LevelB+1,Cands );
+        TriangleComputeViewFactors( GB->Right,GB->Right,LevelB+1,LevelB+1,Cands );
+        TriangleComputeViewFactors( GB->Left, GB->Right,LevelB+1,LevelB+1,Cands );
     }
     else if ( Fa > Fb )
     {
@@ -696,8 +710,8 @@ subdivide:
             }
         }
 
-        TriangleComputeViewFactors( GA,GB->Left,LevelA,LevelB+1 );
-        TriangleComputeViewFactors( GA,GB->Right,LevelA,LevelB+1 );
+        TriangleComputeViewFactors( GA,GB->Left,LevelA,LevelB+1,Sub );
+        TriangleComputeViewFactors( GA,GB->Right,LevelA,LevelB+1,Sub );
     } else
     {
         if ( !GA->Left ) TriangleSubdivide( GA, LevelA,1 );
@@ -715,8 +729,8 @@ subdivide:
             }
         }
 
-        TriangleComputeViewFactors( GA->Left,GB,LevelA+1,LevelB );
-        TriangleComputeViewFactors( GA->Right,GB,LevelA+1,LevelB );
+        TriangleComputeViewFactors( GA->Left,GB,LevelA+1,LevelB,Sub );
+        TriangleComputeViewFactors( GA->Right,GB,LevelA+1,LevelB,Sub );
     }
 }
 

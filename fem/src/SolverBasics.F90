@@ -1278,13 +1278,9 @@ CONTAINS
 
            Found = .FALSE.
            IF( t > Mesh % NumberOfBulkElements ) THEN
-             DO bc = 1,Model % NumberOfBCs
-               IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc) % Tag ) THEN
-                 Found = .TRUE.
-                 Entity => Model % BCs(bc) % Values
-                 EXIT
-               END IF
-             END DO
+             bc = ElementBCIndex( Element )
+             Found = ( bc > 0 )
+             IF( Found ) Entity => Model % BCs(bc) % Values
              IF(.NOT. Found ) CYCLE
            ELSE
              IF(Element % BodyId == 0) CYCLE
@@ -1674,14 +1670,9 @@ CONTAINS
       n = Element % Type % NumberOfNodes
 
       IF( t > Mesh % NumberOfBulkElements ) THEN
-        Found = .FALSE.
-        DO BC=1,Model % NumberOfBCs
-          IF( .NOT. ActiveBC(BC) ) CYCLE
-          IF ( Element % BoundaryInfo % Constraint == Model % BCs(BC) % Tag ) THEN
-            Found = .TRUE.
-            EXIT
-          END IF
-        END DO
+        BC = ElementBCIndex( Element )
+        Found = ( BC > 0 )
+        IF( Found ) Found = ActiveBC(BC)
         IF(.NOT. Found) CYCLE
         ValueList => Model % BCs(BC) % Values
       ELSE
@@ -4570,7 +4561,6 @@ END FUNCTION SearchNodeL
     LOGICAL :: IsCut, IsMore, stat
     LOGICAL :: ElemCut(8)
     INTEGER :: SgnNode, CutCnt, LocalInds(4), m, n, t, i
-    TYPE(Element_t), POINTER :: pElement
     REAL(KIND=dp) :: Ssum0, Ssum, u, v, w, x, y, z, Basis(4), detJ
     REAL(KIND=dp), ALLOCATABLE, SAVE :: IPtmp(:,:)
     TYPE( GaussIntegrationPoints_t ) :: IP
@@ -4635,10 +4625,8 @@ END FUNCTION SearchNodeL
           x = SUM(Basis(1:m)*PieceNodes % x(1:m))
           y = SUM(Basis(1:m)*PieceNodes % y(1:m))
           z = SUM(Basis(1:m)*PieceNodes % z(1:m))
-          pElement => PieceElement
-
           ! Find the corresponding local coordinates of the real element.
-          CALL GlobalToLocal( u, v, w, x, y, z, pElement, ElemNodes ) 
+          CALL GlobalToLocal( u, v, w, x, y, z, Element, ElemNodes ) 
 
           ! We need temporal space since IP and IntegStuff refer to the same arrays!
           IpTmp(1,i) = u
@@ -6968,10 +6956,8 @@ END FUNCTION SearchNodeL
           IF( .NOT. DoIt .AND. t > Mesh % NumberOfBulkElements ) THEN
             ! If we don't have an active "body force" section check still the boundary section.
             IF(ASSOCIATED( Element % BoundaryInfo ) ) THEN
-              DO bf_id=1,CurrentModel % NumberOfBCs
-                IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bf_id) % Tag ) EXIT
-              END DO
-              IF ( bf_id <= CurrentModel % NumberOfBCs ) THEN
+              bf_id = ElementBCIndex( Element )
+              IF ( bf_id > 0 ) THEN
                 ValueList => CurrentModel % BCs(bf_id) % Values
                 DoIt = ActivePartBC(bf_id)
                 IF(DoIt) Conditional = ActiveCondBC(bf_id)
@@ -7445,12 +7431,8 @@ END SUBROUTINE DerivateExportedVariables
 
       IF(.NOT. ASSOCIATED(vList) ) THEN
         IF( t > Mesh % NumberOfBulkElements + 1 ) THEN
-          DO bc_id=1,CurrentModel % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(bc_id) % Tag ) THEN
-              vList => CurrentModel % BCs(bc_id) % Values
-              EXIT
-            END IF
-          END DO
+          bc_id = ElementBCIndex( Element )
+          IF( bc_id > 0 ) vList => CurrentModel % BCs(bc_id) % Values
         END IF
         IF(.NOT. ASSOCIATED(vList)) CYCLE
       END IF
@@ -10260,9 +10242,8 @@ END SUBROUTINE DerivateExportedVariables
        !PRINT *,'TimeError'//I2S(ParEnv % Mype)//':',VisitedTimes, SUM(ABS(x-tovals))/SUM(ABS(x))
 
        tovals = x
-       CALL CheckBuffer( 2*n+n*MPI_BSEND_OVERHEAD )
 
-       CALL MPI_BSEND( tovals, n, MPI_DOUBLE_PRECISION, &
+       CALL ElmerBsend( tovals, n, MPI_DOUBLE_PRECISION, &
            toproc, 2005, MPI_COMM_WORLD, ierr )
 
        CALL MPI_RECV( fromvals, n, MPI_DOUBLE_PRECISION, &
@@ -10335,10 +10316,8 @@ END SUBROUTINE DerivateExportedVariables
          Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
        Element => Mesh % Elements(t)
 
-       DO bc_id = 1,Model % NumberOfBCs
-         IF ( Element % BoundaryInfo % Constraint == Model % BCs(bc_id) % Tag ) EXIT
-       END DO
-       IF( bc_id > Model % NumberOfBCs ) CYCLE
+       bc_id = ElementBCIndex( Element )
+       IF( bc_id <= 0 ) CYCLE
        BC => Model % BCs(bc_id) % Values
 
        IF( .NOT. ListCheckPresent( BC, FrictionName ) ) CYCLE
@@ -10591,12 +10570,8 @@ END SUBROUTINE DerivateExportedVariables
       IF( UseMask ) THEN
         Hit = .FALSE.
         IF( WeightAtBoundary ) THEN
-          DO k=1,CurrentModel % NumberOfBCs
-            IF ( Element % BoundaryInfo % Constraint == CurrentModel % BCs(k) % Tag ) THEN
-              Hit = .TRUE.
-              EXIT
-            END IF
-          END DO
+          k = ElementBCIndex( Element )
+          Hit = ( k > 0 )
           IF( .NOT. Hit ) CYCLE
           ElemParams => CurrentModel % BCs(k) % Values
         ELSE

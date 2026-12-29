@@ -288,21 +288,13 @@ CONTAINS
     INTEGER :: n
     REAL(KIND=dp) :: JouleH,u,v,w,x,y,z
 !------------------------------------------------------------------------------
-    TYPE(Variable_t), POINTER :: Mx,My,Mz,MFx,MFy,MFz
-    INTEGER :: i,j,k,bfId
-    LOGICAL :: stat,GotIt
+    INTEGER :: bfId
+    LOGICAL :: GotIt
     INTEGER, POINTER :: NodeIndexes(:)
 
-    TYPE(ValueList_t), POINTER :: Material
-
-    REAL(KIND=dp) :: B(3),dHdx(3,3)
-    REAL(KIND=dp) :: dBasisdx(n,3),SqrtElementMetric
-    REAL(KIND=dp) :: Basis(n),Permeability(n), &
-             ElectricConductivity(n)
-
-    REAL(KIND=dp) :: ExtMx(n),ExtMy(n),ExtMz(n)
-    REAL(KIND=dp) :: mu,elcond,SqrtMetric,Metric(3,3),Symb(3,3,3),dSymb(3,3,3,3)
-
+    ! No automatic (n-sized) arrays here: gfortran puts them on the heap, and
+    ! most calls take one of the early returns below. The work arrays live
+    ! in JouleHeatEval.
     INTEGER, SAVE :: JouleMode = 0
     TYPE(Variable_t), POINTER, SAVE :: Jvar
 !------------------------------------------------------------------------------
@@ -360,6 +352,41 @@ CONTAINS
     END IF
     IF( ANY( Jvar % Perm( NodeIndexes ) == 0 ) ) RETURN
 
+
+    JouleH = JouleHeatEval( Element,Nodes,u,v,w,n,NodeIndexes,JouleMode,Jvar )
+!------------------------------------------------------------------------------
+  END FUNCTION JouleHeat
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> The actual evaluation for JouleHeat, once it is known that the element
+!> has Joule heating and which field it is computed from (JouleMode/Jvar).
+!------------------------------------------------------------------------------
+  FUNCTION JouleHeatEval( Element,Nodes,u,v,w,n,NodeIndexes,JouleMode,Jvar ) RESULT(JouleH)
+!------------------------------------------------------------------------------
+    TYPE(Element_t) :: Element
+    TYPE(Nodes_t) :: Nodes
+    INTEGER :: n, JouleMode
+    INTEGER, POINTER :: NodeIndexes(:)
+    TYPE(Variable_t), POINTER :: Jvar
+    REAL(KIND=dp) :: JouleH,u,v,w,x,y,z
+!------------------------------------------------------------------------------
+    TYPE(Variable_t), POINTER :: Mx,My,Mz,MFx,MFy,MFz
+    INTEGER :: i,j,k
+    LOGICAL :: stat,GotIt
+
+    TYPE(ValueList_t), POINTER :: Material
+
+    REAL(KIND=dp) :: B(3),dHdx(3,3)
+    REAL(KIND=dp) :: dBasisdx(n,3),SqrtElementMetric
+    REAL(KIND=dp) :: Basis(n),Permeability(n), &
+             ElectricConductivity(n)
+
+    REAL(KIND=dp) :: ExtMx(n),ExtMy(n),ExtMz(n)
+    REAL(KIND=dp) :: mu,elcond,SqrtMetric,Metric(3,3),Symb(3,3,3),dSymb(3,3,3,3)
+!------------------------------------------------------------------------------
+    JouleH = 0.0_dp
 
     !------------------------------------------------------------------------------
     ! The simplest model just evaluates precomputed elemental heating at integration point
@@ -541,7 +568,7 @@ CONTAINS
 !------------------------------------------------------------------------------
   END FUNCTION ComputeMagneticHeat
 !------------------------------------------------------------------------------
-  END FUNCTION JouleHeat
+  END FUNCTION JouleHeatEval
 !------------------------------------------------------------------------------
 
 

@@ -1,0 +1,69 @@
+! The timestep from the Courant number when the interface is only in the 2nd partition.
+! All partitions must use the same timestep. The 2nd norm is the final time.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square-quad"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Steady State Max Iterations = 1
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 2
+  Timestep Sizes = Real 0.1
+  Timestep Intervals = 3
+  Timestep Size
+    Real Procedure "LevelSet" "LevelSetTimestep"
+  LevelSet Courant Number = Real 1.0
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Surface = Variable "Coordinate"
+    Real MATC "tx(0)-0.3"
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Levelset Velocity 1 = Real 2.0
+  Levelset Velocity 2 = Real 0.0
+End
+
+Solver 1
+  Equation = "Level Set"
+  Variable = Surface
+  Procedure = "LevelSet" "LevelSetSolver"
+  Stabilize = Logical True
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+End
+
+Solver 2
+  Equation = "SaveScalars"
+  Exec Solver = After Timestep
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "f.dat"
+  Variable 1 = Time
+  Show Norm Index = 1
+End
+
+
+Solver 1 :: Reference Norm = 8.31497979E-01
+Solver 2 :: Reference Norm = 0.125

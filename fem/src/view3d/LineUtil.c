@@ -346,7 +346,8 @@ view between the elements is resolved by ray tracing.
 24 Aug 1995
 
 *******************************************************************************/
-void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB)
+void LinearComputeViewFactors(Geometry_t *GA,Geometry_t *GB,int LevelA,int LevelB,
+                   struct ShaftList *Cands)
 {
     double R,FX,FY,FZ,DX,DY,DZ,U,V,Hit,W;
     double F,Fa,Fb,EA,PI=2*acos(0.0);
@@ -517,9 +518,9 @@ subdivide:
             }
         }
 
-        LinearComputeViewFactors( GB->Left, GB->Left, LevelA+1,LevelB+1 );
-        LinearComputeViewFactors( GB->Right,GB->Right,LevelA+1,LevelB+1 );
-        LinearComputeViewFactors( GB->Left, GB->Right,LevelA+1,LevelB+1 );
+        LinearComputeViewFactors( GB->Left, GB->Left, LevelA+1,LevelB+1,Cands );
+        LinearComputeViewFactors( GB->Right,GB->Right,LevelA+1,LevelB+1,Cands );
+        LinearComputeViewFactors( GB->Left, GB->Right,LevelA+1,LevelB+1,Cands );
     }
     else if ( Fa > Fb )
     {
@@ -539,8 +540,8 @@ subdivide:
             }
         }
 
-        LinearComputeViewFactors( GA,GB->Left,LevelA,LevelB+1 );
-        LinearComputeViewFactors( GA,GB->Right,LevelA,LevelB+1 );
+        LinearComputeViewFactors( GA,GB->Left,LevelA,LevelB+1,Cands );
+        LinearComputeViewFactors( GA,GB->Right,LevelA,LevelB+1,Cands );
     } else
     {
         if ( !GA->Left ) LinearSubdivide( GA, LevelA,1 );
@@ -558,8 +559,8 @@ subdivide:
             }
         }
 
-        LinearComputeViewFactors( GA->Left,GB,LevelA+1,LevelB );
-        LinearComputeViewFactors( GA->Right,GB,LevelA+1,LevelB );
+        LinearComputeViewFactors( GA->Left,GB,LevelA+1,LevelB,Cands );
+        LinearComputeViewFactors( GA->Right,GB,LevelA+1,LevelB,Cands );
     }
 }
 /*******************************************************************************

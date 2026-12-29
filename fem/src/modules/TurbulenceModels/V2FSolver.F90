@@ -136,20 +136,20 @@ MODULE V2FSolverLocalForms
   ! BubblePrevValues (Types.F90), not a separate type; see the matching
   ! bx/bxprev comment in V2FSolverLegacy.F90, which this mirrors.
 
-  ! Per-thread ValueHandle_t storage for LocalMatrixVec's material lookups.
-  ! NOT THREADPRIVATE -- see the matching comment on IncompressibleNS.F90's
-  ! NSHandles_t for the Windows/GCC emutls hazard that rules that out.
+  ! The ValueHandle_t's of LocalMatrixVec's material lookups. They are initialized
+  ! in serial (the element 1 pass) and then shared by the threads, as each handle
+  ! has a work space of its own for every thread (see ValueHandle_t in Types.F90).
   TYPE :: V2FHandles_t
     TYPE(ValueHandle_t) :: Visc_h, Dens_h, Sigma_h, Cmu_h, C1_h, C2_h, CT_h, CL_h, Cnu_h
   END TYPE V2FHandles_t
-  TYPE(V2FHandles_t), ALLOCATABLE, SAVE :: V2FHandles(:)
+  TYPE(V2FHandles_t), SAVE :: V2FHandles
 
 CONTAINS
 
 !------------------------------------------------------------------------------
 !> Assemble and glue local matrix/RHS for one bulk element. Vectorized over
-!> Gauss points, safe to call concurrently from multiple threads (each thread
-!> passes its own InitHandles and only touches V2FHandles(tid)).
+!> Gauss points, safe to call concurrently from multiple threads once the handles have
+!> been initialized (InitHandles) in serial.
 !------------------------------------------------------------------------------
   SUBROUTINE LocalMatrixVec( Element, n, nd, nb, dt, Transient, GlobalBubbles, Stabilize, InitHandles )
 !------------------------------------------------------------------------------
@@ -179,17 +179,14 @@ CONTAINS
         StreamVec(:,:), TauVec(:), TmpVec(:), RadiusVec(:)
 
     REAL(KIND=dp) :: hK, mK, VNorm
-    INTEGER :: i,j,k,p,ngp,dim,allocstat,tid,ntot
+    INTEGER :: i,j,k,p,ngp,dim,allocstat,ntot
     LOGICAL :: Stat, Found, IsAxiSymmetric
 !------------------------------------------------------------------------------
-    tid = 1
-    !$ tid = OMP_GET_THREAD_NUM() + 1
-
-    ASSOCIATE( Visc_h => V2FHandles(tid) % Visc_h, Dens_h => V2FHandles(tid) % Dens_h, &
-               Sigma_h => V2FHandles(tid) % Sigma_h, Cmu_h => V2FHandles(tid) % Cmu_h, &
-               C1_h => V2FHandles(tid) % C1_h, C2_h => V2FHandles(tid) % C2_h, &
-               CT_h => V2FHandles(tid) % CT_h, CL_h => V2FHandles(tid) % CL_h, &
-               Cnu_h => V2FHandles(tid) % Cnu_h )
+    ASSOCIATE( Visc_h => V2FHandles % Visc_h, Dens_h => V2FHandles % Dens_h, &
+               Sigma_h => V2FHandles % Sigma_h, Cmu_h => V2FHandles % Cmu_h, &
+               C1_h => V2FHandles % C1_h, C2_h => V2FHandles % C2_h, &
+               CT_h => V2FHandles % CT_h, CL_h => V2FHandles % CL_h, &
+               Cnu_h => V2FHandles % Cnu_h )
 
     IF( InitHandles ) THEN
       CALL ListInitElementKeyword( Visc_h,'Material','Viscosity' )
@@ -753,7 +750,7 @@ SUBROUTINE V2F_LDM( Model,Solver,dt,TransientSimulation )
 !------------------------------------------------------------------------------
   TYPE(Element_t), POINTER :: Element
   TYPE(ValueList_t), POINTER :: BC
-  INTEGER :: i,n,nb,nd,Active,iter,NonlinearIter,nthr
+  INTEGER :: i,n,nb,nd,Active,iter,NonlinearIter
   LOGICAL :: GotIt, InitHandles, GlobalBubbles, Stabilize, AxiSymmetric, BubblesDefault
   REAL(KIND=dp) :: Norm
   CHARACTER(*), PARAMETER :: Caller = 'V2F_LDM'
@@ -776,12 +773,6 @@ SUBROUTINE V2F_LDM( Model,Solver,dt,TransientSimulation )
   ! the LDM formulation, in both the legacy LocalMatrix and here.
   AxiSymmetric = ( CurrentCoordinateSystem() /= Cartesian .AND. &
                    CurrentCoordinateSystem() /= AxisSymmetric )
-
-  IF (.NOT. ALLOCATED(V2FHandles)) THEN
-    nthr = 1
-    !$ nthr = OMP_GET_MAX_THREADS()
-    ALLOCATE(V2FHandles(nthr))
-  END IF
 
   GlobalBubbles = Solver % GlobalBubbles
   Stabilize = GetStabilizeFlag( Solver % Values, GotIt )
@@ -836,10 +827,8 @@ SUBROUTINE V2F_LDM( Model,Solver,dt,TransientSimulation )
       nd = GetElementNOFDOFs(Element)
       CALL LocalMatrixVec( Element, n, nd, nb, dt, TransientSimulation, GlobalBubbles, Stabilize, InitHandles )
 
-      ! Each thread resolves its own handles rather than inheriting slot 1's --
-      ! see the matching comment in IncompressibleNS.F90 on why a shallow copy
-      ! of a ValueHandle_t (whose buffers are POINTERs) across threads is unsafe.
-      InitHandles = .TRUE.
+      ! The handles were initialized above, the threads share them
+      InitHandles = .FALSE.
       !$OMP PARALLEL SHARED(Active, dt, TransientSimulation, GlobalBubbles, Stabilize) &
       !$OMP          PRIVATE(Element, i, n, nd, nb) FIRSTPRIVATE(InitHandles) DEFAULT(NONE)
       !$OMP DO

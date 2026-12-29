@@ -1,0 +1,45 @@
+! Consistency of the parallel face and edge numbering (SParFaceNumbering,
+! SParEdgeNumbering) on a metis-partitioned tetrahedral mesh: every geometric
+! face and edge must get one global number, and every copy must agree on who
+! shares it and who owns it.
+! Solver 1 checks the linear mesh "cube" (504), solver 2 its quadratic version
+! "cube_quad" (510, ElmerGrid -increase, see runtest.cmake), where only the
+! corner nodes may identify a face or edge.
+! See FaceNumberingCheck.F90 for the checks.
+
+Header
+  Mesh DB "." "cube"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady state
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+! Linear mesh (from the Header):
+Solver 1
+  Equation = "Face Numbering Check"
+  Procedure = "FaceNumberingCheck" "FaceNumberingCheck"
+  Variable = -global -nooutput FaceCheckLinear
+  Reference Norm = 1.0
+End
+
+! Quadratic version of the same mesh:
+Solver 2
+  Equation = "Face Numbering Check Quadratic"
+  Procedure = "FaceNumberingCheck" "FaceNumberingCheck"
+  Mesh = File "." "cube_quad"
+  Variable = -global -nooutput FaceCheckQuadratic
+  Reference Norm = 1.0
+End

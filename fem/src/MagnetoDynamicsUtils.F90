@@ -361,7 +361,7 @@
    INTEGER, PARAMETER :: ind1(9) = [1,1,1,2,2,2,3,3,3]
    INTEGER, PARAMETER :: ind2(9) = [1,2,3,1,2,3,1,2,3]
    TYPE(Variable_t), POINTER, SAVE :: RotMvar !, alphavecvar
-   REAL(KIND=dp), POINTER, SAVE :: ConstArray(:,:)
+   REAL(KIND=dp), POINTER :: ConstArray(:,:)
    REAL(KIND=dp) :: Origin(3), alpha_ref(3), beta_ref(3)
    REAL(KIND=dp) :: x(3), r(3), xref(3)
    REAL(KIND=dp) :: C, S, t
@@ -370,19 +370,25 @@
 
    LOGICAL :: GotIt
 
+   NULLIFY(ConstArray)
+
    IF(.NOT. visited) THEN
-     visited = .TRUE.
-     Mesh => GetMesh()
-     RotMvar => VariableGet( Mesh % Variables, 'RotM E')
-     IF(.NOT. ASSOCIATED(RotMVar)) THEN
-       CALL Fatal('GetElementRotM','RotM E variable not found')
+     !$omp critical(rotm_init)
+     IF(.NOT. visited) THEN
+       Mesh => GetMesh()
+       RotMvar => VariableGet( Mesh % Variables, 'RotM E')
+       IF(.NOT. ASSOCIATED(RotMVar)) THEN
+         CALL Fatal('GetElementRotM','RotM E variable not found')
+       END IF
+       visited = .TRUE.
      END IF
+     !$omp end critical(rotm_init)
+   END IF
 
 !     alphavecvar => VariableGet( Mesh % Variables, 'Alpha Vector E')
 !     IF(.NOT. ASSOCIATED(alphavecvar)) THEN
 !       CALL Fatal('RotMSolver()','Alpha Vector E variable not found')
 !     END IF
-   END IF
 
    RotM = 0._dp
 
@@ -502,10 +508,14 @@
 !------------------------------------------------------------------------------
 
     IF ( FirstTime ) THEN
-      Pvacuum = GetConstReal( CurrentModel % Constants, &
-              'Permittivity of Vacuum', Found )
-      IF (.NOT. Found) Pvacuum = 8.854187817d-12
-      FirstTime = .FALSE.
+      !$omp critical(permittivity_r_init)
+      IF ( FirstTime ) THEN
+        Pvacuum = GetConstReal( CurrentModel % Constants, &
+                'Permittivity of Vacuum', Found )
+        IF (.NOT. Found) Pvacuum = 8.854187817d-12
+        FirstTime = .FALSE.
+      END IF
+      !$omp end critical(permittivity_r_init)
     END IF
 
     Acoef(1:n) = GetReal( Material, 'Relative Permittivity', Found )
@@ -517,8 +527,12 @@
 
     IF( .NOT. Found ) THEN
       IF(.NOT. Warned ) THEN
-        CALL Warn('GetPermittivity','Permittivity not defined in material, defaulting to that of vacuum')
-        Warned = .TRUE.
+        !$omp critical(permittivity_warn)
+        IF(.NOT. Warned ) THEN
+          CALL Warn('GetPermittivity','Permittivity not defined in material, defaulting to that of vacuum')
+          Warned = .TRUE.
+        END IF
+        !$omp end critical(permittivity_warn)
       END IF
       Acoef(1:n) = Pvacuum
     END IF
@@ -541,10 +555,14 @@
 !------------------------------------------------------------------------------
 
     IF ( FirstTime ) THEN
-      Pvacuum = GetConstReal( CurrentModel % Constants, &
-              'Permittivity of Vacuum', Found )
-      IF (.NOT. Found) Pvacuum = 8.854187817d-12
-      FirstTime = .FALSE.
+      !$omp critical(permittivity_c_init)
+      IF ( FirstTime ) THEN
+        Pvacuum = GetConstReal( CurrentModel % Constants, &
+                'Permittivity of Vacuum', Found )
+        IF (.NOT. Found) Pvacuum = 8.854187817d-12
+        FirstTime = .FALSE.
+      END IF
+      !$omp end critical(permittivity_c_init)
     END IF
 
     Acoef(1:n) = GetReal( Material, 'Relative Permittivity', Found )
@@ -560,8 +578,12 @@
 
     IF( .NOT. Found ) THEN
       IF(.NOT. Warned ) THEN
-        CALL Warn('GetPermittivity','Permittivity not defined in material, defaulting to that of vacuum')
-        Warned = .TRUE.
+        !$omp critical(permittivity_warn)
+        IF(.NOT. Warned ) THEN
+          CALL Warn('GetPermittivity','Permittivity not defined in material, defaulting to that of vacuum')
+          Warned = .TRUE.
+        END IF
+        !$omp end critical(permittivity_warn)
       END IF
       Acoef(1:n) = Pvacuum
     END IF

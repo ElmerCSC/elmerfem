@@ -104,6 +104,9 @@ void lst_addtail(int list, LIST *item)
 {
    LIST *lst;
 
+  if (list != ALLOCATIONS) SYMGEN_BUMP_NAME(NAME(item));
+  if (list != ALLOCATIONS && list != VARIABLES) mtc_cmd_dirty = 1;
+
   /*
    *   check if the list exists, if not just make this item first in list
    */
@@ -129,6 +132,8 @@ void lst_addhead(int list, LIST *item)
 ?  add specified item to start of list given.
 ^=====================================================================*/
 {
+  if (list != ALLOCATIONS) SYMGEN_BUMP_NAME(NAME(item));
+  if (list != ALLOCATIONS && list != VARIABLES) mtc_cmd_dirty = 1;
   /*
    *  make the link.
    */
@@ -144,6 +149,9 @@ void lst_add(int list, LIST *item)
 ^=====================================================================*/
 {
    LIST *lst, *lstn;
+
+  if (list != ALLOCATIONS) SYMGEN_BUMP_NAME(NAME(item));
+  if (list != ALLOCATIONS && list != VARIABLES) mtc_cmd_dirty = 1;
 
    /*
     *  if the list is empty make this item first and return.
@@ -187,6 +195,9 @@ void lst_unlink(int list, LIST *item)
 ^=====================================================================*/
 {
   LIST *lst;
+
+  if (list != ALLOCATIONS) SYMGEN_BUMP_NAME(NAME(item));
+  if (list != ALLOCATIONS && list != VARIABLES) mtc_cmd_dirty = 1;
 
   /*
    *  if the list is empty return
@@ -263,6 +274,9 @@ void lst_purge(int list)
 ^=====================================================================*/
 {
   LIST *lst, *lstn;
+
+  if (list != ALLOCATIONS) SYMGEN_BUMP();
+  if (list != ALLOCATIONS && list != VARIABLES) mtc_cmd_dirty = 1;
 
   /*
    *  free memory allocated for this list

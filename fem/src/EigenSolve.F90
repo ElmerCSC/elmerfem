@@ -1250,9 +1250,8 @@ END SUBROUTINE CheckResiduals
 !
       INTEGER :: IPARAM(11), IPNTR(14), Perm(NEIG)
       LOGICAL, ALLOCATABLE :: Choose(:)
-      COMPLEX(KIND=dp) :: D(NEIG)
       COMPLEX(KIND=dp), ALLOCATABLE :: WORKD(:), RESID(:)
-      COMPLEX(KIND=dp), ALLOCATABLE :: WORKL(:), WORKEV(:), V(:,:)
+      COMPLEX(KIND=dp), ALLOCATABLE :: WORKL(:), WORKEV(:), V(:,:), D(:)
       REAL(KIND=dp), TARGET, ALLOCATABLE :: rwork(:), x(:), b(:)
       REAL(KIND=dp), POINTER CONTIG :: SaveValues(:), SaveRhs(:)
 
@@ -1331,7 +1330,9 @@ END SUBROUTINE CheckResiduals
       IDO   = 0
       kinfo = 0
 
-      ALLOCATE( WORKD(3*N), RESID(N), x(2*N), b(2*N), &
+      ! ZNEUPD can return more than NEIG values, if there is a tie in the selection criterion
+      ! at the boundary (e.g. a split complex conjugate pair), so D must be larger than NEIG:
+      ALLOCATE( D(NCV), WORKD(3*N), RESID(N), x(2*N), b(2*N), &
           WORKL(lWORKL), WORKEV(2*NCV), V(n,NCV), CHOOSE(NCV), &
           rwork(NCV), STAT=istat )
 
@@ -1689,7 +1690,7 @@ END SUBROUTINE CheckResiduals
 !
       END IF
 
-      DEALLOCATE(WORKD, RESID, x, b, WORKL, WORKEV, V, CHOOSE, rwork)
+      DEALLOCATE(D, WORKD, RESID, x, b, WORKL, WORKEV, V, CHOOSE, rwork)
 
       CALL Info(Caller,'Finished eigen system solution!',Level=8)
 

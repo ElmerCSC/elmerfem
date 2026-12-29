@@ -90,7 +90,7 @@ CONTAINS
        TYPE(Solver_t) :: Solver
        REAL(KIND=dp) CONTIG :: ForceVector(:), Solution(:)
 !------------------------------------------------------------------------------
-       LOGICAL :: Found, Algebraic, Cluster, Geometric, Pelement, MarkReady
+       LOGICAL :: Found, MarkReady
        TYPE(ValueList_t), POINTER :: Params
        CHARACTER(:), ALLOCATABLE :: MGMethod
 
@@ -159,7 +159,7 @@ CONTAINS
        TYPE(Solver_t), POINTER :: PSolver
 
 
-       INTEGER :: i,j,k,l,m,n,n2,k1,k2,iter,MaxIter = 100,ndofs
+       INTEGER :: i,k,n,n2,iter,MaxIter = 100
        CHARACTER(:), ALLOCATABLE :: Path,str,mgname, LowestSolver
        LOGICAL :: Condition, Found, Parallel, Project,Transient, LIter
 
@@ -560,12 +560,11 @@ CONTAINS
 !------------------------------------------------------------------------------
     RECURSIVE FUNCTION GMGSweep() RESULT(RNorm)
 !------------------------------------------------------------------------------
-       INTEGER :: i,j,Rounds
+       INTEGER :: i
        LOGICAL :: Found
        REAL(KIND=dp) :: RNorm
 !------------------------------------------------------------------------------
        INTEGER :: Sweeps
-       REAL(KIND=dp) :: Bnorm
        INTEGER, POINTER :: Iters(:)
        REAL(KIND=dp), POINTER :: R1(:),R2(:)
 !------------------------------------------------------------------------------
@@ -659,8 +658,8 @@ CONTAINS
 !------------------------------------------------------------------------------
       INTEGER, POINTER :: L1(:), L2(:), InvPermB(:)
       REAL(KIND=dp) :: s
-      REAL(KIND=dp), POINTER :: R1(:),R2(:), bvals(:)
-      INTEGER :: i,j,k,l,m,NA,NB,N,k1,k2,k3,ni,nj,RDOF,CDOF,k_a,m_q,dof
+      REAL(KIND=dp), POINTER :: R1(:),R2(:)
+      INTEGER :: i,j,k,l,NA,NB,N,k1,k2,ni,nj,RDOF,CDOF
 !------------------------------------------------------------------------------
 
       NA = A % NumberOfRows
@@ -918,30 +917,26 @@ CONTAINS
        TYPE(Solver_t), TARGET :: Solver
        REAL(KIND=dp), TARGET CONTIG :: ForceVector(:), Solution(:)
 !------------------------------------------------------------------------------
-       TYPE(Variable_t), POINTER :: Variable1, TimeVar, SaveVariable
+       TYPE(Variable_t), POINTER :: Variable1, SaveVariable
        TYPE(Matrix_t), POINTER :: Matrix2, PMatrix, SaveMatrix
        TYPE(Solver_t), POINTER :: PSolver
 
-       INTEGER :: i,j,j2,k,l,m,n,n2,k1,k2,iter,MaxIter = 100, RDOF, CDOF,ndofs
-       LOGICAL :: Condition, Found, Parallel, Project,Transient, EdgeBasis, LFact
-       CHARACTER(:), ALLOCATABLE :: Path,str,mgname, LowestSolver
+       INTEGER :: i,j,j2,k,l,m,n,n2,iter,MaxIter = 100
+       LOGICAL :: Condition, Found, Parallel, EdgeBasis, LFact
+       CHARACTER(:), ALLOCATABLE :: str,LowestSolver
 
-       TYPE(Matrix_t), POINTER :: ProjPN, ProjQT
-       INTEGER, POINTER :: Permutation(:), Permutation2(:), Indexes(:), Deg(:), &
-                PatLevel(:), iPerm(:),dum(:)
+       INTEGER, POINTER :: Permutation(:), Indexes(:), Deg(:), &
+                PatLevel(:), iPerm(:)
 
        REAL(KIND=dp) :: ResidualNorm, RHSNorm, Tolerance, ILUTOL, tmp
-       REAL(KIND=dp), POINTER CONTIG :: Residual(:), Residual2(:), Solution2(:), &
-               SaveVals(:), Basis(:)
+       REAL(KIND=dp), POINTER CONTIG :: Residual(:), Residual2(:), Solution2(:)
+       REAL(KIND=dp), POINTER, SAVE :: Degree(:)
 
-       REAL(KIND=dp), POINTER, SAVE :: SolutionStore(:,:), Degree(:)
-
-       REAL(KIND=dp) :: tt, detJ
-       LOGICAL :: NewLinearSystem, stat, LIter, SinglePrec
+       REAL(KIND=dp) :: tt
+       LOGICAL :: NewLinearSystem, LIter, SinglePrec
 
        SAVE NewLinearSystem
 
-       TYPE(Nodes_t), SAVE :: Nodes
        TYPE(Element_t), POINTER :: Element
        TYPE(ValueList_t), POINTER :: Params
 
@@ -1427,8 +1422,7 @@ CONTAINS
 !------------------------------------------------------------------------------
        IMPLICIT NONE
 
-       INTEGER :: i,j,Rounds
-       LOGICAL :: Found
+       INTEGER :: i,j
        REAL(KIND=dp) :: RNorm
 !------------------------------------------------------------------------------
 
@@ -1571,9 +1565,9 @@ CONTAINS
     TYPE(Matrix_t), POINTER :: ProjPN, ProjQT, ProjT
     TYPE(Solver_t), POINTER :: PSolver
 
-    INTEGER :: i,j,k,l,m,n,n2,k1,k2,iter,MaxIter = 100, DirectLimit, &
+    INTEGER :: i,k,n,n2,iter,MaxIter = 100, DirectLimit, &
         MinLevel, InvLevel
-    LOGICAL :: Condition, Found, Parallel, EliminateDir, CoarseSave, RecomputeProjector
+    LOGICAL :: Condition, Found, Parallel, EliminateDir, CoarseSave
     CHARACTER(:), ALLOCATABLE :: str,IterMethod,FileName
     INTEGER, POINTER :: CF(:), InvCF(:)
     LOGICAL, POINTER :: Fixed(:)
@@ -1898,7 +1892,7 @@ CONTAINS
 !------------------------------------------------------------------------------
     RECURSIVE FUNCTION AMGSweep() RESULT(RNorm)
 !------------------------------------------------------------------------------
-      INTEGER :: i,j,Rounds
+      INTEGER :: i
       LOGICAL :: GotIt
       REAL(KIND=dp) :: RNorm
 !------------------------------------------------------------------------------
@@ -2048,7 +2042,7 @@ CONTAINS
        INTEGER :: i, j, k, Rounds
        REAL(KIND=dp), POINTER :: Ones(:), Zeros(:)
        REAL(KIND=dp) :: Limit, MaxRatio, Ratio
-       INTEGER :: cnods, RatioClasses(101)
+       INTEGER :: RatioClasses(101)
        LOGICAL :: GotIt
 
        Rounds = ListGetInteger(Params,'MG Compatible Relax Rounds',GotIt)
@@ -2168,12 +2162,11 @@ CONTAINS
     INTEGER, POINTER :: CF(:)
     INTEGER, POINTER, OPTIONAL :: InvCF(:)
 
-    INTEGER :: nods, cnods, newcands, Rounds, RatioClasses(101), elimnods, &
-        Component1, cj, CRiter
+    INTEGER :: nods, cnods, newcands, &
+        Component1, CRiter
     INTEGER, POINTER :: CandList(:)
     LOGICAL :: CompMat, PseudoGeometric, UseCR
     LOGICAL, POINTER :: Bonds(:)
-    REAL(KIND=dp), POINTER :: Ones(:), Zeros(:)
     INTEGER, POINTER :: Cols(:),Rows(:)
 
     Component1 = 1
@@ -2296,8 +2289,8 @@ CONTAINS
     INTEGER :: Components
 
     REAL(KIND=dp) :: NegLim, PosLim
-    INTEGER :: nods, cnods, diagsign, maxconn, posnew, negnew, MaxConns, MinConns
-    INTEGER :: i,j,k,cj,ci,ind, elimnods,posbonds,negbonds,measind
+    INTEGER :: nods, diagsign, maxconn, posnew, negnew, MaxConns, MinConns
+    INTEGER :: j,cj,ind, elimnods,posbonds,negbonds,measind
     INTEGER, POINTER :: Cols(:),Rows(:)
     LOGICAL :: debug, ElimDir, minmaxset, AllowPosLim
     REAL(KIND=dp), POINTER :: Values(:), measures(:)
@@ -2510,15 +2503,13 @@ CONTAINS
     LOGICAL, POINTER :: Bonds(:)
     TYPE(Matrix_t), POINTER  :: Amat
     INTEGER, POINTER :: Cands(:)
-    INTEGER :: Components, Component1
 
-    REAL(KIND=dp) :: NegLim, PosLim
-    INTEGER :: nods, cnods, diagsign, maxconn, posnew, negnew, MaxConns, MinConns
-    INTEGER :: i,j,k,cj,ci,ind, elimnods,posbonds,negbonds,measind
+    INTEGER :: nods
+    INTEGER :: j,cj,ind, elimnods
     INTEGER, POINTER :: Cols(:),Rows(:)
-    LOGICAL :: debug, ElimDir, minmaxset, AllowPosLim
-    REAL(KIND=dp), POINTER :: Values(:), measures(:)
-    REAL(KIND=dp) :: maxbond, minbond, dirlim, meas, measlim
+    LOGICAL :: debug, ElimDir
+    REAL(KIND=dp), POINTER :: Values(:)
+    REAL(KIND=dp) :: maxbond, dirlim
 
     debug = .FALSE.
     IF(debug) CALL Info('AMGBondsDirichlet','Marking the dirichlet conditions')
@@ -2578,12 +2569,12 @@ CONTAINS
     INTEGER, POINTER :: Cands(:)
     INTEGER :: Components
 
-    INTEGER :: nods, cnods, diagsign, maxconn, posnew, negnew, MaxConns, MinConns
-    INTEGER :: i,j,k,cj,ci,ind, elimnods,posbonds,nobonds,measind
+    INTEGER :: nods, maxconn, negnew, MaxConns, MinConns
+    INTEGER :: j,k,cj,ind, elimnods,nobonds,measind
     INTEGER, POINTER :: Cols(:),Rows(:)
     LOGICAL :: debug, ElimDir, minmaxset
     REAL(KIND=dp), POINTER :: Values(:), measures(:)
-    REAL(KIND=dp) :: maxbond, minbond, dirlim, meas, measlim, Neglim, &
+    REAL(KIND=dp) :: maxbond, dirlim, meas, measlim, Neglim, &
         x0, y0, z0, x1, y1, z1, s2, Pow
 
     debug = .FALSE.
@@ -2763,8 +2754,8 @@ CONTAINS
     INTEGER, POINTER :: Cands(:)
 
     REAL(KIND=dp) :: NegLim
-    INTEGER :: nods, cnods, anods, maxconn, negnew, MaxConns, MinConns
-    INTEGER :: i,j,k,cj,ci,ind, elimnods, negbonds, measind,j2
+    INTEGER :: nods, maxconn, negnew, MaxConns, MinConns
+    INTEGER :: j,cj,ind, elimnods, negbonds, measind,j2
     INTEGER, POINTER :: Cols(:),Rows(:)
     LOGICAL :: ElimDir
     REAL(KIND=dp), POINTER :: Values(:), measures(:)
@@ -2916,7 +2907,7 @@ CONTAINS
     TYPE(Matrix_t), POINTER  :: Amat
     INTEGER, POINTER :: Cands(:), CF(:)
 
-    INTEGER :: i, j, k, cj, ci, ind, nods, posnods
+    INTEGER :: j, cj, ind, nods, posnods
     INTEGER, POINTER :: Cols(:),Rows(:)
     LOGICAL :: ElimDir, AllowPosLim
     REAL(KIND=dp) :: maxbond, minbond, minbond2, PosLim, DirLim, diagvalue
@@ -3353,6 +3344,7 @@ CONTAINS
 
           IF(RefCon < MaxCon) THEN
 
+            minneigh = HUGE(minneigh)
             DO j=Rows(ind0),Rows(ind0+1)-1
               IF(.NOT. Bonds(j)) CYCLE
               cj = Cols(j)
@@ -3445,8 +3437,8 @@ CONTAINS
        REAL(KIND=dp), POINTER :: FValues(:)
        INTEGER, POINTER :: FRows(:), FCols(:), CoeffsInds(:)
        INTEGER, POINTER CONTIG :: PRows(:), PCols(:)
-       REAL(KIND=dp) :: bond, val, possum, negsum, poscsum, negcsum, diagsum, &
-           ProjLim, negbond, posbond, maxbond
+       REAL(KIND=dp) :: val, possum, negsum, poscsum, negcsum, diagsum, &
+           ProjLim, negbond, posbond
        LOGICAL :: Debug, AllocationsDone, DirectInterpolate, Lumping
        INTEGER :: inds(FSIZE), posinds(CSIZE), neginds(CSIZE), no, diag, InfoNode, &
            posno, negno, negi, posi, projnodes, DirectLimit, entries
@@ -3663,6 +3655,10 @@ CONTAINS
            posmax = 0.0
            posi = 0
            negi = 0
+
+           IF(Lumping .AND. diag == 0) THEN
+             CALL Fatal('InterpolateFineToCoarse','Diagonal entry not found for lumping!')
+           END IF
 
            IF(Lumping) THEN
              coeffs(diag) = coeffs(diag) - SUM(coeffs(1:no))
@@ -3955,18 +3951,18 @@ CONTAINS
        TYPE(Matrix_t), POINTER :: Projector
 !------------------------------------------------------------------------------
        INTEGER, PARAMETER :: FSIZE=1000, CSIZE=100
-       INTEGER :: i, j, k, l, Fdofs, Cdofs, ind, ci, cj, Component1, Components, node
+       INTEGER :: i, j, k, Fdofs, Cdofs, ind, ci, cj, Component1, Components, node
        REAL(KIND=dp), POINTER CONTIG :: PValues(:)
        REAL(KIND=dp), POINTER :: FValues(:)
        INTEGER, POINTER :: FRows(:), FCols(:), CoeffsInds(:)
        INTEGER, POINTER CONTIG :: PRows(:), PCols(:)
-       REAL(KIND=dp) :: bond, val, possum, negsum, poscsum, negcsum, diagsum, &
-           ProjLim, negbond, posbond, maxbond
-       LOGICAL :: Debug, AllocationsDone, DirectInterpolate, Lumping
-       INTEGER :: inds(FSIZE), posinds(CSIZE), neginds(CSIZE), no, diag, InfoNode, &
-           posno, negno, negi, posi, projnodes, DirectLimit, InfoLevel
-       REAL(KIND=dp) :: coeffs(FSIZE), poscoeffs(CSIZE), negcoeffs(CSIZE), wsum, &
-           refbond, posmax, negmax, x0, y0, z0, x1, y1, z1, s2, Pow
+       REAL(KIND=dp) :: val, possum, &
+           ProjLim
+       LOGICAL :: Debug, AllocationsDone, DirectInterpolate
+       INTEGER :: inds(FSIZE), posinds(CSIZE), no, InfoNode, &
+           projnodes, DirectLimit, InfoLevel
+       REAL(KIND=dp) :: coeffs(FSIZE), poscoeffs(CSIZE), &
+           posmax, x0, y0, z0, x1, y1, z1, s2, Pow
 
        Debug = .FALSE.
        Components = 1
@@ -4207,11 +4203,11 @@ CONTAINS
        REAL(KIND=dp), POINTER :: FValues(:)
        INTEGER, POINTER :: FRows(:), FCols(:), CoeffsInds(:)
        INTEGER, POINTER CONTIG :: PRows(:), PCols(:)
-       REAL(KIND=dp) :: bond, ProjLim, posbond, maxbond
+       REAL(KIND=dp) :: ProjLim
        LOGICAL :: Debug, AllocationsDone, DirectInterpolate, Lumping
        INTEGER :: inds(FSIZE), posinds(CSIZE), no, diag, InfoNode, posi, &
            DirectLimit, projnodes
-       REAL(KIND=dp) :: wsum, refbond, posmax
+       REAL(KIND=dp) :: wsum, posmax
 
        REAL(KIND=dp) :: poscoeffs(CSIZE), val, poscsum, possum, diagsum
        COMPLEX(KIND=dp) :: coeffs(FSIZE), cvalue
@@ -4393,6 +4389,10 @@ CONTAINS
            posmax = 0.0
            posi = 0
 
+           IF(diag == 0) THEN
+             CALL Fatal('InterpolateFineToCoarse','Diagonal entry not found among the coarse neighbours!')
+           END IF
+
            IF(Lumping) THEN
              coeffs(diag) = coeffs(diag) - SUM(coeffs(1:no))
            END IF
@@ -4510,10 +4510,9 @@ CONTAINS
 !------------------------------------------------------------------------------
       INTEGER :: direction
 
-      INTEGER :: i,j,Rounds, nods1, nods2, SaveLimit
+      INTEGER :: i,nods1, nods2, SaveLimit
       LOGICAL :: GotIt
       CHARACTER(:), ALLOCATABLE :: Filename
-      REAL(KIND=dp) :: RNorm
       REAL(KIND=dp), POINTER :: Ina(:), Inb(:), Outa(:), Outb(:)
 
       nods1 = Matrix1 % NumberOfRows
@@ -4754,7 +4753,7 @@ CONTAINS
        REAL(KIND=dp) CONTIG :: rx0(:),rx1(:)
 
        COMPLEX(KIND=dp) :: x0(n/2),x1(n/2), s
-       INTEGER :: i,j,k,j2,diag,l
+       INTEGER :: i,j,k,j2,l
        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
        REAL(KIND=dp), POINTER CONTIG :: Values(:)
 
@@ -4835,7 +4834,7 @@ CONTAINS
     INTEGER :: DOFs
     LOGICAL, OPTIONAL :: Trans
 !-------------------------------------------------------------------------------
-    INTEGER :: i,j,k,l,n
+    INTEGER :: i,j,k,n
     REAL(KIND=dp), POINTER CONTIG :: Values(:)
     LOGICAL :: LTrans
     INTEGER, POINTER CONTIG :: Rows(:), Cols(:)
@@ -4913,10 +4912,8 @@ CONTAINS
       TYPE(Matrix_t), POINTER :: A,P,R,B
       INTEGER :: DOFs
 !------------------------------------------------------------------------------
-      INTEGER, POINTER :: L1(:), L2(:)
-      REAL(KIND=dp) :: s, Epsilon
-      REAL(KIND=dp), POINTER :: R1(:),R2(:)
-      INTEGER :: i,ia,j,k,l,m,n,NA,NB,ci,cj,ck,cl,NoRow,i2,j2
+      REAL(KIND=dp) :: Epsilon
+      INTEGER :: i,ia,j,k,l,m,n,NA,NB,cj,ck,cl,NoRow,i2
       INTEGER :: TotalNonzeros
       LOGICAL :: AllocationsDone, GotIt
       INTEGER, ALLOCATABLE :: Ind(:), Row(:)
@@ -5066,7 +5063,7 @@ CONTAINS
     TYPE(Matrix_t) :: A
     CHARACTER(LEN=*) :: FileName
 
-    INTEGER :: i,j,k
+    INTEGER :: i,j
 
     PRINT *,'Saving matrix ',TRIM(FileName),' of size ',A % NumberOfRows
 
@@ -5115,16 +5112,16 @@ CONTAINS
     TYPE(Matrix_t), POINTER :: Matrix2, Pmatrix
     TYPE(Solver_t), POINTER :: PSolver
 
-    INTEGER :: i,j,k,l,m,n,n2,k1,k2,iter,MaxIter = 100, DirectLimit, &
-        MinLevel, OrigSize=0, InvLevel, Sweeps, npar
+    INTEGER :: i,j,k,n,n2,iter,MaxIter = 100, DirectLimit, &
+        MinLevel, OrigSize=0, InvLevel, npar
     LOGICAL :: Condition, Found, Parallel, EliminateDir, CoarseSave, Liter
-    INTEGER, POINTER :: CF(:), InvCF(:), Iters(:), ParCF(:)
-    CHARACTER(:), ALLOCATABLE :: str,FileName,LowestSolver
+    INTEGER, POINTER :: CF(:), InvCF(:), ParCF(:)
+    CHARACTER(:), ALLOCATABLE :: str,LowestSolver
 
     REAL(KIND=dp), ALLOCATABLE, TARGET :: Residual(:),  Solution2(:)
     REAL(KIND=dp), POINTER CONTIG :: Residual2(:)
     REAL(KIND=dp), POINTER :: TmpArray(:,:)
-    REAL(KIND=dp) :: ResidualNorm, RHSNorm, Tolerance, ILUTOL, Alpha, Rnorm
+    REAL(KIND=dp) :: ResidualNorm, RHSNorm, Tolerance, ILUTOL, Alpha
     REAL(KIND=dp) :: tt, tmp
     TYPE(ValueList_t), POINTER :: Params
 
@@ -5550,7 +5547,7 @@ CONTAINS
 !------------------------------------------------------------------------------
     RECURSIVE FUNCTION CMGSweep() RESULT(RNorm)
 !------------------------------------------------------------------------------
-      INTEGER :: i,j,Rounds
+      INTEGER :: i
       LOGICAL :: GotIt
       REAL(KIND=dp) :: RNorm
 !------------------------------------------------------------------------------
@@ -5700,10 +5697,8 @@ CONTAINS
     INTEGER :: DOFs
     LOGICAL, OPTIONAL :: Trans
 !-------------------------------------------------------------------------------
-    INTEGER :: i,j,k,l,nv,nu
-    REAL(KIND=dp), POINTER CONTIG :: Values(:)
+    INTEGER :: i,j,k,nv,nu
     LOGICAL :: LTrans
-    INTEGER, POINTER CONTIG :: Rows(:), Cols(:)
 !-------------------------------------------------------------------------------
     LTrans = .FALSE.
     IF ( PRESENT( Trans ) ) LTrans = Trans
@@ -5767,15 +5762,12 @@ CONTAINS
       INTEGER, POINTER :: CF(:)
       INTEGER :: Components
 !------------------------------------------------------------------------------
-      INTEGER, POINTER :: L1(:), L2(:)
-      REAL(KIND=dp) :: s, Epsilon, rowsum
-      REAL(KIND=dp), POINTER :: R1(:),R2(:)
-      INTEGER :: i,ia,j,k,l,m,n,NA,NB,ci,cj,ck,cl,NoRow,i2,j2,indi,prevnewrow,&
+      REAL(KIND=dp) :: Epsilon, rowsum
+      INTEGER :: i,j,k,l,n,NA,NB,cj,NoRow,i2,indi,prevnewrow,&
           newrow,newcol
       INTEGER :: nodecj,comp,NmatA,NmatB,mati,NnodA,NnodB,nodi,TotalNonzeros
-      LOGICAL :: AllocationsDone, GotIt, debug, Normalize
-      INTEGER, ALLOCATABLE :: Ind(:), Row(:), Sizes(:), CumSizes(:), ClusterOrder(:), &
-          Interval(:,:)
+      LOGICAL :: AllocationsDone, GotIt, Normalize
+      INTEGER, ALLOCATABLE :: Ind(:), Row(:), Sizes(:), CumSizes(:), ClusterOrder(:)
 !------------------------------------------------------------------------------
 
       AllocationsDone = .FALSE.
@@ -6143,8 +6135,8 @@ CONTAINS
      LOGICAL :: TransientSimulation
      REAL(KIND=dp) :: dt, OrigDT, DTScal
 !------------------------------------------------------------------------------
-     LOGICAL :: stat, Found, GB, FirstTime=.TRUE., MeActive, NamespaceFound
-     INTEGER :: i, j, n, SolverAddr, BDOFs, execi, timestep, maxdim
+     LOGICAL :: stat, Found, MeActive, NamespaceFound
+     INTEGER :: i, n, execi, maxdim
      REAL(KIND=dp) :: st
      TYPE(Variable_t), POINTER :: TimeVar, IterV
      TYPE(Element_t), POINTER :: CurrentElement
@@ -6154,7 +6146,7 @@ CONTAINS
      INTEGER, ALLOCATABLE :: memb(:)
      TYPE(ValueList_t), POINTER :: Params
 
-     SAVE TimeVar, FirstTime
+     SAVE TimeVar
 !------------------------------------------------------------------------------
      CALL SetCurrentMesh( Model, Solver % Mesh )
      Model % Solver => Solver

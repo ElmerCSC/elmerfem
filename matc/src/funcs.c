@@ -240,6 +240,8 @@ void fnc_free_entry(FUNCTION *fnc)
     FREEMEM((char *)fnc -> exports);  /* name array */
   }
 
+  if (fnc -> help) FREEMEM(fnc -> help);   /* help text, if any */
+
   lst_free(FUNCTIONS, (LIST *)fnc);
 }
 
@@ -261,7 +263,7 @@ void fnc_free(void)
      fnc = fnc1;
    }
 
-   FUNC_HEAD = (LIST *)NULL;     /* security */
+   FUNC_HEAD = (LIST *)NULL; SYMGEN_BUMP();     /* security */
 }
 
 VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
@@ -288,6 +290,7 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
       have to save the old one.
    */
    headsave = (VARIABLE *)VAR_HEAD;
+   mtc_fnc_push((LIST *)headsave);   /* for error recovery, see matc.h */
 
    /*
     *    rename parameter from function header
@@ -309,7 +312,7 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
      {
       if ((ptr = var_check(fnc->imports[i])) != NULL)
       {
-        VAR_HEAD = (LIST *)par;
+        VAR_HEAD = (LIST *)par; SYMGEN_BUMP();
         if (var_check(fnc->imports[i]) == NULL)
         {
           ptr = var_temp_copy(ptr);
@@ -317,7 +320,7 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
           lst_add(VARIABLES, (LIST *)ptr);
         }
         par = (VARIABLE *)VAR_HEAD;
-        VAR_HEAD = (LIST *)headsave;
+        VAR_HEAD = (LIST *)headsave; SYMGEN_BUMP();
       }
       else
         PrintOut( "WARNING: %s: imported variable [%s] doesn't exist\n",
@@ -328,7 +331,7 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
    /*
        parameters to functions own list of VARIABLES.
    */
-   VAR_HEAD = (LIST *)par;
+   VAR_HEAD = (LIST *)par; SYMGEN_BUMP();
 
    /*
        initializations done, execute the function body.
@@ -343,7 +346,7 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
      for(i = 0; fnc->exports[i] != NULL; i++)
        if ((ptr = var_check(fnc->exports[i])) != NULL)
        {
-         VAR_HEAD = (LIST *)headsave;
+         VAR_HEAD = (LIST *)headsave; SYMGEN_BUMP();
 #if 0
          ptr = var_temp_copy(ptr);
          NAME(ptr) = STRCOPY( fnc->exports[i] );
@@ -355,9 +358,11 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
 #endif
          var_delete( fnc->exports[i] );
          lst_add( VARIABLES, (LIST *)var );
+         mtc_cmd_dirty = 1;   /* changed the caller's list */
          headsave = (VARIABLE *)VAR_HEAD;
+         mtc_fnc_heads[mtc_fnc_depth-1] = (LIST *)headsave;
 
-         VAR_HEAD = (LIST *)par;
+         VAR_HEAD = (LIST *)par; SYMGEN_BUMP();
        }
 
    /*
@@ -384,7 +389,8 @@ VARIABLE *fnc_exec(FUNCTION *fnc, VARIABLE *par)
       rebuild the environment and return
    */
    var_free();
-   VAR_HEAD = (LIST *)headsave;
+   VAR_HEAD = (LIST *)headsave; SYMGEN_BUMP();
+   mtc_fnc_pop();
 
    return res;
 }

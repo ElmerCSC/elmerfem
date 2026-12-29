@@ -200,8 +200,8 @@
         n = CurrentElement % Type % NumberOfNodes
         NodeIndexes => CurrentElement % NodeIndexes
 
-        DO i=1,Model % NumberOfBCs
-          IF ( CurrentElement % BoundaryInfo % Constraint /= Model % BCs(i) % Tag ) CYCLE
+        i = ElementBCIndex( CurrentElement )
+        IF ( i > 0 ) THEN
 
 
           P1(1:n) = ListGetReal( Model % BCs(i) % Values, &
@@ -229,8 +229,7 @@
           ELSE
              PotentialKnown( PotentialPerm(NodeIndexes) ) = .TRUE.
           END IF
-          EXIT
-        END DO
+        END IF
      END DO
 !------------------------------------------------------------------------------
 
@@ -579,7 +578,7 @@
              IF ( ABS(k / (0.5d0 * x) * res) < accuracy ) EXIT
           END DO
 
-          IF ( k >= maxrounds ) ERROR STOP 'Error in evaluating Bessel functions'
+          IF ( k >= maxrounds ) CALL Fatal('HelmholtzBEM','Error in evaluating Bessel functions')
 
           y0 = y0 + ( LOG(0.5d0 * x) + gamma ) * j0
           y0 = y0 * 2.0d0 / PI

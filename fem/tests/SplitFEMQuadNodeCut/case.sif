@@ -1,0 +1,159 @@
+! Quads cut at one edge and one node, with both sides of the levelset active. These have two
+! pieces and nothing else must be assembled for them. The large epsilon makes the case common.
+! The 2nd norm is the integrated area of the domain, which must be exactly 4.
+
+Header
+  Mesh DB "." "square-quad"
+End
+
+Simulation
+  Max Output Level = 7
+  Coordinate System = String Cartesian
+  Simulation Type = Transient 
+  Steady State Max Iterations = 1
+  Output Intervals = 1
+
+  Timestep Intervals = 5
+  Timestep Sizes = 1.0
+  Timestepping Method = implicit euler
+
+  Post File = File "case-2d.vtu"
+  Ascii Output = True
+!  vtu: Save Bulk Only = Logical True
+
+  Mesh Levels = 3
+
+!-----------------------------------------------------------
+! Keywords for SplitFEM
+!-----------------------------------------------------------
+! This should be generalized. 
+  Levelset Velocity 1 = Real $0.006
+  Levelset Velocity 2 = Real $0.002
+  
+  SplitFem = logical True
+  SplitFem Epsilon = Real 0.05
+!  SplitFem Epsilon Absolute = Logical True
+
+! What BC index will be given for on-the-fly BC. 
+  SplitFem Interface BC = Integer 2
+! What index will be given for negative levelset.
+  SplitFEM inside body = integer 1
+! for positive levelset.   
+  SplitFEM outside body = integer 2
+
+! Should be extrapolate using edges (alternative). 
+!  SplitFEM extrapolate = Logical True
+
+! Which variables to project to isoline
+  Isoline Variable 1 = String "Potential"
+  Isoline Variable 2 = String "Surface"
+
+! Which variables to project to 2D viz. mesh.
+  Project Variable 1 = String "Potential"
+  Project Variable 2 = String "Surface"
+
+! Should we save the actural splitted mesh in 2D? 
+!  SplitFEM Mesh Save = Logical True
+
+! We define a levelset to be used.
+  Levelset Variable = String "Surface"
+End
+
+Body 1
+  Name = String "inside"
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+
+!  ioe
+! dymmy test 
+End
+
+Body 2
+  Name = String "outside"
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Name = "InitSurface"
+$Rad=0.7
+  Surface = Variable "Coordinate"
+    Real MATC "tx(0)^2+tx(1)^2-Rad^2"
+End
+
+Equation 1
+  Name = String "Equation1"
+  Active Solvers(1) = 1 
+End
+
+Solver 1
+  Equation = "SplitFem"
+  Variable = Potential
+  Procedure = "ModelPDE" "AdvDiffSolver"
+
+  Nonlinear System Max Iterations = 1
+
+  Optimize Bandwidth = False
+
+  Linear System Solver = iterative
+  Linear System Iterative Method = "BiCGStab"
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-8
+  Linear System Preconditioning = "ILU0"
+  Linear System Residual Output = 20
+
+  Exported Variable 1 = Surface
+
+  SplitFEM = Logical True
+End
+
+Solver 2
+  Equation = "SaveScalars"
+  Exec Solver = After Timestep
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "f.dat"
+  Variable 1 = time
+  Variable 2 = potential
+  Operator 2 = min
+  Operator 3 = max
+
+  Show Norm Index = 4
+End
+
+Material 1
+  Name = "ideal"
+  Diffusion Coefficient = 1.0
+End
+
+!Material 2
+!  Name = "ideal2"
+!  Diffusion Coefficient = 2.0
+!End
+
+Body Force 1
+  Name = "InsideSource"
+  Field Source = Real 1.0
+End 
+
+Body Force 2
+  Name = "OutsideSource"
+  Field Source = Real 0.0
+End 
+
+Boundary Condition 1
+  Name = String "Outer"
+  Target Boundaries(4) = 1 2 3 4
+End
+
+Boundary Condition 2
+  Name = String "SplitFEM"
+  Robin Coefficient = Real 1.0
+  External Field = Real 0.0
+End
+
+Solver 1 :: Reference Norm = 1.00285613E+00
+Solver 2 :: Reference Norm = 4.0

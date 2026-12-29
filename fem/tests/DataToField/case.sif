@@ -48,6 +48,7 @@ End
 Solver 1
   Equation = String "FitData"
   Procedure = File "DataToFieldSolver" "DataToFieldSolver"
+  Nonlinear System Consistent Norm = Logical True
   Variable = Fit
 
   Target Variable = String "Data"

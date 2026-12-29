@@ -12,17 +12,9 @@ typedef struct list {
   char *name;                     /* name of list item            */
 } LIST;
 
-#ifdef MATC_OPENMP
-/* Move initialization to matc.c::mtc_init() for thread safety */
-  extern LIST *listheaders;
-#pragma omp threadprivate(listheaders)
-
-  /* Data with thread-local storage cannot be reliably accessed across DLL
-     borders.  Use an accessor function instead.  */
+  /* MATC keeps listheaders in thread-local state and does not export the
+     symbol; always use the accessor. */
   LIST * mtc_get_listheaders(void);
-#else
-  extern LIST listheaders[];
-#endif /* MATC_OPENMP */
 
 #define ALLOCATIONS 0
 #define CONSTANTS   1
@@ -32,11 +24,7 @@ typedef struct list {
 
 #define MAX_HEADERS 5
 
-#ifdef MATC_OPENMP
 #define LISTHEADERS (mtc_get_listheaders())
-#else
-#define LISTHEADERS listheaders
-#endif /* MATC_OPENMP */
 #define ALLOC_HEAD LISTHEADERS[ALLOCATIONS].next
 #define CONST_HEAD LISTHEADERS[CONSTANTS].next
 #define VAR_HEAD   LISTHEADERS[VARIABLES].next

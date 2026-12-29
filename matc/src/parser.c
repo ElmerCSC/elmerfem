@@ -484,7 +484,20 @@ TREE *par_trans(TREE *root)
 
 TREE *par_pow(TREE *root)
 {
-  TREE *newroot;
+  TREE *newroot, *neg = NULL;
+
+  /*
+   * nameorvar() binds a unary minus to the operand it precedes, so -a^2 came
+   * here as (-a)^2. Power binds tighter than unary minus: take the minus off
+   * the base and put it back on top of the power chain, -(a^2). A minus in
+   * front of an element of a list (1 -2) is the element's sign and is left
+   * alone, as is -a in parentheses, (-a)^2.
+   */
+  if ( root && !LINK(root) && ETYPE(root) == ETYPE_OPER &&
+       VDATA(root) == (void *)opr_minus && !RIGHT(root) )
+  {
+    neg = root; root = LEFT(neg);
+  }
 
   while(symbol == power)
   {
@@ -506,6 +519,11 @@ TREE *par_pow(TREE *root)
         RIGHT(newroot) = par_apply(RIGHT(newroot));
       break;
     }
+  }
+
+  if ( neg )
+  {
+    LEFT(neg) = newroot; newroot = neg;
   }
 
   return newroot;

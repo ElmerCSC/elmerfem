@@ -229,8 +229,7 @@ PROGRAM ResultToResult
 
      ELSE
 
-       PRINT*,'Solver: ERROR: Unknown global coordinate system: ',TRIM(eq),' Aborting'
-       ERROR STOP
+       CALL Fatal('Solver','Unknown global coordinate system: '//TRIM(eq))
 
      END IF
 
@@ -267,16 +266,14 @@ PROGRAM ResultToResult
                  'Timestep Intervals', GotIt )
 
        IF ( .NOT.GotIt ) THEN
-         PRINT*,'Solver Input error: Time step intervals must be defined.'
-         ERROR STOP
+         CALL Fatal('Solver','Time step intervals must be defined.')
        END IF
 
        TimestepSizes => ListGetConstRealArray( OldModel % Simulation, &
                              'Timestep Sizes', GotIt )
 
        IF ( .NOT.GotIt ) THEN
-         PRINT*,'Solver Input error: Time step sizes must be defined.'
-         ERROR STOP
+         CALL Fatal('Solver','Time step sizes must be defined.')
        END IF
 
        TimeIntervals = SIZE(Timesteps)
@@ -408,8 +405,7 @@ PROGRAM ResultToResult
 
      ELSE
 
-       PRINT*,'Solver: ERROR: Unknown global coordinate system: ',TRIM(eq),' Aborting'
-       ERROR STOP
+       CALL Fatal('Solver','Unknown global coordinate system: '//TRIM(eq))
 
      END IF
 
@@ -446,16 +442,14 @@ PROGRAM ResultToResult
                  'Timestep Intervals', GotIt )
 
        IF ( .NOT.GotIt ) THEN
-         PRINT*,'Solver Input error: Time step intervals must be defined.'
-         ERROR STOP
+         CALL Fatal('Solver','Time step intervals must be defined.')
        END IF
 
        TimestepSizes => ListGetConstRealArray( NewModel % Simulation, &
                              'Timestep Sizes', GotIt )
 
        IF ( .NOT.GotIt ) THEN
-         PRINT*,'Solver Input error: Time step sizes must be defined.'
-         ERROR STOP
+         CALL Fatal('Solver','Time step sizes must be defined.')
        END IF
 
        TimeIntervals = SIZE(Timesteps)

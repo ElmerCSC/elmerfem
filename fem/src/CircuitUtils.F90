@@ -49,6 +49,31 @@ MODULE CircuitUtils
     !> drawn from it identifies both an instance and one build of that instance.
     INTEGER, PRIVATE, SAVE :: CircuitsGenerationCounter = 0
 
+    ! Per-thread lookup caches: model depth, edge element style of the A solver,
+    ! and the last body component lookup (bulk elements of a body share the same
+    ! component parameters, so element loops only translate the body id once).
+    ! NOT THREADPRIVATE (GCC/emutls bug, see DefUtils): indexed by
+    ! omp_get_thread_num()+1. The array is (re)allocated only outside active
+    ! parallel regions, so threads never race on its allocation; a thread
+    ! without an entry just does the uncached lookup.
+    TYPE, PRIVATE :: CircuitsCache_t
+      TYPE(Model_t), POINTER :: DepthModel => NULL()
+      INTEGER :: DepthGeneration = -1, DepthInputGeneration = -1
+      REAL(KIND=dp) :: DepthValue = 0.0_dp
+      LOGICAL :: DepthValid = .FALSE., DepthParallel = .FALSE.
+      TYPE(Solver_t), POINTER :: EdgeStyleSolver => NULL()
+      INTEGER :: EdgeStyleGeneration = -1, EdgeStyleInputGeneration = -1
+      LOGICAL :: EdgeStylePiola = .FALSE.
+      INTEGER :: EdgeStyleDegree = 1
+      TYPE(Model_t), POINTER :: ComponentModel => NULL()
+      INTEGER :: ComponentBodyId = -HUGE(0)
+      INTEGER :: ComponentGeneration = -1
+      INTEGER :: ComponentIndex = 0
+      INTEGER :: Pad(8) = 0   ! keep neighbouring threads' entries off one cache line
+    END TYPE CircuitsCache_t
+    TYPE(CircuitsCache_t), ALLOCATABLE, PRIVATE, TARGET, SAVE :: CircuitsCache(:)
+    PRIVATE :: GetCircuitsCache
+
 CONTAINS
 
 !------------------------------------------------------------------------------
@@ -66,6 +91,38 @@ CONTAINS
 !> same test also catches a switch to a different circuit solver: its container
 !> carries a different generation, so the caches re-derive rather than serve the
 !> other instance's values.
+!------------------------------------------------------------------------------
+!> This thread's lookup cache entry, or NULL() if it has none.
+!------------------------------------------------------------------------------
+  FUNCTION GetCircuitsCache() RESULT (Cache)
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    TYPE(CircuitsCache_t), POINTER :: Cache
+    INTEGER :: tid, nthr
+    LOGICAL :: InParallel
+
+    Cache => NULL()
+    tid = 1
+    nthr = 1
+    InParallel = .FALSE.
+    !$ tid = OMP_GET_THREAD_NUM() + 1
+    !$ nthr = OMP_GET_MAX_THREADS()
+    !$ InParallel = OMP_IN_PARALLEL()
+
+    IF (.NOT. InParallel) THEN
+      IF (ALLOCATED(CircuitsCache)) THEN
+        IF (SIZE(CircuitsCache) < nthr) DEALLOCATE(CircuitsCache)
+      END IF
+      IF (.NOT. ALLOCATED(CircuitsCache)) ALLOCATE(CircuitsCache(nthr))
+    END IF
+
+    IF (ALLOCATED(CircuitsCache)) THEN
+      IF (tid <= SIZE(CircuitsCache)) Cache => CircuitsCache(tid)
+    END IF
+!------------------------------------------------------------------------------
+  END FUNCTION GetCircuitsCache
+!------------------------------------------------------------------------------
+
 !------------------------------------------------------------------------------
   FUNCTION CircuitsGeneration() RESULT (Gen)
 !------------------------------------------------------------------------------
@@ -428,7 +485,14 @@ CONTAINS
     IF( ALLOCATED(Ckt % Crt) ) DEALLOCATE(Ckt % Crt)
     IF( ALLOCATED(Ckt % CrtPrev) ) DEALLOCATE(Ckt % CrtPrev)
     Ckt % CrtHist = 0
+    IF( ALLOCATED(Ckt % CrtAcc) ) DEALLOCATE(Ckt % CrtAcc)
+    IF( ALLOCATED(Ckt % CrtAcc2) ) DEALLOCATE(Ckt % CrtAcc2)
+    Ckt % CrtAccValid = .FALSE.
+    Ckt % CrtDt = 0.0_dp
     IF( ALLOCATED(Ckt % MultName) ) DEALLOCATE(Ckt % MultName)
+    ! EEC settings are re-read through OutGen, as the Generation changes below.
+    ! The half period count survives a rebuild, as it did when it was SAVEd.
+    IF( ALLOCATED(Ckt % EEC_Az0) ) DEALLOCATE(Ckt % EEC_Az0)
     Ckt % Tstep = -1
     Ckt % Parallel = .FALSE.
 
@@ -524,6 +588,38 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
+  SUBROUTINE GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, BasisDegree)
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    TYPE(Solver_t), POINTER :: ASolver
+    LOGICAL :: PiolaVersion
+    INTEGER :: BasisDegree
+    TYPE(CircuitsCache_t), POINTER :: Cache
+
+    Cache => GetCircuitsCache()
+    IF( ASSOCIATED(Cache) ) THEN
+      IF( ASSOCIATED(Cache % EdgeStyleSolver, ASolver) ) THEN
+        IF( Cache % EdgeStyleGeneration == CircuitsGeneration() .AND. &
+            Cache % EdgeStyleInputGeneration == ModelInputGeneration ) THEN
+          PiolaVersion = Cache % EdgeStylePiola
+          BasisDegree = Cache % EdgeStyleDegree
+          RETURN
+        END IF
+      END IF
+    END IF
+
+    CALL EdgeElementStyle(ASolver % Values, PiolaVersion, BasisDegree=BasisDegree)
+    IF( ASSOCIATED(Cache) ) THEN
+      Cache % EdgeStyleSolver => ASolver
+      Cache % EdgeStyleGeneration = CircuitsGeneration()
+      Cache % EdgeStyleInputGeneration = ModelInputGeneration
+      Cache % EdgeStylePiola = PiolaVersion
+      Cache % EdgeStyleDegree = BasisDegree
+    END IF
+!------------------------------------------------------------------------------
+  END SUBROUTINE GetCircuitsEdgeElementStyle
+
+!------------------------------------------------------------------------------
   FUNCTION GetCircuitModelDepth() RESULT (Depth)
 !------------------------------------------------------------------------------
     IMPLICIT NONE
@@ -532,6 +628,25 @@ CONTAINS
     REAL(KIND=dp) :: depth
     LOGICAL :: Found, CSymmetry, Parallel
     INTEGER :: NoSlices
+    TYPE(CircuitsCache_t), POINTER :: Cache
+
+    ! With "Number of Slices" the depth also depends on whether the calling
+    ! solver is parallel, so that is part of the cache key too.
+    Parallel = .FALSE.
+    IF( ASSOCIATED( CurrentModel % Solver ) ) Parallel = CurrentModel % Solver % Parallel
+
+    Cache => GetCircuitsCache()
+    IF( ASSOCIATED(Cache) ) THEN
+      IF( Cache % DepthValid .AND. (Cache % DepthParallel .EQV. Parallel) ) THEN
+        IF( ASSOCIATED(Cache % DepthModel, CurrentModel) ) THEN
+          IF( Cache % DepthGeneration == CircuitsGeneration() .AND. &
+              Cache % DepthInputGeneration == ModelInputGeneration ) THEN
+            Depth = Cache % DepthValue
+            RETURN
+          END IF
+        END IF
+      END IF
+    END IF
 
     CSymmetry = ( CurrentCoordinateSystem() == AxisSymmetric .OR. &
       CurrentCoordinateSystem() == CylindricSymmetric )
@@ -542,13 +657,21 @@ CONTAINS
     IF( Found ) THEN
       NoSlices = ListGetInteger(simulation,'Number of Slices',Found)
       IF(NoSlices > 1) THEN
-        IF( CurrentModel % Solver % Parallel ) depth = depth / NoSlices
+        IF( Parallel ) depth = depth / NoSlices
       END IF
     ELSE
       depth = 1._dp
       IF (CSymmetry) depth = 2._dp * pi
     END IF
 
+    IF( ASSOCIATED(Cache) ) THEN
+      Cache % DepthModel => CurrentModel
+      Cache % DepthGeneration = CircuitsGeneration()
+      Cache % DepthInputGeneration = ModelInputGeneration
+      Cache % DepthValue = Depth
+      Cache % DepthValid = .TRUE.
+      Cache % DepthParallel = Parallel
+    END IF
 !------------------------------------------------------------------------------
   END FUNCTION GetCircuitModelDepth
 !------------------------------------------------------------------------------
@@ -611,6 +734,43 @@ CONTAINS
     TYPE(Element_t) :: Element
     TYPE(Valuelist_t), POINTER :: ComponentParams, EntityParams
     LOGICAL :: Found
+    TYPE(CircuitsCache_t), POINTER :: Cache
+
+    IF (.NOT. ASSOCIATED(Element % BoundaryInfo)) THEN
+      Cache => GetCircuitsCache()
+      IF (ASSOCIATED(Cache)) THEN
+        IF (ASSOCIATED(Cache % ComponentModel, CurrentModel)) THEN
+          IF (Cache % ComponentBodyId == Element % BodyId .AND. &
+              Cache % ComponentGeneration == ModelInputGeneration) THEN
+            IF (Cache % ComponentIndex > 0) THEN
+              ComponentParams => CurrentModel % Components(Cache % ComponentIndex) % Values
+            ELSE
+              ComponentParams => Null()
+            END IF
+            RETURN
+          END IF
+        END IF
+      END IF
+
+      EntityParams => CurrentModel % Bodies(Element % BodyId) % Values
+      IF (.NOT. ASSOCIATED(EntityParams)) CALL Fatal ('GetCompParams', 'Body Parameters not found')
+
+      i = GetInteger(EntityParams, 'Component', Found)
+      IF (.NOT. Found) THEN
+        ComponentParams => Null()
+        i = 0
+      ELSE
+        ComponentParams => CurrentModel % Components(i) % Values
+      END IF
+
+      IF (ASSOCIATED(Cache)) THEN
+        Cache % ComponentModel => CurrentModel
+        Cache % ComponentBodyId = Element % BodyId
+        Cache % ComponentGeneration = ModelInputGeneration
+        Cache % ComponentIndex = i
+      END IF
+      RETURN
+    END IF
 
     EntityParams => GetBC(Element)
     IF (.NOT. ASSOCIATED(EntityParams)) THEN
@@ -2039,8 +2199,11 @@ END FUNCTION isComponentName
       Comp % ElArea = ParallelReduction(Comp % ElArea)
     END IF
 
-    ! Add this to list since no need to compute this twice
-    CALL ListAddConstReal(CompParams,'Electrode Area',Comp % ElArea )
+    ! Not stored back as "Electrode Area" in the component list. It used to be,
+    ! to save computing it twice, but ReadComponents() then took it for a value
+    ! given by the user, so a rebuild after the mesh changed (CircuitsCheckStale)
+    ! kept the area of the old mesh. It is computed once per build anyway and
+    ! is kept in Comp % ElArea, which is where GetComponentArea() reads it from.
   ELSE
     BCid = 0
 
@@ -2584,13 +2747,31 @@ END FUNCTION isComponentName
     INTEGER :: p,i,n,nv,ni,m,iv,nsize
     TYPE(Mesh_t), POINTER :: Mesh
     LOGICAL :: Found
-    CHARACTER(:), ALLOCATABLE :: CrtName,VarName,VarnameIm
+    CHARACTER(:), ALLOCATABLE :: CrtName,VarName,VarnameIm,CrtBase
+    TYPE(CircuitModel_t), POINTER :: Ckt
 
     IF( .NOT. ListGetLogical( Solver % Values,'Export Circuit Variables',Found ) ) RETURN
 
     CALL Info('Circuit_ToMeshVariable','Adding circuit variables to be mesh variables')
 
     Mesh => Solver % Mesh
+
+    ! The variables are named after the circuit model, so that two circuit
+    ! solvers do not write into one set of variables: "<namespace> crt i" with a
+    ! "Circuit Namespace", "crt s<solver> i" without one when there are several
+    ! circuit solvers, and the historical "crt i" for a single one.
+    Ckt => CurrentModel % CircuitModel
+    CrtBase = 'crt'
+    IF( ALLOCATED(Ckt % MatcPrefix) ) THEN
+      n = LEN_TRIM(Ckt % MatcPrefix)
+      IF( n > 0 ) THEN
+        IF( Ckt % MatcPrefix(n:n) == '.' ) n = n - 1
+        IF( n > 0 ) CrtBase = Ckt % MatcPrefix(1:n)//' crt'
+      END IF
+    END IF
+    IF( CrtBase == 'crt' .AND. CircuitModelCount() > 1 ) THEN
+      CrtBase = 'crt s'//I2S(Ckt % SolverId)
+    END IF
 
     DO p=1,CurrentModel % CircuitModel % n_Circuits
       CALL Info('Circuit_ToMeshVariable','Adding circuit: '//I2S(p),Level=12)
@@ -2600,9 +2781,9 @@ END FUNCTION isComponentName
       n = Circuit % n
 
       IF( CurrentModel % CircuitModel % n_Circuits == 1) THEN
-        crtName = 'crt'
+        crtName = CrtBase
       ELSE
-        crtName = 'crt '//I2S(p)
+        crtName = CrtBase//' '//I2S(p)
       END IF
 
       ! Count the v and i variables of the circuit.
@@ -2651,6 +2832,7 @@ END FUNCTION isComponentName
               varname,dofs=nsize,global=.TRUE.)
           Var => VariableGet( Mesh % Variables,varname)
         END IF
+        CALL CheckSize(Var)
         CALL Info('Circuts_toMeshVariable','Filling variable: '//TRIM(VarName),Level=20)
 
         IF( Circuit % Harmonic ) THEN
@@ -2661,6 +2843,7 @@ END FUNCTION isComponentName
                 varnameim,dofs=nsize,global=.TRUE.)
             VarIm => VariableGet( Mesh % Variables,varnameim)
           END IF
+          CALL CheckSize(VarIm)
           CALL Info('Circuts_toMeshVariable','Filling variable: '//TRIM(VarNameim),Level=20)
        END IF
 
@@ -2684,6 +2867,19 @@ END FUNCTION isComponentName
         END DO
       END DO
     END DO
+
+  CONTAINS
+
+    ! An existing variable of another size was made for something else (or for
+    ! a circuit before a rebuild changed it): filling it would write past its end.
+    SUBROUTINE CheckSize(V)
+      TYPE(Variable_t), POINTER :: V
+      IF( SIZE(V % Values) /= nsize ) THEN
+        CALL Fatal('Circuits_ToMeshVariable','Variable "'//TRIM(V % Name)//&
+            '" exists with size '//I2S(SIZE(V % Values))//', the circuit needs '//&
+            I2S(nsize)//'. Give the circuit solvers distinct "Circuit Namespace".')
+      END IF
+    END SUBROUTINE CheckSize
 
   END SUBROUTINE Circuits_ToMeshVariable
 
@@ -3713,8 +3909,7 @@ CONTAINS
     OPTIONAL :: Cols
     INTEGER :: Rows(:), Cols(:), Cnts(:)
     INTEGER :: Indexes(nd)
-    INTEGER :: p,j,q,vpolord,vpolordtest,vpolord_tot,&
-      dofId,dofIdtest,vvarId, nm
+    INTEGER :: p,j,k,q,vpolord,vpolord_tot,dofId,vvarId,nm
     LOGICAL :: dofsdone
     INTEGER :: MyGen = -1
     INTEGER, POINTER :: PS(:)
@@ -3745,41 +3940,42 @@ CONTAINS
     vvarId = Comp % vvar % ValueId
     vpolord_tot = Comp % vvar % pdofs - 1
 
-    DO vpolordtest=0,vpolord_tot ! V'(alpha)
-      dofIdtest = AddIndex(vpolordtest + 1) + vvarId
-      DO vpolord = 0, vpolord_tot ! V(alpha)
-        dofId = AddIndex(vpolord + 1) + vvarId
-        IF (PRESENT(Cols)) THEN
-          CALL CreateMatElement(Rows, Cols, Cnts, dofIdtest+nm, dofId+nm, harm)
-        ELSE
-          CALL CountMatElement(Rows, Cnts, dofIdtest+nm, 1, harm)
-        END IF
-      END DO
+    ! The polynomial dof x polynomial dof block is not created here: it belongs to
+    ! the component, not to the element, and CreateComponentEquations() and
+    ! CountComponentEquations() already create it once. It used to be created
+    ! again for every element of the coil, as were the field couplings below for
+    ! every element sharing a dof, which left the circuit matrix with several
+    ! times as many entries as distinct positions (4.8x in circuits_transient_foil).
+    ! The merge into the collection matrix summed the copies, so only memory and
+    ! time were lost. The field dofs are now flagged in Done, as for the
+    ! stranded and massive coils.
+    DO j=1,ncdofs
+      q=j
+      IF (dim == 3) q=q+nn
+      k = Indexes(q)
 
-      DO j=1,ncdofs
-        q=j
-        IF (dim == 3) q=q+nn
-        IF (PRESENT(Cols)) THEN
-          q = PS(Indexes(q))
-          IF (harm) q = ReIndex(q)
-          CALL CreateMatElement(Rows, Cols, Cnts, dofIdtest+nm, q, harm)
-        ELSE
-          CALL CountMatElement(Rows, Cnts, dofIdtest+nm, 1, harm)
-        END IF
-      END DO
-    END DO
+      IF( ASSOCIATED( CurrentModel % Mesh % PeriodicPerm ) ) THEN
+        ! If we have periodicity eliminated only flag the master in Done
+        p = CurrentModel % Mesh % PeriodicPerm(k)
+        IF( p > 0 ) k = p
+      END IF
 
-    DO vpolord = 0, vpolord_tot ! V(alpha)
-      dofId = AddIndex(vpolord + 1) + vvarId
-      DO j=1,ncdofs
-        q=j
-        IF (dim == 3) q=q+nn
-        q = PS(Indexes(q))
-        IF (harm) q = ReIndex(q)
+      IF (Done(k)) CYCLE
+      Done(k) = .TRUE.
+
+      k = PS(k)
+      IF (harm) k = ReIndex(k)
+
+      DO vpolord = 0, vpolord_tot
+        dofId = AddIndex(vpolord + 1) + vvarId + nm
         IF (PRESENT(Cols)) THEN
-          CALL CreateMatElement(Rows, Cols, Cnts, q, dofId+nm, harm)
+          ! (sigma d/dt a, V'(alpha) grad si): polynomial row, field column
+          CALL CreateMatElement(Rows, Cols, Cnts, dofId, k, harm)
+          ! (sigma V(alpha) grad v0, a'): field row, polynomial column
+          CALL CreateMatElement(Rows, Cols, Cnts, k, dofId, harm)
         ELSE
-          CALL CountMatElement(Rows, Cnts, q, 1, harm)
+          CALL CountMatElement(Rows, Cnts, dofId, 1, harm)
+          CALL CountMatElement(Rows, Cnts, k, 1, harm)
         END IF
       END DO
     END DO

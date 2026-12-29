@@ -469,7 +469,7 @@ CONTAINS
            END DO
 
            ! Sent data from partition MyPe to i
-           CALL MPI_BSEND( SendCoords, 6*n_send, MPI_DOUBLE_PRECISION,proc, 1001, comm, ierr )
+           CALL ElmerBsend( SendCoords, 6*n_send, MPI_DOUBLE_PRECISION,proc, 1001, comm, ierr )
          END IF
        END DO
 

@@ -1,0 +1,91 @@
+! Integrals over polylines crossing the mesh. The solution T=y-y^2/2 is exact for p:2,
+! the velocity is (1,0) and the weight 1+y, hence all the integrals are known. The lines
+!   1) go through nodes and elements,
+!   2) follow the element sides,
+!   3) start and end within an element,
+!   4) follow the element sides, and extend beyond the mesh.
+! The normal points to the right when going from the 1st to the 2nd point of the line.
+
+Header
+  Mesh DB "." "rect"
+End
+
+Simulation
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Initial Condition 1
+  Flow Solution 1 = Real 1.0
+End
+
+Body 1
+  Initial Condition = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Volumetric Heat Source = Real 1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Heat Conductivity = Real 1.0
+  Density = Real 1.0
+  Heat Capacity = Real 1.0
+  Weight = Variable Coordinate 2
+    Real MATC "1+tx"
+End
+
+Solver 1
+  Equation = Heat
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Element = "p:2"
+  Exported Variable 1 = -dofs 3 Flow Solution
+  Linear System Solver = Iterative
+  Linear System Iterative Method = CG
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-12
+End
+
+Solver 2
+  Exec Solver = After All
+  Equation = SaveScalars
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "f.dat"
+  Parallel Reduce = Logical True
+  Polyline Coordinates(8,2) = Real 0.0 0.0  2.0 1.0 \
+      0.5 0.0  0.5 1.0 \
+      0.2 0.3  1.7 0.3 \
+      -1.0 0.5  3.0 0.5
+  Variable 1 = Temperature
+  Operator 1 = boundary int
+  Operator 2 = boundary int
+  Coefficient 2 = String "Weight"
+  Operator 3 = diffusive flux
+  Operator 4 = convective flux
+  Operator 5 = convective flux
+  Coefficient 5 = String "Weight"
+  Reference Values(20) = Real 0.74535599249993 0.33333333333333 0.3825 0.75 \
+      1.2112034878124 0.54166666666667 0.49725 1.125 \
+      -1 0 -1.05 -1 \
+      0.33333333333333 0.33333333333333 0 0 \
+      0.54166666666667 0.54166666666667 0 0
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Temperature = Real 0.0
+End
+
+Solver 2 :: Reference Norm = 1.0
+Solver 2 :: Reference Norm Tolerance = 1.0e-8

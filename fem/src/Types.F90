@@ -466,7 +466,23 @@ MODULE Types
   TYPE GlueTableT
      INTEGER, DIMENSION(:), POINTER :: Rows=>NULL(), &
                 Cols=>NULL(), Inds=>NULL(), RowOwner=>NULL()
+     ! Position of each interface entry in its IfMatrix/NbsIfMatrix block
+     ! (0 = not present), located once on the first glue.
+     INTEGER, DIMENSION(:), POINTER :: IfPos=>NULL()
   END TYPE GlueTableT
+
+  ! Where the interface block values received from one neighbour go in
+  ! GlueFinalize, together with the structure they were computed for.
+  TYPE GlueRecvCacheT
+     LOGICAL :: Valid = .FALSE.
+     INTEGER, ALLOCATABLE :: Rows(:), Cols(:), GRows(:)
+     ! >0: position in IfMatrix, <0: minus position in InsideMatrix,
+     ! 0: skipped, GLUE_NOT_FOUND: inside entry that does not exist
+     INTEGER, ALLOCATABLE :: Pos(:)
+     ! Rows that could not be placed at all
+     LOGICAL, ALLOCATABLE :: RowMissing(:)
+  END TYPE GlueRecvCacheT
+  INTEGER, PARAMETER :: GLUE_NOT_FOUND = -HUGE(1)
 
 
   TYPE VecIndicesT
@@ -541,6 +557,9 @@ MODULE Types
      INTEGER, ALLOCATABLE :: MVRequests(:)
      INTEGER, ALLOCATABLE :: MVSendRequests(:)
      TYPE(MVPackT), ALLOCATABLE :: MVPack(:)
+     TYPE(GlueRecvCacheT), ALLOCATABLE :: GlueRecv(:)
+     ! Interface block structure already sent to the neighbours
+     LOGICAL :: IfStructSent = .FALSE.
   END TYPE SplittedMatrixT
 
 
@@ -655,16 +674,42 @@ MODULE Types
    END TYPE VariableTable_t
 
 
+   ! One entry of the table of a ValueHandle_t. There is an entry for each list of the
+   ! section that the handle refers to (bodies, materials, boundary conditions, ...).
+   ! The entries are created when the handle is initialized and never changed afterwards,
+   ! so they may be used by all the threads at the same time.
+   !----------------------------------------------------------------------
+   TYPE ValueHandleEntry_t
+     TYPE(ValueList_t), POINTER :: List => NULL()
+     ! The keyword in the list, null if the keyword is not given in this list
+     TYPE(ValueListEntry_t), POINTER :: Ptr => NULL()
+     INTEGER :: Rdim = 0
+     LOGICAL :: GlobalInList = .FALSE.
+     LOGICAL :: EvaluateAtIp = .FALSE.
+     LOGICAL :: SomeVarAtIp = .FALSE.
+     INTEGER :: VarCount = 0
+     TYPE(VariableTable_t), POINTER :: VarTable(:) => NULL()
+   END TYPE ValueHandleEntry_t
+
    ! This is a tentative data type to speed up the retrieval of parameters
    ! at elements.
+   !
+   ! A handle is initialized once, outside the parallel regions, by ListInitElementKeyword.
+   ! The ListGetElement* routines cache information in the handle and are therefore not thread
+   ! safe on a shared handle by themselves. For this reason the first thread uses the handle
+   ! itself, and the other threads have a copy of it each in the table Work. The copy for thread
+   ! number n > 1 is Work(n-1), and nWork is the number of threads. There is no table Work
+   ! if there is only one thread. This is also what ThreadWork=.FALSE. in the initialization
+   ! gives, and then each thread should have a handle of its own.
+   ! The scalar routines and the vectorized ListGetElementRealVec share the values cached for the
+   ! last element. A handle should be used with one kind of call only, or else ListRefreshHandle
+   ! should be called when switching between the two kinds on the same element.
    !----------------------------------------------------------------------
    TYPE ValueHandle_t
      INTEGER :: ValueType = -1
      INTEGER :: SectionType = -1
-     INTEGER :: ListId = -9999
      LOGICAL :: BulkElement
      TYPE(Element_t), POINTER :: Element => NULL()
-     TYPE(ValueList_t), POINTER :: List => NULL()
      TYPE(ValueList_t), POINTER :: Ptr  => NULL()
      TYPE(Nodes_t), POINTER :: Nodes => NULL()
      INTEGER, POINTER :: Indexes => NULL()
@@ -677,7 +722,6 @@ MODULE Types
      INTEGER :: ParNo = 0
      INTEGER :: IValue, DefIValue = 0
      REAL(KIND=dp) :: RValue, DefRValue = 0.0_dp
-     INTEGER :: Rdim = 0
      REAL(KIND=dp), POINTER :: RTensor(:,:) => NULL()
      REAL(KIND=dp), POINTER :: RTensorValues(:,:,:) => NULL()
      LOGICAL :: LValue, DefLValue = .FALSE.
@@ -689,20 +733,28 @@ MODULE Types
      LOGICAL :: AllocationsDone = .FALSE.
      LOGICAL :: ConstantEverywhere = .FALSE.
      LOGICAL :: GlobalEverywhere = .FALSE.
-     LOGICAL :: GlobalInList = .FALSE.
      LOGICAL :: EvaluateAtIP = .FALSE.
-     LOGICAL :: SomeVarAtIp = .FALSE.
      LOGICAL :: SomewhereEvaluateAtIP = .FALSE.
      LOGICAL :: NotPresentAnywhere = .FALSE.
      LOGICAL :: UnfoundFatal = .FALSE.
      REAL(KIND=dp) :: minv, maxv
      LOGICAL :: GotMinv = .FALSE., GotMaxv = .FALSE.
-     TYPE(VariableTable_t) :: VarTable(32)
-     INTEGER :: VarCount = 0
      INTEGER :: IntVarCount = 0
      TYPE(ValueHandle_t), POINTER :: HandleIm => NULL()
      TYPE(ValueHandle_t), POINTER :: Handle2 => NULL()
      TYPE(ValueHandle_t), POINTER :: Handle3 => NULL()
+     ! The table of the lists of the section of the keyword, see ValueHandleEntry_t. 
+     ! BodyMap gives the index of the list for each body, and BCMap the index of the material
+     ! list for each boundary condition that has the material. 
+     INTEGER :: nEntry = 0
+     TYPE(ValueHandleEntry_t), POINTER :: Entry(:) => NULL()
+     INTEGER, POINTER :: BodyMap(:) => NULL()
+     INTEGER, POINTER :: BCMap(:) => NULL()
+     ! The latest entry that was used, in the work space of a thread
+     INTEGER :: LastIdx = 0
+     INTEGER :: nWork = 0
+     LOGICAL :: OwnerOnly = .FALSE.
+     TYPE(ValueHandle_t), POINTER :: Work(:) => NULL()
    END TYPE ValueHandle_t
 
 
@@ -720,6 +772,15 @@ MODULE Types
      LOGICAL :: Found
      INTEGER :: Indexes(100)
      INTEGER :: n = 0
+     INTEGER :: ipN3D = 0
+     ! The fields Variable, Values, Perm, dofs, tstep and Found are set when the handle is
+     ! initialized and are only read after that. The fields Element, ActiveElement, Indexes, n,
+     ! ipValues, ipValues3D, ipN and ipN3D are the scratch space of one thread. The first thread
+     ! uses the handle itself and the thread number n > 1 uses the copy n-1 in the table Work.
+     ! See ValueHandle_t, which works the same way.
+     INTEGER :: nWork = 0
+     LOGICAL :: OwnerOnly = .FALSE.
+     TYPE(VariableHandle_t), POINTER :: Work(:) => NULL()
    END TYPE VariableHandle_t
 
 
@@ -1167,6 +1228,9 @@ MODULE Types
       INTEGER, POINTER :: ActiveElements(:) => NULL()
       INTEGER, POINTER :: InvActiveElements(:) => NULL()
       INTEGER :: NumberOfActiveElements=0
+      ! Was this partition left out when the solver was last called, being without active
+      ! elements? If so, its norm etc. are not up to date.
+      LOGICAL :: PassivePartition = .FALSE.
       INTEGER, ALLOCATABLE ::  Def_Dofs(:,:,:)
 
       TYPE(BlockMatrix_t), POINTER :: BlockMatrix => NULL()
@@ -1310,9 +1374,29 @@ MODULE Types
     ! real history (0..2) since the structures were built.
     REAL(KIND=dp), ALLOCATABLE :: Crt(:), CrtPrev(:)
     INTEGER :: CrtHist = 0
+    ! For an A solver second order in time: every circuit variable x is treated
+    ! as the Newmark velocity of a time integral of it, so that its rate dx/dt
+    ! is discretized exactly as the acceleration of the field. CrtAcc and
+    ! CrtAcc2 are that integral's acceleration history (the columns 2 and 6 of
+    ! a 2nd order PrevValues), valid once CrtAccValid is set; CrtDt is the
+    ! timestep size of the last assembly.
+    REAL(KIND=dp), ALLOCATABLE :: CrtAcc(:), CrtAcc2(:)
+    LOGICAL :: CrtAccValid = .FALSE.
+    REAL(KIND=dp) :: CrtDt = 0.0_dp
     INTEGER :: Tstep = -1
     LOGICAL :: Parallel = .FALSE.
     CHARACTER(:), ALLOCATABLE :: MultName
+
+    ! State of the CircuitsOutput solver reporting on this instance, formerly
+    ! SAVEd in it and so shared between two such solvers: EEC (steady state
+    ! forcing) settings, the half period count, its start time and the A
+    ! solution of the last half period. OutGen is the Generation it was set up
+    ! for; it is re-read when the instance is rebuilt.
+    INTEGER :: OutGen = -1
+    LOGICAL :: EEC = .FALSE.
+    INTEGER :: EEC_max = 0, EEC_cnt = 0
+    REAL(KIND=dp) :: EEC_freq = 0.0_dp, EEC_time_0 = 0.0_dp
+    REAL(KIND=dp), ALLOCATABLE :: EEC_Az0(:)
   END TYPE CircuitModel_t
 !-------------------Circuit stuff----------------------------------------------
 
@@ -1442,6 +1526,11 @@ MODULE Types
     END TYPE Model_t
 
     TYPE(Model_t),  POINTER :: CurrentModel => NULL()
+
+    ! Bumped whenever input is (re)read into a model (LoadInputFile), so that
+    ! caches of body -> material / body force / component ids know when the
+    ! body lists may have changed, even if the Model_t address is reused.
+    INTEGER, SAVE :: ModelInputGeneration = 0
     TYPE(Matrix_t), POINTER :: GlobalMatrix => NULL()
 
     INTEGER :: ELMER_COMM_WORLD = -1

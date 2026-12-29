@@ -1,3 +1,8 @@
+! Closed coil without Coil Start / Coil End boundaries: the potential is computed in two
+! parts that are matched at an artificial cut. The current is not scaled to a given current:
+! Desired Current Density = 1 is used. The divergence of the current density is checked.
+! P.R. 07.10.2015
+
 Check Keywords "Warn"
 
 Header

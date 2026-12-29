@@ -1,0 +1,56 @@
+! Two particles move towards each other and collide with coefficient of restitution 0.5.
+! After that they are reflected from the walls of the box.
+! Exactly half of the initial speed should be left at the end.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 4
+  Timestep Sizes = Real 0.4
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+Solver 1
+  Equation = "ParticleDynamics"
+  Procedure = "ParticleDynamics" "ParticleDynamics"
+
+  Number of Particles = Integer 2
+  Coordinate Initialization Method = String "given"
+  Initial Coordinate(2,2) = Real 0.31 0.52 0.72 0.52
+  Initial Velocity(2,2) = Real 1.0 0.0 -1.0 0.0
+
+  Simulation Timestep Sizes = Logical True
+  Max Timestep Intervals = Integer 8
+  Particle Accurate Always = Logical True
+
+  Particle Mass = Real 1.0
+  Particle Radius = Real 0.03
+
+  Particle Particle Collision = Logical True
+  True Collision Mode = Logical True
+  Particle Bounciness = Real 0.5
+
+  Box Particle Collision = Logical True
+End
+
+Solver 1 :: Reference Norm = Real 0.5

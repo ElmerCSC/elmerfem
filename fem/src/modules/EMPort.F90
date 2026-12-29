@@ -1631,6 +1631,7 @@ SUBROUTINE EMPortSolver_passive(Model, Solver, dt, Transient)
 
   TYPE(Mesh_t), POINTER :: Mesh
   INTEGER, POINTER :: NodalPerm(:)
+  INTEGER :: n
   LOGICAL :: Found, UseV, Visited = .FALSE.
 
   SAVE Visited 
@@ -1646,7 +1647,9 @@ SUBROUTINE EMPortSolver_passive(Model, Solver, dt, Transient)
   END IF
           
   Mesh => Solver % Mesh
-  ALLOCATE(NodalPerm(Mesh % NumberOfNodes))
+
+  n = SIZE(Solver % Variable % Perm)
+  ALLOCATE(NodalPerm(n))
   NodalPerm = 0
 
   ! This logic is copied one-to-one from the primary solver.

@@ -1,0 +1,54 @@
+! A clamped plate meshed with right triangles. The longest edge of every
+! element is the one between its local nodes 3 and 1, so the shear correction
+! factor is right only if this edge is included in the element size.
+! Listing the nodes of the elements in another cyclic order gives the same norm.
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Material 1
+  Density = 7800
+  Thickness = 0.01
+  Youngs Modulus = 70e9
+  Poisson Ratio = 0.3
+End
+
+Body Force 1
+  Pressure = 1e6
+End
+
+Solver 1
+  Equation = Plate Solver
+  Procedure = "Smitc" "SmitcSolver"
+  Linear System Solver = Direct
+  Nonlinear System Max Iterations = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Deflection 1 = 0
+  Deflection 2 = 0
+  Deflection 3 = 0
+End
+
+Solver 1 :: Reference Norm = Real 2.08948702E-01
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-5
+RUN

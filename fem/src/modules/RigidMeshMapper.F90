@@ -491,6 +491,7 @@ SUBROUTINE RigidMeshMapper( Model,Solver,dt,Transient )
         IF(GotMatrix) THEN
           TrsMatrix = Identity
           SclMatrix = Identity
+          RotMatrix = Identity   ! also used below when there is no rotation
 
           ! Origin:
           !---------

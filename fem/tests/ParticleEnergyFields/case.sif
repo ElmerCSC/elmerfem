@@ -1,0 +1,99 @@
+! Four particles in free fall. Fields "energy" and "speed" are computed from the particles.
+! The sum over the nodes is the sum over the particles, which is known exactly:
+!   v = (0.3,-0.4) and y = 0.625 at the end, hence with mass 1.5 and gravity 2
+!   sum of energy = 4*(0.5*1.5*0.25+1.5*2*0.625) = 8.25, sum of speed = 4*0.5 = 2
+! The fluid velocity is there to check that it does not affect the speed of the particles.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 1
+  Timestep Sizes = Real 0.5
+End
+
+Constants
+  Gravity(4) = Real 0 -1 0 2
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(4) = 1 2 3 4
+End
+
+Initial Condition 1
+  Flow 1 = Real 7.0
+  Flow 2 = Real 0.0
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+Solver 1
+  Equation = "ParticleDynamics"
+  Procedure = "ParticleDynamics" "ParticleDynamics"
+
+  Number of Particles = Integer 4
+  Coordinate Initialization Method = String "given"
+  Initial Coordinate(4,2) = Real 0.2 0.6 0.4 0.6 0.6 0.6 0.8 0.6
+  Initial Velocity(1,2) = Real 0.3 0.6
+
+  Simulation Timestep Sizes = Logical True
+  Max Timestep Intervals = Integer 10
+  Time Order = Integer 2
+
+  Particle Mass = Real 1.5
+  Particle Gravity = Logical True
+  Velocity Variable Name = String "Flow"
+  Particle Drag Coefficient = Real 0.0
+
+  Particle To Field = Logical True
+  Particle To Field Reset = Logical True
+  Field 1 = String "energy"
+  Field 2 = String "speed"
+End
+
+! This only creates the field that is set by the initial condition
+Solver 2
+  Equation = "FlowField"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Exec Solver = never
+  Variable = "Tracer"
+  Exported Variable 1 = -dofs 2 Flow
+End
+
+Solver 3
+  Equation = "SaveEnergy"
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "energy.dat"
+  Parallel Reduce = Logical True
+  Variable 1 = String "Particle Energy"
+  Operator 1 = String "sum"
+  Show Norm Index = Integer 1
+End
+
+Solver 4
+  Equation = "SaveSpeed"
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "speed.dat"
+  Parallel Reduce = Logical True
+  Variable 1 = String "Particle Speed"
+  Operator 1 = String "sum"
+  Show Norm Index = Integer 1
+End
+
+Solver 3 :: Reference Norm = Real 8.25
+Solver 4 :: Reference Norm = Real 2.0

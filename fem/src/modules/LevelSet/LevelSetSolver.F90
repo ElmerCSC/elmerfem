@@ -94,7 +94,10 @@
      Surface => Solver % Variable % Values
      IF ( SIZE( Surface ) == 0 ) RETURN
      SurfPerm => Solver % Variable % Perm
-     PrevSurface => Solver % Variable % PrevValues(:,1)
+     ! There are no previous values in steady state
+     PrevSurface => NULL()
+     IF( ASSOCIATED( Solver % Variable % PrevValues ) ) &
+         PrevSurface => Solver % Variable % PrevValues(:,1)
 
      StiffMatrix => Solver % Matrix
      ForceVector => StiffMatrix % RHS
@@ -277,10 +280,12 @@
    WRITE(Message,'(a,F8.2)') 'Solution done in time (s):',totst
    CALL Info( 'LevelsetSolver',Message, Level=4 )
 
-   DsMax = MAXVAL( ABS(Surface - PrevSurface) )
-   WRITE(Message,'(a,ES12.3)') 'Maximum Levelset Change',dsmax
-   CALL Info( 'LevelSetSolver',Message, Level=4 )
-   CALL ListAddConstReal(Model % Simulation,'res: LevelSet Max Change',dsmax)
+   IF( ASSOCIATED( PrevSurface ) ) THEN
+     DsMax = MAXVAL( ABS(Surface - PrevSurface) )
+     WRITE(Message,'(a,ES12.3)') 'Maximum Levelset Change',dsmax
+     CALL Info( 'LevelSetSolver',Message, Level=4 )
+     CALL ListAddConstReal(Model % Simulation,'res: LevelSet Max Change',dsmax)
+   END IF
 
 
 !------------------------------------------------------------------------------

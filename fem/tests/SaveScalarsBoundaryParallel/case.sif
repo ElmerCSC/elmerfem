@@ -1,0 +1,84 @@
+! Boundary operators of SaveScalars in parallel. The results must not depend on the number of
+! partitions, also when some partitions do not have any part of the boundary.
+! The inner boundary follows the interfaces of the partitions, and then two partitions may have
+! the same boundary element.
+
+Header
+  Mesh DB "." "square-quad"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = String Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Target Bodies(2) = 1 2
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Density = Real 1.0
+  Youngs Modulus = Real 1.0
+  Poisson Ratio = Real 0.3
+End
+
+Body Force 1
+  Stress BodyForce 1 = Real 0.1
+  Stress BodyForce 2 = Variable Coordinate
+    Real MATC "0.2*tx(0)-0.1*tx(1)"
+End
+
+Solver 1
+  Equation = "Linear elasticity"
+  Procedure = "StressSolve" "StressSolver"
+  Variable = -dofs 2 Displacement
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-10
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Solver 2
+  Equation = "SaveScalars"
+  Exec Solver = After Simulation
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "f.dat"
+  Parallel Reduce = Logical True
+  Variable 1 = String "Displacement 1"
+  Operator 1 = boundary sum
+  Operator 2 = boundary dofs
+  Operator 3 = boundary mean
+  Operator 4 = boundary int
+  Operator 5 = boundary int mean
+  Variable 6 = String "Displacement"
+  Operator 6 = boundary sum
+  Operator 7 = boundary mean
+
+! The values with one partition
+  Reference Values(7) = Real 0.739423388 9 0.0821581542 0.206281733 0.0936710716 4.33476466 0.481640518
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 4
+  Displacement 1 = Real 0.0
+  Displacement 2 = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 5
+  Save Scalars = Logical True
+End
+
+Solver 1 :: Reference Norm = 3.70026805E-01
+Solver 2 :: Reference Norm = 1.0

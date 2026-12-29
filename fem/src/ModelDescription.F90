@@ -363,6 +363,9 @@ CONTAINS
     ALLOCATE(CHARACTER(MAX_STRING_LEN)::str)
     ALLOCATE(CHARACTER(MAX_STRING_LEN)::name)
 
+    ! Body lists may change: invalidate body lookup caches (DefUtils, CircuitUtils).
+    ModelInputGeneration = ModelInputGeneration + 1
+
     CheckAbort = 1
     IF ( .NOT. KeywordsLoaded ) THEN
        CALL CheckKeyword( 'coordinate system', 'string', &
@@ -3029,7 +3032,9 @@ CONTAINS
           Model % Meshes => LoadMesh2( Model, MeshDir, MeshName, &
               BoundariesOnly, numprocs, mype, Def_Dofs )
         END IF
-        Model % Meshes % SingleMesh = Single
+        ! Also when the caller asked for the undivided mesh in a parallel run,
+        ! as ViewFactors does.
+        Model % Meshes % SingleMesh = Single .OR. ( numprocs == 1 .AND. ParEnv % PEs > 1 )
       END IF
 
 
@@ -3099,7 +3104,8 @@ CONTAINS
 
         IF ( iLevel >= MeshLevels-MeshKeep ) THEN
           ! Prepare mesh only for those meshes that are kept.
-          CALL PrepareMesh( Model, NewMesh, ParEnv % PEs > 1 )
+          CALL PrepareMesh( Model, NewMesh, &
+              ParEnv % PEs > 1 .AND. .NOT. NewMesh % SingleMesh )
 
           NewMesh % Next => OldMesh
           NewMesh % Parent => OldMesh
@@ -3121,7 +3127,8 @@ CONTAINS
           CALL SetMeshMaxDofs(NewMesh)
           CALL ReleaseMesh(OldMesh)
           Model % Meshes => NewMesh
-          CALL PrepareMesh( Model, NewMesh, ParEnv % PEs > 1 )
+          CALL PrepareMesh( Model, NewMesh, &
+              ParEnv % PEs > 1 .AND. .NOT. NewMesh % SingleMesh )
         END IF
       END IF
 
@@ -3335,7 +3342,7 @@ CONTAINS
             ListGetLogical( Solver % Values,'Mesh Output',GotIt)
         IF(.NOT. GotIt) Solver % Mesh % OutputActive = .TRUE.
 
-        Solver % Mesh % SingleMesh = Single
+        Solver % Mesh % SingleMesh = Single .OR. ( numprocs == 1 .AND. ParEnv % PEs > 1 )
 
         Parallel = ( ParEnv % PEs > 1 ) .AND. (.NOT. Single)
 
@@ -3384,7 +3391,8 @@ CONTAINS
 
           IF ( iLevel >= MeshLevels-MeshKeep ) THEN
             ! Prepare mesh only for those meshes that are kept.
-            CALL PrepareMesh( Model, NewMesh, ParEnv % PEs > 1 )
+            CALL PrepareMesh( Model, NewMesh, &
+              ParEnv % PEs > 1 .AND. .NOT. NewMesh % SingleMesh )
 
             NewMesh % Next => OldMesh
             NewMesh % Parent => OldMesh
@@ -3803,6 +3811,11 @@ CONTAINS
       CALL ListObsoleteFatal( List,'Transmittivity','Transmissivity')
     END DO
 
+    ! The code knows only the spelling "Gebhart", the historical one is a synonym
+    CALL ListRenameWord( Model % Simulation,'gebhardt','gebhart')
+    DO i=1,Model % NumberOfSolvers
+      CALL ListRenameWord( Model % Solvers(i) % Values,'gebhardt','gebhart')
+    END DO
 
   END SUBROUTINE CompleteModelKeywords
 
@@ -3997,11 +4010,12 @@ CONTAINS
               PermSize = 0
             END IF
 
+            ! Use free width integers separated by a blank to ensure operation with large meshes.
             IF( k < 25 ) THEN
-              WRITE( OutputUnit,'(A,T25,A,I8,I8,I4,A)') Var % Name(1:k),' : ',&
+              WRITE( OutputUnit,'(A,T25,A,I0,1X,I0,1X,I0,A)') Var % Name(1:k),' : ',&
                   SIZE(Var % Values), PermSize, Var % DOFs,' : '//TRIM( EqName )
             ELSE
-              WRITE( OutputUnit,'(A,A,I8,I8,I4,A)') Var % Name(1:k),' : ',&
+              WRITE( OutputUnit,'(A,A,I0,1X,I0,1X,I0,A)') Var % Name(1:k),' : ',&
                   SIZE(Var % Values), PermSize, Var % DOFs,' : '//TRIM( EqName )
             END IF
 

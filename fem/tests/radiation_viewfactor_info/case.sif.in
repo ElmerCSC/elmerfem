@@ -1,0 +1,99 @@
+! View factors are computed again, if the file was computed with other parameters or
+! for another geometry. This file is used several times by runtest.cmake with different
+! values for the ones between the at signs.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "cavity"
+End
+
+Constants
+  Stefan Boltzmann = 5.67e-8
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Body 2
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Temperature = 250.0
+End
+
+Body Force 1
+  Heat Source = 10000
+  Mesh Rotate 3 = Real @ANGLE@
+  Mesh Origin(3) = Real 0.5 0.5 0.0
+End
+
+Material 1
+  Density = 1.0
+  Heat Conductivity = 1.0
+  Heat Capacity = 1.0
+End
+
+Solver 1
+  Equation = MeshDeform
+  Procedure = "RigidMeshMapper" "RigidMeshMapper"
+End
+
+Solver 2
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Max Iterations = 500
+  Linear System Preconditioning = ILU0
+  Nonlinear System Newton After Iterations = 1
+  Nonlinear System Newton After Tolerance = 1.0e-4
+  Nonlinear System Max Iterations = 50
+  Nonlinear System Convergence Tolerance = 1.0e-8
+  Nonlinear System Relaxation Factor = 0.7
+  Nonlinear System Consistent Norm = Logical True
+
+  Radiosity Model = Logical True
+  Check View Factors = Logical @CHECK@
+  Viewfactor Binary Output = Logical @BINARY@
+
+  Viewfactor Area Tolerance = Real 0.01
+  Viewfactor Factor Tolerance = Real 0.01
+  Viewfactor Number Of Rays = Integer @RAYS@
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Boundary Condition 1
+  Target Boundaries(2) = 1 2
+  Radiation = Diffuse Gray
+  Emissivity = 0.6
+  Radiation Target Body = -1
+End
+
+Boundary Condition 2
+  Target Boundaries = 3
+  Temperature = 100
+End
+
+Solver 2 :: Reference Norm = Real 283.873357
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-5
+RUN

@@ -63,22 +63,17 @@ SUBROUTINE ParticleAdvector( Model,Solver,dt,TransientSimulation )
   TYPE(ValueList_t), POINTER :: Params
   TYPE(Solver_t), POINTER :: PSolver
   TYPE(Variable_t), POINTER :: Var, PTimeVar
-  LOGICAL :: GotIt, Hit, InitLocation, InitTimestep, Found, &
-      ParticleInfo, InitAllVelo, ReverseTime, Reinitialize
-  INTEGER :: i,j,k,n,dim,No,nodims,&
-      ElementIndex, VisitedTimes = 0, nstep, &
-      Status,TimeOrder, PartitionChanges, TimeStepsTaken=0,&
-      ParticleStepsTaken=0, TotParticleStepsTaken, TotNoParticles, &
-      istep,iorder,NoMoving
-  REAL(KIND=dp) :: maxdt, dertime = 0.0, tottime = 0.0
-  REAL(KIND=dp), ALLOCATABLE :: OrigCoordinate(:,:)
-  CHARACTER(LEN=MAX_NAME_LEN) :: VariableName, IntegMethod
-  TYPE(Particle_t), POINTER  :: Particles
+  LOGICAL :: GotIt, InitTimestep, Found, ParticleInfo, InitAllVelo, ReverseTime, Reinitialize, SaveOrigin
+  CHARACTER(LEN=MAX_NAME_LEN) :: ParticleVarName
+  INTEGER :: i, j, n, dim, ElementIndex, VisitedTimes = 0, nstep, TimeOrder, TimeStepsTaken=0, &
+      ParticleStepsTaken=0, istep, iorder, NoMoving
+  REAL(KIND=dp) :: maxdt, dertime = 0.0_dp, tottime = 0.0_dp
+    TYPE(Particle_t), POINTER  :: Particles
   CHARACTER(*), PARAMETER :: Caller = 'ParticleAdvector'
 
 
   SAVE Nstep, VisitedTimes, TimeOrder, &
-      tottime, TimeStepsTaken, ParticleStepsTaken, ParticleInfo
+      tottime, dertime, TimeStepsTaken, ParticleStepsTaken, ParticleInfo
 
 !------------------------------------------------------------------------------
 
@@ -129,16 +124,29 @@ SUBROUTINE ParticleAdvector( Model,Solver,dt,TransientSimulation )
   !-------------------------------------------------------------------------
   IF( VisitedTimes == 1 .OR. Reinitialize ) THEN
     CALL InitializeParticles( Particles, IsAdvector = .TRUE.)
+    ! Time over which the "derivative" operator is computed
+    dertime = 0.0_dp
     CALL ReleaseWaitingParticles(Particles)
     Particles % Status = PARTICLE_LOCATED
 
-    IF( ReverseTime ) THEN
-      n = Particles % NumberOfParticles
-      ALLOCATE(OrigCoordinate(n,dim))
-      DO i=1,n
-        DO j=1,dim
-          OrigCoordinate(i,j) = Particles % Coordinate(i,j)
-        END DO
+    ! The initial position is needed for the displacement
+    SaveOrigin = ReverseTime
+    i = 0
+    DO WHILE( .NOT. SaveOrigin )
+      i = i + 1
+      ParticleVarName = ListGetString( Params,'Variable '//I2S(i),Found )
+      IF(.NOT. Found ) EXIT
+      SaveOrigin = ( ParticleVarName == 'particle disp' .OR. ParticleVarName == 'particle disp abs' )
+    END DO
+
+    IF( SaveOrigin ) THEN
+      ! The initial position is saved as particle variables since particles
+      ! may be reordered when they move between partitions.
+      DO j=1,dim
+        CALL ParticleVariableCreate( Particles,'particle origin '//I2S(j) )
+        Var => ParticleVariableGet( Particles,'particle origin '//I2S(j) )
+        n = Particles % NumberOfParticles
+        Var % Values(1:n) = Particles % Coordinate(1:n,j)
       END DO
     END IF
   ELSE
@@ -307,9 +315,12 @@ CONTAINS
     TYPE( Element_t ), POINTER :: Element
     REAL(KIND=dp), ALLOCATABLE :: PTime(:), PCond(:)
     REAL(KIND=dp) :: PTimeConst
-    LOGICAL :: Found, GotTime, SomeBodyForce, SomeBC
+    LOGICAL :: Found, SomeBodyForce, SomeBC
     INTEGER :: FixedCount
     TYPE(ValueList_t), POINTER :: Params
+    TYPE(Variable_t), POINTER :: AdvVar
+    INTEGER :: VarType, m
+    LOGICAL :: GotPTime
 
 
     Params => GetSolverParams()
@@ -323,41 +334,43 @@ CONTAINS
     ALLOCATE( PTime(i), PCond(i) )
 
     PtimeVar => ParticleVariableGet( Particles, 'particle time' )
-    GotTime = ASSOCIATED( PTimeVar )
 
     PTimeConst = ListGetCReal( Params,'Fixed Particle Time',Found)
     FixedCount = 0
 
+    ! The particles may be associated to nodes, elements, or integration points.
+    AdvVar => VariableGet( Mesh % Variables,'AdvectorData')
+    VarType = Variable_on_nodes
+    IF( ASSOCIATED( AdvVar ) ) VarType = AdvVar % TYPE
+
     IF( SomeBC ) THEN
-      DO j=Mesh % NumberOfBulkElements+1,&
-        Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
-        Element => Mesh % Elements(j)
-        Model % CurrentElement => Element
-        BC => GetBC( Element )
-        n = GetElementNOFNodes()
+      IF( VarType /= Variable_on_nodes .AND. VarType /= Variable_on_nodes_on_elements ) THEN
+        CALL Warn('SetFixedParticles','Particles inside elements cannot be fixed by boundary conditions')
+      ELSE
+        DO j=Mesh % NumberOfBulkElements+1,&
+            Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
+          Element => Mesh % Elements(j)
+          Model % CurrentElement => Element
+          BC => GetBC( Element )
+          IF(.NOT. ASSOCIATED(BC) ) CYCLE
+          n = GetElementNOFNodes()
 
-        PCond(1:n) = GetReal( BC,'Particle Fixed Condition',Found)
-        IF(.NOT. Found ) CYCLE
+          PCond(1:n) = GetReal( BC,'Particle Fixed Condition',Found)
+          IF(.NOT. Found ) CYCLE
+          PTime(1:n) = GetReal( BC,'Particle Time',GotPTime)
+          IF(.NOT. GotPTime ) PTime(1:n) = PTimeConst
 
-        PTime(1:n) = GetReal( BC,'Particle Time',Found)
-
-        DO i=1,n
-          IF( PCond(i) < 0.0_dp ) CYCLE
-
-          k = Element % NodeIndexes(i)
-          IF( Particles % Status( k ) == PARTICLE_FIXEDCOORD ) CYCLE
-
-          Particles % Status( k ) = PARTICLE_FIXEDCOORD
-          FixedCount = FixedCount + 1
-          IF(.NOT. GotTime ) CYCLE
-
-          IF( Found ) THEN
-            PTimeVar % Values( k ) = PTime(i)
-          ELSE
-            PTimeVar % Values( k ) = PTimeConst
-          END IF
+          DO i=1,n
+            IF( PCond(i) < 0.0_dp ) CYCLE
+            IF( VarType == Variable_on_nodes ) THEN
+              CALL FixParticle( NodalParticle( AdvVar, Element % NodeIndexes(i) ), PTime(i), FixedCount )
+            ELSE
+              CALL FixDgParticles( AdvVar, Element % BoundaryInfo % Left, Element % NodeIndexes(i), PTime(i), FixedCount )
+              CALL FixDgParticles( AdvVar, Element % BoundaryInfo % Right, Element % NodeIndexes(i), PTime(i), FixedCount )
+            END IF
+          END DO
         END DO
-      END DO
+      END IF
     END IF
 
 
@@ -366,31 +379,42 @@ CONTAINS
         Element => Mesh % Elements(j)
         Model % CurrentElement => Element
         BodyForce => GetBodyForce( Element )
+        IF(.NOT. ASSOCIATED(BodyForce) ) CYCLE
         n = GetElementNOFNodes()
 
         PCond(1:n) = GetReal( BodyForce,'Particle Fixed Condition',Found)
         IF(.NOT. Found ) CYCLE
+        PTime(1:n) = GetReal( BodyForce,'Particle Time',GotPTime)
+        IF(.NOT. GotPTime ) PTime(1:n) = PTimeConst
 
-        PTime(1:n) = GetReal( BodyForce,'Particle Time',Found)
+        SELECT CASE( VarType )
+        CASE( Variable_on_nodes )
+          DO i=1,n
+            IF( PCond(i) < 0.0_dp ) CYCLE
+            CALL FixParticle( NodalParticle( AdvVar, Element % NodeIndexes(i) ), PTime(i), FixedCount )
+          END DO
 
-        DO i=1,n
-          IF( PCond(i) < 0.0_dp ) CYCLE
+        CASE( Variable_on_nodes_on_elements )
+          DO i=1,n
+            IF( PCond(i) < 0.0_dp ) CYCLE
+            CALL FixParticle( AdvVar % Perm( Element % DGIndexes(i) ), PTime(i), FixedCount )
+          END DO
 
-          k = Element % NodeIndexes(i)
-          IF( Particles % Status( k ) == PARTICLE_FIXEDCOORD ) CYCLE
-
-          Particles % Status( k ) = PARTICLE_FIXEDCOORD
-          FixedCount = FixedCount + 1
-          IF(.NOT. GotTime ) CYCLE
-
-          IF( Found ) THEN
-            PTimeVar % Values( k ) = PTime(i)
+        CASE DEFAULT
+          ! For elements and integration points use the mean value of the condition
+          IF( SUM( PCond(1:n) ) < 0.0_dp ) CYCLE
+          PTime(1) = SUM( PTime(1:n) ) / n
+          IF( VarType == Variable_on_gauss_points ) THEN
+            DO m = AdvVar % Perm(j)+1, AdvVar % Perm(j+1)
+              CALL FixParticle( m, PTime(1), FixedCount )
+            END DO
           ELSE
-            PTimeVar % Values( k ) = PTimeConst
+            CALL FixParticle( AdvVar % Perm(j), PTime(1), FixedCount )
           END IF
-        END DO
+        END SELECT
       END DO
     END IF
+
     DEALLOCATE( PTime, PCond )
 
     CALL Info('SetFixedParticles','Number of new fixed particles: '&
@@ -399,13 +423,131 @@ CONTAINS
   END SUBROUTINE SetFixedParticles
 
 
+  !> Value of a field at the initial positions of the particles.
+  !> The positions must be the same as those set in InitializeParticles.
+  !-------------------------------------------------------------------------
+  SUBROUTINE GetFieldAtOrigin( Var, AdvVar, Values )
+    TYPE(Variable_t), POINTER :: Var, AdvVar
+    REAL(KIND=dp) :: Values(:)
+
+    TYPE(Element_t), POINTER :: Element
+    TYPE(Nodes_t) :: Nodes
+    TYPE(GaussIntegrationPoints_t) :: IP
+    REAL(KIND=dp) :: NodalVal(Mesh % MaxElementNodes), Basis(Mesh % MaxElementNodes), &
+        detJ, MeanVal, DgScale
+    INTEGER :: i,j,k,m,n,Perm(Mesh % MaxElementNodes)
+    LOGICAL :: Found, stat
+
+    Values = 0.0_dp
+
+    IF( AdvVar % TYPE == Variable_on_nodes .AND. Var % TYPE == Variable_on_nodes ) THEN
+      DO i=1,Mesh % NumberOfNodes
+        k = i
+        IF( ASSOCIATED( AdvVar % Perm ) ) k = AdvVar % Perm(i)
+        j = i
+        IF( ASSOCIATED( Var % Perm ) ) j = Var % Perm(i)
+        IF( j > 0 .AND. k > 0 ) Values(k) = Var % Values(j)
+      END DO
+      RETURN
+    END IF
+
+    DgScale = ListGetCReal( Solver % Values,'DG Nodes Scale',Found )
+    IF(.NOT. Found ) DgScale = 1.0_dp / SQRT( 3.0_dp )
+
+    DO i=1,Mesh % NumberOfBulkElements
+      Element => Mesh % Elements(i)
+      n = Element % TYPE % NumberOfNodes
+
+      CALL GetFieldIndexes( Var, Element, Perm )
+      IF( ANY( Perm(1:n) == 0 ) ) CYCLE
+
+      NodalVal(1:n) = Var % Values( Perm(1:n) )
+      MeanVal = SUM( NodalVal(1:n) ) / n
+
+      SELECT CASE( AdvVar % TYPE )
+      CASE( Variable_on_nodes )
+        ! The particle in a node belongs to the last element, as in InitializeParticles
+        DO j=1,n
+          k = Element % NodeIndexes(j)
+          IF( ASSOCIATED( AdvVar % Perm ) ) k = AdvVar % Perm(k)
+          IF( k > 0 ) Values(k) = NodalVal(j)
+        END DO
+
+      CASE( Variable_on_elements )
+        k = AdvVar % Perm(i)
+        IF( k > 0 ) Values(k) = MeanVal
+
+      CASE( Variable_on_nodes_on_elements )
+        DO j=1,n
+          k = AdvVar % Perm( Element % DGIndexes(j) )
+          IF( k > 0 ) Values(k) = MeanVal + ( NodalVal(j) - MeanVal ) * DgScale
+        END DO
+
+      CASE( Variable_on_gauss_points )
+        m = AdvVar % Perm(i+1) - AdvVar % Perm(i)
+        IF( m == 0 ) CYCLE
+        CALL GetElementNodes( Nodes, Element )
+        IP = GaussPoints( Element, m )
+        DO j=1,IP % n
+          stat = ElementInfo( Element, Nodes, IP % u(j), IP % v(j), IP % w(j), detJ, Basis )
+          Values( AdvVar % Perm(i) + j ) = SUM( Basis(1:n) * NodalVal(1:n) )
+        END DO
+      END SELECT
+    END DO
+  END SUBROUTINE GetFieldAtOrigin
+
+
+  !> Index of the particle in the given node
+  !-------------------------------------------------------------------------
+  FUNCTION NodalParticle( AdvVar, node ) RESULT ( k )
+    TYPE(Variable_t), POINTER :: AdvVar
+    INTEGER :: node, k
+
+    k = node
+    IF( ASSOCIATED( AdvVar ) ) THEN
+      IF( ASSOCIATED( AdvVar % Perm ) ) k = AdvVar % Perm(node)
+    END IF
+  END FUNCTION NodalParticle
+
+
+  !> Fix the discontinuous particles of an element that are associated to a node.
+  !-------------------------------------------------------------------------
+  SUBROUTINE FixDgParticles( AdvVar, Parent, node, t, FixedCount )
+    TYPE(Variable_t), POINTER :: AdvVar
+    TYPE(Element_t), POINTER :: Parent
+    INTEGER :: node, FixedCount, l
+    REAL(KIND=dp) :: t
+
+    IF(.NOT. ASSOCIATED( Parent ) ) RETURN
+    DO l=1, Parent % TYPE % NumberOfNodes
+      IF( Parent % NodeIndexes(l) /= node ) CYCLE
+      CALL FixParticle( AdvVar % Perm( Parent % DGIndexes(l) ), t, FixedCount )
+    END DO
+  END SUBROUTINE FixDgParticles
+
+
+  !> Fix one particle and set its time.
+  !-------------------------------------------------------------------------
+  SUBROUTINE FixParticle( k, t, FixedCount )
+    INTEGER :: k, FixedCount
+    REAL(KIND=dp) :: t
+
+    IF( k == 0 ) RETURN
+    IF( Particles % Status( k ) == PARTICLE_FIXEDCOORD ) RETURN
+
+    Particles % Status( k ) = PARTICLE_FIXEDCOORD
+    FixedCount = FixedCount + 1
+    IF( ASSOCIATED( PTimeVar ) ) PTimeVar % Values( k ) = t
+  END SUBROUTINE FixParticle
+
+
   !> Eliminate particles that are too old sit an fixed boundaries.
   !-------------------------------------------------------------------------
   SUBROUTINE SetRetiredParticles( )
 
-    INTEGER :: i,j,k
+    INTEGER :: k
     REAL(KIND=dp) :: MaxIntegTime
-    LOGICAL :: Found, GotMaxIntegTime
+    LOGICAL :: GotMaxIntegTime
     INTEGER :: FixedCount
     TYPE(ValueList_t), POINTER :: Params
 
@@ -476,29 +618,26 @@ CONTAINS
 
     TYPE(Element_t), POINTER :: BulkElement
     INTEGER :: No, Status
-    REAL(KIND=dp) :: Coord(3),Velo(3),GradVelo(3,3)
-    TYPE(Element_t), POINTER :: BulkElement2
+    REAL(KIND=dp) :: Coord(3), Velo(3)
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Valuelist_t), POINTER :: Params
     REAL(KIND=dp) :: VeloAtPoint(3), GradVeloAtPoint(3,3),dtime
     LOGICAL :: Stat, UseGradVelo, Visited = .FALSE.
-    INTEGER :: i,j,k,l,n,TimeOrder, NewLost(3), OldLost, FixedLost
-    INTEGER, POINTER :: NodeIndexes(:), FieldPerm(:),FieldIndexes(:)
-    REAL(KIND=dp) :: SqrtElementMetric, Weight, Speed, SpeedMin
-    REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:), Coordinate(:,:), Velocity(:,:)
-    LOGICAL :: GotIt, SkipZeroTime
+    INTEGER :: i, NewLost(3), OldLost, FixedLost
+    REAL(KIND=dp) :: SqrtElementMetric, Speed, SpeedMin
+    REAL(KIND=dp), POINTER :: Coordinate(:,:), Velocity(:,:)
+    REAL(KIND=dp) :: Basis(Solver % Mesh % MaxElementNodes), dBasisdx(Solver % Mesh % MaxElementNodes,3)
+    LOGICAL :: SkipZeroTime
     CHARACTER(LEN=MAX_NAME_LEN) :: VariableName
     TYPE(Variable_t), POINTER :: VeloVar
     TYPE(Variable_t), POINTER :: DtVar
 
 
-    SAVE :: Visited, Mesh, Basis, dBasisdx, Params, VeloVar, UseGradvelo, DtVar, &
+    SAVE :: Visited, Mesh, Params, VeloVar, UseGradvelo, DtVar, &
         SpeedMin, NewLost
 
     IF( .NOT. Visited ) THEN
       Mesh => GetMesh()
-      n = Mesh % MaxElementNodes
-      ALLOCATE( Basis(n), dBasisdx(n, 3) )
 
       Params => GetSolverParams()
 
@@ -544,6 +683,12 @@ CONTAINS
 
     SkipZeroTime = .NOT. ( Particles % DtConstant .OR.  FirstStep )
 
+    CALL InitParticleThreads()
+
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,64) DEFAULT(SHARED) &
+!$OMP& PRIVATE(No,Status,ElementIndex,BulkElement,Stat,SqrtElementMetric,Basis,dBasisdx, &
+!$OMP&   VeloAtPoint,GradVeloAtPoint,i,Speed) FIRSTPRIVATE(Coord,Velo,dtime) &
+!$OMP& REDUCTION(+:OldLost,FixedLost,NewLost)
     DO No = 1, Particles % NumberOfParticles
       Status = GetParticleStatus( Particles, No )
       IF( Status >= PARTICLE_LOST .OR. &
@@ -613,6 +758,7 @@ CONTAINS
         Velocity( No, 1:dim ) = Velo(1:dim)
       END IF
     END DO
+!$OMP END PARALLEL DO
 
     IF( .FALSE. ) THEN
       IF( NewLost(1) > 0 ) CALL Warn('SetParticleVelocities','Some particles could not be located')
@@ -634,23 +780,23 @@ CONTAINS
   SUBROUTINE SetAdvectedField()
 
     TYPE(Element_t), POINTER :: BulkElement
-    INTEGER :: No, Status, NoParticles
-    REAL(KIND=dp) :: dtime, Coord(3),Velo(3),val,vals(10)
+    INTEGER :: Status, NoParticles
+    REAL(KIND=dp) :: Coord(3), Velo(3), val, vals(10)
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Valuelist_t), POINTER :: Params
     LOGICAL :: Stat, Visited = .FALSE.
-    INTEGER :: i,j,k,l,n,nsize,wallcount,NoVar,NoNorm,dofs,maxdim,VarType
-    INTEGER, POINTER :: NodeIndexes(:), PPerm(:)
+    INTEGER :: i, j, k, n, nsize, NoVar, NoNorm, dofs, maxdim, VarType
+    INTEGER, POINTER :: PPerm(:)
     REAL(KIND=dp) :: SqrtElementMetric, Norm, PrevNorm = 0.0_dp, Change
-    REAL(KIND=dp), POINTER :: Basis(:)
-    LOGICAL :: GotIt, Difference,Cumulative,Derivative,GotVar,GotRes,GotOper,&
-        UsePerm,InternalVariable,Initiated, Parallel, InitIntegral
+    REAL(KIND=dp) :: Basis(Solver % Mesh % MaxElementNodes)
+    LOGICAL :: GotIt, Difference, Cumulative, Derivative, GotVar, GotRes, GotOper, &
+        InternalVariable, Initiated, Parallel, InitIntegral
     CHARACTER(LEN=MAX_NAME_LEN) :: VariableName, ResultName, OperName, Name
-    TYPE(Variable_t), POINTER :: TargetVar, ResultVar, DataVar, Var
+    TYPE(Variable_t), POINTER :: TargetVar, ResultVar, DataVar
     TYPE(Variable_t), POINTER :: ParticleVar
-    REAL(KIND=dp), POINTER :: TmpValues(:), NodeValues(:), NewValues(:)
-    INTEGER, POINTER :: TmpPerm(:), UnitPerm(:)
-    REAL(KIND=dp) :: x,y,z
+    REAL(KIND=dp), POINTER :: NodeValues(:), NewValues(:)
+    REAL(KIND=dp), ALLOCATABLE :: InitValues(:)
+    INTEGER, POINTER :: UnitPerm(:)
 
 
     SAVE :: Visited, PrevNorm, UnitPerm
@@ -668,7 +814,6 @@ CONTAINS
     Mesh => GetMesh()
     maxdim = dim
     n = Mesh % MaxElementNodes
-    ALLOCATE( Basis(n) )
     Coord = 0.0_dp
     Velo = 0.0_dp
 
@@ -791,6 +936,8 @@ CONTAINS
           IF( SIZE( DataVar % Values ) /= SIZE( ResultVar % Values) ) THEN
             CALL Fatal(Caller,'ResultVar is of wrong size, use new name for result variable!')
           END IF
+        ELSE IF( ResultVar % TYPE /= Variable_on_nodes ) THEN
+          CALL Fatal(Caller,'ResultVar should be a nodal field, use new name for result variable!')
         END IF
         CALL Info(Caller,'Found a pre-existing result variable: '//TRIM(ResultName),Level=20)
       ELSE
@@ -801,9 +948,12 @@ CONTAINS
           PPerm => DataVar % Perm
           VarType = DataVar % TYPE
         ELSE IF( ASSOCIATED( TargetVar ) ) THEN
-          CALL Info(Caller,'Using inherited permutation for data',Level=15)
-          PPerm => TargetVar % Perm
-          VarType = TargetVar % TYPE
+          ! The particles are in nodes, hence only a nodal permutation is applicable
+          IF( TargetVar % TYPE == Variable_on_nodes ) THEN
+            CALL Info(Caller,'Using inherited permutation for data',Level=15)
+            PPerm => TargetVar % Perm
+            VarType = TargetVar % TYPE
+          END IF
         END IF
 
         IF( .NOT. ASSOCIATED( PPerm ) ) THEN
@@ -840,17 +990,22 @@ CONTAINS
           IF( ResultVar % Dofs /= 1 ) THEN
             CALL Fatal(Caller,'Variable should have one dof: '//TRIM(VariableName))
           END IF
-          DO i=1,NoParticles
-            NewValues(i) = SQRT(SUM((Particles % Coordinate(i,:) - OrigCoordinate(i,:))**2))
+          NewValues(1:NoParticles) = 0.0_dp
+          DO j=1,dim
+            ParticleVar => ParticleVariableGet( Particles,'particle origin '//I2S(j) )
+            NewValues(1:NoParticles) = NewValues(1:NoParticles) + &
+                ( Particles % Coordinate(1:NoParticles,j) - ParticleVar % Values(1:NoParticles) )**2
           END DO
+          NewValues(1:NoParticles) = SQRT( NewValues(1:NoParticles) )
 
         ELSE IF( VariableName == 'particle disp') THEN
           IF( ResultVar % Dofs /= dim ) THEN
             CALL Fatal(Caller,'Variable should have dim dofs: '//TRIM(VariableName))
           END IF
-          DO i=1,NoParticles
-            DO j=1,dim
-              NewValues(dim*(i-1)+j) = Particles % Coordinate(i,j) - OrigCoordinate(i,j)
+          DO j=1,dim
+            ParticleVar => ParticleVariableGet( Particles,'particle origin '//I2S(j) )
+            DO i=1,NoParticles
+              NewValues(dim*(i-1)+j) = Particles % Coordinate(i,j) - ParticleVar % Values(i)
             END DO
           END DO
 
@@ -934,6 +1089,12 @@ CONTAINS
         END IF
 
 
+        CALL InitParticleThreads()
+        Coord = 0.0_dp
+
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,64) DEFAULT(SHARED) &
+!$OMP& PRIVATE(i,j,Status,ElementIndex,BulkElement,SqrtElementMetric,Basis,stat,val,vals) &
+!$OMP& FIRSTPRIVATE(Coord)
         DO i = 1, NoParticles
           Status = GetParticleStatus( Particles, i )
 
@@ -947,7 +1108,6 @@ CONTAINS
           BulkElement => Mesh % Elements( ElementIndex )
 
           Coord(1:dim) = Particles % Coordinate(i, 1:dim)
-          Velo(1:dim) = Particles % Velocity(i, 1:dim)
 
           stat = ParticleElementInfo( BulkElement, Coord, SqrtElementMetric, Basis )
           IF(.NOT. stat) CYCLE
@@ -962,6 +1122,7 @@ CONTAINS
             END DO
           END IF
         END DO
+!$OMP END PARALLEL DO
 
         ! These are initializations related to path integrals.
         ! No parallel communication required for these.
@@ -990,10 +1151,19 @@ CONTAINS
 
       ! Finally move the nodal values to the target variable
       !---------------------------------------------------------------------
+      IF( Difference .OR. Derivative ) THEN
+        IF( InternalVariable ) THEN
+          CALL Fatal(Caller,'Operator needs a field variable: '//TRIM(OperName))
+        END IF
+        IF( ALLOCATED( InitValues ) ) DEALLOCATE( InitValues )
+        ALLOCATE( InitValues( SIZE( ResultVar % Values ) ) )
+        CALL GetFieldAtOrigin( TargetVar, ResultVar, InitValues )
+      END IF
+
       IF( ASSOCIATED( DataVar ) ) THEN
         n = SIZE(ResultVar % Values)
         IF( Difference .OR. Derivative ) THEN
-          ResultVar % Values = NodeValues(1:n) - TargetVar % Values
+          ResultVar % Values = NodeValues(1:n) - InitValues
         ELSE IF( Cumulative ) THEN
           ResultVar % Values = NodeValues(1:n) + ResultVar % Values
         ELSE
@@ -1007,7 +1177,7 @@ CONTAINS
           dofs = ResultVar % Dofs
           DO j=1,dofs
             IF( Difference .OR. Derivative ) THEN
-              ResultVar % Values( dofs*(k-1)+j ) = NodeValues( dofs*(i-1)+j ) - TargetVar % Values( dofs*(k-1)+j )
+              ResultVar % Values( dofs*(k-1)+j ) = NodeValues( dofs*(i-1)+j ) - InitValues( dofs*(k-1)+j )
             ELSE IF( Cumulative ) THEN
               ResultVar % Values( dofs*(k-1)+j ) = NodeValues( dofs*(i-1)+j ) + ResultVar % Values( dofs*(k-1)+j )
             ELSE
@@ -1057,6 +1227,18 @@ CONTAINS
         n = SIZE( ResultVar % Values )
         Norm = SUM( ResultVar % Values ** 2)
 
+        ! Nodes at the interfaces belong to several partitions, count them only once
+        IF( ParEnv % PEs > 1 .AND. ResultVar % TYPE == Variable_on_nodes ) THEN
+          DO i=1,Mesh % NumberOfNodes
+            IF( Mesh % ParallelInfo % NeighbourList(i) % Neighbours(1) == ParEnv % MyPe ) CYCLE
+            j = i
+            IF( ASSOCIATED( ResultVar % Perm ) ) j = ResultVar % Perm(i)
+            IF( j == 0 ) CYCLE
+            n = n - ResultVar % Dofs
+            Norm = Norm - SUM( ResultVar % Values(ResultVar % Dofs*(j-1)+1:ResultVar % Dofs*j)**2 )
+          END DO
+        END IF
+
         n = ParallelReduction(n)
         Norm = ParallelReduction(Norm)
         Norm = SQRT(Norm/n)
@@ -1095,7 +1277,7 @@ CONTAINS
       GOTO 100
     END IF
 
-    DEALLOCATE( NewValues, Basis )
+    DEALLOCATE( NewValues )
     IF( Parallel ) DEALLOCATE( NodeValues )
     Visited = .TRUE.
 
@@ -1130,7 +1312,6 @@ SUBROUTINE ParticleAdvector_Init( Model,Solver,dt,TransientSimulation )
 
   TYPE(ValueList_t), POINTER :: Params
   LOGICAL :: Found, AdvectElemental, AdvectDG, AdvectIp
-  INTEGER :: NormInd
 
   Params => GetSolverParams()
 

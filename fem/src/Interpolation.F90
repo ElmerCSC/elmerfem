@@ -243,6 +243,23 @@ MODULE Interpolation
     CALL GlobalToLocal( ug, vg, wg, Point(1), Point(2), Point(3), &
         Element, ElementNodes )
 
+    ! If the p-elements are active for the current solver the basis used by GlobalToLocal, and
+    ! hence the coordinates, refer to the p-reference element. The tests below are for the
+    ! standard element, and the conversion is redone at the end when needed.
+    IF( isActivePElement(Element) ) THEN
+      SELECT CASE(Element % TYPE % ElementCode/100)
+      CASE(3,7)
+        vg = vg / SQRT(3._dp)
+        ug = (ug + 1 - vg) / 2
+      CASE(5)
+        wg = wg / (2*SQRT(2/3._dp))
+        vg = (vg - wg/SQRT(3._dp)) / SQRT(3._dp)
+        ug = (ug + 1 - vg - wg) / 2
+      CASE(6)
+        wg = wg / SQRT(2._dp)
+      END SELECT
+    END IF
+
 ! Currently the eps of global coordinates is mixed with the eps of local
 ! coordinates which is a bit disturbing. There could be sloppier global
 ! coordinate search and a more rigorous local coordinate search.

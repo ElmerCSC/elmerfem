@@ -1,0 +1,80 @@
+! Particles that are dragged by a rotating flow, move over several partitions
+! and are reflected from the walls. The result should not depend on the number of
+! partitions. The initial positions are given and hence each particle must be created
+! only once. All particles start from one corner so that initially there are partitions
+! without any particles.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 7
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 4
+  Timestep Sizes = Real 0.25
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Initial Condition 1
+  Flow 1 = Variable "Coordinate 2"
+    Real MATC "0.5-tx"
+  Flow 2 = Variable "Coordinate 1"
+    Real MATC "tx-0.5"
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+! This only creates the velocity field that is set by the initial condition
+Solver 2
+  Equation = "FlowField"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Exec Solver = never
+  Variable = "Dummy"
+  Exported Variable 1 = -dofs 2 Flow
+End
+
+Solver 1
+  Equation = "ParticleDynamics"
+  Procedure = "ParticleDynamics" "ParticleDynamics"
+
+  Number of Particles = Integer 5
+  Coordinate Initialization Method = String "given"
+  Initial Coordinate(5,2) = Real 0.13 0.12 0.07 0.21 0.22 0.08 0.17 0.16 0.04 0.03
+  Initial Velocity(5,2) = Real 2.0 0.3 0.4 1.8 1.5 1.4 1.0 0.2 2.1 1.7
+
+! Timestep is computed from the maximum speed of all particles
+  Timestep Distance = Real 0.04
+  Characteristic Max Speed = Logical True
+  Max Timestep Intervals = Integer 10
+
+  Particle Mass = Real 1.0
+  Velocity Variable Name = String "Flow"
+  Particle Drag Coefficient = Real 1.0
+
+  Statistical Info = Logical True
+  Particle Info = Logical True
+End
+
+Boundary Condition 1
+  Name = "Walls"
+  Target Boundaries(4) = 1 2 3 4
+  Particle Reflect = Logical True
+End
+
+Solver 1 :: Reference Norm = Real 9.27518119E-01
