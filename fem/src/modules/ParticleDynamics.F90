@@ -251,24 +251,22 @@ CONTAINS
       v2nb = ( Coeff * Mass1 * (v1na - v2na) + Mass2 * v2na + Mass1 * v1na ) / ( Mass1 + Mass2 )
     END IF
 
+    ! The particle will be moved by dt with the new velocity. Modify the initial coordinate
+    ! such that the path until the collision is still done with the old velocity.
+    !----------------------------------------------------------------------
+    Coord = Coord + (v1na-v1nb) * rn * dta
+    Coord2 = Coord2 + (v2na-v2nb) * rn * dta
+
     ! Set either force or velocity directly
     ! only the normal component of velocity/force is affected by collisions
     !----------------------------------------------------------------------
     IF( TrueCollision ) THEN
-      ! compute the path until the collision
-      Coord = Coord + dta * rn * Velo
-      Coord2 = Coord2 + dta * rn * Velo2
-
+      ! The velocity is set directly
       Velo = Velo + (v1nb-v1na) * rn
       Velo2 = Velo2 + (v2nb-v2na) * rn
-
-      ! compute the path after the collision
-      Coord = Coord + dtb * Velo
-      Coord2 = Coord2 + dtb * Velo2
+      Force = 0.0_dp
+      Force2 = 0.0_dp
     ELSE
-      Coord = Coord + (v1na-v1nb) * rn * dta
-      Coord2 = Coord2 + (v2na-v2nb) * rn * dta
-
       Force = Mass1 * (v1nb-v1na) * rn / dt
       Force2 = Mass2 * (v2nb-v2na) * rn / dt
     END IF
@@ -294,7 +292,7 @@ CONTAINS
     INTEGER :: ParticleStatus
 !------------------------------------------------------------------
     TYPE(Particle_t), POINTER :: Particles
-    REAL(KIND=dp) :: UnitVector(3), Normal(3)
+    REAL(KIND=dp) :: Normal(3)
     TYPE(Element_t), POINTER :: FaceElement
     TYPE(Nodes_t) :: ElementNodes
     TYPE(Mesh_t), POINTER :: Mesh
@@ -312,7 +310,7 @@ CONTAINS
     TYPE(ValueList_t), POINTER :: BC
 
     SAVE Params, Solver, Mesh, MeshDim, ParticleBunch, ElementNodes, Particles, &
-        Basis, Reflectivity, Indexes, Visited
+        Basis, Reflectivity, Indexes, CollisionEnergy, CollisionPerm, Visited
 
     ! when photon reflection visited the first time, do some initialization
     IF ( .NOT. Visited ) THEN
@@ -385,10 +383,9 @@ CONTAINS
     Normal = NormalVector( FaceElement, ElementNodes )
     Rfin = Rfin - 2*SUM((Rfin-Rinit)*Normal)*Normal
 
-    ! Reorient the velocity vector
-    UnitVector = Rfin - Rinit
-    UnitVector = UnitVector / SQRT( SUM( UnitVector** 2 ) )
-    Vfin = UnitVector * SQRT( SUM( Vinit**2) )
+    ! The normal component of velocity switches sign as well. Note that Rinit need not
+    ! be on the true path and hence it does not give the direction.
+    Vfin = Vinit - 2*SUM(Vinit*Normal)*Normal
 
     IF( .FALSE. ) THEN
       PRINT *,'Reflected',No,Lambda
@@ -400,6 +397,12 @@ CONTAINS
 
     IF( .NOT. ParticleBunch ) RETURN
 
+
+    ! The particle variables may have been reallocated since the last visit
+    Var => ParticleVariableGet( Particles,'particle energy')
+    ParticleEnergy => Var % Values
+    Var => ParticleVariableGet( Particles,'particle collisions')
+    ParticleCollisions => Var % Values
 
     CALL GlobalToLocal( u, v, w, Rinit(1), Rinit(2), Rinit(3), &
         FaceElement, ElementNodes )
@@ -427,7 +430,7 @@ CONTAINS
     ELSE
       Indexes(1:n) = NodeIndexes(1:n)
     END IF
-    CollisionEnergy(Indexes) = CollisionEnergy(Indexes) + dEnergy
+    CollisionEnergy(Indexes(1:n)) = CollisionEnergy(Indexes(1:n)) + dEnergy
 
 
   END SUBROUTINE ParticleWallProc
@@ -465,10 +468,10 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
   TYPE(Variable_t), POINTER :: Var
   LOGICAL :: AssemblyLoop, CollisionInteraction, ContactInteraction, ParticleToField, &
       ParticleInBox, ParticleWall, TrueCollision, StatInfo, ParticleInfo, TimeInfo, Found, &
-      FieldReset, ParticlesLocated, DoParticleScattering
+      FieldReset, DoParticleScattering
   INTEGER :: i, j, dim, NoParticles = 0, ElementIndex, VisitedTimes = 0, nstep, OutputInterval, &
       TimeOrder, TimeStepsTaken=0, estindexes(6), ParticleStepsTaken=0, Group, NoGroups = 0
-  REAL(KIND=dp) :: dtime, tottime = 0.0
+  REAL(KIND=dp) :: dtime, tottime = 0.0, ParticleRadius = 0.0_dp
   REAL(KIND=dp) :: cput1,cput2,dcput
   REAL(KIND=dp) :: Coord(3)
   TYPE(Particle_t), POINTER :: Particles
@@ -481,7 +484,7 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
       TimeOrder, ParticleInBox, &
       tottime, TimeStepsTaken, ParticleStepsTaken,ParticleWall,StatInfo, &
       ParticleInfo, TimeInfo, TrueCollision, FieldReset, &
-      ParticlesLocated,DoParticleScattering
+      DoParticleScattering, ParticleRadius
 
 
 !------------------------------------------------------------------------------
@@ -517,6 +520,12 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
     ParticleToField = GetLogical( Params,'Particle To Field',Found)
     CollisionInteraction = GetLogical( Params,'Particle Particle Collision',Found)
     ContactInteraction = GetLogical( Params,'Particle Particle Contact',Found)
+    IF( CollisionInteraction .OR. ContactInteraction ) THEN
+      ParticleRadius = GetCReal( Params,'Particle Radius',Found)
+      IF( .NOT. Found ) THEN
+        CALL Fatal(Caller,'> Particle Radius < needed for particle-particle interaction!')
+      END IF
+    END IF
     OutputInterval = GetInteger( Params,'Output Interval',Found)
 
     Nstep = GetInteger( Params,'Max Timestep Intervals',Found)
@@ -535,7 +544,6 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
     StatInfo = GetLogical( Params,'Statistical Info',Found)
     ParticleInfo = GetLogical( Params,'Particle Info',Found)
     TimeInfo = GetLogical( Params,'Timing Info',Found)
-    ParticlesLocated = .FALSE.
 
     IF( ParticleToField ) THEN
       FieldReset = GetLogical( Params,'Particle To Field Reset',Found)
@@ -554,13 +562,12 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
       IF( ListGetLogical( Params,'Set Particle Group By Domain',Found ) ) THEN
         CALL InitializeParticles( Particles, Group = Group )
         CALL Info(Caller,'Setting particle group by domain',Level=9)
+        ! Locating the particles is a collective operation
+        j = COUNT( Particles % ElementIndex(1:Particles % NumberOfParticles) == 0 )
+        IF( ParallelReduction( j ) > 0 ) CALL LocateParticles(Particles, ParticleWallProc )
         DO i=1, Particles % NumberOfParticles
           j = Particles % ElementIndex(i)
-          IF( j == 0 ) THEN
-            CALL LocateParticles(Particles, ParticleWallProc )
-            j = Particles % ElementIndex(i)
-          END IF
-          Particles % Group(i) = Mesh % Elements(j) % BodyId
+          IF( j > 0 ) Particles % Group(i) = Mesh % Elements(j) % BodyId
         END DO
       ELSE IF( ListGetLogical( Params,'Set Particle Group By Condition',Found ) ) THEN
         CALL InitializeParticles( Particles, Group = Group )
@@ -596,7 +603,6 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
       CALL InitializeParticles( Particles )
     END IF
 
-    ParticlesLocated = .FALSE.
     IF( GetLogical( Params,'Particle Distance',Found) ) THEN
       CALL ParticleVariableCreate( Particles,'Particle Distance' )
     END IF
@@ -643,17 +649,11 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
     !--------------------------------------------------------------
     CALL ParticleInitializeTime( Particles )
 
-    ! If there are periodic BCs apply them just before locating the particles
+    ! Find the elements of the particles that are new. The others have been
+    ! located at the end of the previous timestep.
     !------------------------------------------------------------------------
-    ! CALL ParticleBoxPeriodic( Particles )
-
-    ! Find the elements (and only the elements) in which the particles are in
-    ! This might also not be done for some particle-only problems but those
-    ! are probably not relevant in conjunction with Elmer.
-    !------------------------------------------------------------------------
-    IF( .NOT. ( i==1 .AND. ParticlesLocated ) ) THEN
+    IF( i == 1 ) THEN
       CALL LocateParticles(Particles, ParticleWallProc )
-      ParticlesLocated = .TRUE.
     END IF
 
     ! Eliminate the particles that sit on the wall but are not on
@@ -675,7 +675,7 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
     IF( ParticleInBox ) THEN
       ! Faster for rectangular and hexahedral domains
       !---------------------------------------------------------------
-      CALL  ParticleBoxContact( Particles )
+      CALL  ParticleBoxContact( Particles, .FALSE. )
     ELSE IF( ParticleWall ) THEN
       ! Generic version
       !---------------------------------------------------------------
@@ -686,7 +686,12 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
     ! create the structures for closest neighbours
     !------------------------------------------------------------
     IF( CollisionInteraction .OR. ContactInteraction ) THEN
-      CALL CreateNeighbourList( Particles )
+      IF( CollisionInteraction ) THEN
+        ! The particles may move towards each other during the timestep
+        CALL CreateNeighbourList( Particles, ParticleRadius, dtime )
+      ELSE
+        CALL CreateNeighbourList( Particles, ParticleRadius )
+      END IF
 
       ! Add the forces in case of collision contacts where the
       ! effect is mutated into acceleration values.
@@ -723,6 +728,16 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
     !------------------------------------------------------------------------
     CALL ParticleBoxPeriodic( Particles )
 
+    ! Collisions with the walls of a box
+    !------------------------------------------------------------------------
+    IF( ParticleInBox ) CALL ParticleBoxContact( Particles, .TRUE. )
+
+    ! Find the elements (and only the elements) in which the particles are in.
+    ! This is needed already here since the path integrals and output need the
+    ! element of the current coordinate.
+    !------------------------------------------------------------------------
+    CALL LocateParticles(Particles, ParticleWallProc )
+
     ! Delete the particles that were not found anymore
     !---------------------------------------------------------------
     CALL DeleteLostParticles( Particles )
@@ -756,11 +771,8 @@ SUBROUTINE ParticleDynamics( Model,Solver,dt,TransientSimulation )
   ! Do one last assembly if particle field is requested
   !------------------------------------------------------------------------
   IF( ParticleToField ) THEN
-!    CALL ParticleBoxPeriodic( Particles )
-    CALL LocateParticles(Particles, ParticleWallProc )
     CALL EliminateExitingParticles( Particles )
     CALL ParticleFieldInteraction( Particles, dtime, .FALSE., .TRUE. )
-    ParticlesLocated = .TRUE.
   END IF
 
 
@@ -875,7 +887,7 @@ CONTAINS
 
         ! For higher order scheme enforce the previous velocity also to zero since
         ! otherwise there is a funny velocity correction added.
-        IF( Particles % TimeOrder > 1 ) THEN
+        IF( ASSOCIATED( Particles % PrevVelocity ) ) THEN
           Particles % PrevVelocity(No,:) = Particles % Velocity(No,:)
         END IF
         NoScattered = NoScattered + 1
@@ -908,7 +920,12 @@ CONTAINS
        TYPE(Variable_t), POINTER :: Var
      END TYPE VarPointer_t
 
+     TYPE FieldValues_t
+       REAL(KIND=dp), ALLOCATABLE :: Values(:)
+     END TYPE FieldValues_t
+
 #define MAXPARFIELDS 20
+     TYPE(FieldValues_t), TARGET :: NewFields(MAXPARFIELDS)
      TYPE(VarPointer_t) :: ActiveVars(MAXPARFIELDS), ParticleVars(MAXPARFIELDS)
      TYPE(Element_t), POINTER :: BulkElement
      INTEGER :: No, Status
@@ -920,13 +937,13 @@ CONTAINS
      REAL(KIND=dp) :: PotAtPoint, GradPotAtPoint(3),VeloAtPoint(3), &
          GradVeloAtPoint(3,3), BAtPoint(3)
      LOGICAL :: Stat, UseGradVelo, CoordCond, VeloCond, Visited = .FALSE., &
-         GotIt, GotPot, GotPot2, GotVelo, GotB
+         GotIt, GotPot, GotPot2, GotVelo, GotB, SumFields
      INTEGER :: i,j,k,l,n,dim,TimeOrder,NoGroups, MaxField, PrevGroup, CurrGroup
      INTEGER, POINTER :: NodeIndexes(:)
      REAL(KIND=dp) :: SqrtElementMetric, Weight, TimeDecay, DistDecay, Dist, &
          ParticleVolume, FluidDensity, VolumeFraction,UserCoeff,&
          Cchar,Tchar,Prevdtime
-     REAL(KIND=dp), POINTER :: Basis(:), dBasisdx(:,:)
+     REAL(KIND=dp) :: Basis(Solver % Mesh % MaxElementNodes), dBasisdx(Solver % Mesh % MaxElementNodes,3)
      REAL(KIND=dp) :: val, ValCoeff, Gravity(3), sumf, sumw
      REAL(KIND=dp), POINTER :: gWork(:,:), ForceVector(:)
      INTEGER, POINTER :: ForcePerm(:)
@@ -943,7 +960,7 @@ CONTAINS
      LOGICAL :: GotMass, GotDamping, GotCharge, GotDrag, GotRad
      CHARACTER(*), PARAMETER :: Caller = 'ParticleFieldInteraction'
 
-     SAVE :: Visited, dim, Basis, dBasisdx, &
+     SAVE :: Visited, dim, &
          FieldMode, FieldWeight, TimeDecay, DistDecay, UseGradVelo, TimeOrder, &
          GotFieldMode, GotFieldWeight, GotGravity, GotDamping, GotTimeDecay, GotDistDecay, &
          GotPot, GotB, GotPot2, GotVelo, Gravity, Damping, VeloCond, CoordCond, GotBuoyancy, &
@@ -958,8 +975,6 @@ CONTAINS
      IF( .NOT. Visited ) THEN
        Mesh => GetMesh()
        dim = Mesh % MeshDim
-       n = Mesh % MaxElementNodes
-       ALLOCATE( Basis(n), dBasisdx(n, 3) )
 
        DO i=1,MAXPARFIELDS
          NULLIFY( ParticleVars(i) % Var )
@@ -969,6 +984,7 @@ CONTAINS
        GotBuoyancy = GetLogical( Params,'Particle Lift',Found)
 
        GotGravity = GotBuoyancy .OR. ListGetLogical( Params,'Particle Gravity',Found)
+       Gravity = 0.0_dp
        IF( GotGravity ) THEN
          gWork => ListGetConstRealArray( CurrentModel % Constants,'Gravity',Found)
          IF ( ASSOCIATED(gwork) ) THEN
@@ -1233,6 +1249,40 @@ CONTAINS
 
 
 
+     IF( SetFields .AND. GotFieldWeight ) THEN
+       IF( ALL( ['distance','time    ','speed   '] /= FieldWeight ) ) THEN
+         CALL Fatal(Caller,'Unknown field weight: '//TRIM(FieldWeight))
+       END IF
+     END IF
+
+     IF( SetFields ) THEN
+       DO i=1,MaxField
+         IF( ActiveVars(i) % Var % TYPE /= Variable_on_nodes ) THEN
+           CALL Fatal(Caller,'Field should be nodal: '//TRIM(ActiveVars(i) % Var % Name))
+         END IF
+       END DO
+     END IF
+
+     ! In parallel only the new contributions are summed up over the partitions, since the
+     ! old values are already complete at the shared nodes.
+     SumFields = SetFields .AND. ParEnv % PEs > 1
+     IF( SumFields ) THEN
+       DO i=1,MaxField
+         ALLOCATE( NewFields(i) % Values( SIZE( ActiveVars(i) % Var % Values ) ) )
+         NewFields(i) % Values = 0.0_dp
+       END DO
+     END IF
+
+     CALL InitParticleThreads()
+     CurrGroup = 1
+
+     ! The material parameters needed by buoyancy are not thread safe.
+!$OMP PARALLEL DO IF(.NOT. GotBuoyancy) SCHEDULE(DYNAMIC,64) DEFAULT(SHARED) &
+!$OMP& PRIVATE(No,Status,ElementIndex,BulkElement,BulkElement2,Coord,Velo,Force,stat, &
+!$OMP&   SqrtElementMetric,Basis,dBasisdx,val,VeloAtPoint,GradVeloAtPoint,PotAtPoint,GradPotAtPoint, &
+!$OMP&   BAtPoint,VolumeFraction,FluidDensity,NodeIndexes,ValCoeff,dist,weight,i,j,k,l,n, &
+!$OMP&   Var,ForceVector,ForcePerm) &
+!$OMP& FIRSTPRIVATE(mass,damping,rad,charge,dragcoeff,ParticleVolume,CurrGroup,PrevGroup)
      DO No = 1, NoParticles
 
        Status = GetParticleStatus( Particles, No )
@@ -1252,6 +1302,8 @@ CONTAINS
        Coord = GetParticleCoord( Particles, No )
        Velo = GetParticleVelo( Particles, No )
        Force = 0.0_dp
+       VeloAtPoint = 0.0_dp
+       PotAtPoint = 0.0_dp
 
        IF( NoGroups > 1 ) THEN
          CurrGroup = GetParticleGroup( Particles, No )
@@ -1400,9 +1452,6 @@ CONTAINS
            CASE( 'speed' )
              ValCoeff = SQRT( SUM( Velo ** 2 ) )
 
-           CASE DEFAULT
-             CALL Fatal(Caller,'Unknown field weight: '//TRIM(FieldWeight))
-
            END SELECT
          ELSE
            ValCoeff = 1.0_dp
@@ -1438,7 +1487,8 @@ CONTAINS
 
            CASE( 2 )
              ! ( kinetic + potential + electrostatic ) energy
-             val = 0.5 * Mass * SUM( Velo(1:dim)**2 ) + &
+             ! Gravity is the acceleration vector, hence the potential grows against it
+             val = 0.5 * Mass * SUM( Velo(1:dim)**2 ) - &
                  Mass * SUM( Gravity(1:dim) * Coord(1:dim) ) + &
                  Charge * PotAtPoint
 
@@ -1446,7 +1496,7 @@ CONTAINS
              val = 0.5 * Mass * SUM( Velo(1:dim) ** 2 )
 
            CASE( 4 )
-             val = Mass * SUM( Gravity(1:dim) * Coord(1:dim) )
+             val = -Mass * SUM( Gravity(1:dim) * Coord(1:dim) )
 
            CASE( 5 )
              val = Charge * PotAtPoint
@@ -1455,7 +1505,7 @@ CONTAINS
              val = Charge
 
            CASE( 7 )
-             val = SQRT( SUM( VeloAtPoint(1:dim) ** 2 ) )
+             val = SQRT( SUM( Velo(1:dim) ** 2 ) )
 
            CASE( 8 )
              val = SQRT( SUM( Force(1:dim) ** 2 ) )
@@ -1467,7 +1517,11 @@ CONTAINS
 
            val = val * ValCoeff
            Var => ActiveVars(k) % Var
-           ForceVector => Var % Values
+           IF( SumFields ) THEN
+             ForceVector => NewFields(k) % Values
+           ELSE
+             ForceVector => Var % Values
+           END IF
 
            IF( ASSOCIATED( Var % Perm ) ) THEN
              ForcePerm => Var % Perm
@@ -1487,6 +1541,7 @@ CONTAINS
                IF( j == 0 ) CYCLE
              END IF
 
+!$OMP ATOMIC
              ForceVector( j ) = ForceVector( j ) + weight * val
            END DO
 
@@ -1499,24 +1554,36 @@ CONTAINS
        END IF
 
      END DO
+!$OMP END PARALLEL DO
+
+     IF( SumFields ) THEN
+       DO i=1,MaxField
+         Var => ActiveVars(i) % Var
+         CALL SumSharedNodes( Mesh, NewFields(i) % Values, Var % Perm )
+         Var % Values = Var % Values + NewFields(i) % Values
+         DEALLOCATE( NewFields(i) % Values )
+       END DO
+     END IF
 
      IF( SetFields ) THEN
        VariableName = ListGetString(Params,'Particle Nodal Weights',GotIt)
        IF( GotIt ) THEN
          CALL Info(Caller,'Setting the average to zero',Level=9)
          WeightVar => VariableGet( Mesh % Variables, TRIM(VariableName) )
-         sumw = SUM( WeightVar % Values )
+         IF(.NOT. ASSOCIATED( WeightVar ) ) THEN
+           CALL Fatal(Caller,'Variable does not exist: '//TRIM(VariableName))
+         END IF
+         sumw = SumOwnedNodes( Mesh, WeightVar % Values, WeightVar % Perm )
 
          DO j=1,MAXPARFIELDS
            IF( NormalizedVars(j) ) THEN
              ForceVector => ActiveVars(j) % Var % Values
-             sumf = SUM( ForceVector )
+             sumf = SumOwnedNodes( Mesh, ForceVector, ActiveVars(j) % Var % Perm )
              IF( SIZE( WeightVar % Values ) /= SIZE( ForceVector ) ) THEN
                CALL Fatal(Caller,'Sizes are assumed to be the same')
              END IF
 
              IF( ABS( sumf ) > TINY( sumf ) ) THEN
-               sumw = SUM( WeightVar % Values )
                ForceVector = ForceVector - (sumf / sumw) * WeightVar % Values
              END IF
            END IF
@@ -1677,6 +1744,11 @@ CONTAINS
            END IF
          END IF
          WallVar => VariableGet( Mesh % Variables,VariableName)
+         IF( ASSOCIATED( WallVar ) ) THEN
+           IF( WallVar % TYPE /= Variable_on_nodes ) THEN
+             CALL Fatal('ParticleWallContact','Field should be nodal: '//TRIM(VariableName))
+           END IF
+         END IF
        END IF
 
        !PRINT *,'Flags:',Contact,Collision,GotVeloVar,MovingWall, Accumulation, AccumulationLimit, WallTrace
@@ -1841,14 +1913,11 @@ CONTAINS
 
            ! Set either force or velocity directly
            ! only the normal component of velocity/force is affected by collisions
+           ! The particle is later moved by dt with the new velocity, see ParticleParticleCollision.
+           Coord = Coord + (v1na-v1nb) * rn * dta
            IF( TrueCollision ) THEN
-             ! compute the path until the collision
-             Coord = Coord + dta * Velo
              Velo = Velo + (v1nb-v1na) * rn
-             ! compute the path after the collision
-             Coord = Coord + dtb * Velo
            ELSE
-             Coord = Coord + (v1na-v1nb) * rn * dta
              Force = Mass * (v1nb-v1na) * rn / dt
            END IF
 

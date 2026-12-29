@@ -1,0 +1,66 @@
+! Particles at element centers are followed backwards in time in a rotating flow. They stop
+! if they hit a wall. The displacement needs the initial position also for particles that have
+! moved from one partition to another. Without the walls the displacement is 2*r*sin(t/2).
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 1
+  Timestep Sizes = Real 1.0
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Initial Condition 1
+  Flow 1 = Variable "Coordinate 2"
+    Real MATC "0.5-tx"
+  Flow 2 = Variable "Coordinate 1"
+    Real MATC "tx-0.5"
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+! This only creates the velocity field that is set by the initial condition
+Solver 2
+  Equation = "FlowField"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Exec Solver = never
+  Variable = "Dummy"
+  Exported Variable 1 = -dofs 2 Flow
+End
+
+Solver 1
+  Equation = "ParticleAdvector"
+  Procedure = "ParticleAdvector" "ParticleAdvector"
+
+  Advect Elemental = Logical True
+  Velocity Variable Name = String "Flow"
+  Simulation Timestep Sizes = Logical True
+  Max Timestep Intervals = Integer 20
+  Runge Kutta = Logical False
+  Velocity Gradient Correction = Logical True
+
+  Variable 1 = String "Particle Disp"
+  Variable 2 = String "Particle Disp Abs"
+  Norm Variable Index = Integer 2
+End
+
+Solver 1 :: Reference Norm = Real 3.21235414E-01

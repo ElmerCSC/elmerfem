@@ -106,6 +106,7 @@ Solver 2
   Equation = HeatSolver
   Variable = Temperature
   Procedure = "HeatSolve" "HeatSolver"
+  Nonlinear System Consistent Norm = Logical True
 
   Steady State Convergence Tolerance = 1.0e-5
 
@@ -170,5 +171,5 @@ Boundary Condition 2
   Particle Outlet = Logical True
 End
 
-Solver 2 :: Reference Norm = 1.10604280E-01
+Solver 2 :: Reference Norm = 1.10985403E-01
 Solver 2 :: Reference Norm Tolerance = 1.0e-3

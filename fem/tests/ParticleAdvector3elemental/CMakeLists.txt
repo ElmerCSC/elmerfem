@@ -5,4 +5,4 @@ CONFIGURE_FILE( case.sif case.sif COPYONLY)
 
 file(COPY ELMERSOLVER_STARTINFO mesh DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/")
 
-ADD_ELMER_TEST(ParticleAdvector3elemental LABELS particle n-t)
+ADD_ELMER_TEST(ParticleAdvector3elemental NPROCS 1 2 4 LABELS particle n-t)

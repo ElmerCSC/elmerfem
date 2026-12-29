@@ -1,0 +1,71 @@
+! The derivative along the path of a linear field in uniform flow is -1 on each timestep.
+! The particles of the elements at x<0.2 are fixed and there the derivative is zero.
+! Hence the norm should be exactly sqrt(0.8).
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 3
+  Timestep Sizes = Real 0.1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+  Body Force = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Initial Condition 1
+  Flow 1 = Real 1.0
+  Flow 2 = Real 0.0
+  Tracer = Equals "Coordinate 1"
+End
+
+Body Force 1
+  Particle Fixed Condition = Variable "Coordinate 1"
+    Real MATC "0.2-tx"
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+! This only creates the fields that are set by the initial condition
+Solver 2
+  Equation = "FlowField"
+  Procedure = "ModelPDE" "AdvDiffSolver"
+  Exec Solver = never
+  Variable = "Tracer"
+  Exported Variable 1 = -dofs 2 Flow
+End
+
+Solver 1
+  Equation = "ParticleAdvector"
+  Procedure = "ParticleAdvector" "ParticleAdvector"
+
+  Advect Elemental = Logical True
+  Reinitialize Particles = Logical True
+  Velocity Variable Name = String "Flow"
+  Simulation Timestep Sizes = Logical True
+  Max Timestep Intervals = Integer 5
+
+  Variable 1 = String "Tracer"
+  Operator 1 = String "derivative"
+  Result Variable 1 = String "Tracer Derivative"
+  Norm Variable Index = Integer 1
+End
+
+Solver 1 :: Reference Norm = Real 0.894427191

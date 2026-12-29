@@ -1,0 +1,134 @@
+! Contact forces between 80 particles in a periodic box. There are 105 pairs in contact, of
+! them 19 over the periodic boundary. The reference norm was computed with a separate script
+! that goes through all the pairs. If any of the pairs is not found the norm differs.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Timestep Intervals = 1
+  Timestep Sizes = Real 0.02
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Name = "Ideal"
+End
+
+Solver 1
+  Equation = "ParticleDynamics"
+  Procedure = "ParticleDynamics" "ParticleDynamics"
+
+  Number of Particles = Integer 80
+  Coordinate Initialization Method = String "given"
+  Initial Coordinate(80,2) = Real \
+    0.623 0.742 \
+    0.795 0.942 \
+    0.74 0.922 \
+    0.029 0.466 \
+    0.943 0.649 \
+    0.901 0.113 \
+    0.469 0.247 \
+    0.544 0.574 \
+    0.013 0.217 \
+    0.279 0.916 \
+    0.766 0.16 \
+    0.797 0.139 \
+    0.617 0.127 \
+    0.002 0.871 \
+    0.209 0.215 \
+    0.982 0.872 \
+    0.289 0.961 \
+    0.539 0.678 \
+    0.205 0.941 \
+    0.691 0.967 \
+    0.894 0.299 \
+    0.361 0.166 \
+    0.146 0.065 \
+    0.301 0.603 \
+    0.003 0.678 \
+    0.338 0.31 \
+    0.819 0.481 \
+    0.316 0.481 \
+    0.705 0.057 \
+    0.975 0.023 \
+    0.75 0.845 \
+    0.018 0.788 \
+    0.366 0.579 \
+    0.009 0.047 \
+    0.181 0.955 \
+    0.197 0.756 \
+    0.93 0.942 \
+    0.344 0.355 \
+    0.525 0.776 \
+    0.108 0.748 \
+    0.797 0.86 \
+    0.037 0.946 \
+    0.091 0.341 \
+    0.611 0.918 \
+    0.34 0.924 \
+    0.545 0.312 \
+    0.317 0.177 \
+    0.078 0.149 \
+    0.689 0.997 \
+    0.162 0.049 \
+    0.987 0.534 \
+    0.406 0.237 \
+    0.594 0.826 \
+    0.456 0.422 \
+    0.056 0.916 \
+    0.033 0.494 \
+    0.838 0.131 \
+    0.732 0.95 \
+    0.63 0.788 \
+    0.107 0.435 \
+    0.149 0.845 \
+    0.295 0.453 \
+    0.999 0.852 \
+    0.976 0.454 \
+    0.488 0.73 \
+    0.479 0.291 \
+    0.404 0.147 \
+    0.377 0.988 \
+    0.96 0.627 \
+    0.499 0.338 \
+    0.089 0.272 \
+    0.782 0.867 \
+    0.361 0.786 \
+    0.775 0.695 \
+    0.664 0.76 \
+    0.363 0.704 \
+    0.281 0.486 \
+    0.77 0.691 \
+    0.294 0.946 \
+    0.65 0.581
+
+  Simulation Timestep Sizes = Logical True
+  Max Timestep Intervals = Integer 1
+  Particle Accurate Always = Logical True
+
+  Particle Mass = Real 1.0
+  Particle Radius = Real 0.05
+
+  Particle Particle Contact = Logical True
+  Particle Spring = Real 20
+  Particle Damping = Real 0.0
+  Box Particle Periodic = Logical True
+End
+
+Solver 1 :: Reference Norm = Real 0.0275411435

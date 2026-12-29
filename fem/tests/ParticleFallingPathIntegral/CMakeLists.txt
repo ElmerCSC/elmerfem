@@ -5,4 +5,4 @@ CONFIGURE_FILE( case.sif case.sif COPYONLY)
 
 file(COPY square.grd ELMERSOLVER_STARTINFO DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/")
 
-ADD_ELMER_TEST(ParticleFallingPathIntegral LABELS particle quick)
+ADD_ELMER_TEST(ParticleFallingPathIntegral NPROCS 1 2 4 LABELS particle quick)
