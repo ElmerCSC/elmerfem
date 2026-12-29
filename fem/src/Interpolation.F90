@@ -283,6 +283,12 @@ MODULE Interpolation
         sumdist = MAX( -ug, 0.0 ) + MAX( -vg, 0.0 ) + MAX( -wg, 0.0 )
         sumdist = sumdist + MAX( ug + vg + wg - 1.0, 0.0 )
 
+      CASE(6)
+        ! Pyramid: the cross section shrinks linearly towards the apex at w=1
+        sumdist = MAX( -wg, 0.0_dp )
+        sumdist = sumdist + MAX( ABS(ug) + wg - 1.0_dp, 0.0_dp )
+        sumdist = sumdist + MAX( ABS(vg) + wg - 1.0_dp, 0.0_dp )
+
       CASE(7)
         sumdist = MAX( -ug, 0.0 ) + MAX( -vg, 0.0 )
         sumdist = sumdist + MAX( ug + vg - 1.0_dp, 0.0 )
@@ -297,6 +303,7 @@ MODULE Interpolation
         WRITE( Message,'(A,I4)') 'Not implemented for element code',&
             Element % TYPE % ElementCode
         CALL Warn('PointInElement',Message)
+        sumdist = HUGE( sumdist )
       END SELECT
 
 

@@ -1,0 +1,21 @@
+#####  ElmerGrid input file for structured grid generation  ######
+Version = 210903
+Coordinate System = Cartesian 3D
+Subcell Divisions in 3D = 1 1 1
+Subcell Limits 1 = 0.03 0.96
+Subcell Limits 2 = 0.02 0.95
+Subcell Limits 3 = 0.01 0.94
+Material Structure in 2D
+  1
+End
+Materials Interval = 1 1
+Boundary Definitions
+# type     out      int
+  1        0        1        1
+End
+Element Degree = 1
+Element Innernodes = False
+Triangles = False
+Element Divisions 1 = 7
+Element Divisions 2 = 7
+Element Divisions 3 = 7

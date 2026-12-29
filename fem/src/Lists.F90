@@ -1636,6 +1636,10 @@ CONTAINS
           CALL InterpolateMeshToMeshQ( Mesh1, Mesh2, Projector=Projector )
        END IF
 
+       ! There is no projector if the first mesh is empty.
+       ProjectorMatrix => NULL()
+       IF ( .NOT. ASSOCIATED(Projector) ) RETURN
+
        ProjectorMatrix => Projector % Matrix
        IF ( PRESENT(Trans) ) THEN
           IF ( Trans ) THEN

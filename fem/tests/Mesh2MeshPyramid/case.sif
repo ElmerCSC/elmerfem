@@ -1,0 +1,71 @@
+! Map a field from a mesh of pyramids to a mesh of bricks.
+!
+! The field "Src" is given in the mesh "source" and mapped to "Fld" in the mesh "target".
+! All dofs of the heat equation are then fixed to the scaled interpolation error, so that
+! the norm measures the error directly. The result must not depend on the partitioning.
+
+Header
+  Check Keywords Warn
+  Mesh DB "." "target"
+End
+
+Simulation
+  Max Output Level = 7
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Src = Variable "Coordinate 1, Coordinate 2, Coordinate 3"
+    Real MATC "sin(3*tx(0))*cos(2*tx(1))+tx(2)^2"
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = "Map field"
+  Exec Solver = Before All
+  Procedure = "Mesh2MeshSolver" "Mesh2MeshSolver"
+  Mesh = "source"
+  Variable = "Src"
+  Target Mesh Solver Index = Integer 2
+  Variable 1 = String "Src"
+  Target Variable 1 = String "Fld"
+End
+
+Solver 2
+  Equation = "Heat Equation"
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = "Temperature"
+  Exported Variable 1 = "Fld"
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Preconditioning = None
+  Linear System Max Iterations = 100
+  Linear System Convergence Tolerance = 1.0e-12
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Material 1
+  Heat Conductivity = Real 1.0
+  Density = Real 1.0
+End
+
+Body Force 1
+  Temperature = Variable "Fld, Coordinate 1, Coordinate 2, Coordinate 3"
+    Real MATC "1000*(tx(0)-sin(3*tx(1))*cos(2*tx(2))-tx(3)^2)"
+End
+
+Solver 2 :: Reference Norm = 18.9572030
+Solver 2 :: Reference Norm Tolerance = 1.0e-5

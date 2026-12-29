@@ -33,6 +33,153 @@
 ! *
 ! ******************************************************************************/
 
+!------------------------------------------------------------------------------
+!> Small helpers shared by the mesh to mesh interpolation routines below.
+!------------------------------------------------------------------------------
+MODULE MeshInterpolationUtils
+
+  USE Types
+  USE Messages
+  USE Lists
+
+  IMPLICIT NONE
+
+CONTAINS
+
+  !> Keywords that tell how the points of the new mesh are mapped to the old one.
+  !> They are looked for in the Simulation section and then in the active solver.
+  !------------------------------------------------------------------------------
+  SUBROUTINE GetPointMapping( PassiveCoordinate, CylProject )
+    INTEGER :: PassiveCoordinate  !< Direction that is ignored in the search, 0 if none
+    LOGICAL :: CylProject         !< Map (x,y,z) to (r,z)?
+    LOGICAL :: Found
+
+    PassiveCoordinate = ListGetInteger( CurrentModel % Simulation, &
+        'Interpolation Passive Coordinate', Found )
+    IF (.NOT. Found .AND. ASSOCIATED(CurrentModel % Solver)) THEN
+      PassiveCoordinate = ListGetInteger( CurrentModel % Solver % Values, &
+          'Interpolation Passive Coordinate', Found )
+    END IF
+
+    CylProject = ListGetLogical( CurrentModel % Simulation, &
+        'Interpolation Cylindric', Found )
+    IF (.NOT. Found .AND. ASSOCIATED(CurrentModel % Solver)) THEN
+      CylProject = ListGetLogical( CurrentModel % Solver % Values, &
+          'Interpolation Cylindric', Found )
+    END IF
+  END SUBROUTINE GetPointMapping
+
+
+  !> Map a point of the new mesh to the coordinates used by the old mesh.
+  !------------------------------------------------------------------------------
+  FUNCTION MapPoint( x, y, z, PassiveCoordinate, CylProject ) RESULT( Point )
+    REAL(KIND=dp) :: x, y, z, Point(3)
+    INTEGER :: PassiveCoordinate
+    LOGICAL :: CylProject
+
+    Point = [ x, y, z ]
+    IF( PassiveCoordinate /= 0 ) Point(PassiveCoordinate) = 0.0_dp
+
+    IF( CylProject ) THEN
+      Point(1) = SQRT( Point(1)**2 + Point(2)**2 )
+      Point(2) = Point(3)
+      Point(3) = 0.0_dp
+    END IF
+  END FUNCTION MapPoint
+
+
+  !> Bounding box of the nodes of a mesh, enlarged by 10 % of the largest side.
+  !> The coordinate vectors may have extra slots after the nodes.
+  !------------------------------------------------------------------------------
+  FUNCTION MeshBoundingBox( Mesh ) RESULT( BB )
+    TYPE(Mesh_t) :: Mesh
+    REAL(KIND=dp) :: BB(6), margin
+    INTEGER :: n
+
+    n = Mesh % NumberOfNodes
+    BB(1) = MINVAL(Mesh % Nodes % x(1:n))
+    BB(2) = MINVAL(Mesh % Nodes % y(1:n))
+    BB(3) = MINVAL(Mesh % Nodes % z(1:n))
+    BB(4) = MAXVAL(Mesh % Nodes % x(1:n))
+    BB(5) = MAXVAL(Mesh % Nodes % y(1:n))
+    BB(6) = MAXVAL(Mesh % Nodes % z(1:n))
+
+    margin = 0.1_dp * MAXVAL(BB(4:6)-BB(1:3))
+    BB(1:3) = BB(1:3) - margin
+    BB(4:6) = BB(4:6) + margin
+  END FUNCTION MeshBoundingBox
+
+
+  ! Create a representative dg index to be used for interpolation.
+  ! This is cheating since it does not work in general. It does work
+  ! for the reduced basis DG. Even there it works only at intersections
+  ! if there is an additional mask that is used to pick the correct element.
+  ! For generic cases we would need a table to all DG indexes.
+  !------------------------------------------------------------------------
+  SUBROUTINE CreateOneDGIndex( NewMesh, OneDGIndex, NewMaskPerm )
+    TYPE(Mesh_t) :: NewMesh
+    INTEGER, ALLOCATABLE :: OneDGIndex(:)
+    INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)
+    INTEGER :: i,j,k,t,n
+    TYPE(Element_t), POINTER :: Element,Parent
+    INTEGER, TARGET :: TmpIndexes(27)
+    INTEGER, POINTER :: pIndexes(:)
+
+
+    CALL Info('InterpolateMesh2Mesh','Creating representative DG reindexing table!',Level=12)
+
+    ALLOCATE(OneDGIndex(NewMesh % NumberOfNodes))
+    OneDGIndex = 0
+
+    DO t=1,NewMesh % NumberOfBulkElements + NewMesh % NumberOfBoundaryElements
+      Element => NewMesh % Elements(t)
+
+      ! This might take away all bulk elements so we need to be able to deal with
+      ! boundary elements as well.
+      IF( PRESENT( NewMaskPerm ) ) THEN
+        IF( ANY( NewMaskPerm(Element % NodeIndexes) == 0 ) ) CYCLE
+      END IF
+
+      n = Element % Type % NumberOfNodes
+      IF( ASSOCIATED( Element % DGIndexes ) ) THEN
+        pIndexes => Element % DGIndexes
+      ELSE IF( ASSOCIATED( Element % BoundaryInfo) ) THEN
+        pIndexes => TmpIndexes
+        pIndexes(1:n) = 0
+        DO k=1,2
+          IF(k==1) THEN
+            Parent => Element % BoundaryInfo % Left
+          ELSE
+            Parent => Element % BoundaryInfo % Right
+          END IF
+          IF(.NOT. ASSOCIATED(Parent)) CYCLE
+          DO i=1,n
+            IF(pIndexes(i) > 0 ) CYCLE
+            DO j=1,Parent % TYPE % NumberOfNodes
+              IF(Element % NodeIndexes(i) == Parent % NodeIndexes(j) ) THEN
+                pIndexes(i) = Parent % DGIndexes(j)
+                EXIT
+              END IF
+            END DO
+          END DO
+        END DO
+      ELSE
+        CYCLE
+      END IF
+
+      DO i=1,n
+        j = Element % NodeIndexes(i)
+        IF( OneDGIndex(j) > 0) CYCLE
+        OneDGIndex(j) = pIndexes(i)
+      END DO
+    END DO
+
+
+  END SUBROUTINE CreateOneDGIndex
+
+END MODULE MeshInterpolationUtils
+!------------------------------------------------------------------------------
+
 
 !------------------------------------------------------------------------------
 !> Map results from mesh to mesh. The from-mesh is stored in an octree from
@@ -48,6 +195,7 @@
        USE Interpolation
        USE CoordinateSystems
        USE MeshBasics, ONLY: ReleaseMesh
+       USE MeshInterpolationUtils
 !-------------------------------------------------------------------------------
        TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
        TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
@@ -68,6 +216,16 @@
              nodes_x(:),nodes_y(:),nodes_z(:), xpart(:), ypart(:), zpart(:)
        LOGICAL :: al, Stat
        INTEGER :: PassiveCoordinate
+       LOGICAL :: CylProject
+       REAL(KIND=dp) :: Point(3)
+       REAL(KIND=dp), ALLOCATABLE :: Dist(:), DistPar(:)
+       INTEGER, ALLOCATABLE :: BestProc(:), OneDGIndex(:)
+       LOGICAL, ALLOCATABLE :: Better(:)
+
+       ! A point this close to an element in local coordinates is taken to be in it.
+       REAL(KIND=dp), PARAMETER :: ExactHit = 1.0d-8
+       ! Marks the values of fields that are not defined in the element found.
+       REAL(KIND=dp), PARAMETER :: NoValue = HUGE(1.0_dp)
 
        TYPE ProcRecv_t
          INTEGER :: n = 0
@@ -83,8 +241,9 @@
 
 !-------------------------------------------------------------------------------
        INTERFACE
-         SUBROUTINE InterpolateMeshToMeshQ( OldMesh, NewMesh, OldVariables, NewVariables, &
-             UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes )
+         SUBROUTINE InterpolateInPartition( OldMesh, NewMesh, OldVariables, NewVariables, &
+             UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes, &
+             LocalDistances )
            USE Types
            TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
            TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
@@ -93,7 +252,8 @@
            TYPE(Projector_t), POINTER, OPTIONAL :: Projector
            INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)  !< Mask the new variable set by the given MaskName when trying to define the interpolation.
            LOGICAL, OPTIONAL :: KeepUnfoundNodes  !< Do not disregard unfound nodes from projector
-         END SUBROUTINE InterpolateMeshToMeshQ
+           REAL(KIND=dp), OPTIONAL :: LocalDistances(:)  !< Distance from the element used, in local coordinates
+         END SUBROUTINE InterpolateInPartition
        END INTERFACE
 !-------------------------------------------------------------------------------
 
@@ -107,7 +267,7 @@
       ! In serial interpolation is simple
       !------------------------------------
       IF ( ParEnv % PEs<=1 ) THEN
-         CALL InterpolateMeshToMeshQ( OldMesh, NewMesh, OldVariables, &
+         CALL InterpolateInPartition( OldMesh, NewMesh, OldVariables, &
             NewVariables, UseQuadrantTree, Projector, MaskName, FoundNodes )
 
          IF( InfoActive(20) ) THEN
@@ -122,28 +282,40 @@
       ! Passive coordinate is needed also here in order not to use that direction
       ! for the bounding box checks.
       !---------------------------------------------------------------------------
-      PassiveCoordinate = ListGetInteger( CurrentModel % Simulation, &
-          'Interpolation Passive Coordinate', Stat )
-      IF (.NOT. Stat .AND. ASSOCIATED(CurrentModel % Solver)) THEN
-        PassiveCoordinate = ListGetInteger( CurrentModel % Solver % Values, &
-            'Interpolation Passive Coordinate', Stat )
-      END IF
+      CALL GetPointMapping( PassiveCoordinate, CylProject )
+
+      ! There are no projectors in parallel.
+      IF( PRESENT(Projector) ) Projector => NULL()
 
       ! Interpolate within our own partition, flag the points we found:
       ! ---------------------------------------------------------------
-      CALL InterpolateMeshToMeshQ( OldMesh, NewMesh, OldVariables, &
-         NewVariables, UseQuadrantTree, MaskName=MaskName, FoundNodes=FoundNodes )
+      ALLOCATE( Dist(NewMesh % NumberOfNodes) ); Dist = HUGE(1.0_dp)
+      CALL InterpolateInPartition( OldMesh, NewMesh, OldVariables, &
+         NewVariables, UseQuadrantTree, MaskName=MaskName, FoundNodes=FoundNodes, &
+         LocalDistances=Dist )
 
       IF(PRESENT(UnfoundNodes)) UnfoundNodes = .NOT. FoundNodes
 
-      ! special case "all found":
-      !--------------------------
-      n = COUNT(.NOT.FoundNodes); dn = n
-
       IF( InfoActive(20) ) THEN
+        n = COUNT(.NOT. FoundNodes)
         IF(n>0) CALL Info('InterpolateMeshToMesh','Number of unfound nodes in own partition: '//I2S(n))
       END IF
 
+      ! The search accepts also points somewhat outside the elements. Such a point may
+      ! really be in some other partition, so ask for it just like for the unfound ones
+      ! and use the closest element of all partitions. If the old mesh is the same
+      ! everywhere the others don't know any better.
+      !-------------------------------------------------------------------------------
+      ALLOCATE( BestProc(NewMesh % NumberOfNodes) ); BestProc = ParEnv % MyPE
+      IF( OldMesh % SingleMesh ) THEN
+        n = COUNT(.NOT. FoundNodes)
+      ELSE
+        n = COUNT(Dist > ExactHit)
+      END IF
+      dn = n
+
+      ! special case "all found":
+      !--------------------------
       AL = .FALSE.
       IF (.NOT.ASSOCIATED(ParEnv % Active) ) THEN
         ALLOCATE(Parenv % Active(PArEnv % PEs))
@@ -152,11 +324,15 @@
       END IF
 
       CALL SParActiveSUM(dn,2)
-      IF ( dn==0 ) RETURN
+      IF ( dn==0 ) THEN
+        CALL ReleaseActive()
+        RETURN
+      END IF
 
       ! No use to continue even in parallel, since the OldMeshes are all the same!
       IF( OldMesh % SingleMesh ) THEN
         CALL Warn('InterpolateMeshToMesh','Could not find all dofs in single mesh: '//I2S(NINT(dn)))
+        CALL ReleaseActive()
         RETURN
       END IF
 
@@ -164,18 +340,7 @@
       ! This is needed to eliminate the amount of data to send among partitions.
       ! ------------------------------------------------------------------------
       myBB = HUGE(mybb(1))
-      IF(OldMesh % NumberOfNodes /= 0) THEN
-        myBB(1) = MINVAL(OldMesh % Nodes % x)
-        myBB(2) = MINVAL(OldMesh % Nodes % y)
-        myBB(3) = MINVAL(OldMesh % Nodes % z)
-        myBB(4) = MAXVAL(OldMesh % Nodes % x)
-        myBB(5) = MAXVAL(OldMesh % Nodes % y)
-        myBB(6) = MAXVAL(OldMesh % Nodes % z)
-
-        eps2 = 0.1_dp * MAXVAL(myBB(4:6)-myBB(1:3))
-        myBB(1:3) = myBB(1:3) - eps2
-        myBB(4:6) = myBB(4:6) + eps2
-      END IF
+      IF(OldMesh % NumberOfNodes /= 0) myBB = MeshBoundingBox( OldMesh )
 
       ALLOCATE(BB(6,ParEnv % PEs))
       DO i=1,ParEnv % PEs
@@ -203,12 +368,12 @@
                 1001, ELMER_COMM_WORLD, ierr )
         END DO
       ELSE
-        ! Extract nodes that we didn't find from our own partition...
+        ! Extract nodes that we didn't find properly from our own partition...
         ! ------------------------------------------------------------
         ALLOCATE( Perm(n), nodes_x(n), nodes_y(n),nodes_z(n) ); Perm=0
         j = 0
         DO i=1,NewMesh % NumberOfNodes
-          IF ( FoundNodes(i) ) CYCLE
+          IF ( Dist(i) <= ExactHit ) CYCLE
           j = j + 1
           perm(j) = i
           nodes_x(j) = NewMesh % Nodes % x(i)
@@ -226,22 +391,16 @@
           ! extract those of the missing nodes that are within the other
           ! partitions bounding box:
           ! ------------------------------------------------------------
-          myBB = BB(:,i)
           npart = 0
           DO j=1,n
-            IF ( ( nodes_x(j)<myBB(1) .OR. nodes_x(j)>myBB(4) ) .AND. PassiveCoordinate /= 1 ) CYCLE
-            IF ( ( nodes_y(j)<myBB(2) .OR. nodes_y(j)>myBB(5) ) .AND. PassiveCoordinate /= 2 ) CYCLE
-            IF ( ( nodes_z(j)<myBB(3) .OR. nodes_z(j)>myBB(6) ) .AND. PassiveCoordinate /= 3 ) CYCLE
-            npart = npart+1
+            IF ( InBox(BB(:,i), nodes_x(j), nodes_y(j), nodes_z(j)) ) npart = npart+1
           END DO
           ProcSend(proc+1) % n = npart
           IF ( npart>0 ) THEN
             ALLOCATE( xpart(npart),ypart(npart),zpart(npart),ProcSend(proc+1) % perm(npart) )
             npart = 0
             DO j=1,n
-              IF ( ( nodes_x(j)<myBB(1) .OR. nodes_x(j)>myBB(4) ) .AND. PassiveCoordinate /= 1 ) CYCLE
-              IF ( ( nodes_y(j)<myBB(2) .OR. nodes_y(j)>myBB(5) ) .AND. PassiveCoordinate /= 2 ) CYCLE
-              IF ( ( nodes_z(j)<myBB(3) .OR. nodes_z(j)>myBB(6) ) .AND. PassiveCoordinate /= 3 ) CYCLE
+              IF ( .NOT. InBox(BB(:,i), nodes_x(j), nodes_y(j), nodes_z(j)) ) CYCLE
               npart=npart+1
               ProcSend(proc+1) % perm(npart)=j
               xpart(npart) = Nodes_x(j)
@@ -350,7 +509,7 @@
         nvars = 0
         DO WHILE(ASSOCIATED(Var))
           IF(LegitInterpVar(Var)) THEN
-            ALLOCATE(store(n)); store=0
+            ALLOCATE(store(n)); store=NoValue
             nvars = nvars+1
             CALL VariableAdd(nMesh % Variables,nMesh,Var % Solver, &
                 Var % Name,1,store,nperm )
@@ -359,7 +518,7 @@
               nvars = nvars+j
               Nvar => VariableGet( Nmesh % Variables,Var % Name,ThisOnly=.TRUE.)
               ALLOCATE(Nvar % PrevValues(n,j))
-              Nvar % PrevValues = 0._dp
+              Nvar % PrevValues = NoValue
             END IF
           END IF
           Var => Var % Next
@@ -368,9 +527,11 @@
         ! try interpolating values for the points:
         ! ----------------------------------------
         ALLOCATE( FoundNodesPar(n) ); FoundNodesPar=.FALSE.
+        ALLOCATE( DistPar(n) ); DistPar = HUGE(1.0_dp)
 
-        CALL InterpolateMeshToMeshQ( OldMesh, nMesh, OldVariables, &
-           nMesh % Variables, UseQuadrantTree, MaskName=MaskName, FoundNodes=FoundNodesPar )
+        CALL InterpolateInPartition( OldMesh, nMesh, OldVariables, &
+           nMesh % Variables, UseQuadrantTree, MaskName=MaskName, FoundNodes=FoundNodesPar, &
+           LocalDistances=DistPar )
 
         nfound = COUNT(FoundNodesPar)
 
@@ -406,9 +567,12 @@
           CALL ElmerBsend( vperm, nfound, MPI_INTEGER, proc, &
                 2002, ELMER_COMM_WORLD, ierr )
 
+          CALL ElmerBsend( PACK(DistPar,FoundNodesPar), nfound, MPI_DOUBLE_PRECISION, proc, &
+                2003, ELMER_COMM_WORLD, ierr )
+
           DO j=1,nvars
             CALL ElmerBsend( vstore(:,j), nfound, MPI_DOUBLE_PRECISION, proc, &
-                       2002+j, ELMER_COMM_WORLD, ierr )
+                       2003+j, ELMER_COMM_WORLD, ierr )
           END DO
 
           DEALLOCATE(vstore, vperm)
@@ -420,7 +584,7 @@
                 Nmesh % Nodes % z)
 
         CALL ReleaseMesh(Nmesh)
-        DEALLOCATE(FoundNodesPar, Nmesh)
+        DEALLOCATE(FoundNodesPar, DistPar, Nmesh)
       END DO
       DEALLOCATE(ProcRecv)
 
@@ -450,9 +614,21 @@
         CALL MPI_RECV( vperm, n, MPI_INTEGER, proc, &
               2002, ELMER_COMM_WORLD, status, ierr )
 
-        !Mark nodes as found
+        CALL MPI_RECV( astore, n, MPI_DOUBLE_PRECISION, proc, &
+              2003, ELMER_COMM_WORLD, status, ierr )
+
+        ! Use the values if the element is closer than the best one so far. The lowest
+        ! partition wins a draw, so the order of the messages does not matter and all
+        ! copies of a shared node get the same value.
+        ALLOCATE(Better(n))
         DO j=1,n
           k=perm(ProcSend(proc+1) % Perm(vperm(j)))
+          Better(j) = astore(j) < Dist(k) .OR. &
+              ( astore(j) == Dist(k) .AND. proc < BestProc(k) )
+          IF( Better(j) ) THEN
+            Dist(k) = astore(j)
+            BestProc(k) = proc
+          END IF
           FoundNodes(k) = .TRUE.
         END DO
 
@@ -464,19 +640,14 @@
           IF(LegitInterpVar(Var)) THEN
               nvars=nvars+1
               CALL MPI_RECV( astore, n, MPI_DOUBLE_PRECISION, proc, &
-                  2002+nvars, ELMER_COMM_WORLD, status, ierr )
+                  2003+nvars, ELMER_COMM_WORLD, status, ierr )
 
               Nvar => VariableGet( NewMesh % Variables,Var % Name,ThisOnly=.TRUE.)
 
               IF ( ASSOCIATED(Nvar) ) THEN
                 DO j=1,n
-                  k=perm(ProcSend(proc+1) % Perm(vperm(j)))
-                  IF(ASSOCIATED(nvar % Perm)) THEN
-                    IF ( Nvar % perm(k)>0 ) &
-                      Nvar % Values(Nvar % Perm(k)) = astore(j)
-                  ELSE
-                      Nvar % Values(k) = astore(j)
-                  END IF
+                  k = TargetDof(j)
+                  IF( k > 0 ) Nvar % Values(k) = astore(j)
                 END DO
               END IF
 
@@ -484,34 +655,27 @@
                 DO l=1,SIZE(Var % PrevValues,2)
                   nvars=nvars+1
                   CALL MPI_RECV( astore, n, MPI_DOUBLE_PRECISION, proc, &
-                      2002+nvars, ELMER_COMM_WORLD, status, ierr )
+                      2003+nvars, ELMER_COMM_WORLD, status, ierr )
 
-                  IF ( ASSOCIATED(Nvar) ) THEN
-                    DO j=1,n
-                      k=perm(ProcSend(proc+1) % Perm(vperm(j)))
-                      IF ( ASSOCIATED(Nvar % perm)) THEN
-                        IF ( Nvar % perm(k)>0 ) &
-                          Nvar % PrevValues(Nvar % Perm(k),l) = astore(j)
-                      ELSE
-                          Nvar % PrevValues(k,l) = astore(j)
-                      END IF
-                    END DO
-                  END IF
+                  IF ( .NOT. ASSOCIATED(Nvar) ) CYCLE
+                  IF ( .NOT. ASSOCIATED(Nvar % PrevValues) ) CYCLE
+                  IF ( l > SIZE(Nvar % PrevValues,2) ) CYCLE
+                  DO j=1,n
+                    k = TargetDof(j)
+                    IF( k > 0 ) Nvar % PrevValues(k,l) = astore(j)
+                  END DO
                 END DO
               END IF
           END IF
           Var => Var % Next
         END DO
-        DEALLOCATE(astore,vperm,ProcSend(proc+1) % perm)
+        DEALLOCATE(astore,vperm,Better,ProcSend(proc+1) % perm)
       END DO
       IF ( ALLOCATED(Perm) ) DEALLOCATE(Perm,ProcSend)
 
       CALL MPI_BARRIER(ParEnv % ActiveComm,ierr)
 
-      IF(AL) THEN
-        DEALLOCATE(Parenv % Active)
-        ParEnv % Active => NULL()
-      END IF
+      CALL ReleaseActive()
 
       n = COUNT(.NOT. FoundNodes )
       IF(n>0) CALL Info('InterpolateMeshToMesh',&
@@ -522,6 +686,49 @@
 
 
 CONTAINS
+
+  ! Free the table of active partitions if it was created here.
+  !-----------------------------------------------------------------------------------------
+  SUBROUTINE ReleaseActive()
+    IF( .NOT. AL ) RETURN
+    DEALLOCATE( ParEnv % Active )
+    ParEnv % Active => NULL()
+  END SUBROUTINE ReleaseActive
+
+
+  ! May the point of the new mesh be in a partition of the old mesh with the given box?
+  !-----------------------------------------------------------------------------------------
+  FUNCTION InBox( Box, x, y, z ) RESULT( Inside )
+    REAL(KIND=dp) :: Box(6), x, y, z
+    LOGICAL :: Inside
+    INTEGER :: c
+
+    Point = MapPoint( x, y, z, PassiveCoordinate, CylProject )
+    Inside = .TRUE.
+    DO c=1,3
+      IF( c == PassiveCoordinate ) CYCLE
+      IF( Point(c) < Box(c) .OR. Point(c) > Box(c+3) ) Inside = .FALSE.
+    END DO
+  END FUNCTION InBox
+
+
+  ! The dof of variable "Nvar" where the j:th received value belongs to, 0 if the value
+  ! is not needed.
+  !-----------------------------------------------------------------------------------------
+  FUNCTION TargetDof( j ) RESULT( k )
+    INTEGER :: j, k
+
+    k = 0
+    IF( .NOT. Better(j) .OR. astore(j) == NoValue ) RETURN
+
+    k = perm(ProcSend(proc+1) % Perm(vperm(j)))
+    IF( Nvar % TYPE == Variable_on_nodes_on_elements ) THEN
+      IF( .NOT. ALLOCATED(OneDGIndex) ) CALL CreateOneDGIndex( NewMesh, OneDGIndex )
+      k = OneDGIndex(k)
+    END IF
+    IF( k > 0 .AND. ASSOCIATED(Nvar % Perm) ) k = Nvar % Perm(k)
+  END FUNCTION TargetDof
+
 
   ! Collect here all the historical ways how a variable might be not good for interpolation.
   !-----------------------------------------------------------------------------------------
@@ -617,13 +824,54 @@ END SUBROUTINE InterpolateMeshToMesh
 
 
 !------------------------------------------------------------------------------
-!>    Interpolates values of all variables from a mesh associated with
-!>    the old model to the mesh of the new model.
+!> Interpolate within the partition only. This has the argument list that is
+!> repeated in the interface blocks of the callers, so don't change it.
 !------------------------------------------------------------------------------
      SUBROUTINE InterpolateMeshToMeshQ( OldMesh, NewMesh, OldVariables, NewVariables, &
          UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes )
 !------------------------------------------------------------------------------
+       USE Types
+       TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
+       TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
+       LOGICAL, OPTIONAL :: UseQuadrantTree,FoundNodes(:)
+       CHARACTER(LEN=*),OPTIONAL :: MaskName
+       TYPE(Projector_t), POINTER, OPTIONAL :: Projector
+       INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)  !< Mask the new variable set by the given MaskName when trying to define the interpolation.
+       LOGICAL, OPTIONAL :: KeepUnfoundNodes  !< Do not disregard unfound nodes from projector
+!------------------------------------------------------------------------------
+       INTERFACE
+         SUBROUTINE InterpolateInPartition( OldMesh, NewMesh, OldVariables, NewVariables, &
+             UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes, &
+             LocalDistances )
+           USE Types
+           TYPE(Variable_t), POINTER, OPTIONAL :: OldVariables, NewVariables
+           TYPE(Mesh_t), TARGET  :: OldMesh, NewMesh
+           LOGICAL, OPTIONAL :: UseQuadrantTree,FoundNodes(:)
+           CHARACTER(LEN=*),OPTIONAL :: MaskName
+           TYPE(Projector_t), POINTER, OPTIONAL :: Projector
+           INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)  !< Mask the new variable set by the given MaskName when trying to define the interpolation.
+           LOGICAL, OPTIONAL :: KeepUnfoundNodes  !< Do not disregard unfound nodes from projector
+           REAL(KIND=dp), OPTIONAL :: LocalDistances(:)  !< Distance from the element used, in local coordinates
+         END SUBROUTINE InterpolateInPartition
+       END INTERFACE
+!------------------------------------------------------------------------------
+       CALL InterpolateInPartition( OldMesh, NewMesh, OldVariables, NewVariables, &
+           UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes )
+!------------------------------------------------------------------------------
+     END SUBROUTINE InterpolateMeshToMeshQ
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!>    Interpolates values of all variables from a mesh associated with
+!>    the old model to the mesh of the new model.
+!------------------------------------------------------------------------------
+     SUBROUTINE InterpolateInPartition( OldMesh, NewMesh, OldVariables, NewVariables, &
+         UseQuadrantTree, Projector, MaskName, FoundNodes, NewMaskPerm, KeepUnfoundNodes, &
+         LocalDistances )
+!------------------------------------------------------------------------------
        USE DefUtils
+       USE MeshInterpolationUtils
 !-------------------------------------------------------------------------------
        TYPE(Mesh_t), TARGET  :: OldMesh   !< Old mesh structure
        TYPE(Mesh_t), TARGET  :: NewMesh   !< New mesh structure
@@ -635,11 +883,13 @@ END SUBROUTINE InterpolateMeshToMesh
        LOGICAL, OPTIONAL :: FoundNodes(:)     !< List of nodes where the interpolation was a success
        INTEGER, OPTIONAL, POINTER :: NewMaskPerm(:)  !< Mask the new variable set by the given MaskName when trying to define the interpolation.
        LOGICAL, OPTIONAL :: KeepUnfoundNodes  !< Do not disregard unfound nodes from projector
+       REAL(KIND=dp), OPTIONAL :: LocalDistances(:)  !< Distance from the element used, in local coordinates
 !------------------------------------------------------------------------------
        INTEGER :: dim
        TYPE(Nodes_t) :: ElementNodes
        INTEGER :: nBulk, i, j, k, l, n, np, bf_id, QTreeFails, TotFails, FoundCnt
        REAL(KIND=dp), DIMENSION(3) :: Point
+       REAL(KIND=dp) :: LocalDist
        INTEGER, POINTER :: Indexes(:)
        REAL(KIND=dp), DIMENSION(3) :: LocalCoordinates
        TYPE(Variable_t), POINTER :: OldSol, NewSol, Var
@@ -665,7 +915,7 @@ END SUBROUTINE InterpolateMeshToMesh
        TYPE(Epntr_t), ALLOCATABLE :: ElemPtrs(:)
 
        INTEGER, ALLOCATABLE, TARGET :: RInd(:), Unitperm(:)
-       LOGICAL :: Found, EpsAbsGiven,EpsRelGiven, MaskExists, CylProject, ProjectorAllocated
+       LOGICAL :: Found, OwnQTree, EpsAbsGiven,EpsRelGiven, MaskExists, CylProject, ProjectorAllocated
        INTEGER :: eps_tries, nrow, PassiveCoordinate
        REAL(KIND=dp) :: eps1 = 0.1_dp, eps2, eps_global, eps_local, eps_basis,eps_numeric
        REAL(KIND=dp), POINTER CONTIG :: Values(:)
@@ -673,6 +923,7 @@ END SUBROUTINE InterpolateMeshToMesh
 
        TYPE(Nodes_t) :: Nodes
        INTEGER, ALLOCATABLE :: OneDGIndex(:)
+       REAL(KIND=dp), POINTER CONTIG :: PassiveCoord(:)
 
        !$OMP THREADPRIVATE(eps1)
 
@@ -681,6 +932,7 @@ END SUBROUTINE InterpolateMeshToMesh
        Parallel = (ParEnv % PEs > 1)
 
        FoundCnt = 0
+       IF ( PRESENT(Projector) ) Projector => NULL()
        IF ( OldMesh % NumberOfNodes == 0 ) RETURN
 
        ! The basis is determined by the keywords of the active solver:
@@ -724,30 +976,33 @@ END SUBROUTINE InterpolateMeshToMesh
 !      Check if using the spatial division hierarchy for the search:
 !      -------------------------------------------------------------
 
-       RootQuadrant => OldMesh % RootQuadrant
-       dim = CoordinateSystemDimension()
+       CALL GetPointMapping( PassiveCoordinate, CylProject )
 
+       dim = CoordinateSystemDimension()
        dim = MAX(dim,OldMesh % MeshDim)
 
-       IF ( .NOT. PRESENT( UseQuadrantTree ) ) THEN
-         UseQTree = .TRUE.
-       ELSE
-         UseQTree = UseQuadrantTree
-       ENDIF
+       UseQTree = .TRUE.
+       IF ( PRESENT( UseQuadrantTree ) ) UseQTree = UseQuadrantTree
+
+       RootQuadrant => OldMesh % RootQuadrant
+       OwnQTree = .FALSE.
+       PassiveCoord => NULL()
 
        IF ( UseQTree ) THEN
-         IF ( .NOT.ASSOCIATED( RootQuadrant ) ) THEN
-           BoundingBox(1) = MINVAL(OldMesh % Nodes % x)
-           BoundingBox(2) = MINVAL(OldMesh % Nodes % y)
-           BoundingBox(3) = MINVAL(OldMesh % Nodes % z)
-           BoundingBox(4) = MAXVAL(OldMesh % Nodes % x)
-           BoundingBox(5) = MAXVAL(OldMesh % Nodes % y)
-           BoundingBox(6) = MAXVAL(OldMesh % Nodes % z)
+         ! The passive coordinate is zero for the points, so it must be that for the
+         ! elements in the tree too. Such a tree is no good for anybody else.
+         IF( PassiveCoordinate > 0 ) OwnQTree = .NOT. PassiveIsZero()
 
-           eps2 = 0.1_dp * MAXVAL(BoundingBox(4:6)-BoundingBox(1:3))
-           BoundingBox(1:3) = BoundingBox(1:3) - eps2
-           BoundingBox(4:6) = BoundingBox(4:6) + eps2
-
+         IF( OwnQTree ) THEN
+           CALL Info('InterpolateMeshToMeshQ','Creating quadrant tree without the passive coordinate',Level=10)
+           RootQuadrant => NULL()
+           CALL SwapPassiveCoordinate()
+           BoundingBox = MeshBoundingBox( OldMesh )
+           CALL BuildQuadrantTree( OldMesh,BoundingBox,RootQuadrant )
+           CALL SwapPassiveCoordinate()
+           DEALLOCATE( PassiveCoord )
+         ELSE IF ( .NOT.ASSOCIATED( RootQuadrant ) ) THEN
+           BoundingBox = MeshBoundingBox( OldMesh )
            CALL Info('InterpolateMeshToMeshQ','Creating quadrant tree for faster interpolation!',Level=10)
            CALL BuildQuadrantTree( OldMesh,BoundingBox,OldMesh % RootQuadrant)
            RootQuadrant => OldMesh % RootQuadrant
@@ -779,20 +1034,6 @@ END SUBROUTINE InterpolateMeshToMesh
        eps_numeric = ListGetConstReal( CurrentModel % Simulation, &
            'Interpolation Numeric Epsilon', Stat)
        IF(.NOT. Stat) eps_numeric = 1.0d-10
-
-       PassiveCoordinate = ListGetInteger( CurrentModel % Simulation, &
-            'Interpolation Passive Coordinate', Stat )
-       IF (.NOT. Stat .AND. ASSOCIATED(CurrentModel % Solver)) THEN
-         PassiveCoordinate = ListGetInteger( CurrentModel % Solver % Values, &
-               'Interpolation Passive Coordinate', Stat )
-       END IF
-
-       CylProject = ListGetLogical( CurrentModel % Simulation, &
-            'Interpolation Cylindric', Stat )
-       IF (.NOT. Stat .AND. ASSOCIATED(CurrentModel % Solver)) THEN
-         CylProject = ListGetLogical( CurrentModel % Solver % Values, &
-               'Interpolation Cylindric', Stat )
-       END IF
 
        InterpolatePartial = ListGetLogical( CurrentModel % Simulation, &
             'Interpolation Partial Hit', Stat )
@@ -826,19 +1067,8 @@ END SUBROUTINE InterpolateMeshToMesh
            IF( NewMaskPerm(i) == 0 ) CYCLE
          END IF
 
-         Point(1) = NewMesh % Nodes % x(i)
-         Point(2) = NewMesh % Nodes % y(i)
-         Point(3) = NewMesh % Nodes % z(i)
-
-         IF( PassiveCoordinate /= 0 ) THEN
-           Point(PassiveCoordinate) = 0.0_dp
-         END IF
-
-         IF( CylProject ) THEN
-           Point(1) = SQRT( Point(1)**2 + Point(2)**2 )
-           Point(2) = Point(3)
-           Point(3) = 0.0_dp
-         END IF
+         Point = MapPoint( NewMesh % Nodes % x(i), NewMesh % Nodes % y(i), &
+             NewMesh % Nodes % z(i), PassiveCoordinate, CylProject )
 
 !------------------------------------------------------------------------------
 ! Find in which old mesh bulk element the point belongs to
@@ -865,13 +1095,7 @@ END SUBROUTINE InterpolateMeshToMesh
                DO k=1, LeafQuadrant % NElemsInQuadrant
                  Element => OldMesh % Elements(LeafQuadrant % Elements(k))
 
-                 IF( MaskExists ) THEN
-                   bf_id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values, &
-                       'Body Force', Found )
-                   IF( .NOT. Found ) CYCLE
-                   IF(.NOT. ListCheckPresent( &
-                       CurrentModel % BodyForces(bf_id) % Values,MaskName) ) CYCLE
-                 END IF
+                 IF( .NOT. InMask( Element ) ) CYCLE
 
                  Indexes => Element % NodeIndexes
                  n = Element % TYPE % NumberOfNodes
@@ -891,7 +1115,8 @@ END SUBROUTINE InterpolateMeshToMesh
                  END IF
 
                  Found = PointInElement( Element, ElementNodes, &
-                     Point, LocalCoordinates, Eps1, Eps2, NumericEps=eps_numeric,EdgeBasis=PiolaT)
+                     Point, LocalCoordinates, Eps1, Eps2, NumericEps=eps_numeric, &
+                     LocalDistance=LocalDist, EdgeBasis=PiolaT)
                  IF ( Found ) EXIT
                END DO
                IF ( Found ) EXIT
@@ -909,6 +1134,7 @@ END SUBROUTINE InterpolateMeshToMesh
            !------------------------------------------------------------------------------
            DO k=1,OldMesh % NumberOfBulkElements
              Element => OldMesh % Elements(k)
+             IF( .NOT. InMask( Element ) ) CYCLE
 
              n = Element % TYPE % NumberOfNodes
              Indexes => Element % NodeIndexes
@@ -928,7 +1154,7 @@ END SUBROUTINE InterpolateMeshToMesh
              END IF
 
              Found =  PointInElement( Element, ElementNodes, &
-                 Point, LocalCoordinates  )
+                 Point, LocalCoordinates, LocalDistance=LocalDist, EdgeBasis=PiolaT )
              IF( Found ) THEN
                IF( TryQTree ) QTreeFails = QtreeFails + 1
                EXIT
@@ -946,6 +1172,7 @@ END SUBROUTINE InterpolateMeshToMesh
            CYCLE
          END IF
          IF ( PRESENT(FoundNodes) ) FoundNodes(i) = .TRUE.
+         IF ( PRESENT(LocalDistances) ) LocalDistances(i) = LocalDist
 
 !------------------------------------------------------------------------------
 !
@@ -1024,7 +1251,7 @@ END SUBROUTINE InterpolateMeshToMesh
                    IF ( k == SIZE(Indexes) .OR. (InterpolatePartial .AND. k>0) ) THEN
                     IF( NewSol % TYPE == Variable_on_nodes_on_elements ) THEN
                       IF(.NOT. ALLOCATED(OneDGIndex) ) THEN
-                        CALL CreateOneDGIndex()
+                        CALL CreateOneDGIndex( NewMesh, OneDGIndex, NewMaskPerm )
                       END IF
                       IF( OneDGIndex(i) > 0 ) THEN
                         k = NewPerm( OneDGIndex(i) )
@@ -1047,8 +1274,9 @@ END SUBROUTINE InterpolateMeshToMesh
 
                       NewSol % Values(k) = val
 
-                      IF ( ASSOCIATED( OldSol % PrevValues ) ) THEN
-                        DO j=1,SIZE(OldSol % PrevValues,2)
+                      IF ( ASSOCIATED( OldSol % PrevValues ) .AND. &
+                          ASSOCIATED( NewSol % PrevValues ) ) THEN
+                        DO j=1,MIN(SIZE(OldSol % PrevValues,2),SIZE(NewSol % PrevValues,2))
 
                           WHERE( OldPerm(Indexes(1:n)) > 0 )
                             ElementValues(1:n) = OldSol % PrevValues(OldPerm(Indexes),j)
@@ -1305,8 +1533,76 @@ END SUBROUTINE InterpolateMeshToMesh
 
        DEALLOCATE( ElementNodes % x, ElementNodes % y, &
                    ElementNodes % z, ElementValues )
+       IF( OwnQTree ) CALL FreeQuadrantTree( RootQuadrant )
 
 CONTAINS
+
+  ! Is the old mesh already flat, at zero, in the passive direction?
+  !------------------------------------------------------------------------
+  FUNCTION PassiveIsZero() RESULT( IsZero )
+    LOGICAL :: IsZero
+    INTEGER :: n
+
+    n = OldMesh % NumberOfNodes
+    SELECT CASE( PassiveCoordinate )
+    CASE(1)
+      IsZero = ALL( OldMesh % Nodes % x(1:n) == 0.0_dp )
+    CASE(2)
+      IsZero = ALL( OldMesh % Nodes % y(1:n) == 0.0_dp )
+    CASE DEFAULT
+      IsZero = ALL( OldMesh % Nodes % z(1:n) == 0.0_dp )
+    END SELECT
+  END FUNCTION PassiveIsZero
+
+
+  ! Replace the passive coordinate of the old mesh with zeros. The next call
+  ! puts the original coordinate back.
+  !------------------------------------------------------------------------
+  SUBROUTINE SwapPassiveCoordinate()
+    REAL(KIND=dp), POINTER CONTIG :: Orig(:)
+
+    SELECT CASE( PassiveCoordinate )
+    CASE(1)
+      Orig => OldMesh % Nodes % x
+    CASE(2)
+      Orig => OldMesh % Nodes % y
+    CASE DEFAULT
+      Orig => OldMesh % Nodes % z
+    END SELECT
+
+    IF( .NOT. ASSOCIATED( PassiveCoord ) ) THEN
+      ALLOCATE( PassiveCoord(SIZE(Orig)) )
+      PassiveCoord = 0.0_dp
+    END IF
+
+    SELECT CASE( PassiveCoordinate )
+    CASE(1)
+      OldMesh % Nodes % x => PassiveCoord
+    CASE(2)
+      OldMesh % Nodes % y => PassiveCoord
+    CASE DEFAULT
+      OldMesh % Nodes % z => PassiveCoord
+    END SELECT
+    PassiveCoord => Orig
+  END SUBROUTINE SwapPassiveCoordinate
+
+
+  ! May the element be used, i.e. is the mask given in its body force?
+  !------------------------------------------------------------------------
+  FUNCTION InMask( Element ) RESULT( Use )
+    TYPE(Element_t) :: Element
+    LOGICAL :: Use, GotBF
+    INTEGER :: bf_id
+
+    Use = .TRUE.
+    IF( .NOT. MaskExists ) RETURN
+
+    bf_id = ListGetInteger( CurrentModel % Bodies(Element % BodyId) % Values, &
+        'Body Force', GotBF )
+    Use = GotBF
+    IF( Use ) Use = ListCheckPresent( CurrentModel % BodyForces(bf_id) % Values, MaskName )
+  END FUNCTION InMask
+
 
   FUNCTION LegitInterpVar(Var) RESULT ( IsLegit )
     TYPE(Variable_t) :: Var
@@ -1321,74 +1617,6 @@ CONTAINS
     IF(.NOT. ASSOCIATED(Var % Perm) .AND. SIZE(Var % Values) == 1 ) IsLegit = .FALSE.
 
   END FUNCTION LegitInterpVar
-
-
-
-  ! Create a representative dg index to be used for interpolation.
-  ! This is cheating since it does not work in general. It does work
-  ! for the reduced basis DG. Even there it works only at intersections
-  ! if there is an additional mask that is used to pick the correct element.
-  ! For generic cases we would need a table to all DG indexes.
-  !------------------------------------------------------------------------
-  SUBROUTINE CreateOneDGIndex()
-    INTEGER :: i,j,k,t,n
-    TYPE(Element_t), POINTER :: Element,Parent
-    INTEGER, TARGET :: TmpIndexes(20)
-    INTEGER, POINTER :: pIndexes(:)
-
-
-    CALL Info('InterpolateMesh2Mesh','Creating representative DG reindexing table!',Level=12)
-
-    ALLOCATE(OneDGIndex(NewMesh % NumberOfNodes))
-    OneDGIndex = 0
-
-    DO t=1,NewMesh % NumberOfBulkElements + NewMesh % NumberOfBoundaryElements
-      Element => NewMesh % Elements(t)
-
-      ! This might take away all bulk elements so we need to be able to deal with
-      ! boundary elements as well.
-      IF( PRESENT( NewMaskPerm ) ) THEN
-        IF( ANY( NewMaskPerm(Element % NodeIndexes) == 0 ) ) CYCLE
-      END IF
-
-      n = Element % Type % NumberOfNodes
-      IF( ASSOCIATED( Element % DGIndexes ) ) THEN
-        pIndexes => Element % DGIndexes
-      ELSE IF( ASSOCIATED( Element % BoundaryInfo) ) THEN
-        pIndexes => TmpIndexes
-        pIndexes(1:n) = 0
-        DO k=1,2
-          IF(k==1) THEN
-            Parent => Element % BoundaryInfo % Left
-          ELSE
-            Parent => Element % BoundaryInfo % Right
-          END IF
-          IF(.NOT. ASSOCIATED(Parent)) CYCLE
-          DO i=1,n
-            IF(pIndexes(i) > 0 ) CYCLE
-            DO j=1,Parent % TYPE % NumberOfNodes
-              IF(Element % NodeIndexes(i) == Parent % NodeIndexes(j) ) THEN
-                pIndexes(i) = Parent % DGIndexes(j)
-                EXIT
-              END IF
-            END DO
-          END DO
-        END DO
-      ELSE
-        CYCLE
-      END IF
-
-      DO i=1,n
-        j = Element % NodeIndexes(i)
-        IF( OneDGIndex(j) > 0) CYCLE
-        OneDGIndex(j) = pIndexes(i)
-      END DO
-    END DO
-
-
-  END SUBROUTINE CreateOneDGIndex
-
-
 
 !------------------------------------------------------------------------------
      SUBROUTINE ApplyProjector
@@ -1410,8 +1638,9 @@ CONTAINS
                    OldSol % Values, OldSol % Perm,         &
                    NewSol % Values, NewSol % Perm )
 
-              IF ( ASSOCIATED( OldSol % PrevValues ) ) THEN
-                 DO i=1,SIZE(OldSol % PrevValues,2)
+              IF ( ASSOCIATED( OldSol % PrevValues ) .AND. &
+                  ASSOCIATED( NewSol % PrevValues ) ) THEN
+                 DO i=1,MIN(SIZE(OldSol % PrevValues,2),SIZE(NewSol % PrevValues,2))
                     CALL CRS_ApplyProjector( Projector % Matrix,  &
                          OldSol % PrevValues(:,i), OldSol % Perm, &
                          NewSol % PrevValues(:,i), NewSol % Perm )
@@ -1424,7 +1653,7 @@ CONTAINS
 !------------------------------------------------------------------------------
      END SUBROUTINE ApplyProjector
 !------------------------------------------------------------------------------
-  END SUBROUTINE InterpolateMeshToMeshQ
+  END SUBROUTINE InterpolateInPartition
 !------------------------------------------------------------------------------
 
 
