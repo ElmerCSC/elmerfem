@@ -19,6 +19,8 @@ MODULE SingularEdgeBasis
 
   USE, INTRINSIC :: iso_fortran_env, ONLY: dp => real64, int64 => int64
   USE Messages, ONLY : Fatal
+  USE GeneralUtils, ONLY : SearchIntPosition
+  USE PElementBase, ONLY : dTetraNodalPBasisAll
   USE Integration, ONLY : GaussPointsTetra, GaussIntegrationPoints_t
   USE Types, ONLY : Mesh_t, Element_t
   IMPLICIT NONE
@@ -1658,80 +1660,62 @@ CONTAINS
     END IF
   END SUBROUTINE SB_SetQuadCleanup
 
-  PURE LOGICAL FUNCTION SB_HasVertex(gid)
+  !> SearchIntPosition returns the preceding entry for a missing tag.
+  PURE INTEGER FUNCTION VertexIndex(gid) RESULT(idx)
     INTEGER, INTENT(IN) :: gid
-    INTEGER :: lo, hi, mid
-    SB_HasVertex = .FALSE.
-    lo = 1; hi = SB_NVert
+    idx = 0
+    IF (SB_NVert == 0) RETURN
+    idx = SearchIntPosition(SB_VertIds(1:SB_NVert), gid)
+    IF (idx > 0) THEN
+      IF (SB_VertIds(idx) /= gid) idx = 0
+    END IF
+  END FUNCTION VertexIndex
+
+  !> Edge tags are sorted lexicographically by their unordered endpoints.
+  PURE INTEGER FUNCTION EdgeIndex(g1, g2) RESULT(idx)
+    INTEGER, INTENT(IN) :: g1, g2
+    INTEGER :: lo, hi, mid, ea, eb
+    idx = 0
+    ea = MIN(g1, g2); eb = MAX(g1, g2)
+    lo = 1; hi = SB_NEdge
     DO WHILE (lo <= hi)
       mid = (lo + hi) / 2
-      IF (SB_VertIds(mid) == gid) THEN
-        SB_HasVertex = .TRUE.
+      IF (SB_EdgeIds(1, mid) == ea .AND. SB_EdgeIds(2, mid) == eb) THEN
+        idx = mid
         RETURN
-      ELSE IF (SB_VertIds(mid) < gid) THEN
+      ELSE IF (SB_EdgeIds(1, mid) < ea .OR. &
+          (SB_EdgeIds(1, mid) == ea .AND. SB_EdgeIds(2, mid) < eb)) THEN
         lo = mid + 1
       ELSE
         hi = mid - 1
       END IF
     END DO
+  END FUNCTION EdgeIndex
+
+  PURE LOGICAL FUNCTION SB_HasVertex(gid)
+    INTEGER, INTENT(IN) :: gid
+    SB_HasVertex = VertexIndex(gid) > 0
   END FUNCTION SB_HasVertex
 
   PURE LOGICAL FUNCTION SB_HasEdge(g1, g2)
     INTEGER, INTENT(IN) :: g1, g2
-    INTEGER :: lo, hi, mid, ea, eb
-    SB_HasEdge = .FALSE.
-    ea = MIN(g1, g2); eb = MAX(g1, g2)
-    lo = 1; hi = SB_NEdge
-    DO WHILE (lo <= hi)
-      mid = (lo + hi) / 2
-      IF (SB_EdgeIds(1, mid) == ea .AND. SB_EdgeIds(2, mid) == eb) THEN
-        SB_HasEdge = .TRUE.
-        RETURN
-      ELSE IF (SB_EdgeIds(1, mid) < ea .OR. &
-          (SB_EdgeIds(1, mid) == ea .AND. SB_EdgeIds(2, mid) < eb)) THEN
-        lo = mid + 1
-      ELSE
-        hi = mid - 1
-      END IF
-    END DO
+    SB_HasEdge = EdgeIndex(g1, g2) > 0
   END FUNCTION SB_HasEdge
 
   PURE REAL(dp) FUNCTION SB_VertexExponent(gid)
     INTEGER, INTENT(IN) :: gid
-    INTEGER :: lo, hi, mid
+    INTEGER :: idx
+    idx = VertexIndex(gid)
     SB_VertexExponent = SB_Nu
-    lo = 1; hi = SB_NVert
-    DO WHILE (lo <= hi)
-      mid = (lo + hi) / 2
-      IF (SB_VertIds(mid) == gid) THEN
-        SB_VertexExponent = SB_VertNu(mid)
-        RETURN
-      ELSE IF (SB_VertIds(mid) < gid) THEN
-        lo = mid + 1
-      ELSE
-        hi = mid - 1
-      END IF
-    END DO
+    IF (idx > 0) SB_VertexExponent = SB_VertNu(idx)
   END FUNCTION SB_VertexExponent
 
   PURE REAL(dp) FUNCTION SB_EdgeExponent(g1, g2)
     INTEGER, INTENT(IN) :: g1, g2
-    INTEGER :: lo, hi, mid, ea, eb
+    INTEGER :: idx
+    idx = EdgeIndex(g1, g2)
     SB_EdgeExponent = SB_Nu
-    ea = MIN(g1, g2); eb = MAX(g1, g2)
-    lo = 1; hi = SB_NEdge
-    DO WHILE (lo <= hi)
-      mid = (lo + hi) / 2
-      IF (SB_EdgeIds(1, mid) == ea .AND. SB_EdgeIds(2, mid) == eb) THEN
-        SB_EdgeExponent = SB_EdgeNu(mid)
-        RETURN
-      ELSE IF (SB_EdgeIds(1, mid) < ea .OR. &
-          (SB_EdgeIds(1, mid) == ea .AND. SB_EdgeIds(2, mid) < eb)) THEN
-        lo = mid + 1
-      ELSE
-        hi = mid - 1
-      END IF
-    END DO
+    IF (idx > 0) SB_EdgeExponent = SB_EdgeNu(idx)
   END FUNCTION SB_EdgeExponent
 
   PURE INTEGER FUNCTION SB_GetMixedGrade()
@@ -2957,20 +2941,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       desc(j) % nu = nu
     END DO
 
-    ! Gradients of the barycentric coordinates on Elmer's regular Piola
-    ! reference tetrahedron (TetraNodalPBasis in PElementBase.F90).
-    gxi(0, 1) = -0.5_dp
-    gxi(0, 2) = -SQRT(3.0_dp) / 6.0_dp
-    gxi(0, 3) = -SQRT(6.0_dp) / 12.0_dp
-    gxi(1, 1) = 0.5_dp
-    gxi(1, 2) = -SQRT(3.0_dp) / 6.0_dp
-    gxi(1, 3) = -SQRT(6.0_dp) / 12.0_dp
-    gxi(2, 1) = 0.0_dp
-    gxi(2, 2) = SQRT(3.0_dp) / 3.0_dp
-    gxi(2, 3) = -SQRT(6.0_dp) / 12.0_dp
-    gxi(3, 1) = 0.0_dp
-    gxi(3, 2) = 0.0_dp
-    gxi(3, 3) = SQRT(6.0_dp) / 4.0_dp
+    CALL dTetraNodalPBasisAll(0.0_dp, 0.0_dp, 0.0_dp, gxi)
 
     beta = REAL(SB_OrthMapBeta(nu), dp)
     nV = SB_ORTH_VERTEX_POINTS + 4 * MAX(0, orderS - 1)
@@ -3497,32 +3468,15 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
   END FUNCTION SB_FracExp
 
 !------------------------------------------------------------------------------
-!> Maximum polynomial degree of the singular basis components for SB_Order.
-!------------------------------------------------------------------------------
-  INTEGER FUNCTION SB_PolyDegree() RESULT(deg)
-    deg = 2 * (SB_Order + 2)
-  END FUNCTION SB_PolyDegree
-
-!------------------------------------------------------------------------------
-!> Point count of the polynomial-class quadrature rule.
-!------------------------------------------------------------------------------
+!> Products have degree 2*(s+2). The tetrahedral Duffy map adds two powers.
   INTEGER FUNCTION SB_PolyQuadraturePointCount() RESULT(nPts)
-    INTEGER :: deg, n
-    deg = SB_PolyDegree()
-    SELECT CASE (deg)
-    CASE (:1)
-      nPts = 1
-    CASE (2)
-      nPts = 4
-    CASE (3)
-      nPts = 5
-    CASE (4)
+    SELECT CASE (SB_Order)
+    CASE (0)
       nPts = 11
-    CASE (5, 6)
+    CASE (1)
       nPts = 24
     CASE DEFAULT
-      n = (deg + 4) / 2
-      nPts = n * n * n
+      nPts = (SB_Order + 4)**3
     END SELECT
   END FUNCTION SB_PolyQuadraturePointCount
 
@@ -3533,24 +3487,9 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     REAL(dp), ALLOCATABLE, INTENT(OUT) :: xi(:,:), weights(:)
     INTEGER, INTENT(OUT) :: nPts
     TYPE(GaussIntegrationPoints_t) :: IP
-    INTEGER :: i, deg, n, ntab
+    INTEGER :: i, ntab
 
-    deg = SB_PolyDegree()
-    SELECT CASE (deg)
-    CASE (:1)
-      ntab = 1
-    CASE (2)
-      ntab = 4
-    CASE (3)
-      ntab = 5
-    CASE (4)
-      ntab = 11
-    CASE (5, 6)
-      ntab = 24
-    CASE DEFAULT
-      n = (deg + 4) / 2
-      ntab = n * n * n
-    END SELECT
+    ntab = SB_PolyQuadraturePointCount()
     IP = GaussPointsTetra(ntab)
     nPts = IP % n
     ALLOCATE(xi(0:3, nPts), weights(nPts))

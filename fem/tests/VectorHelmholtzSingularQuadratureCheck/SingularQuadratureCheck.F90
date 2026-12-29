@@ -187,7 +187,7 @@ CONTAINS
   ! Exact polynomial moment on the reference tetrahedron:
   ! integral lambda0 lambda1^2 lambda2 lambda3 dV = 2! / 8!.
   REAL(KIND=dp) FUNCTION CheckPolyQuadrature()
-    INTEGER :: vertIds(1), edgeA(1), edgeB(1), ipt, nPts, q, orderS
+    INTEGER :: vertIds(1), edgeA(1), edgeB(1), ipt, nPts, orderS
     REAL(KIND=dp), ALLOCATABLE :: xi(:,:), wt(:)
     REAL(KIND=dp) :: x0, x1, x2, x3, total, exact, err
 
@@ -195,12 +195,7 @@ CONTAINS
     edgeA(1) = 0; edgeB(1) = 0
     exact = 2.0_dp / 40320.0_dp
     err = 0.0_dp
-    DO q = 1, 2
-      IF (q == 1) THEN
-        orderS = 2
-      ELSE
-        orderS = 3
-      END IF
+    DO orderS = 1, 3
       CALL SB_SetFeatures(orderS, 2.0_dp / 3.0_dp, 0, vertIds, 0, edgeA, &
           edgeB)
       CALL SB_PolyQuadrature(xi, wt, nPts)
@@ -1003,6 +998,15 @@ CONTAINS
     faceIds = [101, 102, 103]
     CALL GetSingularFaceQuadrature(faceIds, 8, u, v, w, s, nPts, hasRule)
     IF (.NOT. hasRule .OR. nPts <= 0) CheckDuplicateFeatures = 1.0_dp
+
+    CALL SB_SetFeatures(1, 0.6_dp, 3, [108,101,104], 2, [108,103], [101,101], &
+        [0.7_dp,0.8_dp,0.9_dp], [0.75_dp,0.65_dp])
+    IF (SB_HasVertex(100) .OR. SB_HasVertex(103) .OR. SB_HasVertex(109) .OR. &
+        SB_HasEdge(101,107)) CheckDuplicateFeatures = 1.0_dp
+    IF (ABS(SB_VertexExponent(104) - 0.9_dp) > 1.0e-12_dp .OR. &
+        ABS(SB_EdgeExponent(101,108) - 0.75_dp) > 1.0e-12_dp .OR. &
+        ABS(SB_EdgeExponent(108,101) - 0.75_dp) > 1.0e-12_dp) &
+        CheckDuplicateFeatures = 1.0_dp
   END FUNCTION CheckDuplicateFeatures
 
   ! Simulate two sequential solver lifetimes in one process: clearing the
