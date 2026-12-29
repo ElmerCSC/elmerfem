@@ -30,6 +30,9 @@
    USE ElementUtils, ONLY : SetParentBasis
    USE ElementDescription
    USE SParIterComm
+   USE Integration, ONLY : GaussIntegrationPoints_t
+   USE, INTRINSIC :: iso_fortran_env, ONLY : int64
+   USE SingularEdgeBasis, ONLY : SB_PhiIsActiveFor, SB_IsActiveFor
 
    IMPLICIT NONE
 
@@ -37,6 +40,65 @@
 
  CONTAINS
 
+!------------------------------------------------------------------------------
+!> Extract the polynomial face basis columns from a boundary face basis array
+!> that may have singular trace DOFs interleaved after each entity's standard
+!> DOFs. Port mode integrals are defined with the polynomial face basis:
+!> EMPortSolver eigenvectors carry only the standard quadratic edge/face DOFs
+!> (6 edge + 2 face rows), so the compact WStd rows align with their coefficient
+!> ordering and the remaining rows are zero. Singular primary DOFs still enter
+!> the port coupling through the full WBasis loop in the caller.
+!------------------------------------------------------------------------------
+   SUBROUTINE ExtractStandardFaceBasis(Element, Mesh, WBasisIn, WStd)
+     TYPE(Element_t), POINTER :: Element
+     TYPE(Mesh_t), INTENT(IN), TARGET :: Mesh
+     REAL(KIND=dp), INTENT(IN) :: WBasisIn(:,:)
+     REAL(KIND=dp), INTENT(OUT) :: WStd(:,:)
+     INTEGER :: e, j, pos, k, nExtra
+     WStd = 0.0_dp
+     pos = 0; k = 0
+     DO e = 1, 3
+       DO j = 1, 2
+         pos = pos + 1; k = k + 1
+         WStd(k,1:3) = WBasisIn(pos,1:3)
+       END DO
+       nExtra = 0
+       IF (ASSOCIATED(Element % EdgeIndexes)) &
+           nExtra = MAX(0, Mesh % Edges(Element % EdgeIndexes(e)) % SBDOFs)
+       pos = pos + nExtra
+     END DO
+     DO j = 1, 2
+       pos = pos + 1; k = k + 1
+       WStd(k,1:3) = WBasisIn(pos,1:3)
+     END DO
+   END SUBROUTINE ExtractStandardFaceBasis
+
+!------------------------------------------------------------------------------
+   INTEGER FUNCTION PhiLocalDOFCount(Element, Mesh, Solver) RESULT(n)
+!------------------------------------------------------------------------------
+     IMPLICIT NONE
+     TYPE(Element_t), POINTER :: Element
+     TYPE(Mesh_t), POINTER :: Mesh
+     TYPE(Solver_t), POINTER :: Solver
+     INTEGER :: j
+!------------------------------------------------------------------------------
+     n = 0
+     IF (.NOT. ASSOCIATED(Element) .OR. .NOT. ASSOCIATED(Mesh) .OR. &
+         .NOT. ASSOCIATED(Solver)) RETURN
+     IF (Element % TYPE % ElementCode /= 504) RETURN
+     IF (.NOT. SB_PhiIsActiveFor(Solver % SolverId)) RETURN
+     IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+       DO j = 1, MIN(Element % TYPE % NumberOfEdges, SIZE(Element % EdgeIndexes))
+         n = n + Mesh % Edges(Element % EdgeIndexes(j)) % SBPhiDOFs
+       END DO
+     END IF
+     IF (ASSOCIATED(Element % FaceIndexes)) THEN
+       DO j = 1, MIN(Element % TYPE % NumberOfFaces, SIZE(Element % FaceIndexes))
+         n = n + Mesh % Faces(Element % FaceIndexes(j)) % SBPhiDOFs
+       END DO
+     END IF
+     n = n + Element % SBPhiDOFs
+   END FUNCTION PhiLocalDOFCount
 
 !------------------------------------------------------------------------------
    FUNCTION ComplexCrossProduct(v1,v2) RESULT(v3)
@@ -482,6 +544,9 @@
 
          m = mGetElementDOFs( DofInds, Element, USolver = EigenSolver )
          nd = m - np
+         IF (SB_IsActiveFor(Solver % SolverId) .AND. nd > 8) CALL Fatal(Caller, &
+             'Eigenmode port with singular primary basis expects at most 8 '// &
+             'standard face basis rows')
 
          Re_eigenf(1:m) = REAL( EigenVar % EigenVectors(EigenInd,EigenVar % Perm(DofInds(1:m))) )
          Im_eigenf(1:m) = AIMAG( EigenVar % EigenVectors(EigenInd,EigenVar % Perm(DofInds(1:m))) )
@@ -587,6 +652,5 @@
 
    END SUBROUTINE ElectricPortModel
 
-
- END MODULE VectorHelmholtzUtils
+END MODULE VectorHelmholtzUtils
 

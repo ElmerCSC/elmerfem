@@ -348,6 +348,7 @@ CONTAINS
 !------------------------------------------------------------------------------
      USE PElementMaps
      USE SParIterGlobals
+     USE SingularEdgeBasis, ONLY: SB_IsActiveFor, SB_PhiIsActiveFor
      TYPE(Model_t)  :: Model
      TYPE(Mesh_t)   :: Mesh
      TYPE(Solver_t), TARGET :: Solver
@@ -355,8 +356,9 @@ CONTAINS
      CHARACTER(LEN=*) :: Equation
      LOGICAL, OPTIONAL :: DGSolver, GlobalBubbles, BCMode
 !------------------------------------------------------------------------------
-     INTEGER i,j,l,t,n,m,e,k,k1, MaxNDOFs, MaxEDOFs, MaxFDOFs, BDOFs, ndofs, el_id
-     INTEGER :: NodalIndexOffset, EdgeIndexOffset, FaceIndexOffset, Indexes(128)
+     INTEGER i,j,l,t,n,m,e,k,k1, MaxNDOFs, MaxEDOFs, MaxFDOFs, MaxBubDOFs, BDOFs, ndofs, el_id
+     INTEGER :: NodalIndexOffset, EdgeIndexOffset, FaceIndexOffset, Indexes(1024)
+     INTEGER :: PhiEdgeOffset, PhiFaceOffset, PhiBubbleOffset
      INTEGER, POINTER :: Def_Dofs(:)
      INTEGER, ALLOCATABLE :: EdgeDOFs(:), FaceDOFs(:)
      LOGICAL :: FoundDG, DG, DB, GB, Bubbles, Found, Radiation, Parallel, DoBC
@@ -367,10 +369,22 @@ CONTAINS
      k = 0
      MaxEDOFs = Mesh % MaxEdgeDOFs
      MaxFDOFs = Mesh % MaxFaceDOFs
+     MaxBubDOFs = Mesh % MaxBDOFs
+     IF (SB_IsActiveFor(Solver % SolverId)) THEN
+       MaxEDOFs = Mesh % MaxSBEdgeDOFs
+       MaxFDOFs = Mesh % MaxSBFaceDOFs
+       MaxBubDOFs = Mesh % MaxSBBubbleDOFs
+     END IF
      MaxNDOFs = Mesh % MaxNDOFs
      NodalIndexOffset = MaxNDOFs * Mesh % NumberOfNodes
      EdgeIndexOffset  = MaxEDOFs * Mesh % NumberOfEdges
      FaceIndexOffset  = MaxFDOFs * Mesh % NumberOfFaces
+     PhiEdgeOffset = NodalIndexOffset + EdgeIndexOffset + FaceIndexOffset + &
+         MaxBubDOFs * Mesh % NumberOfBulkElements
+     PhiFaceOffset = PhiEdgeOffset + &
+         Mesh % MaxPhiEdgeDOFs * Mesh % NumberOfEdges
+     PhiBubbleOffset = PhiFaceOffset + &
+         Mesh % MaxPhiFaceDOFs * Mesh % NumberOfFaces
 
      GB = .FALSE.
      IF ( PRESENT(GlobalBubbles) ) GB=GlobalBubbles
@@ -659,7 +673,9 @@ CONTAINS
              IF(Element % Type % ElementCode==Edge % Type % ElementCode.AND..NOT.GB) CYCLE
 
              ndofs = 0
-             IF ( Def_Dofs(2) >= 0) THEN
+             IF (SB_IsActiveFor(Solver % SolverId) .AND. el_id == 5) THEN
+               ndofs = 2 + Edge % SBDOFs
+             ELSE IF ( Def_Dofs(2) >= 0) THEN
                ndofs = Def_Dofs(2)
              ELSE IF (Def_Dofs(6)>1) THEN
                ndofs = EdgeDOFs(Element % EdgeIndexes(i))
@@ -700,7 +716,9 @@ CONTAINS
              END IF
 
              ndofs = 0
-             IF (l > 0) THEN
+             IF (SB_IsActiveFor(Solver % SolverId) .AND. el_id == 5) THEN
+               ndofs = 2 + Face % SBDOFs
+             ELSE IF (l > 0) THEN
                ndofs = l
              ELSE IF (Def_Dofs(6)>1) THEN
                ndofs = FaceDOFs(Element % FaceIndexes(i))
@@ -717,11 +735,15 @@ CONTAINS
           END DO
        END IF
 
-       IF ( GB .AND. ASSOCIATED(Element % BubbleIndexes) ) THEN
+       IF ( GB .AND. &
+            (ASSOCIATED(Element % BubbleIndexes) .OR. &
+            (SB_IsActiveFor(Solver % SolverId) .AND. el_id == 5)) ) THEN
          ndofs = 0
          BDOFs = Def_Dofs(5)
          j = Def_Dofs(6)
-         IF (BDOFs >= 0 .OR. j >= 1) THEN
+         IF (SB_IsActiveFor(Solver % SolverId) .AND. el_id == 5) THEN
+           ndofs = Element % SBDOFs
+         ELSE IF (BDOFs >= 0 .OR. j >= 1) THEN
            ! Apparently an "Element" command has been given so we use
            ! the given definition
            IF (j > 1) ndofs = GetBubbleDOFs(Element, j)
@@ -738,13 +760,55 @@ CONTAINS
          END IF
 
          DO i=1,ndofs
-            j = NodalIndexOffset + EdgeIndexOffset + &
-                 FaceIndexOffset + Element % BubbleIndexes(i)
+            IF (SB_IsActiveFor(Solver % SolverId) .AND. el_id == 5) THEN
+              j = NodalIndexOffset + EdgeIndexOffset + FaceIndexOffset + &
+                   MaxBubDOFs * (Element % ElementIndex - 1) + i
+            ELSE
+              j = NodalIndexOffset + EdgeIndexOffset + &
+                   FaceIndexOffset + Element % BubbleIndexes(i)
+            END IF
             IF ( Perm(j) == 0 ) THEN
                k = k + 1
                Perm(j) =  k
             END IF
          END DO
+       END IF
+
+       IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. el_id == 5) THEN
+          IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+             DO i=1,Element % TYPE % NumberOfEdges
+                Edge => Mesh % Edges(Element % EdgeIndexes(i))
+                DO e=1,Edge % SBPhiDOFs
+                   j = PhiEdgeOffset + Mesh % MaxPhiEdgeDOFs * &
+                       (Element % EdgeIndexes(i)-1) + e
+                   IF (Perm(j) == 0) THEN
+                      k = k + 1
+                      Perm(j) = k
+                   END IF
+                END DO
+             END DO
+          END IF
+          IF (ASSOCIATED(Element % FaceIndexes)) THEN
+             DO i=1,Element % TYPE % NumberOfFaces
+                Face => Mesh % Faces(Element % FaceIndexes(i))
+                DO e=1,Face % SBPhiDOFs
+                   j = PhiFaceOffset + Mesh % MaxPhiFaceDOFs * &
+                       (Element % FaceIndexes(i)-1) + e
+                   IF (Perm(j) == 0) THEN
+                      k = k + 1
+                      Perm(j) = k
+                   END IF
+                END DO
+             END DO
+          END IF
+          DO e=1,Element % SBPhiDOFs
+             j = PhiBubbleOffset + Mesh % MaxPhiBubbleDOFs * &
+                 (Element % ElementIndex-1) + e
+             IF (Perm(j) == 0) THEN
+                k = k + 1
+                Perm(j) = k
+             END IF
+          END DO
        END IF
 
        t = t + 1
@@ -1648,6 +1712,7 @@ CONTAINS
            DoInterp ) RESULT(Var)
 !------------------------------------------------------------------------------
       USE MeshInterpolationInterface, ONLY : InterpolateMeshToMesh
+      USE SingularEdgeBasis, ONLY : SB_IsActiveFor, SB_PhiIsActiveFor
       TYPE(Variable_t), POINTER :: Variables
       CHARACTER(LEN=*) :: Name
       LOGICAL, OPTIONAL :: ThisOnly
@@ -1786,11 +1851,39 @@ CONTAINS
 
 
          DOFs = Mesh % NumberOfNodes
-         DOFs = DOFs + Mesh % NumberOfEdges * Mesh % MaxEdgeDOFs
-         DOFs = DOFs + Mesh % NumberOfFaces * Mesh % MaxFaceDOFs
-         IF ( GlobalBubbles ) THEN
-            DOFs = DOFs + CurrentModel % Mesh % MaxBDOFs * &
-                CurrentModel % Mesh % NumberOfBulkElements
+         IF (ASSOCIATED(PVar % Solver)) THEN
+           IF (SB_IsActiveFor(PVar % Solver % SolverId)) THEN
+             DOFs = DOFs + Mesh % NumberOfEdges * Mesh % MaxSBEdgeDOFs
+             DOFs = DOFs + Mesh % NumberOfFaces * Mesh % MaxSBFaceDOFs
+             IF ( GlobalBubbles ) THEN
+                DOFs = DOFs + CurrentModel % Mesh % MaxSBBubbleDOFs * &
+                    CurrentModel % Mesh % NumberOfBulkElements
+             END IF
+           ELSE
+             DOFs = DOFs + Mesh % NumberOfEdges * Mesh % MaxEdgeDOFs
+             DOFs = DOFs + Mesh % NumberOfFaces * Mesh % MaxFaceDOFs
+             IF ( GlobalBubbles ) THEN
+                DOFs = DOFs + CurrentModel % Mesh % MaxBDOFs * &
+                    CurrentModel % Mesh % NumberOfBulkElements
+             END IF
+           END IF
+         ELSE
+           DOFs = DOFs + Mesh % NumberOfEdges * Mesh % MaxEdgeDOFs
+           DOFs = DOFs + Mesh % NumberOfFaces * Mesh % MaxFaceDOFs
+           IF ( GlobalBubbles ) THEN
+              DOFs = DOFs + CurrentModel % Mesh % MaxBDOFs * &
+                  CurrentModel % Mesh % NumberOfBulkElements
+           END IF
+         END IF
+         IF (ASSOCIATED(PVar % Solver)) THEN
+           IF (SB_PhiIsActiveFor(PVar % Solver % SolverId)) THEN
+             DOFs = DOFs + CurrentModel % Mesh % MaxPhiEdgeDOFs * &
+                 CurrentModel % Mesh % NumberOfEdges
+             DOFs = DOFs + CurrentModel % Mesh % MaxPhiFaceDOFs * &
+                 CurrentModel % Mesh % NumberOfFaces
+             DOFs = DOFs + CurrentModel % Mesh % MaxPhiBubbleDOFs * &
+                 CurrentModel % Mesh % NumberOfBulkElements
+           END IF
          END IF
 
          ALLOCATE( Var )

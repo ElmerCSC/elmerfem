@@ -1,0 +1,5 @@
+# Explicit exponents take precedence over defaults in either order.
+V 1
+V 1 0.5
+E 1 8 0.6666666666666666
+E 8 1

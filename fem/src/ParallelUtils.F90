@@ -519,6 +519,7 @@ CONTAINS
 !-------------------------------------------------------------------------------
     SUBROUTINE MatrixParallelInfoDefault( Solver, Matrix, Perm, DOFs )
 !-------------------------------------------------------------------------------
+      USE SingularEdgeBasis, ONLY : SB_IsActiveFor, SB_PhiIsActiveFor
       TYPE(Solver_t), TARGET :: Solver
       TYPE(Matrix_t), POINTER :: Matrix
       INTEGER, POINTER :: Perm(:)
@@ -529,7 +530,10 @@ CONTAINS
       INTEGER :: i, j, k, l, m, n, bdofs
       INTEGER :: maxnode, maxedge, maxface, fdofs, maxfdofs, &
                  edofs, maxedofs, maxbdofs, l_beg, g_beg, &
-                 ndofs, maxndofs, p
+                 ndofs, maxndofs, p, BubStride, nDofCount
+      INTEGER :: maxelem, maxphiedge, maxphiface, maxphibubble
+      INTEGER :: l_beg_phi, l_beg_phi_face, l_beg_phi_bubble
+      INTEGER :: g_beg_phi, g_beg_phi_face, g_beg_phi_bubble
       LOGICAL :: Found
 
       Mesh => Solver % Mesh
@@ -597,6 +601,7 @@ CONTAINS
 
         n = Mesh % NumberOfEdges
         edofs = Mesh % MaxEdgeDOFS
+        IF (SB_IsActiveFor(Solver % SolverId)) edofs = Mesh % MaxSBEdgeDOFs
         maxedofs = ParallelReduction(edofs,2)
 
         maxedge = 0
@@ -607,7 +612,9 @@ CONTAINS
 
         DO i=1,n
           Element => Mesh % Edges(i)
-          DO j=1,Element % BDOFs
+          nDofCount = Element % BDOFs
+          IF (SB_IsActiveFor(Solver % SolverId)) nDofCount = 2 + Element % SBDOFs
+          DO j=1,nDofCount
             DO m=1,DOFs
               l = DOFs*(l_beg + edofs*(i-1)+j-1)+m
               l = Matrix % Perm(l)
@@ -629,11 +636,12 @@ CONTAINS
       IF ( ASSOCIATED(Mesh % Faces) ) THEN
         g_beg = maxnode + maxedofs*maxedge
         l_beg = ndofs*Mesh % NumberOfNodes + &
-                Mesh % NumberOfEdges*Mesh % MaxEdgeDOFs
+                Mesh % NumberOfEdges*edofs
 
         n = Mesh % NumberOfFaces
 
         fdofs = Mesh % MaxFaceDOFS
+        IF (SB_IsActiveFor(Solver % SolverId)) fdofs = Mesh % MaxSBFaceDOFs
         maxfdofs = ParallelReduction(fdofs,2)
 
         maxface = 0
@@ -644,7 +652,9 @@ CONTAINS
 
         DO i=1,n
           Element => Mesh % Faces(i)
-          DO j=1,Element % BDOFs
+          nDofCount = Element % BDOFs
+          IF (SB_IsActiveFor(Solver % SolverId)) nDofCount = 2 + Element % SBDOFs
+          DO j=1,nDofCount
             DO m=1,DOFs
               l = Matrix % Perm(DOFs*(l_beg + fdofs*(i-1)+j-1)+m)
               IF(l==0) CYCLE
@@ -662,16 +672,36 @@ CONTAINS
         END DO
       END IF
 
-      IF ( Solver % GlobalBubbles ) THEN
-        l_beg = ndofs*Mesh % NumberOfNodes + &
-                Mesh % NumberOfEdges*Mesh % MaxEdgeDOFs + &
-                Mesh % NumberOfFaces*Mesh % MaxFaceDOFs
+      l_beg = ndofs*Mesh % NumberOfNodes + &
+              Mesh % NumberOfEdges*edofs + &
+              Mesh % NumberOfFaces*fdofs
+      g_beg = Maxnode +  maxedge*maxedofs + maxface*maxfdofs
+      BubStride = 0
+      maxbdofs = 0
 
-        g_beg = Maxnode +  maxedge*maxedofs + maxface*maxfdofs
-        maxbdofs = ParallelReduction(Mesh % MaxBDOFs,2)
+      IF ( Solver % GlobalBubbles ) THEN
+        BubStride = Mesh % MaxBDOFs
+        IF (SB_IsActiveFor(Solver % SolverId)) BubStride = Mesh % MaxSBBubbleDOFs
+        maxbdofs = ParallelReduction(BubStride,2)
 
         DO i=1,Mesh % NumberOfBulkElements
           Element=>Mesh % Elements(i)
+
+          IF ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) THEN
+            DO l=1,Element % SBDOFs
+              DO j=1,DOFs
+                k = Matrix % Perm(DOFs*(l_beg + BubStride * &
+                    (Element % ElementIndex-1) + l-1)+j)
+                IF(k==0) CYCLE
+                Matrix % ParallelInfo % GlobalDOFs(k) = &
+                  DOFs*(g_beg+maxbdofs*(Element % GElementIndex-1)+l-1)+j
+                Matrix % ParallelInfo % GInterface(k) = .FALSE.
+                ALLOCATE(Matrix % ParallelInfo % NeighbourList(k) % Neighbours(1))
+                Matrix % ParallelInfo % NeighbourList(k) % Neighbours=ParEnv % MyPE
+              END DO
+            END DO
+            CYCLE
+          END IF
 
           j = Element % Type % ElementCode/100
           bdofs = Solver % Def_Dofs(j, Element % Bodyid, 5)
@@ -687,6 +717,87 @@ CONTAINS
               Matrix % ParallelInfo % GInterface(k) = .FALSE.
               ALLOCATE(Matrix % ParallelInfo % NeighbourList(k) % Neighbours(1))
               Matrix % ParallelInfo % NeighbourList(k) % Neighbours=ParEnv % MyPE
+            END DO
+          END DO
+        END DO
+      END IF
+
+      IF (SB_PhiIsActiveFor(Solver % SolverId)) THEN
+        l_beg_phi = l_beg + BubStride * Mesh % NumberOfBulkElements
+        maxelem = 0
+        DO i=1,Mesh % NumberOfBulkElements
+          maxelem = MAX(maxelem, Mesh % Elements(i) % GElementIndex)
+        END DO
+        maxelem = ParallelReduction(maxelem, 2)
+        g_beg_phi = g_beg + maxbdofs * maxelem
+        maxphiedge = ParallelReduction(Mesh % MaxPhiEdgeDOFs, 2)
+        maxphiface = ParallelReduction(Mesh % MaxPhiFaceDOFs, 2)
+        maxphibubble = ParallelReduction(Mesh % MaxPhiBubbleDOFs, 2)
+
+        IF (ASSOCIATED(Mesh % Edges)) THEN
+          DO i=1,Mesh % NumberOfEdges
+            Element => Mesh % Edges(i)
+            DO j=1,Element % SBPhiDOFs
+              DO m=1,DOFs
+                k = Matrix % Perm(DOFs*(l_beg_phi + Mesh % MaxPhiEdgeDOFs * &
+                    (i-1) + j-1) + m)
+                IF (k == 0) CYCLE
+                Matrix % ParallelInfo % GlobalDOFs(k) = &
+                    DOFs*(g_beg_phi + maxphiedge * &
+                    (Element % GElementIndex-1) + j-1) + m
+                Matrix % ParallelInfo % GInterface(k) = &
+                    Mesh % ParallelInfo % EdgeInterface(i)
+                ALLOCATE(Matrix % ParallelInfo % NeighbourList(k) % Neighbours(SIZE( &
+                    Mesh % ParallelInfo % EdgeNeighbourList(i) % Neighbours)))
+                Matrix % ParallelInfo % NeighbourList(k) % Neighbours = &
+                    Mesh % ParallelInfo % EdgeNeighbourList(i) % Neighbours
+              END DO
+            END DO
+          END DO
+        END IF
+
+        l_beg_phi_face = l_beg_phi + &
+            Mesh % MaxPhiEdgeDOFs * Mesh % NumberOfEdges
+        g_beg_phi_face = g_beg_phi + maxphiedge * maxedge
+        IF (ASSOCIATED(Mesh % Faces)) THEN
+          DO i=1,Mesh % NumberOfFaces
+            Element => Mesh % Faces(i)
+            DO j=1,Element % SBPhiDOFs
+              DO m=1,DOFs
+                k = Matrix % Perm(DOFs*(l_beg_phi_face + Mesh % MaxPhiFaceDOFs * &
+                    (i-1) + j-1) + m)
+                IF (k == 0) CYCLE
+                Matrix % ParallelInfo % GlobalDOFs(k) = &
+                    DOFs*(g_beg_phi_face + maxphiface * &
+                    (Element % GElementIndex-1) + j-1) + m
+                Matrix % ParallelInfo % GInterface(k) = &
+                    Mesh % ParallelInfo % FaceInterface(i)
+                ALLOCATE(Matrix % ParallelInfo % NeighbourList(k) % Neighbours(SIZE( &
+                    Mesh % ParallelInfo % FaceNeighbourList(i) % Neighbours)))
+                Matrix % ParallelInfo % NeighbourList(k) % Neighbours = &
+                    Mesh % ParallelInfo % FaceNeighbourList(i) % Neighbours
+              END DO
+            END DO
+          END DO
+        END IF
+
+        l_beg_phi_bubble = l_beg_phi_face + &
+            Mesh % MaxPhiFaceDOFs * Mesh % NumberOfFaces
+        g_beg_phi_bubble = g_beg_phi_face + maxphiface * maxface
+        DO i=1,Mesh % NumberOfBulkElements
+          Element => Mesh % Elements(i)
+          IF (Element % TYPE % ElementCode /= 504) CYCLE
+          DO l=1,Element % SBPhiDOFs
+            DO m=1,DOFs
+              k = Matrix % Perm(DOFs*(l_beg_phi_bubble + &
+                  Mesh % MaxPhiBubbleDOFs * (Element % ElementIndex-1) + l-1) + m)
+              IF (k == 0) CYCLE
+              Matrix % ParallelInfo % GlobalDOFs(k) = &
+                  DOFs*(g_beg_phi_bubble + maxphibubble * &
+                  (Element % GElementIndex-1) + l-1) + m
+              Matrix % ParallelInfo % GInterface(k) = .FALSE.
+              ALLOCATE(Matrix % ParallelInfo % NeighbourList(k) % Neighbours(1))
+              Matrix % ParallelInfo % NeighbourList(k) % Neighbours = ParEnv % MyPE
             END DO
           END DO
         END DO

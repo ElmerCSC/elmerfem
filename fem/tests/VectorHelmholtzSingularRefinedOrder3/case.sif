@@ -1,0 +1,69 @@
+! Critical singular vertex on a refined tetrahedral cube in a cavity.
+! The first positive eigenvalue should approach 2*pi^2 = 19.7392088
+! independently of the singular basis order.
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "cube"
+End
+Simulation
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Max Output Level = 6
+End
+Constants
+  Permittivity of Vacuum = 1.0
+  Permeability of Vacuum = 1.0
+End
+Body 1
+  Equation = 1
+  Material = 1
+End
+Material 1
+  Relative Permittivity = 1.0
+  Relative Reluctivity = 1.0
+End
+Equation 1
+  Active Solvers(2) = 1 2
+End
+Solver 1
+  Equation = "VectorHelmholtz"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = Logical True
+  Quadratic Approximation = Logical True
+  Eigen Analysis = Logical True
+  Eigen System Values = 2
+  Eigen System Convergence Tolerance = Real 1.0e-10
+  Eigen System Select = smallest magnitude
+  Eigen System Sorting = smallest real part
+  Eigen System Shift = Real 5.0
+  Eigen System Compute Residuals = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Linear System Preconditioning = None
+  Linear System Abort Not Converged = False
+  Singular Edge Basis Order = 3
+  Singularity Exponent = Real 0.6666666666666666
+  Singular Features File = "singular_features.txt"
+End
+Solver 2
+  Equation = "SaveScalars"
+  Procedure = "SaveData" "SaveScalars"
+  Save EigenValues = True
+  Show Norm Index = 1
+End
+
+
+Solver 2 :: Reference Norm = 1.9739208802E+01
+Solver 2 :: Reference Norm Tolerance = 5.0E-3
+
+Boundary Condition 1
+  Name = "Sides"
+  Target Boundaries(1) = 1
+  E re {e} = Real 0.0
+  E im {e} = Real 0.0
+  E re {n} = Real 0.0
+  E im {n} = Real 0.0
+End

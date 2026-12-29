@@ -3417,6 +3417,7 @@ CONTAINS
   SUBROUTINE SetConstraintModesBoundaries( Model, Solver, A, b, &
       Name, NDOFs, Perm )
     !------------------------------------------------------------------------------
+    USE SingularEdgeBasis, ONLY : SB_PhiIsActiveFor, SB_IsActiveFor
     TYPE(Model_t) :: Model              !< current model structure
     TYPE(Solver_t), TARGET :: Solver    !< current solver structure
     TYPE(Matrix_t), TARGET :: A         !< global matrix
@@ -3635,6 +3636,73 @@ CONTAINS
 
       ! This is used in standard setting of Dirichlet BCs
       nb = mGetElementDOFs( Indexes, Element, Solver )
+
+      ! Singular potential trace columns on a constraint-mode boundary stay
+      ! homogeneous (zero) for every mode; only the nodal part sets the
+      ! electrode potential.
+      IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. &
+          Element % TYPE % ElementCode == 303 .AND. &
+          ASSOCIATED(Element % FaceIndexes)) THEN
+        BLOCK
+          INTEGER :: iFaceIdx, iSlot, iEdge, iEdgeIdx, iMaxE, iMaxF, &
+              iMaxB, iPhiE, iPhiF, iN, iK, l3
+          TYPE(Element_t), POINTER :: FaceP, EdgeP
+          IF (SIZE(Element % FaceIndexes) >= 1) THEN
+            iFaceIdx = Element % FaceIndexes(1)
+          ELSE
+            iFaceIdx = 0
+          END IF
+          IF (iFaceIdx > 0) THEN
+            IF (ASSOCIATED(Mesh % Faces)) THEN
+              IF (iFaceIdx > SIZE(Mesh % Faces)) iFaceIdx = 0
+            ELSE
+              iFaceIdx = 0
+            END IF
+          END IF
+          IF (iFaceIdx > 0) THEN
+            iMaxE = Mesh % MaxEdgeDOFs
+            iMaxF = Mesh % MaxFaceDOFs
+            iMaxB = Mesh % MaxBDOFs
+            IF (SB_IsActiveFor(Solver % SolverId)) THEN
+              iMaxE = Mesh % MaxSBEdgeDOFs
+              iMaxF = Mesh % MaxSBFaceDOFs
+              iMaxB = Mesh % MaxSBBubbleDOFs
+            END IF
+            iPhiE = Mesh % MaxNDOFs * Mesh % NumberOfNodes + &
+                iMaxE * Mesh % NumberOfEdges + &
+                iMaxF * Mesh % NumberOfFaces + &
+                iMaxB * Mesh % NumberOfBulkElements
+            iPhiF = iPhiE + Mesh % MaxPhiEdgeDOFs * Mesh % NumberOfEdges
+            FaceP => Mesh % Faces(iFaceIdx)
+            DO iSlot = 1, FaceP % SBPhiDOFs
+              iN = iPhiF + Mesh % MaxPhiFaceDOFs * (iFaceIdx - 1) + iSlot
+              IF (iN < 1 .OR. iN > SIZE(Perm)) CYCLE
+              IF (Perm(iN) <= 0) CYCLE
+              DO iK = 1, NDOFs
+                l2 = NDOFs * (Perm(iN) - 1) + iK
+                Var % ConstraintModesIndeces(l2) = -1
+              END DO
+            END DO
+            IF (ASSOCIATED(FaceP % EdgeIndexes)) THEN
+              DO iEdge = 1, FaceP % TYPE % NumberOfEdges
+                iEdgeIdx = FaceP % EdgeIndexes(iEdge)
+                IF (iEdgeIdx <= 0) CYCLE
+                EdgeP => Mesh % Edges(iEdgeIdx)
+                DO iSlot = 1, EdgeP % SBPhiDOFs
+                  iN = iPhiE + Mesh % MaxPhiEdgeDOFs * &
+                      (iEdgeIdx - 1) + iSlot
+                  IF (iN < 1 .OR. iN > SIZE(Perm)) CYCLE
+                  IF (Perm(iN) <= 0) CYCLE
+                  DO iK = 1, NDOFs
+                    l3 = NDOFs * (Perm(iN) - 1) + iK
+                    Var % ConstraintModesIndeces(l3) = -1
+                  END DO
+                END DO
+              END DO
+            END IF
+          END IF
+        END BLOCK
+      END IF
 
       IF( RhsMode ) THEN
         BLOCK

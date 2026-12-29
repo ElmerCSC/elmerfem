@@ -1173,6 +1173,7 @@ CONTAINS
   SUBROUTINE AddEquationBasics( Solver, Name, Transient )
 !------------------------------------------------------------------------------
     USE CoordinateSystems
+    USE SingularEdgeBasis, ONLY : SB_ActivateSolver, SB_IsActiveFor, SB_PhiIsActiveFor
     TYPE(Solver_t) :: Solver
     LOGICAL :: Transient
     CHARACTER(LEN=*) :: Name
@@ -1389,6 +1390,7 @@ CONTAINS
             Solver % dt, Transient )
       END IF
     END IF
+    CALL SB_ActivateSolver(Solver % SolverId, Solver % Mesh)
 
     Solver % SolverMode = SOLVER_MODE_DEFAULT
     IF( ListGetLogical( SolverParams, 'Auxiliary Solver', Found ) ) &
@@ -1689,6 +1691,12 @@ CONTAINS
             MaxFDOFs  = MAX( MaxFDOFs,  CurrentElement % BDOFs )
           END DO
 
+          IF (SB_IsActiveFor(Solver % SolverId)) THEN
+            MaxBDOFs = MAX(MaxBDOFs, Solver % Mesh % MaxSBBubbleDOFs)
+            MaxEDOFs = MAX(MaxEDOFs, Solver % Mesh % MaxSBEdgeDOFs)
+            MaxFDOFs = MAX(MaxFDOFs, Solver % Mesh % MaxSBFaceDOFs)
+          END IF
+
           GlobalBubbles = SetGlobalBubblesFlag( Solver )
 
           Ndeg = Ndeg + MaxDOFsPerNode * Solver % Mesh % NumberOfNodes
@@ -1707,6 +1715,14 @@ CONTAINS
 
           IF ( MaxEDOFs > 0 ) Ndeg = Ndeg + MaxEDOFs * Solver % Mesh % NumberOFEdges
           IF ( MaxFDOFs > 0 ) Ndeg = Ndeg + MaxFDOFs * Solver % Mesh % NumberOFFaces
+          IF (SB_PhiIsActiveFor(Solver % SolverId)) THEN
+            Ndeg = Ndeg + Solver % Mesh % MaxPhiEdgeDOFs * &
+                Solver % Mesh % NumberOfEdges
+            Ndeg = Ndeg + Solver % Mesh % MaxPhiFaceDOFs * &
+                Solver % Mesh % NumberOfFaces
+            Ndeg = Ndeg + Solver % Mesh % MaxPhiBubbleDOFs * &
+                Solver % Mesh % NumberOfBulkElements
+          END IF
 
           DG = ListGetLogical( SolverParams, 'Discontinuous Galerkin', Found )
           IF( DG ) THEN
@@ -5352,6 +5368,7 @@ CONTAINS
 #if defined(ELMER_HAVE_MPI_MODULE)
      USE mpi
 #endif
+     USE SingularEdgeBasis, ONLY : SB_ActivateSolver
      TYPE(Model_t)  :: Model
      TYPE(Solver_t), TARGET :: Solver
      LOGICAL :: TransientSimulation
@@ -5381,6 +5398,9 @@ CONTAINS
      IF ( MeActive ) MeActive = (Solver % Matrix % NumberOfRows > 0)
 
      Parallel = Solver % Parallel
+     ! Per-solver singular state is needed before parallel matrix numbering and
+     ! other pre-solve setup, not only inside the solver callback.
+     CALL SB_ActivateSolver(Solver % SolverId, Solver % Mesh)
      !------------------------------------------------------------------------------
 
      IF( Solver % SplitFEM ) THEN

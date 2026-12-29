@@ -49,6 +49,7 @@
 !--------------------------------------------------------------------------------
 MODULE ElemInfo
    USE ElementBasis
+   USE GeneralUtils, ONLY : SortI
    USE ElementGeometry
    USE Messages
    USE Integration
@@ -58,6 +59,8 @@ MODULE ElemInfo
    USE PElementBase
    USE H1Basis
    USE Lists
+   USE, INTRINSIC :: iso_fortran_env, ONLY : int64
+   USE SingularEdgeBasis, ONLY : SingularDescriptor_t
 !$ USE omp_lib ! Include module conditionally (for omp_in_parallel below)
 
    IMPLICIT NONE
@@ -74,7 +77,7 @@ MODULE ElemInfo
              TriangleFaceDofsOrdering2, SquareFaceDofsOrdering, &
              ReorderingAndSignReversionsData, &
              EdgeWhitneyComponents2D, FaceWhitneyComponents2D, WeightedWhitneyForms, &
-             GetEdgeBasis, mGetElementDOFs, &
+             GetEdgeBasis, mGetElementDOFs, InitSingElemCache, &
              ElementMetric, ElementMetricVec, &
              GlobalFirstDerivativesInternal, GlobalFirstDerivatives, &
              GlobalSecondDerivatives
@@ -82,7 +85,76 @@ MODULE ElemInfo
    PUBLIC :: CheckMetric, ElementMetricQP
 #endif
 
+   TYPE :: SingElemCache_t
+      LOGICAL :: valid = .FALSE.
+      INTEGER :: gids(0:3) = -1
+      INTEGER :: version = -1, order = -1, nDesc = 0
+      INTEGER :: extra(10) = 0
+      TYPE(SingularDescriptor_t), ALLOCATABLE :: desc(:)
+      ! H1 (Phi) enrichment descriptors of the same element, keyed separately
+      ! so that a scalar and an H(curl) solver can share one thread cache.
+      LOGICAL :: phiValid = .FALSE.
+      INTEGER :: phiGids(0:3) = -1
+      INTEGER :: phiVersion = -1, phiOrder = -1, phiNDesc = 0
+      INTEGER :: phiECnt(0:5) = 0, phiFCnt(0:3) = 0, phiBCnt = 0
+      INTEGER :: phiEStart(0:5) = 0, phiFStart(0:3) = 0, phiBStart = 0
+      TYPE(SingularDescriptor_t), ALLOCATABLE :: phiDesc(:)
+   END TYPE SingElemCache_t
+   TYPE :: SingElemCacheSlot_t
+      TYPE(SingElemCache_t), POINTER :: c => NULL()
+   END TYPE SingElemCacheSlot_t
+   TYPE(SingElemCacheSlot_t), ALLOCATABLE, SAVE :: SingElemCache(:)
+   LOGICAL, SAVE :: SingElemCacheLocked = .FALSE.
+
 CONTAINS
+
+   SUBROUTINE InitSingElemCache()
+     INTEGER :: nthreads
+     !$OMP CRITICAL(sb_sing_elem_cache)
+     IF (.NOT. ALLOCATED(SingElemCache)) THEN
+       nthreads = 1
+       !$ nthreads = MAX(1, omp_get_max_threads())
+       ALLOCATE(SingElemCache(nthreads))
+     END IF
+     SingElemCacheLocked = .TRUE.
+     !$OMP END CRITICAL(sb_sing_elem_cache)
+   END SUBROUTINE InitSingElemCache
+
+   SUBROUTINE EnsureSingElemCache(tid, SCache)
+     INTEGER, INTENT(IN) :: tid
+     TYPE(SingElemCache_t), POINTER, INTENT(OUT) :: SCache
+     INTEGER :: nthreads, nold
+     TYPE(SingElemCacheSlot_t), ALLOCATABLE :: TmpCache(:)
+     IF (SingElemCacheLocked .AND. ALLOCATED(SingElemCache)) THEN
+       IF (tid <= SIZE(SingElemCache)) THEN
+         IF (ASSOCIATED(SingElemCache(tid) % c)) THEN
+           SCache => SingElemCache(tid) % c
+           RETURN
+         END IF
+       END IF
+     END IF
+     !$OMP CRITICAL(sb_sing_elem_cache)
+     IF (.NOT. ALLOCATED(SingElemCache)) THEN
+       nthreads = MAX(1, tid)
+       !$ nthreads = MAX(nthreads, omp_get_max_threads(), omp_get_num_threads())
+       ALLOCATE(SingElemCache(nthreads))
+     ELSE IF (tid > SIZE(SingElemCache)) THEN
+       IF (SingElemCacheLocked) CALL Fatal('ElemInfo', &
+           'Singular element cache exceeded its preallocated thread slots')
+       nold = SIZE(SingElemCache)
+       nthreads = MAX(tid, nold + 1)
+       !$ nthreads = MAX(nthreads, omp_get_max_threads(), &
+       !$     omp_get_num_threads())
+       ALLOCATE(TmpCache(nthreads))
+       TmpCache(1:nold) = SingElemCache
+       CALL MOVE_ALLOC(TmpCache, SingElemCache)
+     END IF
+     IF (.NOT. ASSOCIATED(SingElemCache(tid) % c)) THEN
+       ALLOCATE(SingElemCache(tid) % c)
+     END IF
+     SCache => SingElemCache(tid) % c
+     !$OMP END CRITICAL(sb_sing_elem_cache)
+   END SUBROUTINE EnsureSingElemCache
 
    FUNCTION GetElementType( code,CompStabFlag ) RESULT(element)
 !------------------------------------------------------------------------------
@@ -330,8 +402,12 @@ CONTAINS
 !------------------------------------------------------------------------------
    RECURSIVE FUNCTION ElementInfo( Element, Nodes, u, v, w, detJ, &
        Basis, dBasisdx, ddBasisddx, SecondDerivatives, Bubbles, BasisDegree, &
-       EdgeBasis, RotBasis, USolver, ip_index ) RESULT(stat)
+       EdgeBasis, RotBasis, USolver, ip_index, SB_ClassMask ) RESULT(stat)
 !------------------------------------------------------------------------------
+     USE SingularEdgeBasis, ONLY : SB_PhiIsActiveFor, SB_PhiBoundaryIsActiveFor, &
+         SB_GetOrder, SB_GetNu, SB_FeatureVersion, SB_EnumerateElmerPhiDescriptors, &
+         SB_EnumerateFacePhiDescriptors, &
+         SB_EvaluatePhiBasis, SB_EvaluatePhiBasisMasked, SB_PolyClassBit
      IMPLICIT NONE
 
      TYPE(Element_t), TARGET :: Element             !< Element structure
@@ -351,6 +427,7 @@ CONTAINS
      REAL(KIND=dp), OPTIONAL :: RotBasis(:,:)       !< The referential description of the spatial curl of B
      TYPE(Solver_t), POINTER, OPTIONAL :: USolver   !< The solver used to call the basis functions.
      INTEGER, OPTIONAL, INTENT(IN) :: ip_index      !< Integration point index for O(1) cache lookup.
+     INTEGER(int64), OPTIONAL, INTENT(IN) :: SB_ClassMask !< Singular basis class filter bit mask
      LOGICAL :: Stat                                !< If .FALSE. element is degenerate.
 !------------------------------------------------------------------------------
 !    Local variables
@@ -389,11 +466,20 @@ CONTAINS
              BasisDegree = EdgeBasisDegree, GradientVersion = GradVersion)
        END IF
        IF( PerformPiolaTransform ) THEN
-         stat = EdgeElementInfo(Element,Nodes,u,v,w,detF=Detj,Basis=Basis, &
-             EdgeBasis=EdgeBasis,RotBasis=RotBasis,dBasisdx=dBasisdx,&
-             SecondFamily = SecondFamily, BasisDegree = EdgeBasisDegree, &
-             ApplyPiolaTransform = PerformPiolaTransform, &
-             GradientVersion = GradVersion)
+         IF (PRESENT(SB_ClassMask)) THEN
+           stat = EdgeElementInfo(Element,Nodes,u,v,w,detF=Detj,Basis=Basis, &
+               EdgeBasis=EdgeBasis,RotBasis=RotBasis,dBasisdx=dBasisdx,&
+               SecondFamily = SecondFamily, BasisDegree = EdgeBasisDegree, &
+               ApplyPiolaTransform = PerformPiolaTransform, &
+               GradientVersion = GradVersion, USolver = pSolver, &
+               SB_ClassMask = SB_ClassMask)
+         ELSE
+           stat = EdgeElementInfo(Element,Nodes,u,v,w,detF=Detj,Basis=Basis, &
+               EdgeBasis=EdgeBasis,RotBasis=RotBasis,dBasisdx=dBasisdx,&
+               SecondFamily = SecondFamily, BasisDegree = EdgeBasisDegree, &
+               ApplyPiolaTransform = PerformPiolaTransform, &
+               GradientVersion = GradVersion, USolver = pSolver)
+         END IF
        ELSE
          IF(Element % Type % ElementCode == 504 .AND. ANY([u,v,w] < 0.0) ) THEN
            PRINT *,'Negative local coordinates for tet:',u,v,w
@@ -524,6 +610,109 @@ CONTAINS
        CALL EvalBubbleBasis(Element, Nodes, u, v, w, detJ, n, cdim, &
            Basis, dBasisdx, Bubbles, stat)
      END IF
+!------------------------------------------------------------------------------
+     ! Additive singular H1 potential (Phi) enrichment on linear tetrahedra:
+     ! append the singular potential functions after the standard columns, in
+     ! the local ordering of mGetElementDOFs. The standard basis is always
+     ! returned complete; with a class mask only the appended enrichment
+     ! columns are filtered, and the caller masks the polynomial part (see
+     ! StatElecSolve). Arrays not sized for the enrichment are left alone.
+!------------------------------------------------------------------------------
+     PhiEnrichment: BLOCK
+       TYPE(SingElemCache_t), POINTER :: SCache
+       INTEGER :: gids(0:3), vorder(4), keys(4), nPhi, tid, i1, i3, nNode
+       REAL(KIND=dp) :: xil(0:3), gxil(0:3,3)
+       REAL(KIND=dp), ALLOCATABLE :: phiVals(:), phiGrads(:,:)
+       LOGICAL :: isTet, isFace, phiOn
+
+       isTet = Element % TYPE % ElementCode == 504
+       isFace = Element % TYPE % ElementCode == 303 .AND. &
+           ASSOCIATED(Element % BoundaryInfo)
+       IF (.NOT. (isTet .OR. isFace)) EXIT PhiEnrichment
+       IF (isTet) THEN
+         phiOn = SB_PhiIsActiveFor(pSolver % SolverId)
+         nNode = 4
+       ELSE
+         phiOn = SB_PhiBoundaryIsActiveFor(pSolver % SolverId)
+         nNode = 3
+       END IF
+       IF (.NOT. phiOn) EXIT PhiEnrichment
+       ! q counts the standard columns; nothing to do for node-sized arrays.
+       IF (SIZE(Basis) <= q) EXIT PhiEnrichment
+
+       IF (ASSOCIATED(pSolver % Mesh % ParallelInfo % GlobalDOFs)) THEN
+         gids(0:nNode-1) = pSolver % Mesh % ParallelInfo % GlobalDOFs( &
+             Element % NodeIndexes(1:nNode))
+       ELSE
+         gids(0:nNode-1) = Element % NodeIndexes(1:nNode)
+       END IF
+       IF (isFace) gids(3) = -1
+
+       tid = 1
+       !$ tid = omp_get_thread_num() + 1
+       CALL EnsureSingElemCache(tid, SCache)
+       IF (.NOT. SCache % phiValid .OR. ANY(SCache % phiGids /= gids) .OR. &
+           SCache % phiVersion /= SB_FeatureVersion .OR. &
+           SCache % phiOrder /= SB_GetOrder()) THEN
+         IF (isTet) THEN
+           vorder = [0, 1, 2, 3]
+           keys = gids
+           CALL SortI(4, keys, vorder)
+           CALL SB_EnumerateElmerPhiDescriptors(gids, vorder, SCache % phiDesc, &
+               SCache % phiNDesc, SCache % phiEStart, SCache % phiECnt, &
+               SCache % phiFStart, SCache % phiFCnt, SCache % phiBStart, &
+               SCache % phiBCnt)
+         ELSE
+           SCache % phiEStart = 0; SCache % phiECnt = 0
+           SCache % phiFStart = 0; SCache % phiFCnt = 0
+           SCache % phiBStart = 0; SCache % phiBCnt = 0
+           CALL SB_EnumerateFacePhiDescriptors(gids(0:2), SCache % phiDesc, &
+               SCache % phiNDesc, SCache % phiEStart(0:2), &
+               SCache % phiECnt(0:2), SCache % phiFStart(0), &
+               SCache % phiFCnt(0))
+         END IF
+         SCache % phiGids = gids
+         SCache % phiVersion = SB_FeatureVersion
+         SCache % phiOrder = SB_GetOrder()
+         SCache % phiValid = .TRUE.
+       END IF
+
+       nPhi = SCache % phiNDesc
+       IF (nPhi == 0) EXIT PhiEnrichment
+       IF (SIZE(Basis) < q + nPhi) CALL Fatal('ElementInfo', &
+           'Basis array too small for the singular potential enrichment')
+
+       xil = 0.0_dp
+       IF (isTet) THEN
+         xil(0:3) = Basis(1:4)
+       ELSE
+         xil(0:2) = Basis(1:3)
+       END IF
+       IF (PRESENT(dBasisdx)) THEN
+         gxil = 0.0_dp
+         gxil(0:nNode-1,1:3) = dBasisdx(1:nNode,1:3)
+       ELSE
+         gxil = 0.0_dp
+         DO i3 = 1, dim
+           DO i1 = 1, cdim
+             gxil(0:nNode-1,i1) = gxil(0:nNode-1,i1) + &
+                 dLBasisdx(1:nNode,i3) * LtoGMap(i1,i3)
+           END DO
+         END DO
+       END IF
+
+       ALLOCATE(phiVals(nPhi), phiGrads(3,nPhi))
+       IF (PRESENT(SB_ClassMask)) THEN
+         CALL SB_EvaluatePhiBasisMasked(SCache % phiDesc, nPhi, SB_GetNu(), xil, &
+             gxil, SB_ClassMask, phiGrads, vals=phiVals)
+       ELSE
+         CALL SB_EvaluatePhiBasis(SCache % phiDesc, nPhi, SB_GetNu(), xil, gxil, &
+             vals=phiVals, grads=phiGrads)
+       END IF
+       Basis(q+1:q+nPhi) = phiVals
+       IF (PRESENT(dBasisdx)) dBasisdx(q+1:q+nPhi,1:3) = TRANSPOSE(phiGrads)
+       DEALLOCATE(phiVals, phiGrads)
+     END BLOCK PhiEnrichment
 !------------------------------------------------------------------------------
    END FUNCTION ElementInfo
 
@@ -4283,8 +4472,14 @@ END SUBROUTINE PickActiveFace
      FUNCTION EdgeElementInfo( Element, Nodes, u, v, w, F, G, detF, &
           Basis, EdgeBasis, RotBasis, dBasisdx, SecondFamily, BasisDegree, &
           ApplyPiolaTransform, ReadyEdgeBasis, ReadyRotBasis, &
-          TangentialTrMapping, GradientVersion) RESULT(stat)
+          TangentialTrMapping, GradientVersion, USolver, SB_ClassMask) RESULT(stat)
 !------------------------------------------------------------------------------
+       USE SingularEdgeBasis, ONLY : SB_IsActiveFor, SB_GetOrder, SB_GetNu, &
+           SB_FeatureVersion, SB_EntityCountsElmer, &
+           SB_EnumerateElmerDescriptors, SB_EnumerateFaceDescriptors, &
+           EvaluateSingularBasis, &
+           SB_EvaluateSingularBasisMasked, &
+           SB_PolyClassBit
        IMPLICIT NONE
 
        TYPE(Element_t), TARGET :: Element        !< Element structure
@@ -4310,16 +4505,20 @@ END SUBROUTINE PickActiveFace
        LOGICAL, OPTIONAL :: TangentialTrMapping  !< To return b x n, with n=(0,0,1) the normal to the 2D reference element.
                                                  !< The Piola transform is then the usual div-conforming version.
        LOGICAL, OPTIONAL :: GradientVersion      !< Use an alternate basis of the first kind, lacking support for pyramids and bricks
+       TYPE(Solver_t), POINTER, OPTIONAL :: USolver !< The solver used to call the basis functions.
+       INTEGER(int64), OPTIONAL, INTENT(IN) :: SB_ClassMask !< Singular basis class filter bit mask
        LOGICAL :: Stat                           !< .FALSE. for a degenerate element
 !-----------------------------------------------------------------------------------------------------------------
 !      Local variables
 !------------------------------------------------------------------------------------------------------------
        TYPE(Mesh_t), POINTER :: Mesh
+       TYPE(Solver_t), POINTER :: pSolver
+       TYPE(SingElemCache_t), POINTER :: SCache
        TYPE(Element_t), POINTER :: Parent, Face, pElement
        INTEGER :: n, dim, cdim, q, i, j, k, l, A, I1, I2, I3, I4, FaceIndices(4), A0, B0, C0, J1, J2, J3
        REAL(KIND=dp) :: dLbasisdx(MAX(SIZE(Nodes % x),SIZE(Basis)),3), WorkBasis(4,3), WorkCurlBasis(4,3)
        REAL(KIND=dp) :: D1, D2, B(3), curlB(3), GT(3,3), LG(3,3), LF(3,3)
-       REAL(KIND=dp) :: ElmMetric(3,3), detJ, CurlBasis(54,3)
+       REAL(KIND=dp) :: ElmMetric(3,3), detJ, CurlBasis(400,3)
        REAL(KIND=dp) :: t(3), s(3), v1, v2, v3, h1, h2, h3, dh1, dh2, dh3, grad(2), grad_i(2), grad_j(2), grad_k(2)
        REAL(KIND=dp) :: LBasis(Element % TYPE % NumberOfNodes), Beta(4), EdgeSign(16)
        REAL(KIND=dp) :: fs1, fs2
@@ -4338,7 +4537,7 @@ END SUBROUTINE PickActiveFace
        LOGICAL :: InformAboutWForms = .TRUE.
        INTEGER, POINTER :: EdgeMap(:,:)
        INTEGER :: TriangleFaceMap(3), SquareFaceMap(4), BrickFaceMap(6,4), PrismSquareFaceMap(3,4), DOFs, GIndexes(27)
-       INTEGER :: ActiveFaceId, EDOFs, FDOFs, BDOFs
+       INTEGER :: ActiveFaceId, EDOFs, FDOFs, BDOFs, tid
 !----------------------------------------------------------------------------------------------------------
        IF (InformAboutWForms) THEN
          IF (UseWForms) CALL Info('EdgeElementInfo', 'Expressing basis by using Whitney forms')
@@ -4349,7 +4548,12 @@ END SUBROUTINE PickActiveFace
        fs1 = 28.0d0
        fs2 = 84.0d0
 
-       Mesh => CurrentModel % Solver % Mesh
+       IF (PRESENT(USolver)) THEN
+         pSolver => USolver
+       ELSE
+         pSolver => CurrentModel % Solver
+       END IF
+       Mesh => pSolver % Mesh
        Parallel = ASSOCIATED(Mesh % ParallelInfo % GInterface)
 
        stat = .TRUE.
@@ -8414,6 +8618,94 @@ END SUBROUTINE PickActiveFace
          END SELECT
        END IF
 
+       ! ------------------------------------------------------------------
+       ! Insert additive singular basis functions into the local DOF layout
+       ! when the solver has registered singular features.  The reference
+       ! basis is appended after the standard DOFs of each entity so that the
+       ! local ordering follows mGetElementDOFs; the Piola transform below
+       ! then maps both standard and singular columns to physical space.
+       ! ------------------------------------------------------------------
+       IF (SB_IsActiveFor(pSolver % SolverId) .AND. SecondOrder .AND. &
+           .NOT. Create2ndKindBasis .AND. .NOT. GradVersion .AND. &
+           (Element % TYPE % ElementCode == 504 .OR. &
+           (Element % TYPE % ElementCode == 303 .AND. ASSOCIATED(Element % BoundaryInfo)))) THEN
+         tid = 1
+         !$ tid = omp_get_thread_num() + 1
+         CALL EnsureSingElemCache(tid, SCache)
+         BLOCK
+           INTEGER :: gids(0:3), vorder(4), keys(4), nDesc
+           INTEGER :: eStart(6), fStart(4), bStart, bCnt
+           REAL(dp) :: xil(0:3), gxil(0:3,3)
+
+           gids = -1
+           gids(0:n-1) = Element % NodeIndexes(1:n)
+           IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+               gids(0:n-1) = Mesh % ParallelInfo % GlobalDOFs(gids(0:n-1))
+           IF (.NOT. SCache % valid .OR. ANY(SCache % gids /= gids) .OR. &
+               SCache % version /= SB_FeatureVersion .OR. SCache % order /= SB_GetOrder()) THEN
+             SCache % gids = gids
+             SCache % version = SB_FeatureVersion
+             SCache % order = SB_GetOrder()
+             IF (n == 4) THEN
+               CALL SB_EntityCountsElmer(gids, SCache % extra(1:6), SCache % extra(7:10), bCnt)
+               SCache % nDesc = SUM(SCache % extra) + bCnt
+               IF (SCache % nDesc > 0) THEN
+                 keys = gids
+                 vorder = [0, 1, 2, 3]
+                 CALL SortI(4, keys, vorder)
+                 CALL SB_EnumerateElmerDescriptors(gids, vorder, SCache % desc, SCache % nDesc, &
+                     eStart, SCache % extra(1:6), fStart, SCache % extra(7:10), bStart, bCnt)
+               END IF
+             ELSE
+               CALL SB_EnumerateFaceDescriptors(gids(0:2), SCache % desc, SCache % nDesc, &
+                   eStart(1:3), SCache % extra(1:3), fStart(1), SCache % extra(4))
+             END IF
+             SCache % valid = .TRUE.
+           END IF
+           nDesc = SCache % nDesc
+           IF (nDesc > 0) THEN
+             xil = 0.0_dp
+             gxil = 0.0_dp
+             xil(0:n-1) = Basis(1:n)
+             gxil(0:n-1,1:dim) = dLBasisdx(1:n,1:dim)
+             BLOCK
+               REAL(dp) :: svals(3,nDesc), scurls(3,nDesc)
+               REAL(dp) :: nBasis(DOFs+nDesc,3), nCurl(DOFs+nDesc,3), polyScale
+               INTEGER :: entity, pos, src, num, first
+
+               polyScale = 1.0_dp
+               IF (PRESENT(SB_ClassMask)) THEN
+                 CALL SB_EvaluateSingularBasisMasked(SCache % desc, nDesc, &
+                     SB_GetNu(), xil, gxil, SB_ClassMask, svals, scurls)
+                 IF (IAND(SB_ClassMask, SB_PolyClassBit()) == 0_int64) polyScale = 0.0_dp
+               ELSE
+                 CALL EvaluateSingularBasis(SCache % desc, nDesc, SB_GetNu(), xil, gxil, svals, scurls)
+               END IF
+
+               ! Each edge and face has two polynomial modes. Interior modes come last.
+               pos = 0
+               src = 0
+               DO entity = 1, DOFs / 2
+                 first = 2 * entity - 1
+                 nBasis(pos+1:pos+2,:) = polyScale * EdgeBasis(first:first+1,1:3)
+                 nCurl(pos+1:pos+2,:) = polyScale * CurlBasis(first:first+1,1:3)
+                 pos = pos + 2
+                 num = SCache % extra(entity)
+                 nBasis(pos+1:pos+num,:) = TRANSPOSE(svals(:,src+1:src+num))
+                 nCurl(pos+1:pos+num,:) = TRANSPOSE(scurls(:,src+1:src+num))
+                 pos = pos + num
+                 src = src + num
+               END DO
+               nBasis(pos+1:,:) = TRANSPOSE(svals(:,src+1:))
+               nCurl(pos+1:,:) = TRANSPOSE(scurls(:,src+1:))
+               DOFs = DOFs + nDesc
+               EdgeBasis(1:DOFs,1:3) = nBasis
+               CurlBasis(1:DOFs,1:3) = nCurl
+             END BLOCK
+           END IF
+         END BLOCK
+       END IF
+
        IF (cdim == dim) THEN
           !--------------------------------------------------------------------------------
           ! To optimize computation, this branch avoids calling the ElementMetric function
@@ -9512,6 +9804,8 @@ END SUBROUTINE PickActiveFace
 !------------------------------------------------------------------------------
    FUNCTION mGetElementDOFs( Indexes, UElement, USolver, NotDG, UMesh ) RESULT(nd)
 !------------------------------------------------------------------------------
+     USE SingularEdgeBasis, ONLY : SB_IsActiveFor, SB_PhiIsActiveFor, &
+         SB_PhiBoundaryIsActiveFor
      INTEGER :: Indexes(:)
      TYPE(Element_t), OPTIONAL, TARGET :: UElement
      TYPE(Solver_t),  OPTIONAL, TARGET :: USolver
@@ -9520,13 +9814,15 @@ END SUBROUTINE PickActiveFace
      INTEGER :: nd
 !------------------------------------------------------------------------------
      TYPE(Solver_t),  POINTER :: Solver
-     TYPE(Element_t), POINTER :: Element, Parent, Face
+     TYPE(Element_t), POINTER :: Element, Parent, Face, PhiEdge
      TYPE(Mesh_t), POINTER :: Mesh
 
      LOGICAL :: Found, GB, DGDisable, NeedEdges, Bubbles
      INTEGER :: i,j,k,id, nb, p, NDOFs, MaxNDOFs, EDOFs, MaxEDOFs, FDOFs, MaxFDOFs, BDOFs
+     INTEGER :: MaxBDOFs
      INTEGER :: Ind, ElemFamily, ParentFamily, face_type, face_id
      INTEGER :: NodalIndexOffset, EdgeIndexOffset, FaceIndexOffset
+     INTEGER :: PhiEdgeOffset, PhiFaceOffset, PhiBubbleOffset
 !------------------------------------------------------------------------------
      IF ( PRESENT( USolver ) ) THEN
        Solver => USolver
@@ -9641,6 +9937,14 @@ END SUBROUTINE PickActiveFace
        END IF
      END DO
 
+     ! The singular H1 potential enrichment of a scalar tetrahedron solver
+     ! hangs its DOFs on mesh edges, faces and element bubbles even though the
+     ! base approximation has no edge or face DOFs of its own.
+     IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. ElemFamily == 5) &
+         NeedEdges = .TRUE.
+     IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+         Element % TYPE % ElementCode == 303) NeedEdges = .TRUE.
+
      IF (.NOT. NeedEdges) THEN
        !
        ! Check whether face DOFs have been generated by "-quad_face b: ..." or
@@ -9680,8 +9984,20 @@ END SUBROUTINE PickActiveFace
 
      MaxFDOFs = Mesh % MaxFaceDOFs
      MaxEDOFs = Mesh % MaxEdgeDOFs
+     MaxBDOFs = Mesh % MaxBDOFs
+     IF (SB_IsActiveFor(Solver % SolverId)) THEN
+       MaxFDOFs = Mesh % MaxSBFaceDOFs
+       MaxEDOFs = Mesh % MaxSBEdgeDOFs
+       MaxBDOFs = Mesh % MaxSBBubbleDOFs
+     END IF
      EdgeIndexOffset = MaxEDOFs * Mesh % NumberOfEdges
      FaceIndexOffset = MaxFDOFs * Mesh % NumberOfFaces
+     PhiEdgeOffset = NodalIndexOffset + EdgeIndexOffset + FaceIndexOffset + &
+         MaxBDOFs * Mesh % NumberOfBulkElements
+     PhiFaceOffset = PhiEdgeOffset + &
+         Mesh % MaxPhiEdgeDOFs * Mesh % NumberOfEdges
+     PhiBubbleOffset = PhiFaceOffset + &
+         Mesh % MaxPhiFaceDOFs * Mesh % NumberOfFaces
 
 BLOCK
   LOGICAL  :: EdgesDone, FacesDone
@@ -9709,11 +10025,22 @@ BLOCK
              END IF
            END IF
 
+           IF (SB_IsActiveFor(Solver % SolverId) .AND. (ElemFamily == 5 .OR. &
+               (Element % TYPE % ElementCode == 303 .AND. &
+                ASSOCIATED(Element % BoundaryInfo)))) EDOFs = 2 + Edge % SBDOFs
            DO i=1,EDOFs
              nd = nd + 1
              Indexes(nd) = MaxEDOFs*(Element % EdgeIndexes(j)-1) + &
                  i + NodalIndexOffset
            END DO
+           IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+               Element % TYPE % ElementCode == 303) THEN
+             DO i = 1, Edge % SBPhiDOFs
+               nd = nd + 1
+               Indexes(nd) = PhiEdgeOffset + Mesh % MaxPhiEdgeDOFs * &
+                   (Element % EdgeIndexes(j) - 1) + i
+             END DO
+           END IF
          END DO
        END IF
 
@@ -9724,7 +10051,9 @@ BLOCK
 
            IF (Face % Type % ElementCode == Element % Type % ElementCode) THEN
              IF ( .NOT. (Solver % GlobalBubbles .AND. &
-                 Element % BodyId>0.AND.ASSOCIATED(Element % BoundaryInfo)) ) THEN
+                 Element % BodyId>0.AND.ASSOCIATED(Element % BoundaryInfo)) .AND. &
+                 .NOT. (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+                 Element % Type % ElementCode == 303) ) THEN
                FacesDone = .FALSE.
                CYCLE
              END IF
@@ -9751,7 +10080,11 @@ BLOCK
            END IF
 
            FDOFs = 0
-           IF (k > 0) THEN
+           IF (SB_IsActiveFor(Solver % SolverId) .AND. (ElemFamily == 5 .OR. &
+               (Element % TYPE % ElementCode == 303 .AND. &
+                ASSOCIATED(Element % BoundaryInfo)))) THEN
+             FDOFs = 2 + Face % SBDOFs
+           ELSE IF (k > 0) THEN
              FDOFs = k
            ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
 ! TO DO: This is not yet perfect when p varies over mesh; cf. what is done in InitialPermutation
@@ -9763,10 +10096,19 @@ BLOCK
              Indexes(nd) = MaxFDOFs*(Element % FaceIndexes(j)-1) + i + &
                  NodalIndexOffset + EdgeIndexOffset
            END DO
+           IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+               Element % TYPE % ElementCode == 303) THEN
+             DO i = 1, Face % SBPhiDOFs
+               nd = nd + 1
+               Indexes(nd) = PhiFaceOffset + Mesh % MaxPhiFaceDOFs * &
+                   (Element % FaceIndexes(j) - 1) + i
+             END DO
+           END IF
          END DO
        END IF
 
-     IF ( ASSOCIATED(Element % BoundaryInfo) ) THEN
+     IF ( ASSOCIATED(Element % BoundaryInfo) .AND. &
+         .NOT. (SB_IsActiveFor(Solver % SolverId) .AND. ElemFamily == 5) ) THEN
 
        IF (isActivePelement(Element, Solver)) THEN
          Parent => Element % pDefs % LocalParent
@@ -9841,7 +10183,11 @@ BLOCK
                  Edge => Mesh % Edges(Face % EdgeIndexes(j))
 
                  EDOFs = 0
-                 IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
+                 IF (SB_IsActiveFor(Solver % SolverId) .AND. &
+                     Element % TYPE % ElementCode == 303 .AND. &
+                     ASSOCIATED(Element % BoundaryInfo)) THEN
+                   EDOFs = 2 + Edge % SBDOFs
+                 ELSE IF (Solver % Def_Dofs(ElemFamily,id,2) >= 0) THEN
                    EDOFs = Solver % Def_Dofs(ElemFamily,id,2)
                  ELSE IF (Solver % Def_Dofs(ElemFamily,id,6) > 1) THEN
 ! TO DO: This is not yet perfect when p varies over mesh; cf. what is done in InitialPermutation
@@ -9857,7 +10203,11 @@ BLOCK
              END IF
 
              FDOFs = 0
-             IF (Solver % Def_Dofs(ParentFamily,id,6) > 1) THEN
+             IF (SB_IsActiveFor(Solver % SolverId) .AND. &
+                 Element % TYPE % ElementCode == 303 .AND. &
+                 ASSOCIATED(Element % BoundaryInfo)) THEN
+               FDOFs = 2 + Mesh % Faces(Parent % FaceIndexes(Ind)) % SBDOFs
+             ELSE IF (Solver % Def_Dofs(ParentFamily,id,6) > 1) THEN
                FDOFs = getFaceDOFs(Parent,Solver % Def_Dofs(ParentFamily,id,6),Ind,Face)
              ELSE
                k = MAX(0,Solver % Def_Dofs(ElemFamily,id,3))
@@ -9894,29 +10244,67 @@ BLOCK
          END IF
        END SELECT
      ELSE
-       IF (ASSOCIATED(Element % BubbleIndexes) .AND. Solver % GlobalBubbles) THEN
+       IF ((ASSOCIATED(Element % BubbleIndexes) .OR. &
+           (SB_IsActiveFor(Solver % SolverId) .AND. ElemFamily == 5)) .AND. Solver % GlobalBubbles) THEN
          BDOFs = 0
-         nb = Solver % Def_Dofs(ElemFamily,id,5)
-         p = Solver % Def_Dofs(ElemFamily,id,6)
-         IF (nb >= 0 .OR. p >= 1) THEN
-           IF (p > 1) BDOFs = GetBubbleDOFs(Element, p)
-           BDOFs = MAX(nb, BDOFs)
+         IF (SB_IsActiveFor(Solver % SolverId) .AND. ElemFamily == 5) THEN
+           BDOFs = Element % SBDOFs
          ELSE
-           IF (ASSOCIATED(Solver % Values)) THEN
-             Bubbles = ListGetLogical(Solver % Values, 'Bubbles', Found )
-             ! The following is not a right way to obtain the bubble count
-             ! in order to support solverwise definitions
-             IF (Bubbles) BDOFs = SIZE(Element % BubbleIndexes)
+           nb = Solver % Def_Dofs(ElemFamily,id,5)
+           p = Solver % Def_Dofs(ElemFamily,id,6)
+           IF (nb >= 0 .OR. p >= 1) THEN
+             IF (p > 1) BDOFs = GetBubbleDOFs(Element, p)
+             BDOFs = MAX(nb, BDOFs)
+           ELSE
+             IF (ASSOCIATED(Solver % Values)) THEN
+               Bubbles = ListGetLogical(Solver % Values, 'Bubbles', Found )
+               ! The following is not a right way to obtain the bubble count
+               ! in order to support solverwise definitions
+               IF (Bubbles) BDOFs = SIZE(Element % BubbleIndexes)
+             END IF
            END IF
          END IF
          DO i=1,BDOFs
            nd = nd + 1
-           Indexes(nd) = NodalIndexOffset + EdgeIndexOffset + FaceIndexOffset + &
-               Element % BubbleIndexes(i)
+           IF (SB_IsActiveFor(Solver % SolverId) .AND. ElemFamily == 5) THEN
+             Indexes(nd) = NodalIndexOffset + EdgeIndexOffset + FaceIndexOffset + &
+                 MaxBDOFs * (Element % ElementIndex - 1) + i
+           ELSE
+             Indexes(nd) = NodalIndexOffset + EdgeIndexOffset + FaceIndexOffset + &
+                 Element % BubbleIndexes(i)
+           END IF
          END DO
        END IF
      END IF
    END BLOCK
+
+     IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. ElemFamily == 5) THEN
+       IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+         DO j = 1, Element % TYPE % NumberOfEdges
+           PhiEdge => Mesh % Edges(Element % EdgeIndexes(j))
+           DO i = 1, PhiEdge % SBPhiDOFs
+             nd = nd + 1
+             Indexes(nd) = PhiEdgeOffset + &
+                 Mesh % MaxPhiEdgeDOFs * (Element % EdgeIndexes(j) - 1) + i
+           END DO
+         END DO
+       END IF
+       IF (ASSOCIATED(Element % FaceIndexes)) THEN
+         DO j = 1, Element % TYPE % NumberOfFaces
+           Face => Mesh % Faces(Element % FaceIndexes(j))
+           DO i = 1, Face % SBPhiDOFs
+             nd = nd + 1
+             Indexes(nd) = PhiFaceOffset + &
+                 Mesh % MaxPhiFaceDOFs * (Element % FaceIndexes(j) - 1) + i
+           END DO
+         END DO
+       END IF
+       DO i = 1, Element % SBPhiDOFs
+         nd = nd + 1
+         Indexes(nd) = PhiBubbleOffset + &
+             Mesh % MaxPhiBubbleDOFs * (Element % ElementIndex - 1) + i
+       END DO
+     END IF
 
 !------------------------------------------------------------------------------
   END FUNCTION mGetElementDOFs
