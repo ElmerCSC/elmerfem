@@ -72,31 +72,29 @@ CONTAINS
          WeightVar, NormalActiveVar, StickActiveVar, GapVar, ContactLagrangeVar
      TYPE(Element_t), POINTER :: Element
      TYPE(Mesh_t), POINTER :: Mesh
-     INTEGER :: i,j,k,l,n,m,t,ind,dofs,cdofs,dim, bf, Upper, &
-         ElemFirst, ElemLast, totsize, i2, j2, ind2, bc_ind, master_ind, &
-         DistSign, LimitSign, DofN, DofT1, DofT2, Limited, LimitedMin, TimeStep
-     REAL(KIND=dp), POINTER :: FieldValues(:), LoadValues(:), ElemLimit(:),pNormal(:,:),&
+     INTEGER :: i,j,k,l,n,dofs,cdofs,dim, &
+         totsize, bc_ind, master_ind, &
+         DistSign, DofN, DofT1, DofT2, LimitedMin, TimeStep
+     REAL(KIND=dp), POINTER :: FieldValues(:), LoadValues(:), pNormal(:,:),&
          RotatedField(:)
-     REAL(KIND=dp) :: ValEps, LoadEps, val, ContactNormal(3), &
+     REAL(KIND=dp) :: ValEps, LoadEps, ContactNormal(3), &
          ContactT1(3), ContactT2(3), LocalT1(3), LocalT2(3), &
-         LocalNormal(3), NodalForce(3), wsum, coeff, &
-         Dist, DistN, DistT1, DistT2, NTT(3,3), RotVec(3), dt
-     INTEGER, POINTER :: FieldPerm(:), NodeIndexes(:)
-     LOGICAL :: Found,AnyLimitBC, AnyLimitBF
-     LOGICAL, ALLOCATABLE :: LimitDone(:),InterfaceDof(:)
-     LOGICAL, POINTER :: LimitActive(:)
+         LocalNormal(3), coeff, &
+         Dist, DistN, DistT1, DistT2, NTT(3,3), dt
+     INTEGER, POINTER :: FieldPerm(:)
+     LOGICAL :: Found
+     LOGICAL, ALLOCATABLE :: InterfaceDof(:)
      TYPE(ValueList_t), POINTER :: Params
      CHARACTER(:), ALLOCATABLE ::  Str,VarName, ContactType
      INTEGER :: ConservativeAfterIters, ActiveDirection, NonlinIter, CoupledIter, EasyIters
      LOGICAL :: ConservativeAdd, ConservativeRemove, &
-         DoAdd, DoRemove, DirectionActive, Rotated, FlatProjector, PlaneProjector, &
+         DoAdd, DoRemove, Rotated, FlatProjector, PlaneProjector, &
          RotationalProjector, NormalProjector, FirstTime = .TRUE., &
          AnyRotatedContact, ThisRotatedContact, StickContact, TieContact, FrictionContact, SlipContact, &
-         CalculateVelocity, NodalNormal, ResidualMode, AddDiag, SkipFriction, DoIt
+         CalculateVelocity, NodalNormal, ResidualMode, AddDiag, SkipFriction
      TYPE(MortarBC_t), POINTER :: MortarBC
      TYPE(Matrix_t), POINTER :: Projector, DualProjector
      TYPE(ValueList_t), POINTER :: BC, MasterBC
-     REAL(KIND=dp), POINTER :: nWrk(:,:)
      LOGICAL :: CreateDual, pContact
      INTEGER, TARGET :: pIndexes(12)
      TYPE(Variable_t), POINTER :: UseLoadVar
@@ -560,8 +558,6 @@ CONTAINS
 
        TYPE(Variable_t), POINTER :: LoadVar
        REAL(KIND=dp), POINTER :: TempX(:)
-       REAL(KIND=dp) :: RotVec(3)
-       INTEGER :: i,j,k,m
 
 
        CALL Info(Caller,'Determining reaction forces for contact problem',Level=10)
@@ -593,7 +589,7 @@ CONTAINS
      !-------------------------------------------------------------------------
      SUBROUTINE PickLagrangeMultiplier( )
 
-       TYPE(Variable_t), POINTER :: LinSysVar, ContactSysVar, ActiveVar
+       TYPE(Variable_t), POINTER :: LinSysVar, ContactSysVar
        INTEGER :: i,j,k,l,n
        INTEGER, POINTER :: InvPerm(:)
        LOGICAL :: Stat
@@ -671,8 +667,8 @@ CONTAINS
      SUBROUTINE GetContactFields( DoAllocate )
 
        LOGICAL :: DoAllocate
-       INTEGER, POINTER :: BoundaryPerm(:), Indexes(:)
-       INTEGER :: i,j,k,t,n
+       INTEGER, POINTER :: BoundaryPerm(:)
+       INTEGER :: i,j,t,n
        TYPE(Element_t), POINTER :: Element
        LOGICAL, ALLOCATABLE :: ActiveBCs(:)
 
@@ -950,11 +946,10 @@ CONTAINS
        REAL(KIND=dp) :: MinDist, MaxDist, wsum, wsumM, mult
        TYPE(Matrix_t), POINTER :: ActiveProjector
        LOGICAL :: IsSlave, IsMaster, DistanceSet
-       LOGICAL, ALLOCATABLE :: SlaveNode(:), MasterNode(:), NodeDone(:)
+       LOGICAL, ALLOCATABLE :: SlaveNode(:), MasterNode(:)
        INTEGER, POINTER :: Indexes(:)
        INTEGER :: elemcode, CoeffSign
-       REAL(KIND=dp), ALLOCATABLE :: CoeffTable(:)
-       INTEGER :: l2,elem,i1,i2,j1,j2,n
+       INTEGER :: elem,i1,i2,j1,j2,n
        LOGICAL :: LinearContactGap, DebugNormals
 
 
@@ -1466,7 +1461,6 @@ CONTAINS
            NormalForce, SlipForce
        REAL(KIND=dp), ALLOCATABLE :: Basis(:)
        LOGICAL :: Stat, IsSlave, IsMaster
-       TYPE(Matrix_t), POINTER :: ActiveProjector
        LOGICAL, ALLOCATABLE :: NodeDone(:)
        LOGICAL :: LinearContactLoads
        INTEGER :: i1,i2,j1,j2,ElemCode,m
@@ -1882,7 +1876,7 @@ CONTAINS
        INTEGER :: Removed0, Removed, Added
        REAL(KIND=dp) :: NodeLoad, TangentLoad, mustatic, mudynamic, stickcoeff, &
            Fstatic, Fdynamic, Ftangent, du(3), Slip
-       INTEGER :: i,j,k,l,ind,IndN, IndT1, IndT2
+       INTEGER :: i,j,k,l,IndN, IndT1, IndT2
        LOGICAL :: Found
 
 
@@ -1892,6 +1886,10 @@ CONTAINS
            ListGetLogical( BC,'Stick Contact Global',Found ) ) THEN
 
          ! Sum up global normal and slide forces
+         Fstatic = 0.0_dp
+         Fdynamic = 0.0_dp
+         Ftangent = 0.0_dp
+
          DO i = 1,Projector % NumberOfRows
            j = Projector % InvPerm( i )
            IF( j == 0 ) CYCLE
@@ -1915,13 +1913,15 @@ CONTAINS
            Fstatic = Fstatic + mustatic * ABS( NodeLoad )
            Fdynamic = Fdynamic + mudynamic * ABS( NodeLoad )
            Ftangent = Ftangent + ABS( TangentLoad )
-           IF( Ftangent > Fstatic ) THEN
-             SlipContact = .TRUE.
-             FrictionContact = .FALSE.
-           ELSE
-             GOTO 100
-           END IF
          END DO
+
+         ! The decision is made only after all the forces have been summed up
+         IF( Ftangent > Fstatic ) THEN
+           SlipContact = .TRUE.
+           FrictionContact = .FALSE.
+         ELSE
+           GOTO 100
+         END IF
        END IF
 
 
@@ -2081,9 +2081,7 @@ CONTAINS
      !----------------------------------------------------------------------------------
      SUBROUTINE StickCoefficientSet()
 
-       REAL(KIND=dp) :: NodeLoad, TangentLoad
-       INTEGER :: i,j,k,ind,IndN, IndT1, IndT2
-       LOGICAL :: Found
+       INTEGER :: i,j,k,IndN, IndT1, IndT2
 
        CALL Info('StickCoefficientSet','Setting the stick coefficient entry for tangent components at stick',Level=10)
 
@@ -2130,7 +2128,7 @@ CONTAINS
      SUBROUTINE QuadraticContactSet()
 
        LOGICAL :: ElemActive(8)
-       INTEGER :: i,j,k,n,added, removed, elem, elemcode, ElemInds(8)
+       INTEGER :: i,j,n,added, removed, elem, elemcode, ElemInds(8)
        INTEGER, POINTER :: Indexes(:)
 
        added = 0
@@ -2268,13 +2266,10 @@ CONTAINS
      !----------------------------------------------------------------------------------------
      SUBROUTINE ProjectFromSlaveToMaster()
 
-       REAL(KIND=dp) :: Disp(3), Coord(3), PrevDisp(3), Velo(3), ContactVelo(3), &
-           LocalNormal0(3), SlipCoord(3)
-       REAL(KIND=dp), POINTER :: DispVals(:), PrevDispVals(:)
-       REAL(KIND=dp) :: MinDist, MaxDist, CoeffEps
+       REAL(KIND=dp) :: CoeffEps
        LOGICAL, ALLOCATABLE :: SlaveNode(:), NodeDone(:)
-       REAL(KIND=dp), ALLOCATABLE :: CoeffTable(:), RealActive(:)
-       INTEGER :: i,j,k,l,l2,Indexes(12)
+       REAL(KIND=dp), ALLOCATABLE :: CoeffTable(:)
+       INTEGER :: i,j,k,l,l2
 
        CALL Info(Caller,'Mapping entities from slave to master',Level=10)
 
@@ -2627,7 +2622,7 @@ SUBROUTINE MergeSlaveSolvers( Solver, PreSolve )
   TYPE(Variable_t), POINTER :: betaVar
   REAL(KIND=dp), POINTER :: vals1(:), vals2(:), vals(:)
   REAL(KIND=dp) :: alpha, invAlpha
-  INTEGER :: i,j,k,n,dofs1,dofs2
+  INTEGER :: i,dofs1,dofs2
   INTEGER, POINTER :: SlaveSolverIndexes(:)
   INTEGER, POINTER :: perm1(:), perm2(:), perm(:)
   CHARACTER(:), ALLOCATABLE :: str

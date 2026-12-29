@@ -84,7 +84,7 @@ CONTAINS
 !------------------------------------------------------------------------------
      INTEGER, POINTER :: ind(:)
      INTEGER, TARGET :: Family(10)
-     INTEGER :: i,j,l,n
+     INTEGER :: j,l,n
 
      Family = [1,2,3,4,5,6,7,8,9,10]
 
@@ -192,7 +192,7 @@ CONTAINS
      CHARACTER(MAX_NAME_LEN) :: ElementDef
      INTEGER :: SolverId, BodyId, Def_Dofs(:,:)
 
-     INTEGER :: i, j, k, l, n
+     INTEGER :: j, k, l, n
      INTEGER, POINTER :: ind(:)
      INTEGER, TARGET :: Family(10)
      LOGICAL  :: stat
@@ -383,17 +383,17 @@ CONTAINS
    INTEGER, POINTER :: DisContPerm(:)
    LOGICAL, ALLOCATABLE :: DisContNode(:), DisContElem(:), ParentUsed(:), &
        MovingNode(:), StayingNode(:)
-   LOGICAL :: Found, DisCont, GreedyBulk, GreedyBC, Debug, DoubleBC, UseTargetBodies, &
-       UseConsistantBody, LeftHit, RightHit, Moving, Moving2, Set, Parallel
+   LOGICAL :: Found, DisCont, GreedyBulk, GreedyBC, DoubleBC, UseTargetBodies, &
+       UseConsistantBody, Moving, Moving2, Set, Parallel
    INTEGER :: i,j,k,l,n,m,t,bc
    INTEGER :: NoNodes, NoDisContElems, NoDisContNodes, &
-       NoBulkElems, NoBoundElems, NoParentElems, NoMissingElems, &
+       NoBulkElems, NoBoundElems, NoMissingElems, &
        DisContTarget, NoMoving, NoStaying, NoStayingElems, NoMovingElems, &
-       NoUndecided, PrevUndecided, NoEdges, Iter, ElemFamily, DecideLimit, &
+       NoUndecided, ElemFamily, &
        ActiveBCs, CandA, CandB, RightBody, LeftBody, ConflictElems
    INTEGER, TARGET :: TargetBody(1)
-   INTEGER, POINTER :: Indexes(:),ParentIndexes(:),TargetBodies(:)
-   TYPE(Element_t), POINTER :: Element, LeftElem, RightElem, ParentElem, OtherElem
+   INTEGER, POINTER :: Indexes(:),TargetBodies(:)
+   TYPE(Element_t), POINTER :: Element, LeftElem, RightElem, OtherElem
    LOGICAL :: CheckForHalo
    LOGICAL, POINTER :: HaloNode(:)
    TYPE(ValueList_t), POINTER :: BCList
@@ -945,7 +945,7 @@ CONTAINS
    ! parents any more!
    !------------------------------------------------------------------------------
    SUBROUTINE DropFalseParents()
-     INTEGER :: i,j,t,n,t1,t2,right,hits,nact,npass,nfalse,norphan,torphan
+     INTEGER :: i,t,n,t1,t2,right,hits,nact,npass,nfalse,norphan,torphan
      TYPE(Element_t), POINTER :: Parent, Element
 
      t1 = Mesh % NumberOfBulkElements
@@ -1251,9 +1251,8 @@ CONTAINS
 
    TYPE(Mesh_t) :: Mesh
    INTEGER :: DoubleElements
-   INTEGER :: n,n0,i,j
-   REAL(KIND=dp), POINTER :: TmpCoord(:)
-   TYPE(Element_t), POINTER :: NewElements(:),OldElements(:), Element
+   INTEGER :: n,n0,i
+   TYPE(Element_t), POINTER :: OldElements(:), Element
 
    IF( DoubleElements == 0 ) RETURN
 
@@ -1303,7 +1302,7 @@ CONTAINS
    TYPE(Mesh_t) :: Mesh
    INTEGER, TARGET :: DiscontPerm(:)
 
-   INTEGER :: nmax,n0,n1,i,j,istat, goffset
+   INTEGER :: n0,n1,i,j,istat, goffset
    INTEGER, POINTER :: TmpGlobalDofs(:)
    INTEGER, ALLOCATABLE :: Perm(:)
    LOGICAL, POINTER :: Intf(:)
@@ -1403,8 +1402,7 @@ CONTAINS
    TYPE(Mesh_t) :: Mesh
    INTEGER :: nprocs
 
-   INTEGER :: RadiationSurfaces, n_New, n_Coord, n_Coord0, n_Curr, n_NodeInd, max_Coord
-   LOGICAL :: Found
+   INTEGER :: RadiationSurfaces, n_New, n_Coord, n_Coord0, n_Curr, n_NodeInd
    INTEGER :: i,j,k,l,n,ntot,ierr, status(MPI_STATUS_SIZE), narr(ParEnv % PEs), ipe
 
    REAL(KIND=dp), ALLOCATABLE :: Send_Coord(:), Recv_Coords(:)
@@ -1766,12 +1764,10 @@ CONTAINS
  !------------------------------------------------------------------------------
    IMPLICIT NONE
 
-   TYPE(ValueList_t), POINTER :: BC
    INTEGER ::  ElementNumbers(:)
    LOGICAL ::  CoordsFlag(:)
    TYPE(Mesh_t) :: Mesh
-   INTEGER :: i,j,t,n, RadiationSurfaces, nbulk
-   LOGICAL :: Found
+   INTEGER :: i,RadiationSurfaces, nbulk
    TYPE(Element_t), POINTER :: Element
 
    nBulk = Mesh % NumberOfBulkElements
@@ -1901,7 +1897,7 @@ CONTAINS
 
      LOGICAL, POINTER :: IsNeighbour(:)
      INTEGER, ALLOCATABLE :: s_e(:,:), r_e(:), fneigh(:), ineigh(:), s_i(:,:), r_i(:)
-     INTEGER :: i,j,k,l,n,nn,ii(ParEnv % PEs), ierr, status(MPI_STATUS_SIZE)
+     INTEGER :: i,j,k,n,nn,ii(ParEnv % PEs), ierr, status(MPI_STATUS_SIZE)
      INTEGER :: NewZeros, nsize
      LOGICAL :: UseL, GotIt
      INTEGER :: CommI
@@ -2095,7 +2091,6 @@ CONTAINS
    TYPE(Mesh_t), TARGET :: Mesh
    INTEGER :: nParMesh
 
-   INTEGER :: Offset
    INTEGER :: i,n,ierr,iParExt,nParExt
    TYPE(ParallelInfo_t), POINTER :: PI
 
@@ -2294,7 +2289,7 @@ CONTAINS
    TYPE(Mesh_t) :: Mesh
 !------------------------------------------------------------------------------
    TYPE(Element_t), POINTER :: Element
-   INTEGER :: i,j,n
+   INTEGER :: i,j
 
    DO i=1,Mesh % NumberOfBulkElements
      Element => Mesh % Elements(i)
@@ -2341,7 +2336,7 @@ CONTAINS
     TYPE(Mesh_t), POINTER :: Mesh
 !------------------------------------------------------------------------------
     TYPE(Solver_t), POINTER :: Solver
-    INTEGER :: i,n, istat
+    INTEGER :: i,n
     LOGICAL :: stat, Stabilize, UseLongEdge
     TYPE(Nodes_t) :: Nodes
     TYPE(Element_t), POINTER :: Element
@@ -2798,9 +2793,9 @@ CONTAINS
       TYPE(Element_t), POINTER :: pElement
       INTEGER :: n,i,j,k,q,np,edofs
       REAL(KIND=dp) :: c1(3), c2(3), c4(3), normal(3), v1(3), v2(3), &
-          u,v,w, weight, detJ, norm_proj, dir(4)
+          u,v,w, weight, norm_proj, dir(4)
       REAL(KIND=dp), ALLOCATABLE :: MASS(:,:), FORCE(:), Basis(:)
-      LOGICAL :: Erroneous, Stat, Invert, Serendipity
+      LOGICAL :: Erroneous, Invert, Serendipity
       INTEGER :: pivot(50)
       TYPE(GaussIntegrationPoints_t) :: IP
 
@@ -2973,7 +2968,7 @@ CONTAINS
       REAL(KIND=dp) :: v2(3)
 
       REAL(KIND=dp) :: c1(3),c2(3),c4(3),normal(3),norm_proj,u,v,w,h
-      INTEGER :: n,np,nd,q,edofs,i,j,k
+      INTEGER :: n,np,nd,q,edofs,j,k
       TYPE(Element_t), TARGET :: Element
       TYPE(Element_t), POINTER :: pElement
       TYPE(Nodes_t), SAVE :: Nodes
@@ -3043,7 +3038,7 @@ CONTAINS
 !------------------------------------------------------------------------------
       REAL(KIND=dp) :: R, Rminor, r1, rat, f, gradf(3)
       REAL(KIND=dp) :: Nrm(3), Tngt1(3), Tngt2(3), Orig(3), Coord(3), NtCoord(3), PlaneCoord(3)
-      INTEGER :: i,j,k,l,t,n,elem
+      INTEGER :: i,j,n,elem
       LOGICAL, POINTER :: DoneNode(:)
       TYPE(Element_t), POINTER :: Element
       LOGICAL :: Parallel
@@ -3080,7 +3075,6 @@ CONTAINS
 
       Parallel = ( ParEnv % PEs > 1 .AND. .NOT. Mesh % SingleMesh )
 
-      PRINT *,'SetP:',SetP
 
       IF(.NOT. SetP) THEN
         ALLOCATE( DoneNode(Mesh % NumberOfNodes))
@@ -3167,7 +3161,7 @@ CONTAINS
             REAL(KIND=dp) :: Basis(50),DetJ
             REAL(KIND=dp) :: MASS(50,50), FORCE(3,50), x(50), Coord0(3)
             LOGICAL :: Stat, Erroneous
-            INTEGER :: nd,i,t,p,q
+            INTEGER :: nd,i,t,q
             INTEGER, TARGET :: Indexes(50)
             INTEGER :: pivot(50)
             INTEGER, POINTER :: pIndexes(:)
@@ -3822,6 +3816,7 @@ CONTAINS
 
       DO i=1,Mesh % NumberOfBulkElements
         ElemCode = Mesh % Elements(i) % Type % ElementCode
+        ElemDim = 0
         IF( ElemCode > 500 ) THEN
           ElemDim = 3
         ELSE IF( ElemCode > 300 ) THEN
@@ -3913,7 +3908,7 @@ CONTAINS
     TYPE(Element_t), POINTER :: Element, Edges(:)
 
     LOGICAL :: Found,Masked, LG
-    INTEGER :: i,j,k,n,NofEdges,Edge,Swap,Node1,Node2,istat,Degree,maxedges,allocstat
+    INTEGER :: i,j,k,n,NofEdges,Edge,Swap,Node1,Node2,Degree,allocstat
 !------------------------------------------------------------------------------
 !
 !   Initialize:
@@ -4174,8 +4169,8 @@ CONTAINS
     TYPE(HashEntry_t), POINTER :: HashPtr, HashPtr1
 
     LOGICAL :: Found,Masked,LG
-    INTEGER :: n1,n2,n3,n4
-    INTEGER :: i,j,k,n,NofFaces,Face,Swap,Node1,Node2,Node3,istat,Degree,facenodes
+    INTEGER :: n1,n2
+    INTEGER :: i,j,k,n,NofFaces,Face,Node1,Node2,Node3,Degree,facenodes
 
     TYPE(Element_t), POINTER :: Element, Faces(:)
 
@@ -4598,8 +4593,8 @@ CONTAINS
     TYPE(HashEntry_t), POINTER :: HashPtr, HashPtr1
 
     LOGICAL :: Found
-    INTEGER :: n1,n2, n_e, maxedges
-    INTEGER :: i,j,k,n,NofEdges,Edge,Node1,Node2,istat,Degree,ii,jj
+    INTEGER :: n1,n2, n_e
+    INTEGER :: i,k,n,NofEdges,Edge,Node1,Node2,Degree,ii,jj
 
     TYPE(Element_t), POINTER :: Element, Edges(:), Face
 
@@ -5199,7 +5194,7 @@ CONTAINS
   REAL(KIND=dp), POINTER :: Distances(:)
   REAL(KIND=dp) :: rn(3), rs(3), ss, sn
   INTEGER, POINTER :: NodeIndexes(:)
-  INTEGER :: i,j,k,n,t,DIM,istat
+  INTEGER :: i,j,n,t,DIM
 
   IF(SIZE(Neighbours) < Mesh % NumberOfNodes) THEN
     CALL Warn('FindNeigbourNodes','SIZE of Neighbours should equal Number of Nodes!')
@@ -5301,7 +5296,7 @@ END SUBROUTINE FindNeighbourNodes
      TYPE(Matrix_t), POINTER   :: Matrix
      REAL(KIND=dp), POINTER :: Work(:)
      INTEGER, POINTER :: Permutation(:)
-     TYPE(Variable_t), POINTER :: TimeVar, SaveVar, Var
+     TYPE(Variable_t), POINTER :: SaveVar, Var
      CHARACTER(:), ALLOCATABLE :: str
      LOGICAL :: DoInterp
 !------------------------------------------------------------------------------
@@ -6062,16 +6057,16 @@ END SUBROUTINE FindNeighbourNodes
     LOGICAL, OPTIONAL :: ParallelComm
     LOGICAL, OPTIONAL :: BreakLoop
 !------------------------------------------------------------------------------
-    INTEGER, POINTER :: InvPerm(:), Neighbours(:)
+    INTEGER, POINTER :: InvPerm(:)
     INTEGER, ALLOCATABLE :: s_e(:,:), r_e(:), fneigh(:), ineigh(:)
     TYPE(ListMatrix_t), POINTER :: ListMatrix(:)
-    INTEGER :: t,i,j,k,l,m,k1,k2,n,p,q,e1,e2,f1,f2,This,bf_id,nn,t0,ii(ParEnv % PEs)
+    INTEGER :: t,i,j,k,l,k1,k2,n,bf_id,nn,t0,ii(ParEnv % PEs)
     INTEGER :: ierr, status(MPI_STATUS_SIZE), NewDofs
     LOGICAL :: Flag, Found, FirstRound, MaskIsLogical, Hit, Parallel
     LOGICAL, ALLOCATABLE :: IsNeighbour(:)
     INTEGER :: Indexes(30), ElemStart, ElemFin, Width, BreakNode
-    TYPE(ListMatrixEntry_t), POINTER :: CList, Lptr
-    TYPE(Element_t), POINTER :: CurrentElement,Elm
+    TYPE(ListMatrixEntry_t), POINTER :: Lptr
+    TYPE(Element_t), POINTER :: CurrentElement
     REAL(KIND=dp) :: MinDist, Dist
 !------------------------------------------------------------------------------
 
@@ -6361,8 +6356,8 @@ END SUBROUTINE FindNeighbourNodes
 !-------------------------------------------------------------------------
     LOGICAL :: Initialize, Allocated = .FALSE., Stat, DummySearch, &
         MaskExists, Found, IsRecursive
-    INTEGER :: i,j,k,n,bf_id,dim,mini
-    REAL(KIND=dp) :: u,v,w,dist,mindist,MinLocalCoords(3)
+    INTEGER :: j,k,n,bf_id,mini
+    REAL(KIND=dp) :: dist,mindist,MinLocalCoords(3)
     TYPE(Nodes_t) :: ElementNodes
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, POINTER :: NodeIndexes(:)
@@ -6555,7 +6550,7 @@ END SUBROUTINE FindNeighbourNodes
         IF( Eps1 <= 1.0_dp ) GOTO 100
       ELSE
         IF( mindist < Eps1 ) THEN
-          CurrentElement => Mesh % Elements(k)
+          CurrentElement => Mesh % Elements(mini)
           LocalCoords = MinLocalCoords
           Hit = .TRUE.
         END IF
@@ -6583,7 +6578,6 @@ END SUBROUTINE FindNeighbourNodes
     TYPE(Element_t), POINTER :: Element, Element2
     INTEGER, POINTER :: Indexes(:)
     TYPE(Variable_t), POINTER :: Var
-    TYPE(Mesh_t), POINTER :: Faces(:)
     LOGICAL :: ElemMode, Found
 
     IF( ParEnv % PEs > 1 ) THEN
@@ -6997,8 +6991,8 @@ END SUBROUTINE FindNeighbourNodes
 !---------------------------------------------------------------
 
     TYPE(Mesh_t), POINTER :: Mesh
-    LOGICAL :: MaskExists,FixBestDirection,FoundBetter, GotIt
-    INTEGER :: i,j,k,l,ind,n,dim,dir,nsize,Sweep,MaxSweep,DirBest
+    LOGICAL :: FixBestDirection,FoundBetter, GotIt
+    INTEGER :: i,j,k,dim,dir,nsize,Sweep,MaxSweep,DirBest
     INTEGER :: PosMeasureIndex, NegMeasureIndex, FixingNodes(0:6)
     LOGICAL, ALLOCATABLE :: ForbiddenNodes(:)
     REAL(KIND=dp), POINTER :: Parray(:,:)
@@ -7006,7 +7000,6 @@ END SUBROUTINE FindNeighbourNodes
         SumCoord(3), AveCoord(3), Weights(3), RefScore, Score, &
         PosMeasure, NegMeasure, OffLineCoeff, DirDistance, &
         InLine, OffLine, Dist, MinDist, InLineMeasure, ScoreLimit
-    CHARACTER(:), ALLOCATABLE :: Method
 !---------------------------------------------------------------
 
     CALL Info('FindRigidBodyFixingNodes','Starting',Level=6)
@@ -7317,7 +7310,7 @@ END SUBROUTINE FindNeighbourNodes
     TYPE(Mesh_t), POINTER :: Mesh
 !------------------------------------------------------------------------------
     REAL(KIND=dp), POINTER :: x(:),y(:),z(:)
-    INTEGER :: i, j, k, n, NoNodes, NoElements, ActiveDirection, Order, BodyId, ne
+    INTEGER :: i, j, NoNodes, NoElements, ActiveDirection, Order, BodyId, ne
     LOGICAL :: Found
     TYPE(Element_t), POINTER :: Element
     TYPE(ElementType_t),POINTER :: elmt
@@ -7441,12 +7434,11 @@ END SUBROUTINE FindNeighbourNodes
 !------------------------------------------------------------------------------
     REAL(KIND=dp), POINTER :: x(:),y(:),z(:)
     REAL(KIND=dp) :: min_x, max_x, min_y, max_y, dx, dy
-    INTEGER :: i, j, k, n, counter, nnx, nny, nex, ney, &
+    INTEGER :: i, j, counter, nnx, nny, nex, ney, &
          NoNodes, NoElements, col, row
     LOGICAL :: Found
     TYPE(Element_t), POINTER :: Element
     TYPE(ElementType_t),POINTER :: elmt
-    REAL(KIND=dp) :: MeshVector(3), Length, Coord(3)
     CHARACTER(*), PARAMETER :: FuncName="CreateRectangularMesh"
 
 !------------------------------------------------------------------------------
@@ -7872,7 +7864,8 @@ CONTAINS
           r1 = SQRT(x1*x1+y1*y1)
           phi1 = 180*ATAN2(y1,x1)/PI
           IF(ABS(r1-r0) < reps ) THEN
-            IF(ABS(MODULO(phi0-phi1,dphi)) < phieps ) THEN
+            dphi = MODULO(phi0-phi1,angle)
+            IF(MIN(dphi,angle-dphi) < phieps ) THEN
               SumPerm(j) = k
               hits = hits+1
             END IF
@@ -7902,7 +7895,7 @@ CONTAINS
     INTEGER, POINTER :: SetPerm(:)
 
     TYPE(Element_t), POINTER :: Element, Left, Right
-    INTEGER :: n,i,j,k,l,bc_id,mat_id,body_id,NoElimNodes,nodeind,JumpModeIndx,&
+    INTEGER :: i,j,k,l,bc_id,mat_id,body_id,NoElimNodes,nodeind,JumpModeIndx,&
         LeftI,RightI,NumberOfBlocks
     LOGICAL, ALLOCATABLE :: JumpNodes(:)
     INTEGER, ALLOCATABLE :: NodeVisited(:)
@@ -8064,10 +8057,9 @@ CONTAINS
     INTEGER, TARGET :: SetPerm(:)
     LOGICAL :: TakeAverage
 
-    TYPE(Element_t), POINTER :: Element
     REAL(KIND=dp), ALLOCATABLE :: SetSum(:)
     INTEGER, ALLOCATABLE :: SetCount(:)
-    INTEGER :: dof,n,m,i,j,k,l,nodeind,dgind
+    INTEGER :: dof,n,m,i,j,l
     REAL(KIND=dp) :: AveHits
 
     IF(.NOT. ASSOCIATED(var)) THEN
@@ -8144,7 +8136,7 @@ CONTAINS
 
     TYPE(Element_t), POINTER :: Element
     LOGICAL, ALLOCATABLE :: NodeVisited(:)
-    INTEGER :: dof,n,m,i,j,k,l,nodeind,dgind
+    INTEGER :: dof,n,m,i,j,k,l,dgind
     REAL(KIND=dp), ALLOCATABLE :: BodySum(:)
 
     IF(.NOT. ASSOCIATED(var)) RETURN
@@ -8319,7 +8311,6 @@ CONTAINS
     INTEGER, OPTIONAL :: Indexes(:)
     INTEGER :: L
 !------------------------------------------------------------------------------
-    TYPE(Solver_t),  POINTER :: Solver
     TYPE(Element_t), POINTER :: Parent, Edge, Face
     LOGICAL :: OrientationsMatch
     LOGICAL :: EdgesActive, FacesActive
@@ -8331,11 +8322,10 @@ CONTAINS
     INTEGER :: VTKTetraFaceMap(4,3)
     INTEGER :: VTKBrickFaceMap(6,4), BrickFaceOrdering(6)
     INTEGER :: Perm(MAX_LAGRANGE_NODES), TmpInd(MAX_LAGRANGE_NODES)
-    INTEGER :: i,j,m,n0,e1,e2,f
+    INTEGER :: i,j,n0,e1,e2,f
     INTEGER :: nelem, nface, nedge, elemdim, thiselem
     INTEGER :: nelem_max, nface_max, nedge_max
     INTEGER :: ElemFamily, nsize
-    INTEGER :: ElemType
     CHARACTER(*), PARAMETER :: Caller = 'GetLagrangeIndexes'
 
     SAVE Visited, nelem_max, nface_max, nedge_max, nsize, EdgesActive, &
@@ -8911,7 +8901,7 @@ CONTAINS
     INTEGER :: nodeind
     INTEGER :: dgind
 
-    INTEGER :: i,j,t
+    INTEGER :: i,t
     TYPE(Element_t), POINTER :: Element
 
     dgind = 0
@@ -8978,7 +8968,7 @@ CONTAINS
     INTEGER :: n
     REAL(KIND=dp) :: q
 
-    INTEGER :: i,j
+    INTEGER :: i
     REAL(KIND=dp) :: r,h1
 
     IF( n < 1 ) THEN
@@ -9032,8 +9022,8 @@ CONTAINS
     CHARACTER(:), ALLOCATABLE :: FunName
     TYPE(ValueList_t), POINTER :: FunList
 
-    INTEGER :: i,j,iter,maxiter
-    REAL(KIND=dp) :: r,h1,hn,minhn,err_eps,err,xn
+    INTEGER :: i,iter,maxiter
+    REAL(KIND=dp) :: minhn,err_eps,err,xn
     REAL(KIND=dp), ALLOCATABLE :: wold(:),h(:)
 
     CALL Info('FunctionUnitDivision','Creating functional division: '//TRIM(FunName),Level=5)
@@ -9110,7 +9100,7 @@ CONTAINS
     INTEGER :: i
     REAL(KIND=dp) :: q
     CHARACTER(:), ALLOCATABLE :: FunName
-    LOGICAL :: Found, GotRatio, GotFun
+    LOGICAL :: GotRatio, GotFun
     TYPE(ValueList_t), POINTER :: ParList
 
     IF( PRESENT( ExtList ) ) THEN
