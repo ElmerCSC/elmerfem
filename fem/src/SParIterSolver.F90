@@ -3068,6 +3068,27 @@ SUBROUTINE SParCMatrixVector( u, v, ipar )
   COMPLEX(KIND=dp), DIMENSION(*) :: u
   COMPLEX(KIND=dp), DIMENSION(*), TARGET :: v
 
+  ! The interface stays (u,v,ipar) since the address of this routine is handed
+  ! to the iterative solvers, see AddrFunc.
+  CALL SParCMatrixVectorVals( u, v, .FALSE. )
+
+END SUBROUTINE SParCMatrixVector
+
+
+!----------------------------------------------------------------------
+!> Complex parallel matrix vector product. If Single is true the local
+!> product with the inside matrix uses the single precision values
+!> InsideMatrix % Values4, see CRS_ComplexMatrixVectorMultiply4. The vectors
+!> and the interface blocks stay in double precision.
+!----------------------------------------------------------------------
+SUBROUTINE SParCMatrixVectorVals( u, v, Single )
+
+  IMPLICIT NONE
+
+  COMPLEX(KIND=dp), DIMENSION(*) :: u
+  COMPLEX(KIND=dp), DIMENSION(*), TARGET :: v
+  LOGICAL :: Single
+
   INTEGER :: i, j, k, l, n, ni, nj, iseg, ColInd, nneigh, ierr
   TYPE(IfVecT),        POINTER :: IfV
   TYPE(IfLColsT),      POINTER :: IfL
@@ -3170,7 +3191,9 @@ SUBROUTINE SParCMatrixVector( u, v, ipar )
   ! reals strided out of the fourfold redundant real form. The interface blocks
   ! above are on a block view of their own, built by SParCBuildIfBlocks; only a
   ! block that never got one falls back to the strided walk.
-  IF ( ASSOCIATED( InsideMatrix % BCols ) ) THEN
+  IF ( Single ) THEN
+    CALL CRS_ComplexMatrixVectorMultiply4( InsideMatrix, u, v )
+  ELSE IF ( ASSOCIATED( InsideMatrix % BCols ) ) THEN
     CALL CRS_BlockComplexMatrixVectorMultiply( InsideMatrix, u, v )
   ELSE
     CALL CRS_ComplexMatrixVectorMultiply( InsideMatrix, u, v )
@@ -3185,7 +3208,7 @@ SUBROUTINE SParCMatrixVector( u, v, ipar )
   CALL MPI_Waitall( nneigh, SP % MVSendRequests, MPI_STATUSES_IGNORE, ierr )
 
 !*********************************************************************
-END SUBROUTINE SParCMatrixVector
+END SUBROUTINE SParCMatrixVectorVals
 !*********************************************************************
 
 

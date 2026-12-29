@@ -1947,6 +1947,48 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 
 
 !------------------------------------------------------------------------------
+!>    Matrix vector product (v = Au) for a complex valued matrix equation when the
+!>    matrix values are in single precision, A % Values4. The storage is that of
+!>    CRS_ComplexMatrixVectorMultiply: every complex entry takes two consecutive
+!>    reals, the real part and the negated imaginary part, and complex row i is
+!>    read off real row 2i-1. The vectors are in double precision.
+!------------------------------------------------------------------------------
+  SUBROUTINE CRS_ComplexMatrixVectorMultiply4( A,u,v )
+!------------------------------------------------------------------------------
+    COMPLEX(KIND=dp), DIMENSION(*), INTENT(IN) :: u   !< Vector to be multiplied
+    COMPLEX(KIND=dp), DIMENSION(*), INTENT(OUT) :: v  !< Result vector
+    TYPE(Matrix_t), INTENT(IN) :: A                   !< Structure holding matrix
+!------------------------------------------------------------------------------
+    INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
+    REAL(KIND=4), POINTER CONTIG :: Values4(:)
+    INTEGER :: i,j,n
+    COMPLEX(KIND=dp) :: s
+!------------------------------------------------------------------------------
+    IF( .NOT. ASSOCIATED( A % Values4 ) ) THEN
+      CALL Fatal('CRS_ComplexMatrixVectorMultiply4','Single precision values A % Values4 not associated')
+    END IF
+
+    n = A % NumberOfRows / 2
+    Rows    => A % Rows
+    Cols    => A % Cols
+    Values4 => A % Values4
+
+    !$OMP PARALLEL DO PRIVATE(j,s) SCHEDULE(STATIC)
+    DO i=1,n
+      s = CMPLX( 0.0_dp, 0.0_dp, KIND=dp )
+      DO j=Rows(2*i-1),Rows(2*i)-1,2
+        s = s + CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp ) &
+            * u((Cols(j)+1)/2)
+      END DO
+      v(i) = s
+    END DO
+    !$OMP END PARALLEL DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE CRS_ComplexMatrixVectorMultiply4
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
 !> Matrix-vector multiply without initializing v to zero.
 !------------------------------------------------------------------------------
   SUBROUTINE CRS_AdditiveMatrixVectorMultiply( A,u,v,c )

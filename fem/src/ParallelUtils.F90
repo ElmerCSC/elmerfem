@@ -1262,13 +1262,16 @@ CONTAINS
 !-------------------------------------------------------------------------------
 
 !-------------------------------------------------------------------------------
-    SUBROUTINE ParallelMatrixVectorC( Matrix, x, b, Update, UseMassVals,ZeroNotOwned )
+    SUBROUTINE ParallelMatrixVectorC( Matrix, x, b, Update, UseMassVals,ZeroNotOwned, SinglePrec )
 !-------------------------------------------------------------------------------
       COMPLEX(KIND=dp) CONTIG :: x(:), b(:)
       TYPE(Matrix_t), POINTER :: Matrix
-      LOGICAL, OPTIONAL :: Update, UseMassVals,ZeroNotOwned
+      ! SinglePrec: use the single precision matrix values Values4 in the local
+      ! product, see SParCMatrixVectorVals.
+      LOGICAL, OPTIONAL :: Update, UseMassVals,ZeroNotOwned, SinglePrec
 !-------------------------------------------------------------------------------
-      INTEGER :: i,ipar(1)
+      INTEGER :: i
+      LOGICAL :: SinglePrecL
       REAL(KIND=dp), POINTER CONTIG :: Mx(:), Mr(:), Mb(:), r(:)
 
       TYPE(Matrix_t), POINTER :: SaveMatrix
@@ -1289,7 +1292,10 @@ CONTAINS
         CALL Fatal('ParallelMatrixVectorC','Cannot handle parameter > UseMassVals <')
       END IF
 
-      CALL SParCMatrixVector( x, b, ipar )
+      SinglePrecL = .FALSE.
+      IF( PRESENT( SinglePrec ) ) SinglePrecL = SinglePrec
+
+      CALL SParCMatrixVectorVals( x, b, SinglePrecL )
 
       GlobalMatrix => SaveMatrix
 #endif

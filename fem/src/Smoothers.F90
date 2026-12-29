@@ -76,6 +76,7 @@ CONTAINS
 !------------------------------------------------------------------------------
       CHARACTER(:), ALLOCATABLE :: IterMethod
       LOGICAL :: Parallel, Found, Lowest, Pre, DoIt
+      LOGICAL, SAVE :: ObsoleteWarned = .FALSE.
       TYPE(Matrix_t), POINTER :: M
       INTEGER :: i, j, k, n, Rounds, InvLevel, me
       INTEGER, POINTER :: Iters(:)
@@ -200,11 +201,14 @@ CONTAINS
 
       ! The damped versions have been merged into the basic ones. The damping parameter
       ! is given by "MG Smoother Relaxation Factor" for 'jacobi' and 'sgs' as well.
+      ! The name may come from several keywords and namespaces, so it is not written back
+      ! to the list. Warn only once instead.
       IF( IterMethod == 'wjacobi' .OR. IterMethod == 'wsgs' ) THEN
-        CALL Warn('MGSmooth','Smoother option "'//TRIM(IterMethod)//'" is obsolite, dropping the "w"!')
+        IF( .NOT. ObsoleteWarned ) THEN
+          CALL Warn('MGSmooth','Smoother option "'//TRIM(IterMethod)//'" is obsolete, dropping the "w"!')
+          ObsoleteWarned = .TRUE.
+        END IF
         IterMethod = IterMethod(2:)
-        ! Suppress future warnings by enforcing the name of smoother!
-        CALL ListAddString( Solver % Values, 'MG Smoother', IterMethod )
       END IF
       
       ! The single precision copy of the matrix values exists, but not all smoothers can use it!
@@ -416,8 +420,7 @@ CONTAINS
         END IF
 
       CASE( 'cjacobi' )
-        ! The complex single precision matrix-vector product is not available in parallel
-        IF( ASSOCIATED( M % Values4 ) .AND. .NOT. Parallel ) THEN
+        IF( ASSOCIATED( M % Values4 ) ) THEN
           CALL ComplexJacobi4( n, A, M, Mx, Mb, Mr, Omega, Rounds )
         ELSE
           CALL ComplexJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
@@ -655,7 +658,8 @@ CONTAINS
           ! values are made when the multigrid levels are set up, see PMGSolve. If they do not
           ! exist use double precision.
           M => ParallelMatrix( A )
-          Single = ASSOCIATED( M % Values4 )
+          Single = .FALSE.
+          IF( ASSOCIATED( M ) ) Single = ASSOCIATED( M % Values4 )
 
           L = SIZE(b) == A % NumberOfRows
           IF ( PRESENT( Update ) ) THEN
@@ -818,26 +822,22 @@ CONTAINS
         TYPE(Matrix_t), POINTER :: A
         COMPLEX(KIND=dp) CONTIG :: x(:), b(:)
 !------------------------------------------------------------------------------
-        INTEGER :: i, j, nrow
-        COMPLEX(KIND=dp) :: s
-        INTEGER, POINTER CONTIG :: Cols(:),Rows(:)
-        REAL(KIND=4), POINTER CONTIG :: Values4(:)
+        LOGICAL :: L, Single
+        TYPE(Matrix_t), POINTER :: M
 !------------------------------------------------------------------------------
-        nrow    =  A % NumberOfRows / 2
-        Rows    => A % Rows
-        Cols    => A % Cols
-        Values4 => A % Values4
-
-        !$OMP PARALLEL DO PRIVATE(i,j,s) SCHEDULE(STATIC)
-        DO i=1,nrow
-          s = 0.0_dp
-          DO j=Rows(2*i-1),Rows(2*i)-1,2
-            s = s + CMPLX( REAL(Values4(j),KIND=dp), -REAL(Values4(j+1),KIND=dp), KIND=dp ) &
-                * x((Cols(j)+1)/2)
-          END DO
-          b(i) = s
-        END DO
-        !$OMP END PARALLEL DO
+        IF ( .NOT. Parallel ) THEN
+          CALL CRS_ComplexMatrixVectorMultiply4( A, x, b )
+        ELSE
+          ! In parallel the local product is done with the inside matrix. Its single precision
+          ! values are made when the multigrid levels are set up, see PMGSolve. If they do not
+          ! exist use double precision.
+          M => ParallelMatrix( A )
+          Single = .FALSE.
+          IF( ASSOCIATED( M ) ) Single = ASSOCIATED( M % Values4 )
+          L = SIZE(b) == A % NumberOfRows/2
+          CALL ParallelMatrixVectorC( A,x,b,ZeroNotOwned=L,SinglePrec=Single )
+          CALL SParIterActiveBarrier()
+        END IF
 !------------------------------------------------------------------------------
       END SUBROUTINE MGCmv4
 !------------------------------------------------------------------------------
