@@ -1169,7 +1169,7 @@ CONTAINS
   REAL(KIND=dp) FUNCTION CheckBoundaryFaceRule()
     INTEGER :: faceIds(0:2), vertIds(1), edgeA(1), edgeB(1), nPts, ip, q
     REAL(KIND=dp), POINTER :: u(:), v(:), w(:), s(:)
-    REAL(KIND=dp) :: sumw, exact, cutoffs(3), cutoff, faceCoords(3,3)
+    REAL(KIND=dp) :: sumw, exact, cutoff, faceCoords(3,3)
     REAL(KIND=dp) :: err
     LOGICAL :: hasRule
 
@@ -1179,13 +1179,12 @@ CONTAINS
     faceCoords(:, 1) = [0.0_dp, 0.0_dp, 0.0_dp]
     faceCoords(:, 2) = [1.0_dp, 0.0_dp, 0.0_dp]
     faceCoords(:, 3) = [0.0_dp, 1.0_dp, 0.0_dp]
-    cutoffs = [1.0e-2_dp, 1.0e-6_dp, 1.0e-2_dp]
     CALL SB_SetFeatures(1, 0.5_dp, 0, vertIds, 1, edgeA, edgeB)
     err = 0.0_dp
-    DO q = 1, SIZE(cutoffs)
-      ! The same physical cutoff excludes a narrower strip on a taller face.
-      IF (q == 3) faceCoords(2,3) = 2.0_dp
-      cutoff = cutoffs(q)
+    ! Exceed the 64 cached rules, then revisit the first face after eviction.
+    DO q = 0, 65
+      faceCoords(2,3) = 1.0_dp + REAL(MOD(q,65),dp) / 64.0_dp
+      cutoff = MERGE(1.0e-6_dp, 1.0e-2_dp, q == 1)
       CALL GetSingularFaceQuadrature(faceIds, 32, u, v, w, s, nPts, &
           hasRule, faceCoords=faceCoords, cutoff=cutoff)
       IF (.NOT. hasRule .OR. nPts <= 0) THEN

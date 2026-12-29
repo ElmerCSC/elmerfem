@@ -61,16 +61,14 @@
       LOGICAL :: piola = .FALSE.
       INTEGER :: fType(10) = 0, fA(10) = 0, fB(10) = 0
       INTEGER(int64) :: nuKey(10) = 0_int64
-      REAL(KIND=dp), POINTER :: u(:) => NULL(), v(:) => NULL(), &
-          w(:) => NULL(), s(:) => NULL(), forceScale(:) => NULL()
-      INTEGER(int64), POINTER :: masks(:) => NULL()
+      REAL(dp), ALLOCATABLE :: u(:), v(:), w(:), s(:), forceScale(:)
+      INTEGER(int64), ALLOCATABLE :: masks(:)
       TYPE(TetraQuadEntry_t), POINTER :: next => NULL()
    END TYPE TetraQuadEntry_t
    TYPE :: SmoothstepQuadEntry_t
       INTEGER :: n = -1, grade = -1
       LOGICAL :: piola = .FALSE.
-      REAL(KIND=dp), POINTER :: u(:) => NULL(), v(:) => NULL(), &
-          w(:) => NULL(), s(:) => NULL()
+      REAL(dp), ALLOCATABLE :: u(:), v(:), w(:), s(:)
       TYPE(SmoothstepQuadEntry_t), POINTER :: next => NULL()
    END TYPE SmoothstepQuadEntry_t
    TYPE :: FaceQuadEntry_t
@@ -79,8 +77,7 @@
       LOGICAL :: vMask(0:2) = .FALSE., eMask(0:2) = .FALSE.
       INTEGER(int64) :: vNuKey(0:2) = 0_int64, eNuKey(0:2) = 0_int64
       REAL(dp) :: cutoff = 0.0_dp, coords(3,3) = 0.0_dp
-      REAL(KIND=dp), POINTER :: u(:) => NULL(), v(:) => NULL(), &
-          w(:) => NULL(), s(:) => NULL()
+      REAL(dp), ALLOCATABLE :: u(:), v(:), w(:), s(:)
       TYPE(FaceQuadEntry_t), POINTER :: next => NULL()
    END TYPE FaceQuadEntry_t
    TYPE :: FeatureFaceEntry_t
@@ -88,9 +85,8 @@
       LOGICAL :: piola = .TRUE., hasRule = .FALSE.
       LOGICAL :: vMask(0:2) = .FALSE., eMask(0:2) = .FALSE.
       INTEGER(int64) :: vNuKey(0:2) = 0_int64, eNuKey(0:2) = 0_int64
-      REAL(KIND=dp), POINTER :: u(:) => NULL(), v(:) => NULL(), &
-          w(:) => NULL(), s(:) => NULL(), forceScale(:) => NULL()
-      INTEGER(int64), POINTER :: masks(:) => NULL()
+      REAL(dp), ALLOCATABLE :: u(:), v(:), w(:), s(:), forceScale(:)
+      INTEGER(int64), ALLOCATABLE :: masks(:)
       TYPE(FeatureFaceEntry_t), POINTER :: next => NULL()
    END TYPE FeatureFaceEntry_t
    TYPE :: QuadCacheShard_t
@@ -264,8 +260,7 @@
 
 !------------------------------------------------------------------------------
 !> Return the cached feature-class composite quadrature of a singular
-!> tetrahedron. Cache entries are allocated once and kept in a stable pool, so
-!> pointers handed to callers stay valid while other threads add entries.
+!> tetrahedron. The caller borrows the arrays until eviction or cache reset.
 !------------------------------------------------------------------------------
    SUBROUTINE GetFeatureTetraQuadrature(gids, n, piola, IP, masks, forceScale)
      INTEGER, INTENT(IN) :: gids(0:3), n
@@ -320,12 +315,6 @@
          END DO
          IF (ASSOCIATED(prev)) THEN
            prev % next => NULL()
-           IF (ASSOCIATED(tail % u)) DEALLOCATE(tail % u)
-           IF (ASSOCIATED(tail % v)) DEALLOCATE(tail % v)
-           IF (ASSOCIATED(tail % w)) DEALLOCATE(tail % w)
-           IF (ASSOCIATED(tail % s)) DEALLOCATE(tail % s)
-           IF (ASSOCIATED(tail % forceScale)) DEALLOCATE(tail % forceScale)
-           IF (ASSOCIATED(tail % masks)) DEALLOCATE(tail % masks)
            DEALLOCATE(tail)
            QuadCacheShards(tid) % nFeature = &
                QuadCacheShards(tid) % nFeature - 1
@@ -420,10 +409,6 @@
          END DO
          IF (ASSOCIATED(prev)) THEN
            prev % next => NULL()
-           IF (ASSOCIATED(tail % u)) DEALLOCATE(tail % u)
-           IF (ASSOCIATED(tail % v)) DEALLOCATE(tail % v)
-           IF (ASSOCIATED(tail % w)) DEALLOCATE(tail % w)
-           IF (ASSOCIATED(tail % s)) DEALLOCATE(tail % s)
            DEALLOCATE(tail)
            QuadCacheShards(tid) % nSmoothstep = &
                QuadCacheShards(tid) % nSmoothstep - 1
@@ -663,12 +648,6 @@
          END DO
          IF (ASSOCIATED(prev)) THEN
            prev % next => NULL()
-           IF (ASSOCIATED(tail % u)) DEALLOCATE(tail % u)
-           IF (ASSOCIATED(tail % v)) DEALLOCATE(tail % v)
-           IF (ASSOCIATED(tail % w)) DEALLOCATE(tail % w)
-           IF (ASSOCIATED(tail % s)) DEALLOCATE(tail % s)
-           IF (ASSOCIATED(tail % forceScale)) DEALLOCATE(tail % forceScale)
-           IF (ASSOCIATED(tail % masks)) DEALLOCATE(tail % masks)
            DEALLOCATE(tail)
            QuadCacheShards(tid) % nFeatureFace = &
                QuadCacheShards(tid) % nFeatureFace - 1
@@ -783,9 +762,7 @@
    END SUBROUTINE BuildSingularFaceRule
 
 !------------------------------------------------------------------------------
-!> Return a cached graded face quadrature rule for singular trace modes. Entries
-!> live in a stable pointer pool so callers can keep the returned pointers while
-!> other threads add rules.
+!> Return a cached graded face quadrature rule for singular trace modes.
 !------------------------------------------------------------------------------
    SUBROUTINE GetSingularFaceQuadrature(globalIds, n, u, v, w, s, nPts, &
        hasRule, faceCoords, cutoff)
@@ -798,10 +775,8 @@
      REAL(KIND=dp) :: vNu(0:2), eNu(0:2)
      INTEGER(int64) :: vNuKey(0:2), eNuKey(0:2)
      LOGICAL :: needsCutoff
-     INTEGER :: q, nPtsTmp, tid
-     REAL(KIND=dp), ALLOCATABLE :: uTmp(:), vTmp(:), wTmp(:), sTmp(:)
+     INTEGER :: q, tid
      TYPE(FaceQuadEntry_t), POINTER :: entry, newEntry, prev, tail
-     LOGICAL :: hasRuleTmp
 
      CALL SB_GetFaceFeatures(globalIds, vMask, vNu, eMask, eNu)
      DO q = 0, 2
@@ -833,8 +808,8 @@
      END DO
      IF (.NOT. ASSOCIATED(entry)) THEN
        ALLOCATE(newEntry)
-       CALL BuildSingularFaceRule(globalIds, n, uTmp, vTmp, wTmp, sTmp, &
-           nPtsTmp, hasRuleTmp, faceCoords, cutoff)
+       CALL BuildSingularFaceRule(globalIds, n, newEntry % u, newEntry % v, &
+           newEntry % w, newEntry % s, newEntry % nPts, newEntry % hasRule, faceCoords, cutoff)
        newEntry % n = n
        newEntry % version = SB_FeatureVersion
        newEntry % vMask = vMask
@@ -844,17 +819,6 @@
        IF (needsCutoff) THEN
          newEntry % cutoff = cutoff
          newEntry % coords = faceCoords
-       END IF
-       newEntry % hasRule = hasRuleTmp
-       newEntry % nPts = nPtsTmp
-       IF (hasRuleTmp) THEN
-         ALLOCATE(newEntry % u(nPtsTmp), newEntry % v(nPtsTmp), &
-             newEntry % w(nPtsTmp), newEntry % s(nPtsTmp))
-         newEntry % u = uTmp
-         newEntry % v = vTmp
-         newEntry % w = wTmp
-         newEntry % s = sTmp
-         DEALLOCATE(uTmp, vTmp, wTmp, sTmp)
        END IF
        newEntry % next => QuadCacheShards(tid) % face
        QuadCacheShards(tid) % face => newEntry
@@ -869,10 +833,6 @@
          END DO
          IF (ASSOCIATED(prev)) THEN
            prev % next => NULL()
-           IF (ASSOCIATED(tail % u)) DEALLOCATE(tail % u)
-           IF (ASSOCIATED(tail % v)) DEALLOCATE(tail % v)
-           IF (ASSOCIATED(tail % w)) DEALLOCATE(tail % w)
-           IF (ASSOCIATED(tail % s)) DEALLOCATE(tail % s)
            DEALLOCATE(tail)
            QuadCacheShards(tid) % nFace = QuadCacheShards(tid) % nFace - 1
          END IF
@@ -906,12 +866,6 @@
        tq => QuadCacheShards(shard) % feature
        DO WHILE (ASSOCIATED(tq))
          QuadCacheShards(shard) % feature => tq % next
-         IF (ASSOCIATED(tq % u)) DEALLOCATE(tq % u)
-         IF (ASSOCIATED(tq % v)) DEALLOCATE(tq % v)
-         IF (ASSOCIATED(tq % w)) DEALLOCATE(tq % w)
-         IF (ASSOCIATED(tq % s)) DEALLOCATE(tq % s)
-         IF (ASSOCIATED(tq % forceScale)) DEALLOCATE(tq % forceScale)
-         IF (ASSOCIATED(tq % masks)) DEALLOCATE(tq % masks)
          DEALLOCATE(tq)
          tq => QuadCacheShards(shard) % feature
        END DO
@@ -921,10 +875,6 @@
        sq => QuadCacheShards(shard) % smoothstep
        DO WHILE (ASSOCIATED(sq))
          QuadCacheShards(shard) % smoothstep => sq % next
-         IF (ASSOCIATED(sq % u)) DEALLOCATE(sq % u)
-         IF (ASSOCIATED(sq % v)) DEALLOCATE(sq % v)
-         IF (ASSOCIATED(sq % w)) DEALLOCATE(sq % w)
-         IF (ASSOCIATED(sq % s)) DEALLOCATE(sq % s)
          DEALLOCATE(sq)
          sq => QuadCacheShards(shard) % smoothstep
        END DO
@@ -934,10 +884,6 @@
        fq => QuadCacheShards(shard) % face
        DO WHILE (ASSOCIATED(fq))
          QuadCacheShards(shard) % face => fq % next
-         IF (ASSOCIATED(fq % u)) DEALLOCATE(fq % u)
-         IF (ASSOCIATED(fq % v)) DEALLOCATE(fq % v)
-         IF (ASSOCIATED(fq % w)) DEALLOCATE(fq % w)
-         IF (ASSOCIATED(fq % s)) DEALLOCATE(fq % s)
          DEALLOCATE(fq)
          fq => QuadCacheShards(shard) % face
        END DO
@@ -947,12 +893,6 @@
        ffq => QuadCacheShards(shard) % featureFace
        DO WHILE (ASSOCIATED(ffq))
          QuadCacheShards(shard) % featureFace => ffq % next
-         IF (ASSOCIATED(ffq % u)) DEALLOCATE(ffq % u)
-         IF (ASSOCIATED(ffq % v)) DEALLOCATE(ffq % v)
-         IF (ASSOCIATED(ffq % w)) DEALLOCATE(ffq % w)
-         IF (ASSOCIATED(ffq % s)) DEALLOCATE(ffq % s)
-         IF (ASSOCIATED(ffq % forceScale)) DEALLOCATE(ffq % forceScale)
-         IF (ASSOCIATED(ffq % masks)) DEALLOCATE(ffq % masks)
          DEALLOCATE(ffq)
          ffq => QuadCacheShards(shard) % featureFace
        END DO
