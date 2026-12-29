@@ -31,6 +31,7 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
 !------------------------------------------------------------------------------
   USE DefUtils
   USE, INTRINSIC :: iso_fortran_env, ONLY : int64
+  USE, INTRINSIC :: ieee_arithmetic, ONLY : ieee_is_finite
   USE SingularEdgeBasis
   USE SingularQuadrature, ONLY : GetFeatureTetraQuadrature, &
       GetSingularFaceQuadrature, GetFeatureFaceQuadrature, &
@@ -44,9 +45,7 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
   REAL(KIND=dp) :: dt
   LOGICAL :: Transient
 !------------------------------------------------------------------------------
-  REAL(KIND=dp) :: maxErr, vertexErr, edgeErr, polyErr, momentErr
-  REAL(KIND=dp) :: scaleErr, faceErr, volErr, faceRuleErr, faceClassErr, &
-      faceEndErr, classPairErr, faceCutoffErr, singModeErr, lifeErr, dupErr
+  REAL(KIND=dp) :: maxErr
   REAL(KIND=dp) :: gxiStd(0:3,3), gxiPiola(0:3,3)
   CHARACTER(LEN=256) :: msg
 
@@ -69,32 +68,24 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
 
   CALL RegisterSingularQuadratureCleanup()
 
-  vertexErr = CheckVertexIntegral(gxiStd)
-  edgeErr = CheckEdgeIntegral(gxiStd)
-  polyErr = CheckPolyQuadrature()
-  momentErr = CheckOppositeEdgeMoment(0.55_dp, 0.80_dp, 12)
+  maxErr = 0.0_dp
+  CALL ReportError('Vertex integral', CheckVertexIntegral(gxiStd))
+  CALL ReportError('Edge integral', CheckEdgeIntegral(gxiStd))
+  CALL ReportError('Polynomial quadrature', CheckPolyQuadrature())
+  CALL ReportError('Opposite edges', CheckOppositeEdgeMoment(0.55_dp, 0.80_dp, 12))
   ! Equal exponents and odd order put a Jacobi node exactly at the midpoint.
-  momentErr = MAX(momentErr, CheckOppositeEdgeMoment(0.5_dp, 0.5_dp, 5))
-  scaleErr = CheckMeixnerScaling(gxiStd)
-  faceErr = CheckFaceEdgeOrthogonalization(gxiPiola)
-  volErr = CheckVolumeEdgeOrthogonalization(gxiPiola)
-  faceRuleErr = CheckBoundaryFaceRule()
-  faceClassErr = CheckFaceClassRules()
-  faceEndErr = CheckFaceTraceEndpointGrading()
-  faceCutoffErr = CheckFaceNuHalfLimit(gxiPiola)
-  classPairErr = CheckClassPairBranches()
-  singModeErr = CheckManufacturedSingularModes(gxiStd)
-  lifeErr = CheckLifecycleReset()
-  dupErr = CheckDuplicateFeatures()
-
-  maxErr = MAX(vertexErr, edgeErr, polyErr, momentErr, scaleErr, &
-      faceErr, volErr, faceRuleErr, faceClassErr, faceEndErr, classPairErr, &
-      faceCutoffErr, singModeErr, lifeErr, dupErr)
-  WRITE(msg,'(A,15ES12.4)') 'Singular quadrature check errors: ', &
-      vertexErr, edgeErr, polyErr, momentErr, scaleErr, &
-      faceErr, volErr, faceRuleErr, faceClassErr, faceEndErr, classPairErr, &
-      faceCutoffErr, singModeErr, lifeErr, dupErr
-  CALL Info('SingularQuadratureCheck', msg, Level=4)
+  CALL ReportError('Opposite edges, odd order', CheckOppositeEdgeMoment(0.5_dp, 0.5_dp, 5))
+  CALL ReportError('Meixner scaling', CheckMeixnerScaling(gxiStd))
+  CALL ReportError('Face orthogonality', CheckFaceEdgeOrthogonalization(gxiPiola))
+  CALL ReportError('Volume orthogonality', CheckVolumeEdgeOrthogonalization(gxiPiola))
+  CALL ReportError('Face cutoff and cache eviction', CheckBoundaryFaceRule())
+  CALL ReportError('Face class pairs', CheckFaceClassRules())
+  CALL ReportError('Endpoint grading', CheckFaceTraceEndpointGrading())
+  CALL ReportError('Half-exponent limit', CheckFaceNuHalfLimit(gxiPiola))
+  CALL ReportError('Volume class pairs', CheckClassPairBranches())
+  CALL ReportError('Manufactured modes', CheckManufacturedSingularModes(gxiStd))
+  CALL ReportError('Solver reset', CheckLifecycleReset())
+  CALL ReportError('Duplicate features', CheckDuplicateFeatures())
 
   IF ( ASSOCIATED(Solver % Variable) ) THEN
     Solver % Variable % Norm = maxErr
@@ -105,6 +96,17 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
   CALL SB_ClearFeatures()
 
 CONTAINS
+
+  !> A nonfinite result can disappear in a MAX reduction.
+  SUBROUTINE ReportError(label, err)
+    CHARACTER(LEN=*), INTENT(IN) :: label
+    REAL(dp), INTENT(IN) :: err
+
+    IF (.NOT. ieee_is_finite(err)) CALL Fatal('SingularQuadratureCheck', label//' returned a nonfinite error')
+    WRITE(msg,'(A,ES14.6)') label, err
+    CALL Info('SingularQuadratureCheck', msg, Level=4)
+    maxErr = MAX(maxErr, err)
+  END SUBROUTINE ReportError
 
   ! Exact reference: 19/96, high precision mpmath evaluation of the squared
   ! singular part of descriptor (node_grad,3,0,1,2,1,1,0,0,2), nu=1/2.
