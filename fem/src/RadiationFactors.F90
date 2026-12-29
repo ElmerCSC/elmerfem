@@ -155,6 +155,12 @@
      ! The radiosity system may be solved iteratively using just the view factors, without
      ! forming its matrix. Then, in parallel, a task needs only its own rows of them.
      LOGICAL :: MatrixFree, Distributed, FactorsInMemory
+
+     ! Factors in the files are known to be for the current geometry
+     LOGICAL :: GeometryKnown
+
+     ! The files are checked once only. With just radiators FirstTime stays true.
+     LOGICAL :: InfoChecked = .FALSE.
      INTEGER :: RadRank, RadPEs, FirstRow, LastRow
      REAL(KIND=dp), ALLOCATABLE :: RadScale(:), RadDiag(:)
 
@@ -162,7 +168,7 @@
      REAL(KIND=dp), ALLOCATABLE :: FactorsCoord(:,:)
 
      SAVE TimesVisited, FirstTime, nMap, MapFine, MapCoarse, MapW, &
-         FineRef, CoarseRef, AnchorUV, AnchorElem, SplitComm, SplitTasks, FactorsCoord
+         FineRef, CoarseRef, AnchorUV, AnchorElem, SplitComm, SplitTasks, FactorsCoord, InfoChecked
 
 !-------------------------------------------------------------------------------------------
 
@@ -359,6 +365,7 @@
 !    Check that the needed files exist if os assumed, if not, recompute
 !    view factors and radiator factors
 !-----------------------------------------------------------------------------------
+     GeometryKnown = .FALSE.
      CALL CheckFactorsFilesExist()
 
 !------------------------------------------------------------------------------
@@ -2038,15 +2045,16 @@
        USE ViewFactorUtils, ONLY : FreeRadiationMesh
 
        TYPE(Mesh_t), POINTER :: SurfMesh
-       INTEGER, ALLOCATABLE :: Keys(:), FineNums(:)
-       LOGICAL :: DoViewFactors, DoRadiatorFactors, Collect
-       INTEGER :: i,n
+       LOGICAL :: DoViewFactors, DoRadiatorFactors
 
        DoViewFactors = DiffuseGrayRadiationFound .AND. &
            MERGE( ComputeViewFactors, UpdateViewFactors, FirstTime )
        DoRadiatorFactors = RadiatorsFound .AND. &
            MERGE( ComputeRadiatorFactors, UpdateRadiatorFactors, FirstTime )
-       IF(.NOT. (DoViewFactors .OR. DoRadiatorFactors) ) RETURN
+       IF(.NOT. (DoViewFactors .OR. DoRadiatorFactors) ) THEN
+         IF( GeometryKnown ) CALL MemorizeGeometry()
+         RETURN
+       END IF
 
        IF(.NOT. UpdateGeometry ) THEN
          ! The programs use the mesh on disk, and possibly map it
@@ -2055,11 +2063,7 @@
 
        ELSE
          IF( DoViewFactors .OR. .NOT. Hybrid ) THEN
-           Collect = ParEnv % PEs > 1 .AND. .NOT. GeneralMesh
-           n = RadiationSurfaces
-           Keys = ElementNumbers(1:n)
-           IF( Collect ) Keys = [(Mesh % Elements(ElementNumbers(i)) % GElementIndex,i=1,n)]
-           SurfMesh => RadiationSurfaceMesh( Mesh, ElementNumbers(1:n), Keys, Collect )
+           SurfMesh => MainSurfaceMesh()
            IF( DoViewFactors ) CALL ComputeFactors( SurfMesh, .FALSE., MeshDirName, VFSuffix )
            IF( DoRadiatorFactors .AND. .NOT. Hybrid ) &
                CALL ComputeFactors( SurfMesh, .TRUE., RadDirName, RadSuffix )
@@ -2068,10 +2072,7 @@
 
          ! Direct radiator irradiation is resolved on the fine mesh
          IF( DoRadiatorFactors .AND. Hybrid ) THEN
-           CALL NumberFineRadiatorElements( FineNums )
-           n = SIZE( FineNums )
-           Keys = [(i,i=1,n)]
-           SurfMesh => RadiationSurfaceMesh( FineMesh, FineNums, Keys, ParEnv % PEs > 1 )
+           SurfMesh => FineSurfaceMesh()
            CALL ComputeFactors( SurfMesh, .TRUE., RadDirName, RadSuffix )
            CALL FreeRadiationMesh( SurfMesh )
          END IF
@@ -2082,13 +2083,51 @@
          IF( DiffuseGrayRadiationFound .AND. .NOT. DoViewFactors ) RETURN
          IF( RadiatorsFound .AND. .NOT. DoRadiatorFactors ) RETURN
        END IF
+       CALL MemorizeGeometry()
+     END SUBROUTINE ComputeViewFactorsAndRadiators
+
+
+     ! Save the coordinates for which the factors are, see CheckMeshHasChanged.
+     !---------------------------------------------------------------------------
+     SUBROUTINE MemorizeGeometry()
+       INTEGER :: n
+
        n = Mesh % NumberOfNodes
        IF( ALLOCATED( FactorsCoord ) ) DEALLOCATE( FactorsCoord )
        ALLOCATE( FactorsCoord(3,n) )
        FactorsCoord(1,:) = Mesh % Nodes % x(1:n)
        FactorsCoord(2,:) = Mesh % Nodes % y(1:n)
        FactorsCoord(3,:) = Mesh % Nodes % z(1:n)
-     END SUBROUTINE ComputeViewFactorsAndRadiators
+     END SUBROUTINE MemorizeGeometry
+
+
+     ! All the radiation surfaces of the mesh used for radiation
+     !---------------------------------------------------------------------------
+     FUNCTION MainSurfaceMesh() RESULT( SurfMesh )
+       TYPE(Mesh_t), POINTER :: SurfMesh
+       INTEGER, ALLOCATABLE :: Keys(:)
+       LOGICAL :: Collect
+       INTEGER :: i,n
+
+       Collect = ParEnv % PEs > 1 .AND. .NOT. GeneralMesh
+       n = RadiationSurfaces
+       Keys = ElementNumbers(1:n)
+       IF( Collect ) Keys = [(Mesh % Elements(ElementNumbers(i)) % GElementIndex,i=1,n)]
+       SurfMesh => RadiationSurfaceMesh( Mesh, ElementNumbers(1:n), Keys, Collect )
+     END FUNCTION MainSurfaceMesh
+
+
+     ! The surfaces of the fine mesh, for the radiators in the hybrid case
+     !---------------------------------------------------------------------------
+     FUNCTION FineSurfaceMesh() RESULT( SurfMesh )
+       TYPE(Mesh_t), POINTER :: SurfMesh
+       INTEGER, ALLOCATABLE :: Keys(:), FineNums(:)
+       INTEGER :: i
+
+       CALL NumberFineRadiatorElements( FineNums )
+       Keys = [(i,i=1,SIZE(FineNums))]
+       SurfMesh => RadiationSurfaceMesh( FineMesh, FineNums, Keys, ParEnv % PEs > 1 )
+     END FUNCTION FineSurfaceMesh
 
 
      ! The given boundary elements with their parents, collected from all the partitions
@@ -2241,13 +2280,15 @@
             OutputName, Missing
        INTEGER, ALLOCATABLE :: FineNums(:)
        INTEGER :: n, rank, ierr
-       LOGICAL :: CheckSize
+       LOGICAL :: CheckSize, ViewInfo, RadInfo
 
        ! An existing file may be for some other mesh. One task checks it, the others are
        ! told at the end.
        rank = 0
        IF( ParEnv % PEs > 1 ) CALL MPI_Comm_rank( RadComm, rank, ierr )
        CheckSize = FirstTime .AND. rank == 0
+       ViewInfo = .FALSE.
+       RadInfo = .FALSE.
 
        IF( DiffuseGrayRadiationFound ) THEN
          FilesExist = .TRUE.
@@ -2275,6 +2316,8 @@
                  CALL Warn(Caller,'Computing also the radiator factors again!')
                  ComputeRadiatorFactors = .TRUE.
                END IF
+             ELSE
+               ViewInfo = FileHasInfo( OutputName ) .OR. ViewInfo
              END IF
            END IF
          END DO
@@ -2311,6 +2354,8 @@
              IF( .NOT. RadiatorFactorsFileFits( OutputName, n ) ) THEN
                CALL Warn(Caller,'Computing the radiator factors again!')
                ComputeRadiatorFactors = .TRUE.
+             ELSE
+               RadInfo = FileHasInfo( OutputName )
              END IF
            END IF
          END DO
@@ -2325,7 +2370,109 @@
            ComputeViewFactors = .TRUE.
        IF( ParallelScalar( MERGE(1.0_dp,0.0_dp,ComputeRadiatorFactors),'max') > 0.5_dp ) &
            ComputeRadiatorFactors = .TRUE.
+
+       IF( FirstTime .AND. .NOT. InfoChecked ) THEN
+         InfoChecked = .TRUE.
+         CALL CheckFactorsInfo( ViewInfo, RadInfo )
+       END IF
      END SUBROUTINE CheckFactorsFilesExist
+
+
+     ! Does the file tell how the factors were computed? If not say that it can't be checked.
+     !---------------------------------------------------------------------------
+     FUNCTION FileHasInfo( FileName ) RESULT( HasInfo )
+       USE ViewFactorUtils, ONLY : FactorsFileHasInfo
+       CHARACTER(*) :: FileName
+       LOGICAL :: HasInfo
+
+       HasInfo = .FALSE.
+       IF( InfoChecked ) RETURN
+       HasInfo = FactorsFileHasInfo( FileName )
+       IF(.NOT. HasInfo) CALL Info(Caller,'The file does not tell how the factors were '//&
+           'computed, using them without checking: '//FileName,Level=4)
+     END FUNCTION FileHasInfo
+
+
+     ! Check from the information in the files that the factors were computed with the same
+     ! parameters and geometry that we have now. If not, compute them again. The arguments
+     ! tell in the first task whether there is any information.
+     !---------------------------------------------------------------------------
+     SUBROUTINE CheckFactorsInfo( ViewInfo, RadInfo )
+       USE ViewFactorUtils, ONLY : FreeRadiationMesh
+       LOGICAL :: ViewInfo, RadInfo
+
+       TYPE(Mesh_t), POINTER :: SurfMesh
+       LOGICAL :: Found, CheckView, CheckRad, Mapped, OwnMesh
+       INTEGER :: ViewStatus, RadStatus, rank, ierr
+
+       CheckView = ListGetLogical( Params,'Check View Factors',Found )
+       IF( Found .AND. .NOT. CheckView ) THEN
+         CALL Info(Caller,'Not checking how the factors in the files were computed',Level=5)
+         RETURN
+       END IF
+
+       rank = 0
+       IF( ParEnv % PEs > 1 ) CALL MPI_Comm_rank( RadComm, rank, ierr )
+       ViewStatus = 0
+       RadStatus = 0
+       CheckView = ParallelScalar( MERGE(1.0_dp,0.0_dp,ViewInfo),'max') > 0.5_dp
+       CheckRad = ParallelScalar( MERGE(1.0_dp,0.0_dp,RadInfo),'max') > 0.5_dp
+       CheckView = CheckView .AND. .NOT. ComputeViewFactors
+       CheckRad = CheckRad .AND. .NOT. ComputeRadiatorFactors
+
+       ! The program uses the mesh on disk, and may map it. We do not have that geometry.
+       Mapped = GetLogical( Params,'Viewfactor Rigid Mesh Mapping',Found )
+       Mapped = Mapped .OR. ListGetLogicalAnySolver( Model,'Viewfactor Mapping Solver' )
+       OwnMesh = ListGetLogical( Params,'Update Factors Geometry',Found )
+       IF(.NOT. Found) OwnMesh = .TRUE.
+       OwnMesh = OwnMesh .AND. .NOT. Mapped
+
+       IF( CheckView .OR. ( CheckRad .AND. .NOT. Hybrid ) ) THEN
+         SurfMesh => MainSurfaceMesh()
+         IF( CheckView ) CALL CheckFiles( SurfMesh, .FALSE., MeshDirName, VFSuffix, Mapped, OwnMesh, ViewStatus )
+         IF( CheckRad .AND. .NOT. Hybrid ) CALL CheckFiles( SurfMesh, .TRUE., RadDirName, RadSuffix, Mapped, OwnMesh, RadStatus )
+         CALL FreeRadiationMesh( SurfMesh )
+       END IF
+       IF( CheckRad .AND. Hybrid ) THEN
+         SurfMesh => FineSurfaceMesh()
+         CALL CheckFiles( SurfMesh, .TRUE., RadDirName, RadSuffix, Mapped, OwnMesh, RadStatus )
+         CALL FreeRadiationMesh( SurfMesh )
+       END IF
+
+       IF( ViewStatus < 0 ) THEN
+         IF( rank == 0 ) CALL Warn(Caller,'Computing the view factors again!')
+         ComputeViewFactors = .TRUE.
+         ! The same changes affect usually these too
+         IF( RadiatorsFound .AND. RadStatus == 0 .AND. .NOT. ComputeRadiatorFactors ) RadStatus = -1
+       END IF
+       IF( RadStatus < 0 ) THEN
+         IF( rank == 0 ) CALL Warn(Caller,'Computing the radiator factors again!')
+         ComputeRadiatorFactors = .TRUE.
+       END IF
+
+       GeometryKnown = OwnMesh .AND. ( ViewStatus > 0 .OR. .NOT. DiffuseGrayRadiationFound ) .AND. &
+           ( RadStatus > 0 .OR. .NOT. RadiatorsFound )
+     END SUBROUTINE CheckFactorsInfo
+
+
+     ! Check the files of one kind of factors in the first task, and tell the others.
+     !---------------------------------------------------------------------------
+     SUBROUTINE CheckFiles( SurfMesh, DoRadiators, DirName, Suffix, &
+         Mapped, OwnMesh, Status )
+       USE ViewFactorUtils, ONLY : ViewFactorsOfMesh => ComputeViewFactors
+       TYPE(Mesh_t), POINTER :: SurfMesh
+       LOGICAL :: DoRadiators, Mapped, OwnMesh
+       CHARACTER(*) :: DirName, Suffix
+       INTEGER :: Status, rank, ierr
+
+       rank = 0
+       IF( ParEnv % PEs > 1 ) CALL MPI_Comm_rank( RadComm, rank, ierr )
+       IF( rank == 0 ) CALL ViewFactorsOfMesh( Model, Params, SurfMesh, DoRadiators, DirName, &
+           Suffix, Mapped, CheckStatus = Status, CheckGeometry = OwnMesh )
+       IF( ParEnv % PEs > 1 ) CALL MPI_Bcast( Status, 1, MPI_INTEGER, 0, RadComm, ierr )
+       IF( Status > 0 ) CALL Info(Caller,'The factors in the files are up to date: '//&
+           TRIM(DirName),Level=5)
+     END SUBROUTINE CheckFiles
 
 
      ! Number of the radiation surfaces belonging to the given radiation boundary
@@ -2373,18 +2520,21 @@
      ! what the numbers of factors on the rows tell.
      !---------------------------------------------------------------------------
      FUNCTION BinaryFileRows( FileName, SinglePrec ) RESULT ( Rows )
+       USE ViewFactorUtils, ONLY : FactorsInfoSize
        CHARACTER(*) :: FileName
        LOGICAL :: SinglePrec
        INTEGER :: Rows
 
        INTEGER :: i,k,n,stat
-       INTEGER(KIND=8) :: FilePos, FileSize
+       INTEGER(KIND=8) :: FilePos, FileSize, InfoSize
 
        Rows = -1
+       InfoSize = FactorsInfoSize( FileName )
        OPEN( UNIT=VFUnit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
            STATUS='old', ACTION='read', IOSTAT=stat )
        IF( stat /= 0 ) RETURN
        INQUIRE( UNIT=VFUnit, SIZE=FileSize )
+       FileSize = FileSize - InfoSize
 
        READ( VFUnit, IOSTAT=stat ) n
        FilePos = 5
@@ -2402,7 +2552,8 @@
 
 
      ! Number of surfaces from the first line "# n surfaces" of the open ascii file, -1 if there
-     ! is no such line, as in the files of older versions. Continue from the first row.
+     ! is no such line, as in the files of older versions. Skip also the lines telling how
+     ! the factors were computed, and continue from the first row.
      !---------------------------------------------------------------------------
      FUNCTION AsciiFileHeader() RESULT ( n )
        INTEGER :: n
@@ -2415,6 +2566,12 @@
        IF( stat == 0 .AND. Line(1:1) == '#' ) THEN
          READ( Line(2:), *, IOSTAT=stat ) n
          IF( stat /= 0 ) n = -1
+         DO WHILE( .TRUE. )
+           READ( VFUnit, '(A)', IOSTAT=stat ) Line
+           IF( stat /= 0 ) EXIT
+           IF( Line(1:1) /= '#' ) EXIT
+         END DO
+         BACKSPACE( VFUnit )
        ELSE
          REWIND( VFUnit )
        END IF
@@ -2499,12 +2656,14 @@
      ! other than n surfaces. In old ascii files the number of surfaces is not given.
      !---------------------------------------------------------------------------
      FUNCTION RadiatorFactorsFileFits( FileName, n ) RESULT ( Fits )
+       USE ViewFactorUtils, ONLY : FactorsInfoSize
        CHARACTER(*) :: FileName
        INTEGER :: n
        LOGICAL :: Fits
 
        LOGICAL :: BinaryMode, SinglePrec, Found
        INTEGER :: i,j,k,t,col,stat
+       INTEGER(KIND=8) :: FilePos, FileSize, InfoSize
        REAL :: sval
        REAL(KIND=dp) :: val
        REAL(KIND=dp), POINTER :: Radiators(:,:)
@@ -2521,6 +2680,7 @@
        SinglePrec = ListGetLogical( Params,'Viewfactor Single Precision',Found ) .AND. BinaryMode
 
        Fits = .FALSE.
+       InfoSize = FactorsInfoSize( FileName )
        IF( BinaryMode ) THEN
          OPEN( UNIT=VFUnit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
              STATUS='old', ACTION='read', IOSTAT=stat )
@@ -2537,7 +2697,11 @@
        IF( stat == 0 ) THEN
          ! One row more to see that the file ends
          Rows: DO i=1,SIZE(Radiators,1)+1
-           IF( BinaryMode ) THEN
+           IF( BinaryMode .AND. i > SIZE(Radiators,1) ) THEN
+             INQUIRE( UNIT=VFUnit, POS=FilePos, SIZE=FileSize )
+             Fits = ( FilePos == FileSize - InfoSize + 1 )
+             EXIT Rows
+           ELSE IF( BinaryMode ) THEN
              READ( VFUnit, IOSTAT=stat ) k
            ELSE
              READ( VFUnit, *, IOSTAT=stat ) k

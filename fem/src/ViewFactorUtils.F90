@@ -55,9 +55,266 @@ MODULE ViewFactorUtils
 
   PRIVATE
   PUBLIC :: ComputeViewFactors, ViewFactorThreads, ViewFactorRows, GatherRadiationMesh, &
-      FreeRadiationMesh
+      FreeRadiationMesh, FactorsInfoSize, FactorsFileHasInfo
+
+  !> How the factors in a file were computed: names and values, in the order of the file.
+  TYPE FactorsInfo_t
+    INTEGER :: n = 0
+    CHARACTER(LEN=64) :: Name(64)
+    CHARACTER(LEN=256) :: Value(64)
+  END TYPE FactorsInfo_t
+
+  INTERFACE AddInfo
+    MODULE PROCEDURE AddInfoStr, AddInfoInt, AddInfoReal, AddInfoLogical, AddInfoArray
+  END INTERFACE AddInfo
+
+  !> Increase this when the same keywords and geometry start to give different factors.
+  !> Then the files computed earlier are not used any more.
+  INTEGER, PARAMETER :: FactorsVersion = 1
+
+  !> A binary file ends with the information as text, its length as a 64 bit integer, and this.
+  CHARACTER(LEN=8), PARAMETER :: InfoTag = 'ELMERVFI'
 
 CONTAINS
+
+!------------------------------------------------------------------------------
+!> Routines to add a value to the information on the factors.
+!------------------------------------------------------------------------------
+  SUBROUTINE AddInfoStr( Info, Name, Value )
+!------------------------------------------------------------------------------
+    TYPE(FactorsInfo_t) :: Info
+    CHARACTER(*) :: Name, Value
+!------------------------------------------------------------------------------
+    IF ( Info % n >= SIZE(Info % Name) ) CALL Fatal('AddInfo','Too many values')
+    Info % n = Info % n + 1
+    Info % Name(Info % n) = Name
+    Info % Value(Info % n) = ADJUSTL(Value)
+  END SUBROUTINE AddInfoStr
+
+  SUBROUTINE AddInfoInt( Info, Name, Value )
+    TYPE(FactorsInfo_t) :: Info
+    CHARACTER(*) :: Name
+    INTEGER :: Value
+    CALL AddInfoStr( Info, Name, I2S(Value) )
+  END SUBROUTINE AddInfoInt
+
+  SUBROUTINE AddInfoReal( Info, Name, Value )
+    TYPE(FactorsInfo_t) :: Info
+    CHARACTER(*) :: Name
+    REAL(KIND=dp) :: Value
+    CHARACTER(LEN=32) :: Str
+    WRITE( Str,'(ES16.8E3)' ) Value
+    CALL AddInfoStr( Info, Name, Str )
+  END SUBROUTINE AddInfoReal
+
+  SUBROUTINE AddInfoLogical( Info, Name, Value )
+    TYPE(FactorsInfo_t) :: Info
+    CHARACTER(*) :: Name
+    LOGICAL :: Value
+    IF ( Value ) THEN
+      CALL AddInfoStr( Info, Name, 'True' )
+    ELSE
+      CALL AddInfoStr( Info, Name, 'False' )
+    END IF
+  END SUBROUTINE AddInfoLogical
+
+  SUBROUTINE AddInfoArray( Info, Name, Value )
+    TYPE(FactorsInfo_t) :: Info
+    CHARACTER(*) :: Name
+    REAL(KIND=dp) :: Value(:)
+    CHARACTER(LEN=256) :: Str
+    WRITE( Str,'(6ES25.16E3)' ) Value
+    ! The slash is for reading, there may be less values than are asked for
+    CALL AddInfoStr( Info, Name, TRIM(Str)//' /' )
+  END SUBROUTINE AddInfoArray
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Next pseudorandom number between -1 and 1, the same ones in every computer.
+!------------------------------------------------------------------------------
+  FUNCTION NextWeight( Seed ) RESULT( w )
+!------------------------------------------------------------------------------
+    INTEGER(KIND=8) :: Seed
+    REAL(KIND=dp) :: w
+!------------------------------------------------------------------------------
+    Seed = MOD( 16807_8*Seed, 2147483647_8 )
+    w = 2.0_dp * Seed / 2147483647.0_dp - 1.0_dp
+!------------------------------------------------------------------------------
+  END FUNCTION NextWeight
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+  PURE FUNCTION CrossProd( a, b ) RESULT( c )
+!------------------------------------------------------------------------------
+    REAL(KIND=dp), INTENT(IN) :: a(3), b(3)
+    REAL(KIND=dp) :: c(3)
+!------------------------------------------------------------------------------
+    c = [ a(2)*b(3)-a(3)*b(2), a(3)*b(1)-a(1)*b(3), a(1)*b(2)-a(2)*b(1) ]
+!------------------------------------------------------------------------------
+  END FUNCTION CrossProd
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Tell about a difference between the file and the current case.
+!------------------------------------------------------------------------------
+  SUBROUTINE Differs( Status, FileName, Str )
+!------------------------------------------------------------------------------
+    INTEGER :: Status
+    CHARACTER(*) :: FileName, Str
+!------------------------------------------------------------------------------
+    IF ( Status == 1 ) CALL Warn( 'ViewFactors','The factors in the file are out of date: '//FileName )
+    CALL Warn( 'ViewFactors','  '//Str )
+    Status = -1
+!------------------------------------------------------------------------------
+  END SUBROUTINE Differs
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Compare value i of one and value j of another, both written by AddInfoArray.
+!------------------------------------------------------------------------------
+  FUNCTION ArraysDiffer( A, i, B, j, Eps ) RESULT( Differ )
+!------------------------------------------------------------------------------
+    TYPE(FactorsInfo_t) :: A, B
+    INTEGER :: i, j
+    REAL(KIND=dp) :: Eps
+    LOGICAL :: Differ
+!------------------------------------------------------------------------------
+    REAL(KIND=dp) :: x(6), y(6)
+    INTEGER :: stat
+!------------------------------------------------------------------------------
+    Differ = .TRUE.
+    IF ( j == 0 ) RETURN
+    ! The slash ends the reading, leaving the rest as zeros
+    x = 0.0_dp; y = 0.0_dp
+    READ( A % Value(i), *, IOSTAT=stat ) x
+    IF ( stat /= 0 ) RETURN
+    READ( B % Value(j), *, IOSTAT=stat ) y
+    IF ( stat /= 0 ) RETURN
+    Differ = .NOT. ALL( ABS(x-y) <= Eps )
+!------------------------------------------------------------------------------
+  END FUNCTION ArraysDiffer
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Index of the given name in the information, or zero.
+!------------------------------------------------------------------------------
+  PURE FUNCTION FindInfo( Info, Name ) RESULT( i )
+!------------------------------------------------------------------------------
+    TYPE(FactorsInfo_t), INTENT(IN) :: Info
+    CHARACTER(*), INTENT(IN) :: Name
+    INTEGER :: i
+!------------------------------------------------------------------------------
+    DO i=1,Info % n
+      IF ( Info % Name(i) == Name ) RETURN
+    END DO
+    i = 0
+!------------------------------------------------------------------------------
+  END FUNCTION FindInfo
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Read the information on how the factors in a text or binary file were computed.
+!> There is none in the files of older versions, or if the file is incomplete.
+!------------------------------------------------------------------------------
+  SUBROUTINE ReadFactorsInfo( FileName, Info )
+!------------------------------------------------------------------------------
+    CHARACTER(*) :: FileName
+    TYPE(FactorsInfo_t) :: Info
+!------------------------------------------------------------------------------
+    CHARACTER(:), ALLOCATABLE :: Text
+    CHARACTER(LEN=512) :: Line
+    INTEGER(KIND=8) :: InfoSize, FileSize
+    INTEGER :: Unit, stat, first, last
+!------------------------------------------------------------------------------
+    Info % n = 0
+
+    InfoSize = FactorsInfoSize( FileName )
+    IF ( InfoSize > 0 ) THEN
+      OPEN( NEWUNIT=Unit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
+          STATUS='old', ACTION='read', IOSTAT=stat )
+      IF ( stat /= 0 ) RETURN
+      INQUIRE( UNIT=Unit, SIZE=FileSize )
+      ALLOCATE( CHARACTER(LEN=InfoSize-16) :: Text )
+      READ( Unit, POS=FileSize-InfoSize+1, IOSTAT=stat ) Text
+      CLOSE( Unit )
+      IF ( stat /= 0 ) RETURN
+      first = 1
+      DO WHILE( first <= LEN(Text) )
+        last = INDEX( Text(first:), CHAR(10) )
+        IF ( last == 0 ) EXIT
+        CALL AddLine( Text(first:first+last-2) )
+        first = first + last
+      END DO
+      RETURN
+    END IF
+
+    OPEN( NEWUNIT=Unit, FILE=FileName, STATUS='old', ACTION='read', IOSTAT=stat )
+    IF ( stat /= 0 ) RETURN
+    DO WHILE( .TRUE. )
+      READ( Unit, '(A)', IOSTAT=stat ) Line
+      IF ( stat /= 0 ) EXIT
+      IF ( Line(1:1) /= '#' ) EXIT
+      CALL AddLine( Line(2:) )
+    END DO
+    CLOSE( Unit )
+!------------------------------------------------------------------------------
+  CONTAINS
+
+    SUBROUTINE AddLine( Line )
+      CHARACTER(*) :: Line
+      INTEGER :: i
+      i = INDEX( Line, ' = ' )
+      IF ( i == 0 .OR. Info % n >= SIZE(Info % Name) ) RETURN
+      CALL AddInfoStr( Info, ADJUSTL(Line(1:i)), Line(i+3:) )
+    END SUBROUTINE AddLine
+!------------------------------------------------------------------------------
+  END SUBROUTINE ReadFactorsInfo
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Size of the information, in bytes, at the end of a binary file of factors. It is
+!> zero for text files, and for binary files without the information.
+!------------------------------------------------------------------------------
+  FUNCTION FactorsInfoSize( FileName ) RESULT( InfoSize )
+!------------------------------------------------------------------------------
+    CHARACTER(*) :: FileName
+    INTEGER(KIND=8) :: InfoSize
+!------------------------------------------------------------------------------
+    CHARACTER(LEN=8) :: Tag
+    INTEGER(KIND=8) :: TextLen, FileSize
+    INTEGER :: Unit, stat
+!------------------------------------------------------------------------------
+    InfoSize = 0
+    OPEN( NEWUNIT=Unit, FILE=FileName, FORM='unformatted', ACCESS='stream', &
+        STATUS='old', ACTION='read', IOSTAT=stat )
+    IF ( stat /= 0 ) RETURN
+    INQUIRE( UNIT=Unit, SIZE=FileSize )
+    IF ( FileSize >= 16 ) THEN
+      READ( Unit, POS=FileSize-15, IOSTAT=stat ) TextLen, Tag
+      IF ( stat == 0 ) THEN
+        IF ( Tag == InfoTag .AND. TextLen >= 0 .AND. TextLen <= FileSize-16 ) InfoSize = TextLen + 16
+      END IF
+    END IF
+    CLOSE( Unit )
+!------------------------------------------------------------------------------
+  END FUNCTION FactorsInfoSize
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Does the file tell how the factors were computed?
+!------------------------------------------------------------------------------
+  FUNCTION FactorsFileHasInfo( FileName ) RESULT( HasInfo )
+!------------------------------------------------------------------------------
+    CHARACTER(*) :: FileName
+    LOGICAL :: HasInfo
+!------------------------------------------------------------------------------
+    TYPE(FactorsInfo_t) :: Info
+!------------------------------------------------------------------------------
+    CALL ReadFactorsInfo( FileName, Info )
+    HasInfo = Info % n > 0
+!------------------------------------------------------------------------------
+  END FUNCTION FactorsFileHasInfo
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
 !> The number of OpenMP threads for the view factor computation: that given by the
@@ -101,9 +358,13 @@ CONTAINS
 !> ViewFactorRows, and the result does not depend on the number of tasks. These
 !> rows are returned if Store is given, "Save View Factors = False" then leaves
 !> out the files.
+!>
+!> With CheckStatus nothing is computed. The information in the existing files is just
+!> compared to what would now be written there. This is not parallel: call it in one task.
 !------------------------------------------------------------------------------
   SUBROUTINE ComputeViewFactors( Model, Params, InputMesh, DoRadiators, &
-      MeshDirName, FactorsSuffix, DoMapping, Comm, NoThreads, Store )
+      MeshDirName, FactorsSuffix, DoMapping, Comm, NoThreads, Store, &
+      CheckStatus, CheckGeometry )
 !------------------------------------------------------------------------------
      TYPE(Model_t), POINTER :: Model
      TYPE(ValueList_t), POINTER :: Params       !< Keywords of the radiation solver
@@ -115,6 +376,8 @@ CONTAINS
      INTEGER, OPTIONAL :: Comm                  !< MPI communicator
      INTEGER, OPTIONAL :: NoThreads             !< Number of OpenMP threads
      TYPE(FactorsStore_t), OPTIONAL :: Store(:) !< Rows of this task, for each radiation body
+     INTEGER, OPTIONAL :: CheckStatus           !< 1: the files are up to date, -1: they are not, 0: not known
+     LOGICAL, OPTIONAL :: CheckGeometry         !< Compare the geometry too when checking, by default true
 !------------------------------------------------------------------------------
      TYPE(Mesh_t), POINTER :: Mesh              ! InputMesh, or a mirrored copy of it
      TYPE(Mesh_t), POINTER :: SurfMesh, RT_Mesh
@@ -163,7 +426,8 @@ CONTAINS
      ! MPI distribution of the view factor computation
      INTEGER :: nLocal, myRank, nProcs, vf_comm, mpiErr
      INTEGER :: FirstRow, LastRow
-     LOGICAL :: SaveFile, Lumping
+     LOGICAL :: SaveFile, Lumping, OnlyCheck
+     TYPE(FactorsInfo_t) :: FInfo
 
      ! Largest number of values in one message, as the MPI counts are 32 bit integers
      INTEGER, PARAMETER :: MaxCount = 2**27
@@ -269,6 +533,13 @@ CONTAINS
        CALL MPI_Comm_size( vf_comm, nProcs, mpiErr )
      END IF
 
+     OnlyCheck = PRESENT(CheckStatus)
+     IF ( OnlyCheck ) THEN
+       CheckStatus = 1
+       myRank = 0
+       nProcs = 1
+     END IF
+
      ! Radiator factors are not computed in parallel: the first task does it
      IF ( DoRadiators .AND. nProcs > 1 ) THEN
        IF ( myRank > 0 ) RETURN
@@ -292,7 +563,7 @@ CONTAINS
 
        NofRadiators = SIZE(Radiators,1)
        LineFlag = SIZE(Radiators,2) / 6
-       CALL Info(Caller, 'Computing flux coefficients for ' // &
+       IF( .NOT. OnlyCheck ) CALL Info(Caller, 'Computing flux coefficients for ' // &
                I2S(NofRadiators) // ' radiative sources', LEVEL=5 )
      END IF
 
@@ -370,7 +641,7 @@ CONTAINS
 
      DO RadiationBody = 1, MaxRadiationBody
 
-       IF( MaxRadiationBody > 1) THEN
+       IF( MaxRadiationBody > 1 .AND. .NOT. OnlyCheck ) THEN
          CALL Info(Caller,'Computing view factors for radiation body' // I2S(RadiationBody), Level=3)
        END IF
        at2 = CPUTime(); rt2 = RealTime()
@@ -445,8 +716,6 @@ CONTAINS
        END DO
        ! --------------------
 
-       CALL Info( Caller, 'Computing viewfactors/radiator factors...', Level=4 )
-
        ! Keyword common to cyl symm & cartesian 2d (handled by different codes)
        ! ----------------------------------------------------------------------
        CombineInt = 0
@@ -466,6 +735,25 @@ CONTAINS
          ! Axisymmetric case (radiators not implemented).
          divide = GetInteger( Params, 'Viewfactor divide',GotIt)
          IF ( .NOT. GotIt ) Divide = 1
+       ELSE
+         CALL GetCartParameters( AreaEPS, FactEPS, RayEps, Nrays, LineInteg, QuadInteg, &
+                    TriInteg, UseSymmetry, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
+                    RelAreaEPS, MaxSubLevel )
+       END IF
+
+       ! This must be done before the computation, which may change the parameters
+       CALL SetFactorsInfo( n, FInfo )
+
+       IF ( OnlyCheck ) THEN
+         CheckStatus = MIN( CheckStatus, CompareFactorsInfo( RadiationBody, FInfo ) )
+         DEALLOCATE( Surf, Areas )
+         IF ( ALLOCATED(Normals) ) DEALLOCATE( Normals )
+         CYCLE
+       END IF
+
+       CALL Info( Caller, 'Computing viewfactors/radiator factors...', Level=4 )
+
+       IF ( CylindricSymmetry ) THEN
          CALL AxisymmetricFactors()
        ELSE
          CALL CartesianFactors()
@@ -518,6 +806,8 @@ CONTAINS
      Coordinates = SaveCoordinates
      Model % CurrentElement => SaveElement
 
+     IF ( OnlyCheck ) RETURN
+
      WRITE (Message,'(A,2F8.2)') 'View factors all done in time (s):',&
          CPUTime()-at, realtime()-rt
      CALL Info( Caller,Message, Level=3 )
@@ -552,10 +842,6 @@ CONTAINS
 !------------------------------------------------------------------------------
      REAL(KIND=dp), ALLOCATABLE :: Packed(:,:)
 !------------------------------------------------------------------------------
-     CALL GetCartParameters( AreaEPS, FactEPS, RayEps, Nrays, LineInteg, QuadInteg, &
-                    TriInteg, UseSymmetry, ClosedFormInt, ShaftStatInt, ClipInt, RayCullInt, &
-                    RelAreaEPS, MaxSubLevel )
-
      ! Extract the surfaces from given mesh to arrays passed to the view factor code.
      ! This renumbers the nodes, so work on a copy of the radiating surfaces.
      ! All ranks have the full mesh, so n is identical on all ranks — no geometry
@@ -2419,29 +2705,17 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
-   SUBROUTINE WriteOutputFile(DoRadiators,Ni,n,Factors,RadiationBody)
+!> Name of the file for the factors of the given radiation body.
 !------------------------------------------------------------------------------
-     LOGICAL :: DoRadiators
-     REAL(KIND=dp), CONTIGUOUS :: Factors(:,FirstRow:)
-     INTEGER :: Ni, n, RadiationBody
+   FUNCTION FactorsFileName( RadiationBody ) RESULT( OutputName )
 !------------------------------------------------------------------------------
-     CHARACTER(:), ALLOCATABLE :: ViewFactorsFile, OutputName, TempString
-     LOGICAL :: BinaryMode, SinglePrec
-     INTEGER :: i,k,m,VFUnit,rank,first,last
-     REAL(KIND=dp) :: Eps
-     REAL(KIND=dp), ALLOCATABLE :: Rows(:,:)
+     INTEGER :: RadiationBody
+     CHARACTER(:), ALLOCATABLE :: OutputName
 !------------------------------------------------------------------------------
-
-     ! The first task writes also the rows of the others, getting a bunch at a time
-     m = MAX( 1, MaxCount / n )
-     IF ( myRank > 0 ) THEN
-       DO i=FirstRow,LastRow,m
-         k = MIN( m, LastRow-i+1 )
-         CALL MPI_Send( Factors(1,i), n*k, MPI_DOUBLE_PRECISION, 0, 1202, vf_comm, mpiErr )
-       END DO
-       RETURN
-     END IF
-
+     CHARACTER(:), ALLOCATABLE :: ViewFactorsFile, TempString
+     LOGICAL :: GotIt
+     INTEGER :: i
+!------------------------------------------------------------------------------
      IF ( DoRadiators ) THEN
        ViewFactorsFile = GetString( GetSimulation(),'Radiator Factors',GotIt)
        IF ( .NOT.GotIt ) ViewFactorsFile = 'RadiatorFactors.dat'
@@ -2469,6 +2743,273 @@ CONTAINS
      ELSE
        OutputName = TRIM(ViewFactorsFile)
      END IF
+!------------------------------------------------------------------------------
+   END FUNCTION FactorsFileName
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Collect what determines the factors: the parameters in use, also when they have their
+!> default values, and numbers that identify the geometry. Not included is what has no
+!> effect on the result, as the number of threads, or "Viewfactor Shaft Cull".
+!------------------------------------------------------------------------------
+   SUBROUTINE SetFactorsInfo( n, Info )
+!------------------------------------------------------------------------------
+     INTEGER :: n
+     TYPE(FactorsInfo_t) :: Info
+!------------------------------------------------------------------------------
+     CHARACTER(LEN=*), PARAMETER :: PlaneName(6) = [ 'x min', 'x max', 'y min', 'y max', 'z min', 'z max' ]
+     CHARACTER(LEN=MAX_NAME_LEN) :: MeshName
+     REAL(KIND=dp) :: Plane
+     INTEGER :: i
+     LOGICAL :: Found
+!------------------------------------------------------------------------------
+     Info % n = 0
+     CALL AddInfo( Info, 'Version', FactorsVersion )
+     CALL AddInfo( Info, 'Axisymmetric', CylindricSymmetry )
+     CALL AddInfo( Info, 'Mesh mapped by ViewFactors', DoMapping )
+     CALL AddInfo( Info, 'Minimum View Factor', MinFactor )
+     CALL AddInfo( Info, 'Viewfactor Single Precision', &
+         ListGetLogical( Params,'Viewfactor Single Precision',Found ) )
+     CALL AddInfo( Info, 'Radiation Boundary Open', RadiationOpen )
+
+     DO i=1,6
+       IF ( SymmetryPlane(i,Plane) ) CALL AddInfo( Info, 'Viewfactor Symmetry '//PlaneName(i), Plane )
+     END DO
+     IF ( NSymmetry > 0 ) CALL AddInfo( Info, 'Viewfactor Symmetry Eliminate Nodes', &
+         ListGetLogical( Params,'Viewfactor Symmetry Eliminate Nodes',Found ) )
+
+     CALL AddInfo( Info, 'Viewfactor Combine Elements', Combine )
+     IF ( CylindricSymmetry ) THEN
+       CALL AddInfo( Info, 'Viewfactor Divide', divide )
+     ELSE
+       CALL AddInfo( Info, 'Viewfactor Area Tolerance', AreaEPS )
+       CALL AddInfo( Info, 'Viewfactor Relative Area Tolerance', RelAreaEPS )
+       CALL AddInfo( Info, 'Viewfactor Max Subdivision Levels', MaxSubLevel )
+       CALL AddInfo( Info, 'Viewfactor Factor Tolerance', FactEPS )
+       CALL AddInfo( Info, 'Viewfactor Raytrace Tolerance', RayEPS )
+       CALL AddInfo( Info, 'Viewfactor Number of Rays', Nrays )
+       CALL AddInfo( Info, 'Viewfactor Line Integration Points', LineInteg )
+       CALL AddInfo( Info, 'Viewfactor Triangle Integration Points', TriInteg )
+       CALL AddInfo( Info, 'Viewfactor Quad Integration Points', QuadInteg )
+       CALL AddInfo( Info, 'Viewfactor Closed Form Integration', ClosedFormInt == 1 )
+       IF ( ClipInt == 1 ) THEN
+         CALL AddInfo( Info, 'Viewfactor Shadowing', 'clipping' )
+       ELSE
+         CALL AddInfo( Info, 'Viewfactor Shadowing', 'ray casting' )
+       END IF
+       CALL AddInfo( Info, 'Viewfactor BBox Shadow', .NOT. ElimBB )
+
+       IF ( Combine3D ) THEN
+         CALL AddInfo( Info, 'Viewfactor Flatten Body', &
+             ListGetInteger( Params,'Viewfactor Flatten Body',Found ) )
+         CALL AddInfo( Info, 'Viewfactor Flatten Direction', &
+             ListGetInteger( Params,'Viewfactor Flatten Direction',Found ) )
+       ELSE
+         ! Only the names, the shadow meshes themselves are not checked
+         MeshName = GetString( Params,'Viewfactor Surface Shadow Mesh',Found )
+         IF ( Found ) THEN
+           CALL AddInfo( Info, 'Viewfactor Surface Shadow Mesh', MeshName )
+         ELSE
+           MeshName = GetString( Params,'Viewfactor Volume Shadow Mesh',Found )
+           IF ( Found ) CALL AddInfo( Info, 'Viewfactor Volume Shadow Mesh', MeshName )
+         END IF
+       END IF
+     END IF
+
+     CALL AddGeometryInfo( n, Info )
+!------------------------------------------------------------------------------
+   END SUBROUTINE SetFactorsInfo
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Numbers that identify the surfaces with their order and the side they radiate to:
+!> sums over the surfaces with pseudorandom weights. Unlike with a checksum, a rounding
+!> error in the coordinates makes only a similar change in these. The order of the nodes
+!> in an element does not matter, as it may not be the same in a partitioned mesh.
+!------------------------------------------------------------------------------
+   SUBROUTINE AddGeometryInfo( n, Info )
+!------------------------------------------------------------------------------
+     INTEGER :: n
+     TYPE(FactorsInfo_t) :: Info
+!------------------------------------------------------------------------------
+     REAL(KIND=dp) :: Center(3,2), Shape(6), Side(3,2), RadSum(2), w(3), x(3,27), c(3), &
+         m(3), Nrm(3), xmin(3), xmax(3), r
+     INTEGER(KIND=8) :: Seed
+     INTEGER :: i,j,k
+!------------------------------------------------------------------------------
+     Seed = 12345
+     Center = 0.0_dp; Shape = 0.0_dp; Side = 0.0_dp
+     xmin = HUGE(xmin); xmax = -HUGE(xmax)
+
+     DO i=1,n
+       DO j=1,3
+         w(j) = NextWeight( Seed )
+       END DO
+
+       Element => RadElements(i)
+       k = Element % TYPE % NumberOfNodes
+       x(1,1:k) = Mesh % Nodes % x(Element % NodeIndexes(1:k))
+       x(2,1:k) = Mesh % Nodes % y(Element % NodeIndexes(1:k))
+       x(3,1:k) = Mesh % Nodes % z(Element % NodeIndexes(1:k))
+       DO j=1,3
+         xmin(j) = MIN( xmin(j), MINVAL(x(j,1:k)) )
+         xmax(j) = MAX( xmax(j), MAXVAL(x(j,1:k)) )
+         c(j) = SUM( x(j,1:k) ) / k
+         x(j,1:k) = x(j,1:k) - c(j)
+       END DO
+       Center(:,1) = Center(:,1) + w(1)*c
+       Center(:,2) = Center(:,2) + w(2)*c
+
+       ! Second moments, scaled to have the dimension of length
+       r = SQRT( SUM( x(:,1:k)**2 ) )
+       IF ( r > 0.0_dp ) THEN
+         DO j=1,3
+           Shape(j) = Shape(j) + w(3) * SUM( x(j,1:k)**2 ) / r
+           Shape(3+j) = Shape(3+j) + w(3) * SUM( x(j,1:k)*x(MODULO(j,3)+1,1:k) ) / r
+         END DO
+       END IF
+
+       ! Normal from the corners, to the side found already
+       SELECT CASE( Element % TYPE % ElementCode / 100 )
+       CASE(2)
+         m = [ x(2,2)-x(2,1), x(1,1)-x(1,2), 0.0_dp ]
+       CASE(3)
+         m = CrossProd( x(:,2)-x(:,1), x(:,3)-x(:,1) )
+       CASE DEFAULT
+         m = CrossProd( x(:,3)-x(:,1), x(:,4)-x(:,2) )
+       END SELECT
+       IF ( CylindricSymmetry ) THEN
+         ! The nodes in Surf are ordered by the side
+         j = Surf(2*i-1) + 1
+         k = Surf(2*i) + 1
+         Nrm = [ Mesh % Nodes % y(k) - Mesh % Nodes % y(j), &
+             Mesh % Nodes % x(j) - Mesh % Nodes % x(k), 0.0_dp ]
+       ELSE
+         Nrm = Normals(3*i-2:3*i)
+       END IF
+       IF ( SUM(m*Nrm) < 0.0_dp ) m = -m
+       r = SQRT( SUM(m**2) )
+       IF ( r > 0.0_dp ) THEN
+         Side(:,1) = Side(:,1) + w(1)*m/r
+         Side(:,2) = Side(:,2) + w(2)*m/r
+       END IF
+     END DO
+
+     CALL AddInfo( Info, 'Size', [ MAXVAL(xmax-xmin) ] )
+     CALL AddInfo( Info, 'Centers', [ Center(:,1), Center(:,2) ] )
+     CALL AddInfo( Info, 'Shapes', Shape )
+     CALL AddInfo( Info, 'Normals', [ Side(:,1), Side(:,2) ] )
+
+     IF ( DoRadiators ) THEN
+       RadSum = 0.0_dp
+       DO i=1,SIZE(Radiators,1)
+         DO j=1,SIZE(Radiators,2)
+           RadSum(1) = RadSum(1) + NextWeight( Seed ) * Radiators(i,j)
+           RadSum(2) = RadSum(2) + NextWeight( Seed ) * Radiators(i,j)
+         END DO
+       END DO
+       CALL AddInfo( Info, 'Radiators', I2S(SIZE(Radiators,1))//' x '//I2S(SIZE(Radiators,2)) )
+       CALL AddInfo( Info, 'Radiator Coordinates', RadSum )
+     END IF
+!------------------------------------------------------------------------------
+   END SUBROUTINE AddGeometryInfo
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> Compare the information in the file to the current one, and tell the differences.
+!> The result is 1 if they are the same, -1 if not, and 0 if the file has no information.
+!------------------------------------------------------------------------------
+   FUNCTION CompareFactorsInfo( RadiationBody, Now ) RESULT( Status )
+!------------------------------------------------------------------------------
+     INTEGER :: RadiationBody, Status
+     TYPE(FactorsInfo_t) :: Now
+!------------------------------------------------------------------------------
+     TYPE(FactorsInfo_t) :: Old
+     CHARACTER(:), ALLOCATABLE :: FileName
+     REAL(KIND=dp) :: Tol, Scale
+     INTEGER :: i,j
+     LOGICAL :: WithGeometry, Moved, Turned, RadMoved, Found
+!------------------------------------------------------------------------------
+     FileName = FactorsFileName( RadiationBody )
+     CALL ReadFactorsInfo( FileName, Old )
+     Status = 0
+     IF ( Old % n == 0 ) RETURN
+     Status = 1
+
+     WithGeometry = .TRUE.
+     IF ( PRESENT(CheckGeometry) ) WithGeometry = CheckGeometry
+
+     Tol = ListGetConstReal( Params,'View Factors Geometry Tolerance',Found )
+     IF ( .NOT. Found ) Tol = 1.0d-8
+     Scale = 0.0_dp
+     i = FindInfo( Now, 'Size' )
+     READ( Now % Value(i), * ) Scale
+
+     Moved = .FALSE.; Turned = .FALSE.; RadMoved = .FALSE.
+     DO i=1,Now % n
+       j = FindInfo( Old, Now % Name(i) )
+       SELECT CASE( Now % Name(i) )
+       CASE( 'Size', 'Centers', 'Shapes' )
+         Moved = Moved .OR. ArraysDiffer( Now, i, Old, j, Tol*Scale )
+       CASE( 'Normals' )
+         ! Small changes in the normals are due to those in the coordinates. A normal
+         ! that has turned to the other side makes a large one.
+         Turned = ArraysDiffer( Now, i, Old, j, 1.0d-4 )
+       CASE( 'Radiator Coordinates' )
+         RadMoved = ArraysDiffer( Now, i, Old, j, Tol*Scale )
+       CASE DEFAULT
+         IF ( j == 0 ) THEN
+           CALL Differs( Status, FileName, TRIM(Now % Name(i))//': not in the file, now '//TRIM(Now % Value(i)) )
+         ELSE IF ( Old % Value(j) /= Now % Value(i) ) THEN
+           CALL Differs( Status, FileName, TRIM(Now % Name(i))//': '//TRIM(Old % Value(j))// &
+               ' in the file, now '//TRIM(Now % Value(i)) )
+         END IF
+       END SELECT
+     END DO
+
+     DO j=1,Old % n
+       IF ( FindInfo( Now, Old % Name(j) ) > 0 ) CYCLE
+       CALL Differs( Status, FileName, TRIM(Old % Name(j))//': '//TRIM(Old % Value(j))//' in the file, now not used' )
+     END DO
+
+     IF ( WithGeometry ) THEN
+       IF ( Moved ) THEN
+         CALL Differs( Status, FileName, 'the coordinates or the order of the radiation surfaces have changed' )
+       ELSE IF ( Turned ) THEN
+         CALL Differs( Status, FileName, 'the side to which the surfaces radiate has changed' )
+       END IF
+     END IF
+     IF ( RadMoved ) CALL Differs( Status, FileName, 'the coordinates of the radiators have changed' )
+!------------------------------------------------------------------------------
+   END FUNCTION CompareFactorsInfo
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+   SUBROUTINE WriteOutputFile(DoRadiators,Ni,n,Factors,RadiationBody)
+!------------------------------------------------------------------------------
+     LOGICAL :: DoRadiators
+     REAL(KIND=dp), CONTIGUOUS :: Factors(:,FirstRow:)
+     INTEGER :: Ni, n, RadiationBody
+!------------------------------------------------------------------------------
+     CHARACTER(:), ALLOCATABLE :: OutputName, Text
+     INTEGER(KIND=8) :: TextLen
+     LOGICAL :: BinaryMode, SinglePrec
+     INTEGER :: i,k,m,VFUnit,rank,first,last
+     REAL(KIND=dp) :: Eps
+     REAL(KIND=dp), ALLOCATABLE :: Rows(:,:)
+!------------------------------------------------------------------------------
+
+     ! The first task writes also the rows of the others, getting a bunch at a time
+     m = MAX( 1, MaxCount / n )
+     IF ( myRank > 0 ) THEN
+       DO i=FirstRow,LastRow,m
+         k = MIN( m, LastRow-i+1 )
+         CALL MPI_Send( Factors(1,i), n*k, MPI_DOUBLE_PRECISION, 0, 1202, vf_comm, mpiErr )
+       END DO
+       RETURN
+     END IF
+
+     OutputName = FactorsFileName( RadiationBody )
 
      ! Use loser constraint for MinFactor as the errors can't be renormalized any more
      Eps = MinFactor / 10.0_dp
@@ -2488,6 +3029,9 @@ CONTAINS
 
        OPEN( NEWUNIT=VFUnit, FILE=TRIM(OutputName), STATUS='unknown', ACTION='write' )
        WRITE( VFUnit,'(A)' ) '# '//I2S(n)//' surfaces'
+       DO i=1,FInfo % n
+         WRITE( VFUnit,'(A)' ) '# '//TRIM(FInfo % Name(i))//' = '//TRIM(FInfo % Value(i))
+       END DO
      END IF
 
      CALL WriteRows( n, FirstRow, LastRow, Factors, VFUnit, BinaryMode, SinglePrec, Eps )
@@ -2505,6 +3049,14 @@ CONTAINS
        END DO
      END DO
 
+     IF( BinaryMode ) THEN
+       Text = ''
+       DO i=1,FInfo % n
+         Text = Text//TRIM(FInfo % Name(i))//' = '//TRIM(FInfo % Value(i))//CHAR(10)
+       END DO
+       TextLen = LEN(Text)
+       WRITE( VFUnit ) Text, TextLen, InfoTag
+     END IF
      CLOSE(VFUnit)
 !------------------------------------------------------------------------------
    END SUBROUTINE WriteOutputFile

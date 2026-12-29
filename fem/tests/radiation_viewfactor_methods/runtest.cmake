@@ -46,7 +46,10 @@ ENDMACRO()
 MACRO(RUN_CORNER SIF)
   RUN_TOOL(${RADIATORS_BIN} ${SIF}-radiators ${SIF}.sif)
   RUN_TOOL(${VIEWFACTORS_BIN} ${SIF}-viewfactors ${SIF}.sif)
-  configure_file(box_in_box/ViewFactors.dat vf_${SIF}.dat COPYONLY)
+  # Without the lines telling the method, the files differ only if the factors do
+  FILE(READ box_in_box/ViewFactors.dat _text)
+  STRING(REGEX REPLACE "#[^\n]*\n" "" _text "${_text}")
+  FILE(WRITE vf_${SIF}.dat "${_text}")
 ENDMACRO()
 
 # A shared reference norm asserts that the corners agree.  On its own that is
