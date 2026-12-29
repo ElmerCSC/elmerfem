@@ -53,9 +53,6 @@ MODULE ProjectorUtils
   USE ListMatrix
   IMPLICIT NONE
 
-  ! Export only the routines of this module, not the names imported above. A name
-  ! re-exported here would reach the solvers through USE DefUtils both in full and
-  ! through this module imported with ONLY, which nvfortran rejects (issue #974).
   PRIVATE
   PUBLIC :: GenerateProjectors, GenerateRobinProjectors, RobinProjector, &
       GenerateConstraintMatrix, ReleaseConstraintMatrix, GenerateAddMatrix, &
