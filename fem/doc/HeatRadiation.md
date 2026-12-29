@@ -307,16 +307,41 @@ of the file was given), and the factors are computed. They are computed again al
 number of surfaces in the file is not that of the mesh, or if the file is incomplete or in
 another format. There is then a warning, and the old file is overwritten.
 
-Otherwise the solver does not know if the file is out of date. After moving nodes of
-the mesh or radiators, or changing any of the accuracy options, remove the file or give
+The files tell also how the factors were computed: the values of the keywords that affect
+them, defaults included, and numbers identifying the radiation surfaces (and the radiators).
+In the beginning of the run these are compared to the current ones. If there are any
+differences, they are listed in warnings and the factors are computed again, for example:
+
+    WARNING:: ViewFactors: The factors in the file are out of date: ./cavity/ViewFactors.dat
+    WARNING:: ViewFactors:   Viewfactor Number of Rays: 4 in the file, now 5
+    WARNING:: RadiationFactors: Computing the view factors again!
+
+The coordinates are compared with the relative tolerance `View Factors Geometry Tolerance`.
+**The old file is overwritten.** If its computation took long, and you do want to use it, give
+
+    Check View Factors = Logical False
+
+This applies to the radiator factors too. The number of surfaces is checked in any case.
+
+What is not checked:
+
+- Files from older versions do not have the information. They are used, with a message.
+- The mesh, when it is mapped by `Viewfactor Rigid Mesh Mapping` or `Viewfactor Mapping
+  Solver`, or if `Update Factors Geometry = False` is given. ElmerSolver does not have the
+  geometry used for the factors then. The keywords are checked.
+- The contents of a shadow mesh given with `Viewfactor Surface Shadow Mesh` or `Viewfactor
+  Volume Shadow Mesh`. Only its name is.
+
+In these cases, after any changes, remove the file or give
 
     Compute View Factors = Logical True
 
-(and `Compute Radiator Factors = Logical True`) to compute them in any case.
+(and `Compute Radiator Factors = Logical True`) to compute the factors in any case.
 
 | Keyword | Default | Description |
 |---|---|---|
 | `Compute View Factors` | False | Compute at the start of the run, even if the file exists. |
+| `Check View Factors` | True | Check that the factors in the file were computed with the current keywords and geometry. |
 | `Save View Factors` | True | Write the file. False has an effect only when the file is not needed, see [Running in parallel](#running-in-parallel). |
 | `Viewfactor Binary Output` | False | Binary file. Much faster to write and read, recommended for large cases. |
 | `Viewfactor Single Precision` | False | Halves the size of the values in a binary file. |
@@ -325,10 +350,11 @@ the mesh or radiators, or changing any of the accuracy options, remove the file 
 If `Viewfactor Binary Output` or `Viewfactor Single Precision` is changed, the old file
 cannot be read, and the factors are computed again.
 
-The text file starts with the line `# n surfaces`. For each surface there is then the
+The text file starts with the line `# n surfaces`, followed by lines `# name = value` telling
+how the factors were computed. In a binary file these are in the end. For each surface there is then the
 number of its nonzero factors, and a line `i j F` for each of them. Files without the first
 line, from older versions, can be read too. Older versions cannot read the new text files:
-remove the first line, if that is needed.
+remove the lines starting with `#`, if that is needed.
 
 ### Moving geometry
 

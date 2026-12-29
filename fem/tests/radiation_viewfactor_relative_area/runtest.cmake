@@ -25,7 +25,10 @@ MACRO(RUN_VF SIF)
     FILE(READ ${SIF}-vf.log _out)
     MESSAGE(FATAL_ERROR "ViewFactors ${SIF}.sif failed with '${_rc}'\n${_out}")
   ENDIF()
-  configure_file(slot/ViewFactors.dat vf_${SIF}.dat COPYONLY)
+  # Without the lines telling the tolerances, the files differ only if the factors do
+  FILE(READ slot/ViewFactors.dat _text)
+  STRING(REGEX REPLACE "#[^\n]*\n" "" _text "${_text}")
+  FILE(WRITE vf_${SIF}.dat "${_text}")
 
   # the row sums before normalization: the first two after the header
   FILE(READ ${SIF}-vf.log _log)
