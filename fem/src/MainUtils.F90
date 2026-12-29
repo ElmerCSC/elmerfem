@@ -79,7 +79,7 @@ MODULE MainUtils
 
   USE SplitFEMUtils, ONLY: CreateSplitFEMMatrix, CreateSplitFEMAddMesh, &
       CreateSplitFEMPerm, CreateSplitFEMVariable, SplitFEMRevert, &
-      SplitFEMLevelsetUpdate, SplitFEMOutput
+      SplitFEMLevelsetUpdate, SplitFEMOutput, SplitFEMParallelBegin, SplitFEMParallelEnd
   
   USE DefUtils, ONLY : GetString, GetCReal, GetElementNOFNodes, GetLogical, &
       DefaultDirichletBCs, GetMesh, GetInteger, GetMatrix, GetElementNOFNodes, &
@@ -3389,30 +3389,16 @@ CONTAINS
       ! they have already been saved.
       CALL Info('SolverActive','Interpolating SplitFEM data!',Level=10)
 
-#if 0
-      IF(ParEnv % PEs > 1) THEN
-        OrigComm = Solver % Matrix % Comm
-        Solver % Matrix % COmm = ELMER_COMM_WORLD
-        ParEnv % ActiveComm = Solver % Matrix % Comm
-        ALLOCATE(OrigActive(ParEnv % PEs))
-        OrigActive = ParEnv % Active
-        CALL ParallelActive(.TRUE.)
-      END IF
-#endif
-      
+      ! All partitions participate even if they do not have active elements.
+      CALL SplitFEMParallelBegin(Solver % Mesh)
+
       ! Updates Level-set and creates 1D mesh that becomes "Mesh % Next"
       ! The Mesh % Next is saved normally in the VTU files etc. 
       CALL SplitFEMLevelSetUpdate(Solver,Solver % Mesh)
 
-#if 0 
-      IF(ParEnv % PEs > 1) THEN
-        Solver % Matrix % Comm = OrigComm
-        ParEnv % ActiveComm = Solver % Matrix % Comm
-        ParEnv % Active = OrigActive
-      END IF
-#endif
-      
       CALL SplitFEMOutput(Model,Solver)
+
+      CALL SplitFEMParallelEnd()
       
       ! This update and outputting is done for all fields at the same time.
       EXIT
@@ -5493,7 +5479,8 @@ CONTAINS
 
        CALL ParallelActive( MeActive )
        n = COUNT(ParEnv % Active)
-       
+       Solver % PassivePartition = ( .NOT. MeActive .AND. n > 0 )
+
        IF ( n>0 .AND. n<ParEnv % PEs ) THEN
          IF ( ASSOCIATED(Solver % Matrix) ) THEN
            IF ( Solver % Matrix % Comm /= ELMER_COMM_WORLD .AND. Solver % Matrix % Comm /= MPI_COMM_NULL ) &
@@ -5869,8 +5856,10 @@ CONTAINS
                       
            IF(DoCreate ) THEN
              CALL Info('SolverActivate','First SplitFEM solver creates the splitted mesh!',Level=10)
+             CALL SplitFEMParallelBegin(Solver % Mesh)
              CALL CreateSplitFEMPerm(Model,Solver,.TRUE.)                 
              CALL CreateSplitFEMAddMesh(Solver,.FALSE.) 
+             CALL SplitFEMParallelEnd()
            ELSE
              CALL CreateSplitFEMAddMesh(Solver,.TRUE.) 
            END IF

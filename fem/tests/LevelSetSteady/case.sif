@@ -1,0 +1,57 @@
+! Steady advection of the levelset. The inflow value y is carried over the domain, so u=y.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square-quad"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Steady State Max Iterations = 1
+  Simulation Type = Steady State
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Surface = Variable "Coordinate"
+    Real MATC "0.0"
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Levelset Velocity 1 = Real 1.0
+  Levelset Velocity 2 = Real 0.0
+End
+
+Solver 1
+  Equation = "Level Set"
+  Variable = Surface
+  Procedure = "LevelSet" "LevelSetSolver"
+  Stabilize = Logical True
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+End
+
+
+Boundary Condition 1
+  Target Boundaries(1) = 4
+  Surface = Variable "Coordinate 2"
+    Real MATC "tx"
+End
+
+Solver 1 :: Reference Norm = 6.23609564E-01

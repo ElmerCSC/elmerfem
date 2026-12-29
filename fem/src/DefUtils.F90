@@ -6625,6 +6625,8 @@ CONTAINS
 
      IF ( x % DOFs > 1 ) THEN
        CALL SetDirichletBoundaries( CurrentModel,A, b, GetVarName(x),-1,x % DOFs,x % Perm )
+       IF( Solver % SplitFEMActive ) CALL SplitFEMInterfaceDirichlet( Solver, A, &
+           GetVarName(x), -1, x % DOFs, x % Perm, 0, .FALSE. )
      END IF
 
      CALL Info('DefUtils::DefaultDirichletBCs', &
@@ -6767,6 +6769,11 @@ CONTAINS
 
          CALL SetDirichletBoundaries( CurrentModel, A, b, &
              Name, DOF, x % DOFs, x % Perm, Offset, OffDiagonalMatrix )
+         IF( Solver % SplitFEMActive ) THEN
+           Flag = .FALSE.
+           IF( PRESENT( OffDiagonalMatrix ) ) Flag = OffDiagonalMatrix
+           CALL SplitFEMInterfaceDirichlet( Solver, A, Name, DOF, x % DOFs, x % Perm, Offset, Flag )
+         END IF
 
          ! ----------------------------------------------------------------------------
          ! Set Dirichlet BCs for edge and face dofs which come from approximating with

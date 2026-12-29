@@ -1,0 +1,54 @@
+! As LevelSetDistanceParallel but the zero levelset is also moved by the solver. The interface
+! is fast only on its left side, hence the maximum displacement must be shared by the partitions
+! for the narrow band to be the same everywhere.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square-quad"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Timestep Sizes = Real 0.1
+  Timestep Intervals = 2
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+! Circle with radius 0.5
+Initial Condition 1
+  Surface = Variable "Coordinate"
+    Real MATC "(tx(0)+0.3)^2+(tx(1)-0.1)^2-0.25"
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Levelset Velocity 1 = Variable "Coordinate 1"
+    Real MATC "0.2-tx"
+  Levelset Velocity 2 = Real 0.0
+End
+
+Solver 1
+  Equation = "Reinitialize"
+  Variable = Renorm
+  Exported Variable 1 = Surface
+  Procedure = "LevelSet" "LevelSetDistance"
+  Nonlinear System Consistent Norm = Logical True
+  Levelset Convect = Logical True
+  Narrow Band = Real 0.3
+End
+
+Solver 1 :: Reference Norm = 7.69651197E-01

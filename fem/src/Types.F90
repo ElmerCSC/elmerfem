@@ -1224,6 +1224,9 @@ MODULE Types
       INTEGER, POINTER :: ActiveElements(:) => NULL()
       INTEGER, POINTER :: InvActiveElements(:) => NULL()
       INTEGER :: NumberOfActiveElements=0
+      ! Was this partition left out when the solver was last called, being without active
+      ! elements? If so, its norm etc. are not up to date.
+      LOGICAL :: PassivePartition = .FALSE.
       INTEGER, ALLOCATABLE ::  Def_Dofs(:,:,:)
 
       TYPE(BlockMatrix_t), POINTER :: BlockMatrix => NULL()

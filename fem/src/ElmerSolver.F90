@@ -1300,7 +1300,12 @@
        LOGICAL :: Found, Success = .TRUE., FinalizeOnly, CompareNorm, CompareSolution, AbsoluteErr
        CHARACTER(:), ALLOCATABLE :: PassedMsg
 
+       REAL(KIND=dp), ALLOCATABLE :: Norms(:)
+
        SAVE TestCount, PassCount
+
+       ! This is called by all partitions, also by the ones that do not make the comparison.
+       IF( .NOT. PRESENT( Finalize ) ) CALL GetActiveNorms( Norms )
 
        IF( ParEnv % MyPe > 0 ) RETURN
 
@@ -1376,7 +1381,7 @@
          IF( CompareNorm ) THEN
            Tol = ListGetConstReal( Solver % Values,'Reference Norm Tolerance', Found )
            IF(.NOT. Found ) Tol = 1.0d-5
-           Norm = Var % Norm
+           Norm = Norms(solver_id)
            AbsoluteErr = ListGetLogical( Solver % Values,'Reference Norm Absolute', Found )
            Err = ABS( Norm - RefNorm )
 
@@ -1464,6 +1469,44 @@
        END DO
 
      END SUBROUTINE CompareToReferenceSolution
+
+
+     ! Norms of the solvers for the comparison made by the 1st partition. A partition without
+     ! active elements does not take part in the solution, and its norm is not up to date.
+     ! If the 1st partition is such, use the norm of the first active partition.
+     !----------------------------------------------------------------------------------------
+     SUBROUTINE GetActiveNorms( Norms )
+#if defined(ELMER_HAVE_MPI_MODULE)
+       USE mpi
+#endif
+       REAL(KIND=dp), ALLOCATABLE :: Norms(:)
+#if defined(ELMER_HAVE_MPIF_HEADER)
+       INCLUDE "mpif.h"
+#endif
+
+       INTEGER :: i, n, ierr
+       INTEGER, ALLOCATABLE :: Owner(:)
+       TYPE(Solver_t), POINTER :: Solver
+
+       n = CurrentModel % NumberOfSolvers
+       ALLOCATE( Norms(n), Owner(n) )
+       Norms = 0.0_dp
+       Owner = ParEnv % PEs
+
+       DO i=1,n
+         Solver => CurrentModel % Solvers(i)
+         IF( ASSOCIATED( Solver % Variable ) ) Norms(i) = Solver % Variable % Norm
+         IF( .NOT. Solver % PassivePartition ) Owner(i) = ParEnv % MyPe
+       END DO
+
+       IF( ParEnv % PEs == 1 ) RETURN
+
+       CALL MPI_ALLREDUCE( MPI_IN_PLACE, Owner, n, MPI_INTEGER, MPI_MIN, ELMER_COMM_WORLD, ierr )
+
+       WHERE( Owner /= ParEnv % MyPe ) Norms = 0.0_dp
+
+       CALL MPI_ALLREDUCE( MPI_IN_PLACE, Norms, n, MPI_DOUBLE_PRECISION, MPI_SUM, ELMER_COMM_WORLD, ierr )
+     END SUBROUTINE GetActiveNorms
 
 
      SUBROUTINE AppendNewSolver(Model,pSolver)

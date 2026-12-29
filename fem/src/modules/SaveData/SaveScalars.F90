@@ -120,6 +120,8 @@ END SUBROUTINE SaveScalars_init
 SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
 !------------------------------------------------------------------------------
   USE DefUtils
+  USE SplitFEMUtils, ONLY : SplitFEMParallelBegin, SplitFEMParallelEnd
+  USE SegmentSearch, ONLY : GatherSegmentData
   USE Interpolation
   USE ElementUtils
   USE MeshBasics, ONLY : ClosestElementInMesh, ClosestNodeInMesh, NodeToDGIndex
@@ -851,11 +853,11 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
             CoefficientName, BoundaryFluxes, BoundaryHits)
 
         IF( TRIM(Oper) == 'boundary mean' ) THEN
-          IF( IsParallel .AND. ParallelReduce ) THEN
-            CALL Warn(Caller,'Operator > boundary mean < not implemented in parallel!')
-          ELSE IF( BoundaryHits(1) > 0 ) THEN
-            BoundaryFluxes(1) = BoundaryFluxes(1) / BoundaryHits(1)
+          IF( ParallelReduce ) THEN
+            BoundaryFluxes(1) = ParallelReduction(BoundaryFluxes(1))
+            BoundaryHits(1) = ParallelReduction(BoundaryHits(1))
           END IF
+          IF( BoundaryHits(1) > 0 ) BoundaryFluxes(1) = BoundaryFluxes(1) / BoundaryHits(1)
         END IF
         WRITE (Name,'(A,A,A,A,I0)') TRIM(Oper),': ',TRIM(VariableName),' over bc '//TRIM(MaskName)
         CALL AddToSaveList( TRIM(Name), BoundaryFluxes(1),.FALSE.,ParOper)
@@ -883,11 +885,11 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
           DO j=1,Model % NumberOfBCs
             IF( ActiveBC(j) ) THEN
               IF( TRIM(Oper) == 'boundary int mean' ) THEN
-                IF( IsParallel .AND. ParallelReduce ) THEN
-                  CALL Warn(Caller,'Operator > boundary int mean < not implemented in parallel!')
-                ELSE IF( BoundaryAreas(j) > 0.0 ) THEN
-                  BoundaryFluxes(j) = BoundaryFluxes(j) / BoundaryAreas(j)
+                IF( ParallelReduce ) THEN
+                  BoundaryFluxes(j) = ParallelReduction(BoundaryFluxes(j))
+                  BoundaryAreas(j) = ParallelReduction(BoundaryAreas(j))
                 END IF
+                IF( BoundaryAreas(j) > 0.0 ) BoundaryFluxes(j) = BoundaryFluxes(j) / BoundaryAreas(j)
               END IF
               WRITE (Name,'(A,A,A,A,I0)') TRIM(Oper),': ',TRIM(VariableName),' over bc ',j
               CALL AddToSaveList( TRIM(Name), BoundaryFluxes(j),.FALSE.,ParOper)
@@ -920,11 +922,11 @@ SUBROUTINE SaveScalars( Model,Solver,dt,TransientSimulation )
 
           DO j=1,NoLines
             IF( TRIM(Oper) == 'boundary int mean' ) THEN
-              IF( IsParallel .AND. ParallelReduce ) THEN
-                CALL Warn(Caller,'Operator > boundary int mean < not implemented in parallel!')
-              ELSE IF( BoundaryHits(j) > 0 ) THEN
-                BoundaryFluxes(j) = BoundaryFluxes(j) / BoundaryAreas(j)
+              IF( ParallelReduce ) THEN
+                BoundaryFluxes(j) = ParallelReduction(BoundaryFluxes(j))
+                BoundaryAreas(j) = ParallelReduction(BoundaryAreas(j))
               END IF
+              IF( BoundaryAreas(j) > 0.0 ) BoundaryFluxes(j) = BoundaryFluxes(j) / BoundaryAreas(j)
             END IF
             WRITE (Name,'(A,A,A,A,I0)') TRIM(Oper),': ',TRIM(VariableName),' over polyline ',j
             CALL AddToSaveList( TRIM(Name), BoundaryFluxes(j),.FALSE.,ParOper)
@@ -1754,8 +1756,8 @@ CONTAINS
       ! These operators should already be more of less parallel
     CASE('partitions','cpu time','wall time','cpu memory','norm','nonlin change','steady state change',&
         'nonlin iter','nonlin converged','steady converged','threads',&
-        'mean','mean abs','mean square','variance','deviation','int mean','int square mean', &
-        'int abs mean','int variance')
+        'mean','mean abs','mean square','rms','variance','deviation','int mean','int square mean', &
+        'int abs mean','int variance','boundary mean','boundary int mean')
       ParOper = 'none'
 
     CASE DEFAULT
@@ -2034,7 +2036,6 @@ CONTAINS
     REAL(KIND=dp) :: Minimum, Maximum, AbsMinimum, AbsMaximum, &
         Mean, sumx, sumxx, sumabsx, x, Variance2
     INTEGER :: Nonodes, i, j, k, l, NoDofs, sumi
-    TYPE(NeighbourList_t), POINTER :: nlist(:)
     INTEGER, POINTER :: PPerm(:)
     LOGICAL :: Sampled
     INTEGER :: t, npoints
@@ -2078,17 +2079,6 @@ CONTAINS
       END IF
     END IF
 
-    nlist => NULL()
-    IF( IsParallel ) THEN
-      IF(ASSOCIATED(Var % Solver)) THEN
-        IF(ASSOCIATED(Var % Solver % Matrix)) THEN
-          IF(ASSOCIATED(Var % Solver % Matrix % ParallelInfo)) THEN
-            nlist => Var % Solver % Matrix % ParallelInfo % NeighbourList
-          END IF
-        END IF
-      END IF
-    END IF
-
     IF( PRESENT( NodalOper ) ) THEN
       IF( NodalOper ) THEN
         FirstInd = 1
@@ -2120,14 +2110,9 @@ CONTAINS
       IF(ASSOCIATED(PPerm)) j = Var % Perm(i)
 
       IF(j > 0) THEN
-        IF( IsParallel .AND. ASSOCIATED(nlist) ) THEN
-          IF( ASSOCIATED( nlist(j) % Neighbours ) ) THEN
-            IF( SIZE( nlist ) >= j ) THEN
-              IF( nlist(j) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
-            ELSE
-              PRINT *,'Nlist too small:',SIZE(nlist), j
-            END IF
-          END IF
+        ! Count each dof only once, in the partition that owns it
+        IF( ASSOCIATED( Var % Solver ) ) THEN
+          IF( .NOT. OwnedDof(Var, PPerm, i) ) CYCLE
         END IF
 
         IF(NoDofs <= 1) THEN
@@ -2188,8 +2173,18 @@ CONTAINS
     ! than 'min','max', or 'sum'
     IF( ParallelReduce ) THEN
       IF( OperName == 'mean' .OR. OperName == 'mean abs' .OR. &
-          OperName == 'mean square' .OR. OperName == 'variance' ) THEN
+          OperName == 'mean square' .OR. OperName == 'rms' .OR. OperName == 'variance' ) THEN
         sumi = ParallelReduction(sumi)
+      ELSE IF( ParOper == OperName .AND. ( OperName == 'min' .OR. &
+          OperName == 'max' .OR. OperName == 'min abs' ) ) THEN
+        ! The extreme value is found later by parallel reduction. If this partition does not
+        ! have any values, but some other has, then do not let the default zero to take part in it.
+        IF( sumi == 0 ) THEN
+          IF( OperName == 'min' ) operx = Minimum
+          IF( OperName == 'max' ) operx = Maximum
+          IF( OperName == 'min abs' ) operx = AbsMinimum
+        END IF
+        IF( ParallelReduction(sumi) == 0 ) operx = 0.0_dp
       END IF
     END IF
 
@@ -2304,7 +2299,7 @@ CONTAINS
 
       j = i
       IF( IsParallel ) THEN
-        IF( Mesh % ParallelInfo % NeighbourList(j) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+        IF( .NOT. OwnedDof(Var, PPerm, i) ) CYCLE
       END IF
 
       IF(ASSOCIATED(PPerm)) j = PPerm(i)
@@ -2342,7 +2337,7 @@ CONTAINS
 
       j = i
       IF( IsParallel ) THEN
-        IF( Mesh % ParallelInfo % NeighbourList(j) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+        IF( .NOT. OwnedDof(Var, PPerm, i) ) CYCLE
       END IF
 
       IF(ASSOCIATED(PPerm)) j = PPerm(i)
@@ -2365,10 +2360,67 @@ CONTAINS
         sumdx = sumdx + dx
       END IF
     END DO
-    IF(ParallelReduce) sumdx = ParallelReduction(sumdx)
+    IF(ParallelReduce) THEN
+      sumdx = ParallelReduction(sumdx)
+      sumi = ParallelReduction(sumi)
+    END IF
     Deviation = sumdx / sumi
 
   END FUNCTION VectorMeanDeviation
+
+  !> Does this partition own the values at index i of the permutation (or at i:th node if there
+  !> is no permutation)? The matrix knows the owner of each row, and it takes into account where
+  !> the solver is active. Hence its information is preferred to that of the mesh nodes. For a
+  !> variable with several components the rows are Dofs*(Perm-1)+1,...,Dofs*Perm.
+  !---------------------------------------------------------------------------------------------
+  FUNCTION OwnedDof(Var, PPerm, i) RESULT(Owned)
+    TYPE(Variable_t), POINTER :: Var
+    INTEGER, POINTER :: PPerm(:)
+    INTEGER :: i, k
+    LOGICAL :: Owned
+    TYPE(Variable_t), POINTER :: SolverVar
+    TYPE(NeighbourList_t), POINTER :: nlist(:)
+
+    Owned = .TRUE.
+    IF( .NOT. IsParallel ) RETURN
+
+    IF( ASSOCIATED( PPerm ) ) THEN
+      IF( PPerm(i) == 0 ) RETURN
+
+      nlist => NULL()
+      SolverVar => NULL()
+      IF( ASSOCIATED( Var % Solver ) ) THEN
+        SolverVar => Var % Solver % Variable
+        IF( ASSOCIATED( Var % Solver % Matrix ) ) THEN
+          IF( ASSOCIATED( Var % Solver % Matrix % ParallelInfo ) ) &
+              nlist => Var % Solver % Matrix % ParallelInfo % NeighbourList
+        END IF
+      END IF
+
+      ! The rows of the matrix are relevant only if the variable is numbered alike.
+      IF( ASSOCIATED( SolverVar ) .AND. ASSOCIATED( nlist ) ) THEN
+        IF( ASSOCIATED( PPerm, SolverVar % Perm ) ) THEN
+          k = SolverVar % Dofs * (PPerm(i)-1) + 1
+          IF( k <= SIZE( nlist ) ) THEN
+            IF( ASSOCIATED( nlist(k) % Neighbours ) ) THEN
+              Owned = ( nlist(k) % Neighbours(1) == ParEnv % MyPE )
+              RETURN
+            END IF
+          END IF
+        END IF
+      END IF
+    ELSE
+      IF( SIZE( Var % Values ) /= Var % Dofs * Mesh % NumberOfNodes ) RETURN
+    END IF
+
+    ! The values in elements or at integration points are not shared.
+    IF( Var % TYPE /= Variable_on_nodes ) RETURN
+
+    IF( ASSOCIATED( Mesh % ParallelInfo % NeighbourList ) ) THEN
+      IF( i <= SIZE( Mesh % ParallelInfo % NeighbourList ) ) &
+          Owned = ( Mesh % ParallelInfo % NeighbourList(i) % Neighbours(1) == ParEnv % MyPE )
+    END IF
+  END FUNCTION OwnedDof
 
 !------------------------------------------------------------------------------
 
@@ -2826,6 +2878,8 @@ CONTAINS
         LocalVeloSolution(4,MAX(35,Mesh % MaxElementDOFs))
 
     LOGICAL :: Stat, Permutated, PField
+    LOGICAL, ALLOCATABLE :: CountElem(:)
+    INTEGER, ALLOCATABLE :: NormalSign(:)
     REAL(KIND=dp) :: uvw(3), Vals(100)
     INTEGER :: i,j,k,p,q,DIM,bc,NoDofs,pn,hits,istat
     TYPE(GaussIntegrationPoints_t) :: IntegStuff
@@ -2908,7 +2962,14 @@ CONTAINS
 
     NActive = GetNOFBoundaryElements()
 
+    IF( ParallelReduce .AND. IsParallel ) &
+        CALL SetCountedElements(Var, Permutated, OperName, GotCoeff, CoeffName, CountElem, NormalSign)
+
     DO t = 1, NActive
+
+      IF( ALLOCATED( CountElem ) ) THEN
+        IF( .NOT. CountElem(t) ) CYCLE
+      END IF
 
       Element => GetBoundaryElement(t, Var % Solver)
       BCVal => GetBC()
@@ -2977,6 +3038,8 @@ CONTAINS
 
           FluxBody = ListGetInteger( Model % BCs(bc) % Values,'Flux Integrate Body', gotIt )
           IF ( GotIt ) THEN
+            Lbody = 0
+            Rbody = 0
             IF ( ASSOCIATED( Element  % BoundaryInfo % Left ) ) &
                 Lbody = Element % BoundaryInfo % Left % BodyId
             IF ( ASSOCIATED( Element  % BoundaryInfo % Right ) ) &
@@ -2991,18 +3054,8 @@ CONTAINS
                   //I2S(Element % BoundaryInfo % Constraint))
             END IF
           ELSE
-            Parent => ELement % BoundaryInfo % Left
-            stat = ASSOCIATED( Parent )
-
-            IF(Permutated) THEN
-              IF(stat) stat = ALL(Var % Perm(Parent % NodeIndexes) > 0)
-              IF ( .NOT. stat ) THEN
-                Parent => ELement % BoundaryInfo % Right
-                stat = ASSOCIATED( Parent )
-                IF(stat) stat = ALL(Var % Perm(Parent % NodeIndexes) > 0)
-              END IF
-            END IF
-            IF ( .NOT. stat )  CALL Fatal( Caller,&
+            Parent => IntegralParent(Var, Permutated, Element, .TRUE., GotCoeff, CoeffName)
+            IF ( .NOT. ASSOCIATED( Parent ) )  CALL Fatal( Caller,&
                 'No solution available for specified boundary' )
           END IF
 
@@ -3045,6 +3098,8 @@ CONTAINS
           FluxBody = ListGetInteger( Model % BCs(bc) % Values, &
               'Flux Integrate Body', gotIt )
           IF ( GotIt ) THEN
+            Lbody = 0
+            Rbody = 0
             IF ( ASSOCIATED( Element  % BoundaryInfo % Left ) ) &
                 Lbody = Element % BoundaryInfo % Left % BodyId
             IF ( ASSOCIATED( Element  % BoundaryInfo % Right ) ) &
@@ -3060,19 +3115,8 @@ CONTAINS
               CALL Fatal( Caller, Message )
             END IF
           ELSE
-            Parent => ELement % BoundaryInfo % Left
-            stat = ASSOCIATED( Parent )
-
-            IF(Permutated) THEN
-              IF(stat) stat = ALL(Var % Perm(Parent % NodeIndexes) > 0)
-
-              IF ( .NOT. stat ) THEN
-                Parent => ELement % BoundaryInfo % Right
-                stat = ASSOCIATED( Parent )
-                IF(stat) stat = ALL(Var % Perm(Parent % NodeIndexes) > 0)
-              END IF
-            END IF
-            IF ( .NOT. stat )  CALL Fatal( Caller,&
+            Parent => IntegralParent(Var, Permutated, Element, .TRUE., GotCoeff, CoeffName)
+            IF ( .NOT. ASSOCIATED( Parent ) )  CALL Fatal( Caller,&
                 'No solution available for specified boundary' )
           END IF
 
@@ -3102,8 +3146,7 @@ CONTAINS
              ! An ordinary boundary element has no body, use that of the parent
              j = Element % BodyId
              IF( j <= 0 ) THEN
-               Parent => Element % BoundaryInfo % Left
-               IF(.NOT. ASSOCIATED( Parent ) ) Parent => Element % BoundaryInfo % Right
+               Parent => IntegralParent(Var, Permutated, Element, .FALSE., GotCoeff, CoeffName)
                IF(.NOT. ASSOCIATED( Parent ) ) CALL Fatal( Caller,&
                    'No parent element to give the coefficient for boundary integral' )
                j = Parent % BodyId
@@ -3166,7 +3209,12 @@ CONTAINS
               END DO
             END DO
 
-            Normal = NormalVector( Element,ElementNodes,U,V,.TRUE. )
+            IF( ALLOCATED( NormalSign ) ) THEN
+              Normal = NormalVector( Element,ElementNodes,u,v,NormalSign(t) /= 0 )
+              IF( NormalSign(t) < 0 ) Normal = -Normal
+            ELSE
+              Normal = NormalVector( Element,ElementNodes,u,v,.TRUE. )
+            END IF
             flux = SUM(Normal(1:DIM) * Flow(1:DIM))
 
             IF( SaveFluxRange ) THEN
@@ -3181,7 +3229,12 @@ CONTAINS
 
           CASE ('convective flux')
 
-            Normal = NormalVector( Element,ElementNodes,u,v,.TRUE. )
+            IF( ALLOCATED( NormalSign ) ) THEN
+              Normal = NormalVector( Element,ElementNodes,u,v,NormalSign(t) /= 0 )
+              IF( NormalSign(t) < 0 ) Normal = -Normal
+            ELSE
+              Normal = NormalVector( Element,ElementNodes,u,v,.TRUE. )
+            END IF
             coeff = SUM( EnergyCoeff(1:n) * Basis(1:n))
 
             IF(PField) THEN
@@ -3277,6 +3330,270 @@ CONTAINS
 
   END SUBROUTINE BoundaryIntegrals
 
+  !> Which one of the parents, left (1) or right (2), does the normal of a boundary element point
+  !> out from? This is the convention of CheckNormalDirection: if there is no target body for the
+  !> normal, it points out from the body with the larger index. The left parent is a matter of
+  !> the mesh file, and may be in different bodies within the same boundary.
+  !---------------------------------------------------------------------------------------------
+  FUNCTION NormalParent(LBody, RBody, OutBody) RESULT(j)
+    INTEGER :: LBody, RBody, OutBody, j
+
+    j = 1
+    IF( RBody <= 0 ) RETURN
+    IF( LBody <= 0 ) THEN
+      j = 2
+    ELSE IF( OutBody > 0 ) THEN
+      IF( LBody == OutBody ) j = 2
+    ELSE IF( RBody > LBody ) THEN
+      j = 2
+    END IF
+  END FUNCTION NormalParent
+
+
+  !> How suitable is a parent element for the integration? Zero means that it cannot be used.
+  !> The field must exist in the parent if its gradient etc. is needed there. Otherwise it is
+  !> more important that the material of the parent has the coefficient.
+  !---------------------------------------------------------------------------------------------
+  FUNCTION ParentRank(Var, Permutated, Parent, NeedField, GotCoeff, CoeffName) RESULT(rank)
+    TYPE(Variable_t), POINTER :: Var
+    LOGICAL :: Permutated, NeedField, GotCoeff
+    TYPE(Element_t), POINTER :: Parent
+    CHARACTER(LEN=*) :: CoeffName
+    INTEGER :: rank, i
+    LOGICAL :: HasField, HasCoeff, Found
+
+    rank = 0
+    IF( .NOT. ASSOCIATED( Parent ) ) RETURN
+
+    HasField = .TRUE.
+    IF( Permutated ) HasField = ALL( Var % Perm(Parent % NodeIndexes) > 0 )
+    IF( NeedField .AND. .NOT. HasField ) RETURN
+
+    HasCoeff = .TRUE.
+    IF( GotCoeff ) THEN
+      HasCoeff = .FALSE.
+      i = ListGetInteger( Model % Bodies(Parent % BodyId) % Values, 'Material', Found )
+      IF( Found ) HasCoeff = ListCheckPresent( Model % Materials(i) % Values, CoeffName )
+    END IF
+
+    rank = 1
+    IF( HasField ) rank = rank + 1
+    IF( HasCoeff ) rank = rank + 2
+  END FUNCTION ParentRank
+
+
+  !> The parent element that gives the material, and for the fluxes also the field, when the body
+  !> is not given: the one that the normal points out from, unless the other one suits better.
+  !---------------------------------------------------------------------------------------------
+  FUNCTION IntegralParent(Var, Permutated, Element, NeedField, GotCoeff, CoeffName) RESULT(Parent)
+    TYPE(Variable_t), POINTER :: Var
+    LOGICAL :: Permutated, NeedField, GotCoeff
+    CHARACTER(LEN=*) :: CoeffName
+    TYPE(Element_t), POINTER :: Element, Parent
+    INTEGER :: j, Body(2), Rank(2)
+
+    Body = 0
+    IF( ASSOCIATED( Element % BoundaryInfo % Left ) ) Body(1) = Element % BoundaryInfo % Left % BodyId
+    IF( ASSOCIATED( Element % BoundaryInfo % Right ) ) Body(2) = Element % BoundaryInfo % Right % BodyId
+    Rank(1) = ParentRank(Var, Permutated, Element % BoundaryInfo % Left, NeedField, GotCoeff, CoeffName)
+    Rank(2) = ParentRank(Var, Permutated, Element % BoundaryInfo % Right, NeedField, GotCoeff, CoeffName)
+
+    j = NormalParent( Body(1), Body(2), Element % BoundaryInfo % OutBody )
+    IF( Rank(3-j) > Rank(j) ) j = 3-j
+
+    Parent => NULL()
+    IF( Rank(j) == 0 ) RETURN
+    IF( j == 1 ) THEN
+      Parent => Element % BoundaryInfo % Left
+    ELSE
+      Parent => Element % BoundaryInfo % Right
+    END IF
+  END FUNCTION IntegralParent
+
+  !> When a boundary follows the interface of the partitions, both of them may have the same
+  !> boundary element, each with only its own parent element. Integrate such an element only
+  !> once, in the partition having the parent that is used in a serial run. The direction
+  !> of the normal depends on both of the parents: NormalSign tells whether the normal given by
+  !> the local parent is as in serial (1), opposite (-1), or should not be checked at all (0).
+  !---------------------------------------------------------------------------------------------
+  SUBROUTINE SetCountedElements(Var, Permutated, OperName, GotCoeff, CoeffName, CountElem, NormalSign)
+    TYPE(Variable_t), POINTER :: Var
+    LOGICAL :: Permutated, GotCoeff
+    CHARACTER(LEN=*) :: OperName, CoeffName
+    LOGICAL, ALLOCATABLE :: CountElem(:)
+    INTEGER, ALLOCATABLE :: NormalSign(:)
+
+    INTEGER :: t, i, j, jn, k, l, n, nc, ntot, bc, FluxBody, Phase, Id
+    INTEGER, ALLOCATABLE :: Head(:), Next(:), Ind(:), Body(:,:), Part(:,:), Pid(:,:), Rank(:,:)
+    LOGICAL :: Found, NodesOk, NeedParent, Both
+    LOGICAL, ALLOCATABLE :: Ordered(:)
+    REAL(KIND=dp) :: x
+    REAL(KIND=dp), ALLOCATABLE :: Keys(:,:), AllKeys(:,:)
+    TYPE(Element_t), POINTER :: Element, Parent
+
+    n = Mesh % NumberOfBoundaryElements
+    ALLOCATE( CountElem(n), NormalSign(n), Keys(12,n), Ind(n) )
+    CountElem = .TRUE.
+    NormalSign = 1
+
+    ! The fluxes need a parent where the field is known, the others just the boundary nodes.
+    NeedParent = ( OperName == 'diffusive flux' .OR. OperName == 'convective flux' )
+
+    ! An element is identified by its constraint and the ordered global indexes of its corners.
+    ! 1-4: corners, 5: constraint, 6: partition, 7-8: bodies of the left and right parent,
+    ! 9-10: suitability of the left and right parent, see ParentRank, 11-12: indexes of the parents
+    nc = 0
+    DO t=1,n
+      Element => Mesh % Elements(Mesh % NumberOfBulkElements+t)
+      IF( ForeignBoundaryElement( Element ) ) THEN
+        ! A copy of a radiation surface, integrated by its owner
+        CountElem(t) = .FALSE.
+        CYCLE
+      END IF
+      IF( Element % TYPE % ElementCode < 200 ) CYCLE
+      IF( .NOT. ALL( Mesh % ParallelInfo % GInterface(Element % NodeIndexes) ) ) CYCLE
+      nc = nc + 1
+      Ind(nc) = t
+      Keys(:,nc) = 0.0_dp
+      DO i=1,MIN( 4, Element % TYPE % ElementCode / 100 )
+        x = Mesh % ParallelInfo % GlobalDOFs(Element % NodeIndexes(i))
+        k = i
+        DO WHILE( k > 1 )
+          IF( Keys(k-1,nc) <= x ) EXIT
+          Keys(k,nc) = Keys(k-1,nc)
+          k = k-1
+        END DO
+        Keys(k,nc) = x
+      END DO
+      Keys(5,nc) = Element % BoundaryInfo % Constraint
+      Keys(6,nc) = ParEnv % MyPe
+
+      NodesOk = .TRUE.
+      IF( Permutated ) NodesOk = ALL( Var % Perm(Element % NodeIndexes) > 0 )
+      DO i=1,2
+        IF( i==1 ) THEN
+          Parent => Element % BoundaryInfo % Left
+        ELSE
+          Parent => Element % BoundaryInfo % Right
+        END IF
+        IF( .NOT. ASSOCIATED( Parent ) ) CYCLE
+        Keys(6+i,nc) = Parent % BodyId
+        Keys(10+i,nc) = Parent % GElementIndex
+        IF( NodesOk ) Keys(8+i,nc) = ParentRank(Var, Permutated, Parent, NeedParent, GotCoeff, CoeffName)
+      END DO
+    END DO
+
+    ntot = nc
+    ALLOCATE( AllKeys(12,nc) )
+    AllKeys = Keys(:,1:nc)
+    CALL SplitFEMParallelBegin( Mesh )
+    CALL GatherSegmentData( ntot, AllKeys )
+    CALL SplitFEMParallelEnd()
+    IF( nc == 0 ) RETURN
+
+    ! Own elements in linked lists, for a fast search
+    ALLOCATE( Head(0:nc-1), Next(nc) )
+    Head = 0
+    DO i=1,nc
+      k = MODULO( NINT(Keys(1,i)), nc )
+      Next(i) = Head(k)
+      Head(k) = i
+    END DO
+
+    ! Collect the two parents of each own element: their bodies, and the first partition able to
+    ! integrate using them. If some partition has both parents it also knows their order.
+    ALLOCATE( Body(2,nc), Part(2,nc), Pid(2,nc), Rank(2,nc), Ordered(nc) )
+    Body = 0
+    Rank = 0
+    Part = -1
+    Pid = 0
+    Ordered = .FALSE.
+    DO Phase=1,2
+      DO t=1,ntot
+        Both = ALL( AllKeys(7:8,t) > 0.5_dp )
+        IF( Both .NEQV. (Phase==1) ) CYCLE
+
+        i = Head( MODULO( NINT(AllKeys(1,t)), nc ) )
+        DO WHILE( i > 0 )
+          IF( ALL( Keys(1:5,i) == AllKeys(1:5,t) ) ) THEN
+            IF( Both ) Ordered(i) = .TRUE.
+            DO j=1,2
+              IF( AllKeys(6+j,t) < 0.5_dp ) CYCLE
+              Id = NINT(AllKeys(10+j,t))
+              ! Is this parent already known, and if not is there room for it?
+              l = 0
+              DO k=1,2
+                IF( l == 0 .AND. Body(k,i) > 0 .AND. Id > 0 .AND. Pid(k,i) == Id ) l = k
+              END DO
+              DO k=1,2
+                IF( l == 0 .AND. Body(k,i) == 0 ) l = k
+              END DO
+              IF( l == 0 ) CYCLE
+              Body(l,i) = NINT(AllKeys(6+j,t))
+              Pid(l,i) = Id
+
+              ! The most suitable, and of those the first partition
+              k = NINT(AllKeys(8+j,t))
+              IF( k == 0 .OR. k < Rank(l,i) ) CYCLE
+              IF( k > Rank(l,i) .OR. NINT(AllKeys(6,t)) < Part(l,i) ) Part(l,i) = NINT(AllKeys(6,t))
+              Rank(l,i) = k
+            END DO
+          END IF
+          i = Next(i)
+        END DO
+      END DO
+    END DO
+
+    ! A single parent is always the left one when the mesh is read, so the original order is not
+    ! known if nobody has both of them. Normally the parent with the smaller index is the left one.
+    DO i=1,nc
+      IF( Ordered(i) .OR. Body(2,i) == 0 .OR. Pid(1,i) <= Pid(2,i) ) CYCLE
+      Body(:,i) = Body([2,1],i)
+      Part(:,i) = Part([2,1],i)
+      Pid(:,i) = Pid([2,1],i)
+      Rank(:,i) = Rank([2,1],i)
+    END DO
+
+    DO i=1,nc
+      Element => Mesh % Elements(Mesh % NumberOfBulkElements+Ind(i))
+
+      ! The parent to be used, see IntegralParent
+      jn = NormalParent( Body(1,i), Body(2,i), Element % BoundaryInfo % OutBody )
+      j = jn
+      IF( Rank(3-j,i) > Rank(j,i) ) j = 3-j
+      IF( NeedParent ) THEN
+        FluxBody = 0
+        bc = ElementBCIndex( Element )
+        IF( bc > 0 ) FluxBody = ListGetInteger( Model % BCs(bc) % Values,'Flux Integrate Body', Found )
+        IF( FluxBody > 0 ) THEN
+          IF( Body(1,i) == FluxBody ) THEN
+            j = 1
+          ELSE IF( Body(2,i) == FluxBody ) THEN
+            j = 2
+          END IF
+        END IF
+      END IF
+
+      ! Nobody has a proper parent, leave the case for the integration to deal with
+      IF( Part(j,i) < 0 ) CYCLE
+
+      CountElem(Ind(i)) = ( Part(j,i) == ParEnv % MyPe )
+
+      ! If both parents are here the normal is already as in serial.
+      IF( Body(1,i) == 0 .OR. Body(2,i) == 0 ) CYCLE
+      IF( NINT(Keys(7,i)) > 0 .AND. NINT(Keys(8,i)) > 0 ) CYCLE
+
+      ! With just one parent the normal points out from it, unless it is the target body.
+      k = Element % BoundaryInfo % OutBody
+      IF( Body(1,i) == Body(2,i) .AND. k <= 0 ) THEN
+        ! No preferred direction within a body
+        NormalSign(Ind(i)) = 0
+      ELSE IF( ( Body(j,i) /= k ) .NEQV. ( j == jn ) ) THEN
+        NormalSign(Ind(i)) = -1
+      END IF
+    END DO
+  END SUBROUTINE SetCountedElements
+
 
 !------------------------------------------------------------------------------
 ! Take nodal sum over given boundaries
@@ -3290,12 +3607,11 @@ CONTAINS
     LOGICAL :: GotCoeff, FindMinMax
     REAL(KIND=dp) :: fluxes(:), val
     INTEGER :: fluxescomputed(:)
-    LOGICAL, ALLOCATABLE :: nodescomputed(:)
+    LOGICAL, ALLOCATABLE :: nodescomputed(:), CountNode(:)
     TYPE(Element_t), POINTER :: Element, Parent
     TYPE(ValueList_t), POINTER :: Material
     LOGICAL :: Stat, Permutated, NodalVar
     INTEGER :: i,j,j2,k,p,q,t,DIM,bc,n,nd,hits,istat
-    INTEGER :: tmpDofs
     INTEGER, TARGET :: Indexes(MAX(100,Mesh % MaxElementDOFs))
     LOGICAL :: Sampled
     INTEGER :: npoints
@@ -3343,6 +3659,8 @@ CONTAINS
     Sampled = .FALSE.
     IF( FindMinMax ) Sampled = IsPField(Var)
     IF( Sampled ) CALL UseSolverOfVariable(Var)
+
+    IF( ParallelReduce .AND. IsParallel .AND. .NOT. FindMinMax ) CALL SetCountedNodes(Var, CountNode)
 
     DO t = Mesh % NumberOfBulkElements+1, Mesh % NumberOfBulkElements &
         + Mesh % NumberOfBoundaryElements
@@ -3392,16 +3710,14 @@ CONTAINS
           IF( nodescomputed(j2) ) CYCLE
 
 
+          ! Sum up each dof only once
           IF( .NOT. FindMinMax .AND. IsParallel ) THEN
-            IF(ASSOCIATED( Var % Solver) ) THEN
-              IF( ASSOCIATED( Var % SOlver % Matrix ) ) THEN
-                tmpDofs=Var % Solver % Variable % Dofs
-                IF( Var % Solver % Matrix % ParallelInfo % NeighbourList(tmpDofs*(j2-1)+1) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
-              END IF
+            IF( ALLOCATED( CountNode ) .AND. j <= Mesh % NumberOfNodes ) THEN
+              IF( .NOT. CountNode(j) ) CYCLE
+            ELSE IF( ASSOCIATED( Var % Solver ) ) THEN
+              IF( .NOT. OwnedDof(Var, Var % Perm, j) ) CYCLE
             END IF
           END IF
-
-
 
           IF( NoDofs == 1 ) THEN
             val = Var % Values(j2)
@@ -3437,6 +3753,77 @@ CONTAINS
     END SELECT
 
   END SUBROUTINE BoundaryStatistics
+
+  !> Set the partition where each node of the active boundaries is counted. The owner of the node
+  !> will not do since it does not necessarily have any element of the boundary. Hence we use the
+  !> first partition that has one.
+  !---------------------------------------------------------------------------------------------
+  SUBROUTINE SetCountedNodes(Var, CountNode)
+    TYPE(Variable_t), POINTER :: Var
+    LOGICAL, ALLOCATABLE :: CountNode(:)
+
+    INTEGER :: i, j, k, t, bc, nc, ntot
+    INTEGER, ALLOCATABLE :: Head(:), Next(:), Ind(:)
+    REAL(KIND=dp), ALLOCATABLE :: Keys(:,:)
+    TYPE(Element_t), POINTER :: Element
+
+    ALLOCATE( CountNode(Mesh % NumberOfNodes) )
+    CountNode = .FALSE.
+
+    DO t = Mesh % NumberOfBulkElements+1, Mesh % NumberOfBulkElements &
+        + Mesh % NumberOfBoundaryElements
+      Element => Mesh % Elements(t)
+      IF( ForeignBoundaryElement( Element ) ) CYCLE
+      DO bc=1, Model % NumberOfBCs
+        IF ( Model % BCs(bc) % Tag /= Element % BoundaryInfo % Constraint ) CYCLE
+        IF(.NOT. ListGetLogical(Model % BCs(bc) % Values, MaskName, gotIt ) ) CYCLE
+        DO i=1, Element % TYPE % NumberOfNodes
+          j = Element % NodeIndexes(i)
+          IF( ASSOCIATED( Var % Perm ) ) THEN
+            IF( Var % Perm(j) == 0 ) CYCLE
+          END IF
+          CountNode(j) = .TRUE.
+        END DO
+      END DO
+    END DO
+
+    ! The nodes that may be in other partitions too: global index and partition
+    nc = COUNT( CountNode .AND. Mesh % ParallelInfo % GInterface(1:Mesh % NumberOfNodes) )
+    ALLOCATE( Keys(2,nc), Ind(nc) )
+    nc = 0
+    DO i=1,Mesh % NumberOfNodes
+      IF( .NOT. ( CountNode(i) .AND. Mesh % ParallelInfo % GInterface(i) ) ) CYCLE
+      nc = nc + 1
+      Ind(nc) = i
+      Keys(1,nc) = Mesh % ParallelInfo % GlobalDOFs(i)
+      Keys(2,nc) = ParEnv % MyPe
+    END DO
+
+    ntot = nc
+    CALL SplitFEMParallelBegin( Mesh )
+    CALL GatherSegmentData( ntot, Keys )
+    CALL SplitFEMParallelEnd()
+    IF( nc == 0 ) RETURN
+
+    ! Own nodes in linked lists, for a fast search
+    ALLOCATE( Head(0:nc-1), Next(nc) )
+    Head = 0
+    DO i=1,nc
+      k = MODULO( Mesh % ParallelInfo % GlobalDOFs(Ind(i)), nc )
+      Next(i) = Head(k)
+      Head(k) = i
+    END DO
+
+    DO t=1,ntot
+      IF( NINT(Keys(2,t)) >= ParEnv % MyPe ) CYCLE
+      k = NINT(Keys(1,t))
+      i = Head( MODULO( k, nc ) )
+      DO WHILE( i > 0 )
+        IF( Mesh % ParallelInfo % GlobalDOFs(Ind(i)) == k ) CountNode(Ind(i)) = .FALSE.
+        i = Next(i)
+      END DO
+    END DO
+  END SUBROUTINE SetCountedNodes
 
   !> Update the extreme value of a "boundary min" etc. operator
   SUBROUTINE UpdateMinMax(OperName, val, extreme)

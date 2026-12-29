@@ -4561,7 +4561,6 @@ END FUNCTION SearchNodeL
     LOGICAL :: IsCut, IsMore, stat
     LOGICAL :: ElemCut(8)
     INTEGER :: SgnNode, CutCnt, LocalInds(4), m, n, t, i
-    TYPE(Element_t), POINTER :: pElement
     REAL(KIND=dp) :: Ssum0, Ssum, u, v, w, x, y, z, Basis(4), detJ
     REAL(KIND=dp), ALLOCATABLE, SAVE :: IPtmp(:,:)
     TYPE( GaussIntegrationPoints_t ) :: IP
@@ -4626,10 +4625,8 @@ END FUNCTION SearchNodeL
           x = SUM(Basis(1:m)*PieceNodes % x(1:m))
           y = SUM(Basis(1:m)*PieceNodes % y(1:m))
           z = SUM(Basis(1:m)*PieceNodes % z(1:m))
-          pElement => PieceElement
-
           ! Find the corresponding local coordinates of the real element.
-          CALL GlobalToLocal( u, v, w, x, y, z, pElement, ElemNodes ) 
+          CALL GlobalToLocal( u, v, w, x, y, z, Element, ElemNodes ) 
 
           ! We need temporal space since IP and IntegStuff refer to the same arrays!
           IpTmp(1,i) = u

@@ -666,7 +666,8 @@ CONTAINS
     IF( PRESENT( OffDiagonalMatrix ) ) OffDiagonal = OffDiagonalMatrix
 
     Mesh => Model % Mesh
-    ALLOCATE( Indexes(Mesh % MaxElementDOFs) )
+    ! In SplitFEM there may be a cut node on each edge of a boundary element
+    ALLOCATE( Indexes(MAX(Mesh % MaxElementDOFs,8)) )
 
     NT => Model % Solver % NormalTangential
     n = NT % NormalTangentialNOFNodes
@@ -911,6 +912,7 @@ CONTAINS
             ELSE
               n = mGetElementDOFs( Indexes )
             END IF
+            IF ( ActivePart(BC) ) CALL AddCutNodes(n)
             ValueList => Model % BCs(BC) % Values
             CALL SetElementValues(n)
           END DO
@@ -942,6 +944,7 @@ CONTAINS
             ELSE
               n = mGetElementDOFs( Indexes )
             END IF
+            IF ( ActivePart(BC) ) CALL AddCutNodes(n)
             ValueList => Model % BCs(BC) % Values
             CALL SetElementValues(n)
           END DO
@@ -2021,6 +2024,30 @@ CONTAINS
     END SUBROUTINE CheckNTElement
 !------------------------------------------------------------------------------
 
+
+!------------------------------------------------------------------------------
+!> In SplitFEM the interface may cut the edges of a boundary element. The cut nodes
+!> are not among the nodes of the original element, so add them to the list of indexes.
+!------------------------------------------------------------------------------
+    SUBROUTINE AddCutNodes(n)
+!------------------------------------------------------------------------------
+      INTEGER :: n
+      INTEGER :: i,j
+
+      IF( .NOT. Model % Solver % SplitFEMActive ) RETURN
+      IF( .NOT. ASSOCIATED( Element % EdgeIndexes ) ) RETURN
+
+      DO i=1,SIZE( Element % EdgeIndexes )
+        IF( Element % EdgeIndexes(i) <= 0 ) CYCLE
+        j = Mesh % NumberOfNodes + Element % EdgeIndexes(i)
+        IF( j > SIZE( Perm ) ) CYCLE
+        IF( Perm(j) == 0 ) CYCLE
+        n = n + 1
+        Indexes(n) = j
+      END DO
+!------------------------------------------------------------------------------
+    END SUBROUTINE AddCutNodes
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
 !> Set values related to a specific boundary or bulk element.

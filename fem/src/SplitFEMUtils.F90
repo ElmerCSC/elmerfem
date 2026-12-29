@@ -53,6 +53,7 @@ MODULE SplitFemUtils
   USE SolverBasics, ONLY : GaussPointsAdapt, VectorValuesRange
   USE SolveCore, ONLY : SolveLinearSystem
   USE ParallelUtils
+  USE SegmentSearch
   USE MeshBasics, ONLY : PointInMesh, TransferCoordAndTime
   USE MeshTransform, ONLY : DetectExtrudedStructure
   USE MeshIO, ONLY : WriteMeshToDisk2
@@ -83,16 +84,52 @@ MODULE SplitFemUtils
   PUBLIC :: CreateSplitFEMMatrix, CreateSplitFEMMesh, CreateSplitFEMPerm, CreateSplitFEMAddMesh, &
       SplitFEMVariableExtrapolate, SplitFEMSetOrigMesh, SplitFEMSetAddMesh, SplitFEMLevelSetUpdate, &
       CutInterfaceBC, CutInterfaceBulk, CutInterfaceCheck, CreateSplitFEMVariable, &
-      SplitFEMRevert, SetSplitFEMBodies, SplitFEMOutput, SplitFEMEnrichVariable
+      SplitFEMRevert, SetSplitFEMBodies, SplitFEMOutput, SplitFEMEnrichVariable, &
+      SplitFEMInterfaceDirichlet, SplitFEMParallelBegin, SplitFEMParallelEnd
 
   PUBLIC :: CutInterp
   
   TYPE(Mesh_t), POINTER :: SplitFEMOrigMesh => NULL(), SplitFEMAddMesh => NULL()
+
+  ! The parallel environment of the solver while the operations on the meshes are done.
+  TYPE(ParEnv_t) :: SaveParEnv
   
     
 CONTAINS
 
   
+  !------------------------------------------------------------------------------
+  !> The creation of the splitted meshes and the update of the levelset involve all
+  !> partitions, also those where the solver has no active elements. The latter are not
+  !> included in the communicator of the matrix, and they are not active in the parallel
+  !> environment of the solver. Hence use a parallel environment that follows the mesh.
+  !------------------------------------------------------------------------------
+  SUBROUTINE SplitFEMParallelBegin(Mesh)
+    TYPE(Mesh_t) :: Mesh
+
+    IF( ParEnv % PEs == 1 ) RETURN
+    
+    SaveParEnv = ParEnv
+    ParEnv % ActiveComm = ELMER_COMM_WORLD
+    ALLOCATE( ParEnv % Active(ParEnv % PEs), ParEnv % IsNeighbour(ParEnv % PEs) )
+    ParEnv % Active = .TRUE.
+    ParEnv % NumOfNeighbours = MeshNeighbours( Mesh, ParEnv % IsNeighbour )
+
+  END SUBROUTINE SplitFEMParallelBegin
+
+
+  !> Return to the parallel environment of the solver.
+  !------------------------------------------------------------------------------
+  SUBROUTINE SplitFEMParallelEnd()
+
+    IF( ParEnv % PEs == 1 ) RETURN
+
+    DEALLOCATE( ParEnv % Active, ParEnv % IsNeighbour )
+    ParEnv = SaveParEnv
+
+  END SUBROUTINE SplitFEMParallelEnd
+
+
   ! Given a levelset function create a permutation that tells which
   ! edges and which nodes are being cut by the zero levelset.
   ! Optionally also create a permutation for the outside mesh. 
@@ -165,12 +202,13 @@ CONTAINS
         Mesh % Nodes % z(1:nn) = xtmp
         DEALLOCATE(xtmp)
 
-        ! Reset Coordinate variable to point to the right values
-        Var => VariableGet(CurrentModel % Mesh % Variables,"Coordinate 1")
+        ! Reset Coordinate variable to point to the right values.
+        ! With mesh multiplication the current mesh of the model may be a coarser one.
+        Var => VariableGet(Mesh % Variables,"Coordinate 1")
         Var % Values => Mesh % Nodes % x
-        Var => VariableGet(CurrentModel % Mesh % Variables,"Coordinate 2")
+        Var => VariableGet(Mesh % Variables,"Coordinate 2")
         Var % Values => Mesh % Nodes % y
-        Var => VariableGet(CurrentModel % Mesh % Variables,"Coordinate 3")
+        Var => VariableGet(Mesh % Variables,"Coordinate 3")
         Var % Values => Mesh % Nodes % z
       END IF
     END IF
@@ -880,8 +918,14 @@ CONTAINS
       IF(ParEnv % PEs == 1 ) THEN
         CALL Fatal(Caller,'SplitFEM matrix size is zero?')
       END IF
+
+      ! No active elements in this partition. Still create all the vectors, with zero size,
+      ! since the timestepping needs them, and the next matrix is made similar to this one.
       A % NumberOfRows = 0
-      RETURN
+      A % FORMAT = MATRIX_CRS
+      ALLOCATE(A % Rows(1), A % Cols(0), A % Diag(0), A % Values(0), A % rhs(0))
+      A % Rows = 1
+      GOTO 100
     END IF
       
     CALL Info(Caller,'Size of SplitFEM matrix with '//I2S(dofs)//' dofs is: '//I2S(n),Level=10)
@@ -944,6 +988,8 @@ CONTAINS
     END IF
     A % rhs = 0.0_dp
 
+
+100 CONTINUE
 
     ! MimicMat is the matrix which we should replace. So if it is transient, it will have MassValues etc. 
     IF(PRESENT(MimicMat)) THEN
@@ -1901,7 +1947,7 @@ CONTAINS
     INTEGER :: i,j,k,l,n,t,nn,ne,i1,i2,dofs
     LOGICAL :: IsCut, IsMore, Found, CopyBack
     REAL(KIND=dp) :: s, r, dval, norm, norm0
-    REAL(KIND=dp), ALLOCATABLE :: NodeWeigth(:)
+    REAL(KIND=dp), ALLOCATABLE :: NodeWeigth(:), NodeSum(:,:)
     REAL(KIND=dp), POINTER :: CutValues(:)
     LOGICAL :: CutExtend, CutExtrapolate
     CHARACTER(*), PARAMETER :: Caller = 'SplitFEMVariableExtrapolate'
@@ -1940,13 +1986,14 @@ CONTAINS
     IF(CutExtrapolate) THEN
       CALL Info(Caller,'Extrapolating values with split elements!',Level=10)
       
-      ! Extrapolated nodes may have more than one hit. Hence use weigted average.
-      ! This is the weight.
-      ALLOCATE(NodeWeigth(nn))
+      ! Extrapolated nodes may have more than one hit. Hence use weighted average.
+      ! The sums are collected to separate tables since the nodes to be extrapolated
+      ! still have their old values, which must not be included in the average.
+      ALLOCATE(NodeWeigth(nn), NodeSum(dofs,nn))
       NodeWeigth = 0.0_dp
+      NodeSum = 0.0_dp
 
-      k = 0
-      DO i=1,Solver % Mesh % NumberOfEdges
+      DO i=1,ne
         j = CutPerm(nn+i)      
         IF(j==0) CYCLE
         r = CutInterp(i)
@@ -1954,27 +2001,27 @@ CONTAINS
         i1 = Mesh % Edges(i) % NodeIndexes(1)
         i2 = Mesh % Edges(i) % NodeIndexes(2)
 
+        ! Let i1 be the known node and i2 the one to be extrapolated.
         IF(CutPerm(i1) > 0 .AND. CutPerm(i2) == 0 ) THEN
-          s = (1-r)
-          DO k=1,dofs
-            Solver % OrigValues(dofs*(Solver % OrigPerm(i2)-1)+k) = Solver % OrigValues(dofs*(Solver % OrigPerm(i2)-1)+k) + &
-                s*CutValues(dofs*(CutPerm(i1)-1)+k) + (CutValues(dofs*(j-1)+k)-CutValues(dofs*(CutPerm(i1)-1)+k))
-          END DO
-          NodeWeigth(Solver % OrigPerm(i2)) = NodeWeigth(Solver % OrigPerm(i2)) + s
+          s = 1-r
         ELSE IF(CutPerm(i1) == 0 .AND. CutPerm(i2) > 0) THEN
           s = r
-          DO k=1,dofs
-            Solver % OrigValues(dofs*(Solver % OrigPerm(i1)-1)+k) = Solver % OrigValues(dofs*(Solver % OrigPerm(i1)-1)+k) + &
-                s*CutValues(dofs*(CutPerm(i2)-1)+k) + (CutValues(dofs*(j-1)+k)-CutValues(dofs*(CutPerm(i2)-1)+k))
-          END DO
-          NodeWeigth(Solver % OrigPerm(i1)) = NodeWeigth(Solver % OrigPerm(i1)) + s
+          k = i1; i1 = i2; i2 = k
+        ELSE
+          CYCLE
         END IF
+
+        DO k=1,dofs
+          NodeSum(k,i2) = NodeSum(k,i2) + s*CutValues(dofs*(CutPerm(i1)-1)+k) + &
+              (CutValues(dofs*(j-1)+k)-CutValues(dofs*(CutPerm(i1)-1)+k))
+        END DO
+        NodeWeigth(i2) = NodeWeigth(i2) + s
       END DO
-      
-      DO k=1,dofs
-        WHERE( NodeWeigth(1:nn) > EPSILON(s)) 
-          Solver % OrigValues(k::dofs) = Solver % OrigValues(k::dofs) / NodeWeigth(1:nn)
-        END WHERE
+
+      DO i=1,nn
+        j = Solver % OrigPerm(i)
+        IF(j==0 .OR. NodeWeigth(i) <= EPSILON(s)) CYCLE
+        Solver % OrigValues(dofs*(j-1)+1:dofs*j) = NodeSum(1:dofs,i) / NodeWeigth(i)
       END DO
     END IF
 
@@ -2136,6 +2183,90 @@ CONTAINS
     END SUBROUTINE SplitFEMVariableRevert
 
   END SUBROUTINE SplitFEMRevert
+
+
+  !------------------------------------------------------------------------------
+  !> Set the Dirichlet conditions given for the interface ("SplitFEM Interface BC").
+  !> The interface elements are in the additional mesh only and are therefore not seen
+  !> by SetDirichletBoundaries. As there, DOF is negative if Name is the full vector. 
+  !------------------------------------------------------------------------------
+  SUBROUTINE SplitFEMInterfaceDirichlet( Solver, A, Name, DOF, NDOFs, Perm, Offset, OffDiagonal )
+    TYPE(Solver_t) :: Solver
+    TYPE(Matrix_t), POINTER :: A
+    CHARACTER(LEN=*) :: Name
+    INTEGER :: DOF, NDOFs
+    INTEGER, POINTER :: Perm(:)
+    INTEGER :: Offset
+    LOGICAL :: OffDiagonal
+
+    TYPE(Element_t), POINTER :: Element, SaveElement
+    TYPE(ValueList_t), POINTER :: BC
+    TYPE(Mesh_t), POINTER :: Mesh
+    REAL(KIND=dp), POINTER, SAVE :: WorkA(:,:,:) => NULL()
+    REAL(KIND=dp) :: Work(4), Cond(4)
+    INTEGER :: bc_id, i, j, k, l, n, t, cnt
+    LOGICAL :: Found, Conditional
+
+    IF( .NOT. Solver % SplitFEMActive ) RETURN
+    IF( .NOT. ASSOCIATED( SplitFEMAddMesh ) ) RETURN
+    Mesh => SplitFEMAddMesh
+
+    SaveElement => CurrentModel % CurrentElement
+    cnt = 0
+
+    DO bc_id = 1, CurrentModel % NumberOfBCs
+      BC => CurrentModel % BCs(bc_id) % Values
+      IF( .NOT. ListCheckPresent( BC, Name ) ) CYCLE
+      Conditional = ListCheckPresent( BC, TRIM(Name)//' Condition' )
+
+      DO t = Mesh % NumberOfBulkElements+1, &
+          Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
+        Element => Mesh % Elements(t)
+        IF( Element % BoundaryInfo % Constraint /= CurrentModel % BCs(bc_id) % Tag ) CYCLE
+
+        CurrentModel % CurrentElement => Element
+        n = Element % TYPE % NumberOfNodes
+
+        IF( DOF > 0 ) THEN
+          Work(1:n) = ListGetReal( BC, Name, n, Element % NodeIndexes, Found )
+        ELSE
+          CALL ListGetRealArray( BC, Name, WorkA, n, Element % NodeIndexes, Found )
+        END IF
+        IF( .NOT. Found ) CYCLE
+
+        IF( Conditional ) THEN
+          Cond(1:n) = ListGetReal( BC, TRIM(Name)//' Condition', n, Element % NodeIndexes )
+        END IF
+
+        DO i = 1, n
+          IF( Conditional ) THEN
+            IF( Cond(i) < 0.0_dp ) CYCLE
+          END IF
+          j = Perm( Element % NodeIndexes(i) )
+          IF( j == 0 ) CYCLE
+
+          DO l = 1, NDOFs
+            IF( DOF > 0 ) THEN
+              IF( l /= DOF ) CYCLE
+            ELSE
+              IF( l > SIZE( WorkA, 1 ) ) EXIT
+              Work(i) = WorkA(l,1,i)
+            END IF
+            k = Offset + NDOFs * (j-1) + l
+            IF( .NOT. OffDiagonal ) A % Dvalues(k) = Work(i)
+            IF( .NOT. A % ConstrainedDOF(k) ) cnt = cnt + 1
+            A % ConstrainedDOF(k) = .TRUE.
+          END DO
+        END DO
+      END DO
+    END DO
+
+    CurrentModel % CurrentElement => SaveElement
+
+    CALL Info('SplitFEMInterfaceDirichlet','Number of dofs set at the interface for "'&
+        //TRIM(Name)//'": '//I2S(cnt),Level=12)
+
+  END SUBROUTINE SplitFEMInterfaceDirichlet
     
 
 !------------------------------------------------------------------------------
@@ -2165,6 +2296,8 @@ CONTAINS
     CHARACTER(:), ALLOCATABLE :: VarName
     TYPE(ValueList_t), POINTER :: Params
     INTEGER, ALLOCATABLE :: BulkMap(:), BulkCnt(:)
+    INTEGER :: iBC
+    INTEGER, ALLOCATABLE :: BCHead(:), BCNext(:), BCNodes(:,:)
     CHARACTER(*), PARAMETER :: Caller = 'CreateSplitFEMMesh'
 
     SAVE MeshPerm
@@ -2322,6 +2455,10 @@ CONTAINS
           t1 = 1
           t2 = Mesh % NumberOfBulkElements
         END IF
+
+        ! Lookup table used to find the interface elements that already exist. 
+        IF(.NOT. ALLOCATED(BCHead)) ALLOCATE(BCHead(nn+ne),BCNext(100),BCNodes(4,100))
+        BCHead = 0
           
         DO t=t1,t2 
           Element => Mesh % Elements(t)
@@ -2335,7 +2472,20 @@ CONTAINS
                   IF( ANY( MeshPerm( pElement % NodeIndexes) == 0 ) ) CYCLE
                 END IF
                 IF(ALL(Perm(pElement % NodeIndexes) > 0) ) THEN
+                  IF(OtherPartitionInterface(Element,pElement)) THEN
+                    IF(IsMore) GOTO 20
+                    CYCLE
+                  END IF
+                  iBC = FindInterfaceElement(pElement)
+                  IF(iBC > 0) THEN
+                    ! The neighbouring element already created this one. Just add the other parent.
+                    IF(Sweep==1 .AND. CreateBulk) CALL AddInterfaceParents( &
+                        NewMesh % Elements(nBulk+iBC),BulkMap(t),BulkCnt(t))
+                    IF(IsMore) GOTO 20
+                    CYCLE
+                  END IF
                   nBC = nBC + 1
+                  CALL StoreInterfaceElement(pElement,nBC)
                   IF(Sweep==1) THEN
                     IF(CreateBulk) THEN 
                       CALL AddElementData(pElement,nBulk+nBC,InterfaceBC,BulkMap(t),BulkCnt(t))
@@ -2371,6 +2521,13 @@ CONTAINS
         CALL AllocateVector( NewMesh % Elements, nBulk+nBC )
       END IF
     END DO
+
+    IF( CreateBC .AND. CreateBulk ) THEN
+      DO i=nBulk+1,nBulk+nBC
+        IF( .NOT. ASSOCIATED( NewMesh % Elements(i) % BoundaryInfo % Left ) ) &
+            CALL Warn(Caller,'Could not find parent for boundary element!')
+      END DO
+    END IF
 
     IF(.NOT. AddMeshMode ) THEN
       ! if add mesh mode we can just use oldparallel structures
@@ -2555,7 +2712,7 @@ CONTAINS
             IF(k==0) CYCLE
             r = CutInterp(i)
 
-            Values(k) = 0.0_dp
+            Values(dofs*(k-1)+1:dofs*k) = 0.0_dp
 
             j = Var % Perm(Mesh % Edges(i) % NodeIndexes(1))
             IF(j>0) THEN
@@ -2597,7 +2754,7 @@ CONTAINS
       INTEGER, OPTIONAL :: NewBulkCnt
       
       TYPE(Element_t), POINTER :: Enew
-      INTEGER :: i,n,m,hits
+      INTEGER :: n
 
       Enew => NewMesh % Elements(ElemInd)        
       Enew % PartIndex = pElement % PartIndex
@@ -2624,36 +2781,118 @@ CONTAINS
         Enew % BoundaryInfo % Right => NULL()
       END IF
 
-      ! We know for each original bulk element the 1st splitted bulk element.
-      ! The parent should be that or some of the following ones. 
       IF(PRESENT(NewBulkInd)) THEN
-
-        m = 0
-        DO k=NewBulkInd+1,NewBulkInd+NewBulkCnt
-          hits = 0
-          DO i=1,n
-            IF(ANY(Enew % NodeIndexes(i) == NewMesh % Elements(k) % NodeIndexes)) hits = hits+1
-          END DO
-
-          IF(hits==n) THEN
-            IF( ASSOCIATED( Enew % BoundaryInfo % Left ) ) THEN
-              Enew % BoundaryInfo % Right => NewMesh % Elements(k)              
-              EXIT
-            ELSE
-              Enew % BoundaryInfo % Left => NewMesh % Elements(k)
-            END IF
-          END IF
-          m = MAX(m, hits)
-        END DO
-        IF( .NOT. ASSOCIATED( Enew % BoundaryInfo % Left ) ) THEN
-          CALL Warn('AddElementData','Could not find parent for boundary element!')
-        END IF
+        CALL AddInterfaceParents(Enew,NewBulkInd,NewBulkCnt)
       END IF
       
       ! This effects only parallel runs, but testing parallel costs more...      
       Enew % PartIndex = ParEnv % MyPe
       
     END SUBROUTINE AddelementData
+
+
+    ! Find the parents of an interface element among the pieces of one original element.
+    ! We know for each original bulk element the 1st splitted bulk element.
+    ! The parent should be that or some of the following ones. If the interface follows
+    ! the element edges this is called for the elements on both sides. 
+    !----------------------------------------------------------------------------------
+    SUBROUTINE AddInterfaceParents(Enew,NewBulkInd,NewBulkCnt)
+      TYPE(Element_t) :: Enew
+      INTEGER :: NewBulkInd, NewBulkCnt
+
+      INTEGER :: i,k
+
+      DO k=NewBulkInd+1,NewBulkInd+NewBulkCnt
+        IF(.NOT. ALL( [(ANY(Enew % NodeIndexes(i) == NewMesh % Elements(k) % NodeIndexes), &
+            i=1,SIZE(Enew % NodeIndexes))] ) ) CYCLE
+        IF( .NOT. ASSOCIATED( Enew % BoundaryInfo % Left ) ) THEN
+          Enew % BoundaryInfo % Left => NewMesh % Elements(k)
+        ELSE IF( .NOT. ASSOCIATED( Enew % BoundaryInfo % Right ) ) THEN
+          Enew % BoundaryInfo % Right => NewMesh % Elements(k)
+          EXIT
+        END IF
+      END DO
+    END SUBROUTINE AddInterfaceParents
+
+
+    ! When the levelset follows element edges (or faces) the same interface element
+    ! is suggested by the elements on both sides. Return the index of the existing one.
+    !----------------------------------------------------------------------------------
+    FUNCTION FindInterfaceElement(pElement) RESULT ( ind )
+      TYPE(Element_t), POINTER :: pElement
+      INTEGER :: ind
+
+      INTEGER :: i,n
+
+      n = SIZE(pElement % NodeIndexes)
+      ind = BCHead(MINVAL(pElement % NodeIndexes))
+      DO WHILE(ind > 0)
+        IF(COUNT(BCNodes(:,ind) > 0) == n) THEN
+          IF(ALL( [(ANY(BCNodes(1:n,ind) == pElement % NodeIndexes(i)), i=1,n)] ) ) EXIT
+        END IF
+        ind = BCNext(ind)
+      END DO
+    END FUNCTION FindInterfaceElement
+
+
+    SUBROUTINE StoreInterfaceElement(pElement,ind)
+      TYPE(Element_t), POINTER :: pElement
+      INTEGER :: ind
+
+      INTEGER, ALLOCATABLE :: TmpNext(:), TmpNodes(:,:)
+      INTEGER :: i,m
+
+      m = SIZE(BCNext)
+      IF(ind > m) THEN
+        ALLOCATE(TmpNext(2*m),TmpNodes(4,2*m))
+        TmpNext(1:m) = BCNext
+        TmpNodes(:,1:m) = BCNodes
+        CALL MOVE_ALLOC(TmpNext,BCNext)
+        CALL MOVE_ALLOC(TmpNodes,BCNodes)
+      END IF
+
+      BCNodes(:,ind) = 0
+      BCNodes(1:SIZE(pElement % NodeIndexes),ind) = pElement % NodeIndexes
+      i = MINVAL(pElement % NodeIndexes)
+      BCNext(ind) = BCHead(i)
+      BCHead(i) = ind
+    END SUBROUTINE StoreInterfaceElement
+
+
+    ! In parallel the two elements sharing the interface element may be in different
+    ! partitions. Then it is created only from the active side, or from the inside if both
+    ! sides are active. The nodes being shared does not guarantee that the edge is, but
+    ! then the element on the right side is found in this partition. 
+    !----------------------------------------------------------------------------------
+    FUNCTION OtherPartitionInterface(Element,pElement) RESULT ( Skip )
+      TYPE(Element_t), POINTER :: Element, pElement
+      LOGICAL :: Skip
+
+      INTEGER :: i,j
+      REAL(KIND=dp) :: phi
+      LOGICAL :: Outside, Found
+
+      Skip = .FALSE.
+      IF( ParEnv % PEs == 1 ) RETURN
+      IF( ANY(pElement % NodeIndexes > nn) ) RETURN
+      IF( .NOT. ALL(Mesh % ParallelInfo % GInterface(pElement % NodeIndexes)) ) RETURN
+
+      Outside = ListGetLogical( Params,'SplitFEM Passive Inside',Found )
+      IF(.NOT. Found) THEN
+        i = ListGetInteger( Params,'SplitFEM Inside Body',Found )
+        Outside = Found .AND. (i == 0)
+      END IF
+
+      ! Skip if there is nothing of this element on the side we want. 
+      DO i=1,Element % TYPE % NumberOfNodes
+        j = Element % NodeIndexes(i)
+        IF(ANY(pElement % NodeIndexes == j)) CYCLE
+        phi = PhiValues(XiPerm(j))
+        IF(Outside) phi = -phi
+        IF(phi < 0.0_dp) RETURN
+      END DO
+      Skip = .TRUE.
+    END FUNCTION OtherPartitionInterface
 
   END FUNCTION CreateSplitFEMMesh
 !------------------------------------------------------------------------------
@@ -2678,7 +2917,7 @@ CONTAINS
     CHARACTER(:), ALLOCATABLE :: str       
     LOGICAL :: Found, Nonzero, MovingLevelset, NormalMove, NodeHistory, Positive, CheckLS
     LOGICAL, ALLOCATABLE :: Trust(:), DoesElemIntersect(:)
-    INTEGER :: nVar,i,j,l,iAvoid,counter,NNeighbours,MyPE
+    INTEGER :: nVar,i,j,l,iAvoid,NNeighbours
     INTEGER, ALLOCATABLE :: LocalPerm(:),Neighbours(:),nSend(:),nRecv(:)
     INTEGER, POINTER :: NodeIndexes(:)
     TYPE(ValueList_t), POINTER :: Params
@@ -2691,6 +2930,11 @@ CONTAINS
       REAL(KIND=dp) :: IsoLineBB(4), MeshBB(4)
     END TYPE PolylineData_t
     TYPE(PolylineData_t),  ALLOCATABLE, TARGET, SAVE :: PolylineData(:)
+
+    ! Search tree for the segments of all partitions. The last segment of the
+    ! previous partition is needed to go from tree index to partition and line. 
+    TYPE(SegmentTree_t) :: PolylineTree
+    INTEGER, ALLOCATABLE :: PolylineOffset(:)
 
     TYPE Intersects_t
       INTEGER :: nIntersects = 0, Size = 0
@@ -2767,6 +3011,7 @@ CONTAINS
         ALLOCATE(PolylineData(ParEnv % PEs))
       END IF
       CALL PopulatePolyline()
+      CALL CreatePolylineTree()
 
       DO i=1, Mesh % NumberOfNodes
         j = PhiVar2D % Perm(i)
@@ -2851,6 +3096,7 @@ CONTAINS
       ALLOCATE(PolylineData(ParEnv % PEs))
     END IF
     CALL PopulatePolyline()
+    CALL CreatePolylineTree()
 
     Trust = .FALSE.
     DO i=1, Mesh % NumberOfNodes
@@ -2961,25 +3207,20 @@ CONTAINS
 
     SUBROUTINE CheckLSField()
 
+      LOGICAL, ALLOCATABLE :: CanCheck(:)
+      REAL(KIND=dp) :: s0, s1
+      INTEGER :: k, n, nChange
+      LOGICAL :: Changed, Conflict
+
       ALLOCATE(DoesElemIntersect(Mesh % NumberOfBulkElements))
       CALL GetElemIntersectLogical(DoesElemIntersect)
 
-      DO i=1, Mesh % NumberOfNodes
-        IF(Trust(i)) CYCLE
-
-        FOund = .FALSE.
-        DO j=1, Mesh % NumberOfBulkElements
-          NodeIndexes => Mesh % Elements(j) % NodeIndexes
-          IF(.NOT. ANY(NodeIndexes == i)) CYCLE
-          IF(DoesElemIntersect(j)) CYCLE
-          Found=.TRUE.
-          EXIT
-        END DO
-
-        IF(.NOT. Found) Trust(i) = .TRUE. ! we have no choice but to trust
+      ! The sign can be checked only for the nodes that have some element without intersection.
+      ALLOCATE(CanCheck(Mesh % NumberOfNodes))
+      CanCheck = .FALSE.
+      DO i=1, Mesh % NumberOfBulkElements
+        IF(.NOT. DoesElemIntersect(i)) CanCheck(Mesh % Elements(i) % NodeIndexes) = .TRUE.
       END DO
-
-      counter = 0
 
       ! allocate boundary nodes
 
@@ -2988,7 +3229,6 @@ CONTAINS
         Neighbours = PACK( (/ (i,i=1,ParEnv % PEs) /), ParEnv % IsNeighbour)
 
         ALLOCATE(nSend(NNeighbours), nRecv(NNeighbours))
-        MyPE = ParEnv % MyPE + 1
         ALLOCATE(LocalPerm( MAXVAL(Mesh % ParallelInfo % GlobalDOFs)))
 
         !local perm gdof>local
@@ -2997,129 +3237,125 @@ CONTAINS
         END DO
       END IF
 
-      ! all reduce trust here
-
+      ! The levelset has the same sign in all nodes of an element that is not intersected.
+      ! Hence the trusted nodes give the sign of the others. This is continued from element to
+      ! element, and over the partitions, as long as there is something new.
       DO WHILE(.TRUE.)
+        nChange = 0
 
-        IF(ALL(Trust) .AND. ParEnv % PEs == 1) EXIT
+        Changed = .TRUE.
+        DO WHILE( Changed )
+          Changed = .FALSE.
+          DO i=1, Mesh % NumberOfBulkElements
+            IF(DoesElemIntersect(i)) CYCLE
 
-        DO i=1, Mesh % NumberOfBulkElements
-          IF(DoesElemIntersect(i)) CYCLE
+            NodeIndexes => Mesh % Elements(i) % NodeIndexes
+            IF(ALL(Trust(NodeIndexes))) CYCLE
 
-          NodeIndexes => Mesh % Elements(i) % NodeIndexes
-          !loop elems cycle if intersect
+            ! Sign given by the trusted nodes. If they do not agree, we do not know.
+            s0 = 0.0_dp
+            Conflict = .FALSE.
+            DO l=1, SIZE(NodeIndexes)
+              IF(.NOT. Trust(NodeIndexes(l))) CYCLE
+              s1 = PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l)))
+              IF(s1 * s0 < 0.0_dp) Conflict = .TRUE.
+              IF(s1 /= 0.0_dp) s0 = SIGN(1.0_dp, s1)
+            END DO
+            IF(Conflict .OR. s0 == 0.0_dp) CYCLE
 
-          IF(COUNT(.NOT. Trust(NodeIndexes)) /= 1) CYCLE ! can only correct one at a time
-
-          ! all same signs so we must trust all nodes
-          ! only elems with some trusted nodes make it this for so ok
-          IF(ALL(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) > 0.0_dp) .OR. &
-            ALL(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) < 0.0_dp)) THEN
-              Trust(NodeIndexes) = .TRUE.
-          END IF
-
-          Positive = .FALSE.
-          IF(COUNT(PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes)) > 0.0_dp) > 1) Positive =.TRUE.
-          DO l=1, Mesh % Elements(i) % TYPE % NumberOfNodes
-            IF(Positive .AND. PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) < 0 .AND. &
-                    .NOT. Trust(NodeIndexes(l))) THEN
-              PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) = &
-                    -1*PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l)))
+            DO l=1, SIZE(NodeIndexes)
+              IF(Trust(NodeIndexes(l))) CYCLE
+              k = PhiVar2D % Perm(NodeIndexes(l))
+              PhiVar2D % Values(k) = SIGN(PhiVar2D % Values(k), s0)
               Trust(NodeIndexes(l)) = .TRUE.
-            END IF
-            IF(.NOT. Positive .AND. PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) > 0 .AND. &
-                    .NOT. Trust(NodeIndexes(l))) THEN
-              PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l))) = &
-                    -1*PhiVar2D % Values(PhiVar2D % Perm(NodeIndexes(l)))
-              Trust(NodeIndexes(l)) = .TRUE.
-            END IF
+              nChange = nChange + 1
+              Changed = .TRUE.
+            END DO
           END DO
         END DO
 
+        IF(ParEnv % PEs == 1) EXIT
 
-        IF(ParEnv % PEs > 1) THEN
-          !parcomm
-          BLOCK
-            INTEGER, ALLOCATABLE :: SendIndices(:,:),PTrustGDOFs(:)
-            REAL(KIND=dp), ALLOCATABLE :: Pvals(:)
-            INTEGER :: comm, ierr, status(MPI_STATUS_SIZE),Phase,cnt
-            LOGICAL :: Finish
+        ! Tell the neighbours about the trusted nodes
+        BLOCK
+          INTEGER, ALLOCATABLE :: SendIndices(:,:),PTrustGDOFs(:)
+          REAL(KIND=dp), ALLOCATABLE :: Pvals(:)
+          INTEGER :: comm, ierr, status(MPI_STATUS_SIZE),Phase,cnt
 
-            comm = Solver % Matrix % Comm
+          comm = ParEnv % ActiveComm
 
-            ! all trust reduce here
-            Finish = ALL(Trust)
-            CALL MPI_ALLREDUCE(MPI_IN_PLACE, Finish, 1, MPI_LOGICAL, MPI_LAND, comm, ierr)
- 
-            IF(Finish) EXIT
-
-            CALL MPI_BARRIER(comm, ierr)
-
-            DO Phase=0,1
-              nSend = 0
-              DO i=1, Mesh % NumberOfNodes
-                IF(.NOT. Trust(i)) CYCLE
-                DO j=1, NNeighbours
-                  IF(ANY(Mesh % ParallelInfo % NeighbourList(i) % Neighbours == Neighbours(j)-1)) THEN
-                    nSend(j) = nSend(j) + 1
-                    IF(Phase == 1) SendIndices(j, nSend(j)) = i
-                  END IF
-                END DO
+          DO Phase=0,1
+            nSend = 0
+            DO i=1, Mesh % NumberOfNodes
+              IF(.NOT. Trust(i)) CYCLE
+              DO j=1, NNeighbours
+                IF(ANY(Mesh % ParallelInfo % NeighbourList(i) % Neighbours == Neighbours(j)-1)) THEN
+                  nSend(j) = nSend(j) + 1
+                  IF(Phase == 1) SendIndices(j, nSend(j)) = i
+                END IF
               END DO
-
-              IF(Phase == 0) ALLOCATE(SendIndices(NNeighbours, MAXVAL(nSend)))
             END DO
 
-            DO i=1,NNeighbours
-              j = Neighbours(i)
+            IF(Phase == 0) ALLOCATE(SendIndices(NNeighbours, MAXVAL(nSend)))
+          END DO
 
-              CALL ElmerBsend( nSend(i), 1, MPI_INTEGER,j-1, &
-                1001, comm, ierr )
+          DO i=1,NNeighbours
+            j = Neighbours(i)
 
-              IF(nSend(i) == 0) CYCLE
+            CALL ElmerBsend( nSend(i), 1, MPI_INTEGER,j-1, &
+              1001, comm, ierr )
 
-              CALL ElmerBsend( Mesh % ParallelInfo % GlobalDOFS(SendIndices(i, : nSend(i))), nSend(i), MPI_INTEGER,j-1, &
-                1002, comm, ierr )
-              CALL ElmerBsend( PhiVar2D % Values(PhiVar2D % Perm(SendIndices(i, : nSend(i)))), nSend(i), MPI_DOUBLE_PRECISION,j-1, &
-                1003, comm, ierr )
+            IF(nSend(i) == 0) CYCLE
 
-            END DO
+            CALL ElmerBsend( Mesh % ParallelInfo % GlobalDOFS(SendIndices(i, : nSend(i))), nSend(i), MPI_INTEGER,j-1, &
+              1002, comm, ierr )
+            CALL ElmerBsend( PhiVar2D % Values(PhiVar2D % Perm(SendIndices(i, : nSend(i)))), nSend(i), MPI_DOUBLE_PRECISION,j-1, &
+              1003, comm, ierr )
 
-            DO i=1,NNeighbours
-              j = Neighbours(i)
+          END DO
 
-              CALL MPI_RECV( nRecv(i), 1, MPI_INTEGER,j-1, &
-                1001, comm, status, ierr )
-            END DO
+          DO i=1,NNeighbours
+            j = Neighbours(i)
 
-            ALLOCATE(PTrustGDOFs(SUM(nRecv)), Pvals(SUM(nRecv)))
+            CALL MPI_RECV( nRecv(i), 1, MPI_INTEGER,j-1, &
+              1001, comm, status, ierr )
+          END DO
 
-            cnt = 0
-            DO i=1,NNeighbours
-              j = Neighbours(i)
-              IF(nRecv(i) == 0) CYCLE
+          ALLOCATE(PTrustGDOFs(SUM(nRecv)), Pvals(SUM(nRecv)))
 
-              CALL MPI_RECV( PTrustGDOFs(cnt+1:cnt+nRecv(i)), nRecv(i), MPI_INTEGER,j-1, &
-                1002, comm, status, ierr )
-              CALL MPI_RECV( Pvals(cnt+1:cnt+nRecv(i)), nRecv(i), MPI_DOUBLE_PRECISION,j-1, &
-                1003, comm, status, ierr )
-              cnt = cnt + nRecv(i)
-            END DO
+          cnt = 0
+          DO i=1,NNeighbours
+            j = Neighbours(i)
+            IF(nRecv(i) == 0) CYCLE
 
+            CALL MPI_RECV( PTrustGDOFs(cnt+1:cnt+nRecv(i)), nRecv(i), MPI_INTEGER,j-1, &
+              1002, comm, status, ierr )
+            CALL MPI_RECV( Pvals(cnt+1:cnt+nRecv(i)), nRecv(i), MPI_DOUBLE_PRECISION,j-1, &
+              1003, comm, status, ierr )
+            cnt = cnt + nRecv(i)
+          END DO
 
-            CALL MPI_BARRIER( comm, ierr )
+          CALL MPI_BARRIER( comm, ierr )
 
-            Trust(LocalPerm(PTrustGDOFs)) = .TRUE.
-            PhiVar2D % Values(PhiVar2D % Perm(LocalPerm(PTrustGDOFs))) = Pvals
+          DO i=1,cnt
+            j = LocalPerm(PTrustGDOFs(i))
+            IF(Trust(j)) CYCLE
+            Trust(j) = .TRUE.
+            PhiVar2D % Values(PhiVar2D % Perm(j)) = Pvals(i)
+            nChange = nChange + 1
+          END DO
 
-            DEALLOCATE(PTrustGDOFs,Pvals,SendIndices)
+          DEALLOCATE(PTrustGDOFs,Pvals,SendIndices)
 
-          END BLOCK
-        END IF
+          CALL MPI_ALLREDUCE(MPI_IN_PLACE, nChange, 1, MPI_INTEGER, MPI_SUM, comm, ierr)
 
-        counter = counter + 1
-        IF(counter > 10 ) CALL FATAL('CheckLSField','Stuck in loop')
+        END BLOCK
+        IF(nChange == 0) EXIT
       END DO
+
+      ! There is no information on the rest, hence keep the computed values.
+      n = COUNT(CanCheck .AND. .NOT. Trust)
+      IF(n > 0) CALL Warn('CheckLSField','Could not check the sign of the levelset in '//I2S(n)//' nodes')
 
     END SUBROUTINE CheckLSField
 
@@ -3134,7 +3370,7 @@ CONTAINS
       !TYPE(PolylineData_t), POINTER :: PolylineData
       LOGICAL :: DoesElemIntersect(:)
       !------------------------------------------------------------------------------
-      INTEGER :: i,j,k
+      INTEGER :: i,j,k,l,m,nCorner
       INTEGER, POINTER :: NodeIndexes(:)
       REAL(KIND=dp) :: xmin_tri,xmax_tri,ymin_tri,ymax_tri,xmin_seg,xmax_seg,ymin_seg,ymax_seg,&
         a1(2),a2(2),intersect_p(2),x0,x1,y0,y1
@@ -3171,24 +3407,16 @@ CONTAINS
             IF(xmax_seg < xmin_tri .OR. xmax_tri < xmin_seg) CYCLE
             IF(ymax_seg < ymin_tri .OR. ymax_tri < ymin_seg) CYCLE
 
-            ! do we actually intersect?
-            a1(1) = Mesh % Nodes % x(NodeIndexes(1))
-            a1(2) = Mesh % Nodes % y(NodeIndexes(1))
-            a2(1) = Mesh % Nodes % x(NodeIndexes(2))
-            a2(2) = Mesh % Nodes % y(NodeIndexes(2))
-            CALL LineSegmentsIntersect(a1,a2,(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-
-            IF(.NOT. intersect) THEN !1,3
-              a2(1) = Mesh % Nodes % x(NodeIndexes(3))
-              a2(2) = Mesh % Nodes % y(NodeIndexes(3))
+            ! do we actually intersect some edge of the element?
+            nCorner = Mesh % Elements(i) % TYPE % ElementCode / 100
+            DO l=1,nCorner
+              m = NodeIndexes(l)
+              a1 = [Mesh % Nodes % x(m), Mesh % Nodes % y(m)]
+              m = NodeIndexes(MODULO(l,nCorner)+1)
+              a2 = [Mesh % Nodes % x(m), Mesh % Nodes % y(m)]
               CALL LineSegmentsIntersect(a1,a2,(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-            END IF
-
-            IF(.NOT. intersect) THEN !2,3
-              a1(1) = Mesh % Nodes % x(NodeIndexes(2))
-              a1(2) = Mesh % Nodes % y(NodeIndexes(2))
-              CALL LineSegmentsIntersect(a1,a2,(/x0,y0/),(/x1,y1/),intersect_p,intersect)
-            END IF
+              IF(intersect) EXIT
+            END DO
 
             IF(Intersect) THEN
               DoesElemIntersect(i) = .TRUE.
@@ -3261,10 +3489,10 @@ CONTAINS
 
       IF(PEs > 1) THEN
         BLOCK
-          INTEGER, ALLOCATABLE :: SendCount(:),SendElems(:,:)
+          INTEGER, ALLOCATABLE :: SendCount(:),RecvCount(:),SendElems(:,:),sdisps(:)
           INTEGER :: comm, ierr
 
-          comm = Solver % Matrix % Comm
+          comm = ParEnv % ActiveComm
 
           ALLOCATE(SendCount(PEs))
 
@@ -3321,30 +3549,33 @@ CONTAINS
 
           CALL MPI_ALLREDUCE(MPI_IN_PLACE, nCol, 1, MPI_INTEGER, MPI_MAX, comm, ierr)
 
-          ! send count should equal recvcount
-          !CALL MPI_ALLTOALL(SendCount, 1, MPI_INTEGER, RecvCount, 1, MPI_INTEGER, comm, ierr)
+          ! The counts may differ if the interface follows the partition boundary.
+          ALLOCATE(RecvCount(PEs),sdisps(PEs))
+          CALL MPI_ALLTOALL(SendCount, 1, MPI_INTEGER, RecvCount, 1, MPI_INTEGER, comm, ierr)
 
+          sdisps(1) = 0
           rdisps(1) = 0
           DO i=2, PEs
-            rdisps(i) = rdisps(i-1) + SendCount(i-1)
+            sdisps(i) = sdisps(i-1) + SendCount(i-1)
+            rdisps(i) = rdisps(i-1) + RecvCount(i-1)
           END DO
 
-          SharedCount = SUM(SendCount)
+          SharedCount = SUM(RecvCount)
           ALLOCATE(RecvElems(SharedCount,2))
 
           ! these can be all gather?!
-          CALL MPI_Alltoallv(SendElems(:,1), SendCount, rdisps, MPI_INTEGER, &
-                            RecvElems(:,1), SendCount, rdisps, MPI_INTEGER, &
+          CALL MPI_Alltoallv(SendElems(:,1), SendCount, sdisps, MPI_INTEGER, &
+                            RecvElems(:,1), RecvCount, rdisps, MPI_INTEGER, &
                             comm, ierr)
-          CALL MPI_Alltoallv(SendElems(:,2), SendCount, rdisps, MPI_INTEGER, &
-                            RecvElems(:,2), SendCount, rdisps, MPI_INTEGER, &
+          CALL MPI_Alltoallv(SendElems(:,2), SendCount, sdisps, MPI_INTEGER, &
+                            RecvElems(:,2), RecvCount, rdisps, MPI_INTEGER, &
                             comm, ierr)
 
           ALLOCATE(RecvFrom(SharedCount))
           counter = 0
           DO i=1,PEs
-            RecvFrom(counter+1:counter+SendCount(i)) = i
-            counter = counter + SendCount(i)
+            RecvFrom(counter+1:counter+RecvCount(i)) = i
+            counter = counter + RecvCount(i)
           END DO
 
         END BLOCK
@@ -3592,7 +3823,7 @@ CONTAINS
           INTEGER :: comm, ierr, status(MPI_STATUS_SIZE)
           
           ALLOCATE(nPar(PEs))
-          comm = Solver % Matrix % Comm
+          comm = ParEnv % ActiveComm
 
           nPar = 0
           nPar(MyPe) = PolylineData(MyPe) % nLines
@@ -3658,7 +3889,7 @@ CONTAINS
           k = SUM( PolylineData(1:PEs) % nLines ) 
           CALL Info('LevelSetUpdate','Number of line segments in parallel system: '//I2S(k),Level=7)
           
-          CALL MPI_ALLREDUCE(MPI_IN_PLACE, TotLineLen, PEs, MPI_DOUBLE_PRECISION, MPI_SUM, comm, ierr)                
+          CALL MPI_ALLREDUCE(MPI_IN_PLACE, TotLineLen, 1, MPI_DOUBLE_PRECISION, MPI_SUM, comm, ierr)                
         END BLOCK
       END IF
 
@@ -3776,7 +4007,7 @@ CONTAINS
           INTEGER :: comm, ierr, status(MPI_STATUS_SIZE), Updates
 
           ALLOCATE(nPar(PEs))
-          comm = Solver % Matrix % Comm
+          comm = ParEnv % ActiveComm
 
           nPar = 0
           nPar(MyPe) = Intersects(MyPe) % nIntersects
@@ -4067,6 +4298,28 @@ CONTAINS
       
     END SUBROUTINE PopulatePolyline
     !------------------------------------------------------------------------------
+
+    ! Create a search tree for the line segments of all partitions.
+    !------------------------------------------------------------------------------
+    SUBROUTINE CreatePolylineTree()
+      INTEGER :: i,k,n
+      REAL(KIND=dp), ALLOCATABLE :: Seg(:,:)
+
+      IF(.NOT. ALLOCATED(PolylineOffset)) ALLOCATE(PolylineOffset(ParEnv % PEs+1))
+      PolylineOffset(1) = 0
+      DO k=1,ParEnv % PEs
+        PolylineOffset(k+1) = PolylineOffset(k) + PolylineData(k) % nLines
+      END DO
+
+      n = PolylineOffset(ParEnv % PEs+1)
+      ALLOCATE(Seg(4,n))
+      DO k=1,ParEnv % PEs
+        DO i=1,PolylineData(k) % nLines
+          Seg(1:4,PolylineOffset(k)+i) = PolylineData(k) % Vals(i,[1,3,2,4])
+        END DO
+      END DO
+      CALL BuildSegmentTree(PolylineTree,n,Seg)
+    END SUBROUTINE CreatePolylineTree
 
     !initialise local intersects
     SUBROUTINE InitialiseIntersects(Size)
@@ -4382,7 +4635,36 @@ CONTAINS
 
       Params => CurrentModel % Simulation
 
+      IF( PolylineTree % n == 0 ) THEN
+        ! The zero levelset has vanished, so there is no distance to compute.
+        phip = PhiVar2D % Values(PhiVar2D % Perm(node))
+        trusted = .TRUE.
+        RETURN
+      END IF
+
+      IF(.NOT. NonZero ) THEN
+        CALL NearestSegment(PolylineTree,xp,yp,i,mindist2,smin)
+        kmin = 1
+        DO WHILE( i > PolylineOffset(kmin+1) )
+          kmin = kmin + 1
+        END DO
+        imin = i - PolylineOffset(kmin)
+
+        x0 = PolylineTree % Seg(1,i)
+        y0 = PolylineTree % Seg(2,i)
+        x1 = PolylineTree % Seg(3,i)
+        y1 = PolylineTree % Seg(4,i)
+
+        ! Dir is an indicator one which side of the line segment the point lies. 
+        ! We have ordered the edges so that "dir_final" should be consistent.
+        dir_final = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
+        IF(dir_final < 0.0_dp) sgn = -1
+      END IF
+
+      ! For a nonzero levelset the closest segment does not define the distance,
+      ! hence we need to go through them all. 
       DO k = 1, ParEnv % PEs
+        IF(.NOT. NonZero) EXIT
         nLines = PolylineData(k) % nLines
         IF(nLines == 0) CYCLE
 
@@ -4405,56 +4687,40 @@ CONTAINS
           ym = (1-s) * y0 + s * y1
           dist2 = (xp - xm)**2 + (yp - ym)**2
 
-          IF(nonzero) THEN
-            a = xp - xm
-            c = yp - ym            
-            ! The signed distance should in a nonzero levelset be computed rather
-            ! perpendicular from the line segment.
-            cosphi = ABS(a*b + c*d)/SQRT((a**2+c**2)*(b**2+d**2))
-            IF(cosphi > cosphi0 ) CYCLE
+          a = xp - xm
+          c = yp - ym            
+          ! The signed distance should in a nonzero levelset be computed rather
+          ! perpendicular from the line segment.
+          cosphi = ABS(a*b + c*d)/SQRT((a**2+c**2)*(b**2+d**2))
+          IF(cosphi > cosphi0 ) CYCLE
 
-            ! We need true distances since the offset cannot be added otherwise.
-            dist2 = SQRT(dist2)
+          ! We need true distances since the offset cannot be added otherwise.
+          dist2 = SQRT(dist2)
 
-            ! The line segment including the zero levelset might not be exactly zero...
-            ! By definition we don't have permutation here!
-            phim = (1-s) * PolylineData(k) % Vals(i,5) + s * PolylineData(k) % Vals(i,6)
+          ! The line segment including the zero levelset might not be exactly zero...
+          ! By definition we don't have permutation here!
+          phim = (1-s) * PolylineData(k) % Vals(i,5) + s * PolylineData(k) % Vals(i,6)
 
-            ! In order to test when need to be close enough.
-            IF(dist2 > ABS(mindist) + ABS(phim) ) CYCLE
+          ! In order to test when need to be close enough.
+          IF(dist2 > ABS(mindist) + ABS(phim) ) CYCLE
 
-            ! Dir is an indicator one which side of the line segment the point lies. 
-            ! We have ordered the edges so that "dir1" should be consistent.
-            dir1 = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
+          ! Dir is an indicator one which side of the line segment the point lies. 
+          ! We have ordered the edges so that "dir1" should be consistent.
+          dir1 = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
 
-            ! If the control point and found point lie on the same side they are inside. 
-            IF(dir1 < 0.0_dp ) THEN
-              sgn = -1
-            ELSE
-              sgn = 1
-            END IF
-
-            dist = sgn * dist2 + phim
-            ! Ok, close but no honey. 
-            IF( ABS(dist) > ABS(mindist) ) CYCLE
-
-            mindist = dist
+          ! If the control point and found point lie on the same side they are inside. 
+          IF(dir1 < 0.0_dp ) THEN
+            sgn = -1
           ELSE
-            ! Here we can compare the squares saving one expensive operation.
-            IF(dist2 > mindist2 ) CYCLE
-
-            ! Dir is an indicator one which side of the line segment the point lies. 
-            ! We have ordered the edges soe that "dir1" should be consistent.
-            dir1 = (x1 - x0) * (yp - y0) - (y1 - y0) * (xp - x0)
-
-            ! If the control point and found point lie on the same side they are inside. 
-            IF(dir1 < 0.0_dp ) THEN
-              sgn = -1
-            ELSE
-              sgn = 1
-            END IF
+            sgn = 1
           END IF
-          
+
+          dist = sgn * dist2 + phim
+          ! Ok, close but no honey. 
+          IF( ABS(dist) > ABS(mindist) ) CYCLE
+
+          mindist = dist
+
           ! Save these values for interpolation.
           m = m+1
           mindist2 = dist2          

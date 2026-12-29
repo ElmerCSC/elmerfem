@@ -1,0 +1,82 @@
+! Fluxes through an inner boundary between two bodies. With four partitions some of the boundary
+! elements are in two partitions, each having the parent element of one side only. They must be
+! integrated once, on the side of the given body and with the same normal as in serial.
+
+Header
+  Mesh DB "." "square-quad"
+End
+Simulation
+  Max Output Level = 5
+  Coordinate System = String Cartesian
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+Body 1
+  Initial Condition = 1
+  Equation = 1
+  Material = 1
+End
+Body 2
+  Initial Condition = 1
+  Equation = 1
+  Material = 2
+End
+Equation 1
+  Active Solvers(1) = 1
+End
+Material 1
+  Density = Real 1.0
+  Heat Conductivity = Real 1.0
+End
+Material 2
+  Density = Real 1.0
+  Heat Conductivity = Real 3.0
+End
+Solver 1
+  Equation = "Heat"
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Exported Variable 1 = Flow Solution[Velo:2]
+  Nonlinear System Consistent Norm = Logical True
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 1000
+  Linear System Convergence Tolerance = 1.0e-12
+End
+Initial Condition 1
+  Velo 1 = Real 1.0
+  Velo 2 = Real 0.5
+End
+Solver 2
+  Equation = "SaveScalars"
+  Exec Solver = After Simulation
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "f.dat"
+  Parallel Reduce = Logical True
+  Variable 1 = String "Temperature"
+  Operator 1 = diffusive flux
+  Coefficient 1 = String "Heat Conductivity"
+  Operator 2 = convective flux
+
+! The values with one partition: flux, its minimum and maximum, for both operators
+  Reference Values(6) = Real -2.58088114 -3.40012712 0.25 -3.37815504 -2.90754537 -1.00710452
+End
+Boundary Condition 1
+  Target Boundaries(1) = 4
+  Temperature = Variable Coordinate 2
+    Real MATC "tx"
+End
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  Temperature = Variable Coordinate 2
+    Real MATC "2+tx^2"
+End
+Boundary Condition 3
+  Target Boundaries(1) = 5
+  Save Scalars = Logical True
+  Flux Integrate Body = Integer 1
+End
+
+Solver 1 :: Reference Norm = 1.7881823
+Solver 2 :: Reference Norm = 1.0

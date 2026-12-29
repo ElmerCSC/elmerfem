@@ -2006,6 +2006,7 @@ END FUNCTION PointFaceDistance
 
       CASE( 11 )
         ! Quadrilateral being cut on one edge and one node.
+        mmax = 2
 
         ! Find the only edge that is cut
         DO j=1,4

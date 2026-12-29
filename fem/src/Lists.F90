@@ -5309,8 +5309,8 @@ CONTAINS
                      T(count) = HUGE(1.0_dp)
                    END DO
                  END IF
-                 ! We found the values, nothing to do anymore. 
-                 RETURN
+                 ! We found the values of this variable, continue with the next one.
+                 CYCLE
                END IF
              END BLOCK
            END IF

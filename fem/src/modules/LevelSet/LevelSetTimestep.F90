@@ -41,6 +41,7 @@ FUNCTION LevelSetTimestep( Model ) RESULT( dt )
   USE Lists
   USE Integration
   USE ElementDescription
+  USE ParallelUtils
 
   IMPLICIT NONE
 
@@ -56,7 +57,7 @@ FUNCTION LevelSetTimestep( Model ) RESULT( dt )
   TYPE(ValueList_t), POINTER :: Material
   REAL(KIND=dp), POINTER :: TimestepSizes(:,:)
 
-  INTEGER :: i,j,k,n,t,elem,N_Integ,body_id,mat_id, dim, TimeIntervals
+  INTEGER :: i,j,k,n,t,elem,N_Integ,body_id,mat_id, dim, TimeIntervals, PrevComm
   REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:), NodalVelo(:,:)
   REAL(KIND=dp) :: Val,Grad(3),Velo(3),NormalVelo,AbsVelo,GradAbs,detJ,&
       MaxNormVelo,MaxAbsVelo
@@ -182,6 +183,16 @@ FUNCTION LevelSetTimestep( Model ) RESULT( dt )
       MaxAbsVelo = MAX(MaxAbsVelo, ABS(AbsVelo))
     END DO
   END DO
+
+  ! All partitions must use the same timestep even if the interface is only in some of them.
+  ! This is called between the solvers, so do not rely on the communicator that was left active.
+  IF( ParEnv % PEs > 1 ) THEN
+    PrevComm = ParEnv % ActiveComm
+    ParEnv % ActiveComm = ELMER_COMM_WORLD
+    MaxNormVelo = ParallelReduction(MaxNormVelo,2)
+    MaxAbsVelo = ParallelReduction(MaxAbsVelo,2)
+    ParEnv % ActiveComm = PrevComm
+  END IF
 
   dt = dt0
   IF( ListGetLogical(Model % Simulation,'LevelSet Timestep Directional',GotIt) ) THEN
