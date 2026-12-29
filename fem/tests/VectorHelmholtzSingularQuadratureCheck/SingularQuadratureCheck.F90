@@ -71,6 +71,7 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
   maxErr = 0.0_dp
   CALL ReportError('Vertex integral', CheckVertexIntegral(gxiStd))
   CALL ReportError('Edge integral', CheckEdgeIntegral(gxiStd))
+  CALL ReportError('Jacobi moments', CheckJacobiMoments())
   CALL ReportError('Polynomial quadrature', CheckPolyQuadrature())
   CALL ReportError('Opposite edges', CheckOppositeEdgeMoment(0.55_dp, 0.80_dp, 12))
   ! Equal exponents and odd order put a Jacobi node exactly at the midpoint.
@@ -96,6 +97,21 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
   CALL SB_ClearFeatures()
 
 CONTAINS
+
+  !> For alpha + beta = -1 the first Jacobi recurrence coefficient has a removable singularity.
+  FUNCTION CheckJacobiMoments() RESULT(err)
+    REAL(dp) :: x(5), w(5), exact, err
+    INTEGER :: k
+
+    CALL GaussJacobi01Both(5, -0.75_dp, -0.25_dp, x, w)
+    exact = ACOS(-1.0_dp) * SQRT(2.0_dp)
+    err = 0.0_dp
+    DO k = 0, 9
+      IF (.NOT. ieee_is_finite(SUM(w*x**k))) CALL Fatal('SingularQuadratureCheck', 'Nonfinite Jacobi moment')
+      err = MAX(err, ABS(SUM(w*x**k) - exact))
+      exact = exact * (k + 0.25_dp) / (k + 1.0_dp)
+    END DO
+  END FUNCTION CheckJacobiMoments
 
   !> A nonfinite result can disappear in a MAX reduction.
   SUBROUTINE ReportError(label, err)

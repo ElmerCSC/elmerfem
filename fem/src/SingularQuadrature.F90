@@ -342,6 +342,10 @@
      REAL(KIND=dp), ALLOCATABLE :: xi(:,:), wgt(:)
      INTEGER :: i, nPts
 
+     ! Check before forming n**3 in the element rule.
+     IF (n < 1) CALL Fatal('SingularQuadrature', 'Quadrature order must be positive')
+     IF (n > MaxTetraQuadPoints/n/n) CALL Fatal('SingularQuadrature', &
+         'Smoothstep tetrahedron exceeds the quadrature point limit')
      IF (grade > 0) THEN
        CALL GradedDuffyRule(n, xi, wgt, nPts, grade)
      ELSE
@@ -684,6 +688,9 @@
      nPts = 0
      IF (.NOT. hasRule) RETURN
 
+     IF (n < 1) CALL Fatal('SingularQuadrature', 'Quadrature order must be positive')
+     IF (n > MaxTetraQuadPoints/n/nPieces) CALL Fatal('SingularQuadrature', &
+         'Graded face exceeds the quadrature point limit')
      nPts = nPieces * n * n
      ALLOCATE(u(nPts), v(nPts), w(nPts), s(nPts))
      ip0 = 0
