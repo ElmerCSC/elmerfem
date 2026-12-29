@@ -1,3 +1,8 @@
+! Open coil: the potential is fixed to 0 and 1 at the Coil Start and Coil End boundaries.
+! The current is set by scaling the potential to Desired Coil Current = 1.
+! Basic model with constant conductivity and no normalization of the current density.
+! P.R. 07.10.2015
+
 Check Keywords "Warn"
 
 Header

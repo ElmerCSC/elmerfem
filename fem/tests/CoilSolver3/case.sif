@@ -1,3 +1,8 @@
+! Open coil, potential fixed to 0 and 1 at the ends and scaled to Desired Coil Current = 1.
+! The conductivity is fitted (Coil Conductivity Fix) with the isotropic model.
+! The current density is not normalized.
+! P.R. 07.10.2015
+
 Check Keywords "Warn"
 
 Header

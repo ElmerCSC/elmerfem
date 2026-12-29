@@ -1,3 +1,8 @@
+! Two closed coils (Components 1 and 2) in the same mesh, each with its own master body.
+! The current density is normalized to Desired Current Density = 1 for coil 1 and 2 for coil 2.
+! The flux and the divergence of the current density are checked.
+! P.R. 07.10.2015
+
 Check Keywords "Warn"
 
 Header

@@ -1,3 +1,8 @@
+! Two closed coils like in CoilSolverTwoLoops, but the load is given as voltage:
+! Desired Coil Voltage = 2 for coil 1 and 3 for coil 2. The two potential fields are first matched in current,
+! then scaled using the potential jump at the cuts. The maximum of CoilCurrent is saved with SaveScalars.
+! P.R. 29.12.2026
+
 Check Keywords "Warn"
 
 Header
