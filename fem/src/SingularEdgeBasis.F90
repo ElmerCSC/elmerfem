@@ -2711,12 +2711,12 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
 !> tetrahedron is regular, so the reference Gram is invariant under any
 !> permutation of the vertex labels.
 !------------------------------------------------------------------------------
-  SUBROUTINE SB_BuildOrthTemplate(btype, orderS, desc, nDesc, nGrad)
+  SUBROUTINE SB_BuildOrthTemplate(btype, orderS, desc, nDesc)
     INTEGER, INTENT(IN) :: btype, orderS
     TYPE(SingularDescriptor_t), ALLOCATABLE, INTENT(OUT) :: desc(:)
-    INTEGER, INTENT(OUT) :: nDesc, nGrad
+    INTEGER, INTENT(OUT) :: nDesc
     INTEGER :: m, q, a, b
-    LOGICAL :: isGrad
+    LOGICAL :: seenRotation
 
     m = SB_OrthBlockSize(btype, orderS)
     nDesc = 0
@@ -2754,78 +2754,15 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     END SELECT
     IF (nDesc /= m) CALL SB_Error('template descriptor count mismatch')
 
-    nGrad = 0
+    seenRotation = .FALSE.
     DO q = 1, nDesc
-      isGrad = desc(q) % family == SB_NODE_GRAD .OR. &
-          desc(q) % family == SB_EDGE_GRAD
-      IF (isGrad) nGrad = nGrad + 1
-    END DO
-    DO q = 1, nGrad
-      IF (.NOT. (desc(q) % family == SB_NODE_GRAD .OR. &
-          desc(q) % family == SB_EDGE_GRAD)) &
-          CALL SB_Error('gradient descriptors must precede rotational ones')
-    END DO
-    DO q = nGrad + 1, nDesc
-      IF (desc(q) % family == SB_NODE_GRAD .OR. &
-          desc(q) % family == SB_EDGE_GRAD) &
-          CALL SB_Error('gradient descriptors must precede rotational ones')
+      IF (desc(q) % family == SB_NODE_GRAD .OR. desc(q) % family == SB_EDGE_GRAD) THEN
+        IF (seenRotation) CALL SB_Error('gradient descriptors must precede rotational ones')
+      ELSE
+        seenRotation = .TRUE.
+      END IF
     END DO
   END SUBROUTINE SB_BuildOrthTemplate
-
-!------------------------------------------------------------------------------
-!> Reduced QR by modified Gram-Schmidt with reorthogonalization.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_QrMgs(D, m, B, U, R)
-    INTEGER, INTENT(IN) :: D, m
-    REAL(dp), INTENT(IN) :: B(D, m)
-    REAL(dp), INTENT(OUT) :: U(D, m), R(m, m)
-    REAL(dp), ALLOCATABLE :: v(:)
-    REAL(dp) :: proj, nrm
-    INTEGER :: i, j, pass
-
-    ALLOCATE(v(D))
-    U = 0.0_dp
-    R = 0.0_dp
-    DO j = 1, m
-      v = B(:, j)
-      DO pass = 1, 2
-        DO i = 1, j - 1
-          proj = DOT_PRODUCT(U(:, i), v)
-          R(i, j) = R(i, j) + proj
-          v = v - proj * U(:, i)
-        END DO
-      END DO
-      nrm = SQRT(DOT_PRODUCT(v, v))
-      IF (.NOT. (nrm > TINY(1.0_dp)) .OR. nrm > HUGE(1.0_dp)) &
-          CALL SB_Error('rank-deficient singular orthogonalization block')
-      R(j, j) = nrm
-      U(:, j) = v / nrm
-    END DO
-    DEALLOCATE(v)
-  END SUBROUTINE SB_QrMgs
-
-!------------------------------------------------------------------------------
-!> Inverse of a small upper triangular matrix.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_InvertUpper(m, R, Q)
-    INTEGER, INTENT(IN) :: m
-    REAL(dp), INTENT(IN) :: R(m, m)
-    REAL(dp), INTENT(OUT) :: Q(m, m)
-    INTEGER :: i, j, col
-    REAL(dp) :: s
-
-    Q = 0.0_dp
-    DO col = 1, m
-      DO i = col, 1, -1
-        s = 0.0_dp
-        IF (i == col) s = 1.0_dp
-        DO j = i + 1, col
-          s = s - R(i, j) * Q(j, col)
-        END DO
-        Q(i, col) = s / R(i, i)
-      END DO
-    END DO
-  END SUBROUTINE SB_InvertUpper
 
 !------------------------------------------------------------------------------
 !> Anchor-collapsed vertex rule with power map eta = t^beta around vertex 0.
@@ -2928,18 +2865,13 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     REAL(dp), ALLOCATABLE, INTENT(OUT) :: Q(:,:)
     TYPE(SingularDescriptor_t), ALLOCATABLE :: desc(:)
     REAL(dp), ALLOCATABLE :: xi(:,:), weights(:), B(:,:)
-    REAL(dp), ALLOCATABLE :: U(:,:), R(:,:), Bg(:,:), Ug(:,:), Rg(:,:), Qgg(:,:)
-    REAL(dp), ALLOCATABLE :: Br(:,:), Ur(:,:), Rr(:,:), Qrr(:,:)
-    REAL(dp), ALLOCATABLE :: Cfull(:,:), Ct(:,:), X(:,:)
+    REAL(dp), ALLOCATABLE :: tau(:), work(:)
     REAL(dp) :: gxi(0:3, 3), vals(3), curls(3), sw, beta
-    INTEGER :: nDesc, nGrad, nPts, m, D, ng, nr, ip, j, pass, nV, nE
+    INTEGER :: nPts, m, D, ip, j, nV, nE, info
 
-    CALL SB_BuildOrthTemplate(btype, orderS, desc, nDesc, nGrad)
-    m = nDesc
+    CALL SB_BuildOrthTemplate(btype, orderS, desc, m)
     IF (m <= 0) CALL SB_Error('empty orthogonalization block template')
-    DO j = 1, nDesc
-      desc(j) % nu = nu
-    END DO
+    desc % nu = nu
 
     CALL dTetraNodalPBasisAll(0.0_dp, 0.0_dp, 0.0_dp, gxi)
 
@@ -2957,43 +2889,22 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       sw = SQRT(MAX(weights(ip), 0.0_dp))
       DO j = 1, m
         CALL EvalDesc(desc(j), xi(:, ip), gxi, vals, curls)
-        B(3 * (ip - 1) + 1, j) = sw * vals(1)
-        B(3 * (ip - 1) + 2, j) = sw * vals(2)
-        B(3 * (ip - 1) + 3, j) = sw * vals(3)
+        B(3*ip-2:3*ip, j) = sw * vals
       END DO
     END DO
 
-    ALLOCATE(Q(m, m))
+    ! Unpivoted QR preserves the span of the leading gradient columns.
+    ALLOCATE(Q(m, m), tau(m), work(m))
+    CALL DGEQRF(D, m, B, D, tau, work, m, info)
+    IF (info /= 0) CALL SB_Error('singular basis QR failed')
     Q = 0.0_dp
-    IF (nGrad == 0 .OR. nGrad == m) THEN
-      ALLOCATE(U(D, m), R(m, m))
-      CALL SB_QrMgs(D, m, B, U, R)
-      CALL SB_InvertUpper(m, R, Q)
-      DEALLOCATE(U, R)
-    ELSE
-      ng = nGrad
-      nr = m - ng
-      ALLOCATE(Bg(D, ng), Ug(D, ng), Rg(ng, ng), Qgg(ng, ng))
-      ALLOCATE(Br(D, nr), Ur(D, nr), Rr(nr, nr), Qrr(nr, nr))
-      ALLOCATE(Cfull(ng, nr), Ct(ng, nr), X(ng, nr))
-      Bg = B(:, 1:ng)
-      CALL SB_QrMgs(D, ng, Bg, Ug, Rg)
-      CALL SB_InvertUpper(ng, Rg, Qgg)
-      Br = B(:, ng + 1:m)
-      Cfull = MATMUL(TRANSPOSE(Ug), Br)
-      DO pass = 1, 2
-        Ct = MATMUL(TRANSPOSE(Ug), Br)
-        Br = Br - MATMUL(Ug, Ct)
-      END DO
-      CALL SB_QrMgs(D, nr, Br, Ur, Rr)
-      CALL SB_InvertUpper(nr, Rr, Qrr)
-      X = MATMUL(Qgg, Cfull)
-      Q(1:ng, 1:ng) = Qgg
-      Q(1:ng, ng + 1:m) = -MATMUL(X, Qrr)
-      Q(ng + 1:m, ng + 1:m) = Qrr
-      DEALLOCATE(Bg, Ug, Rg, Qgg, Br, Ur, Rr, Qrr, Cfull, Ct, X)
-    END IF
-    DEALLOCATE(desc, xi, weights, B)
+    DO j = 1, m
+      IF (.NOT. (ABS(B(j,j)) > TINY(1.0_dp)) .OR. ABS(B(j,j)) > HUGE(1.0_dp)) &
+          CALL SB_Error('rank-deficient singular orthogonalization block')
+      Q(j,j:m) = SIGN(1.0_dp, B(j,j)) * B(j,j:m)
+    END DO
+    CALL DTRTRI('U', 'N', m, Q, m, info)
+    IF (info /= 0) CALL SB_Error('singular basis triangular inversion failed')
   END SUBROUTINE SB_BuildOrthBlockQ
 
 !------------------------------------------------------------------------------
