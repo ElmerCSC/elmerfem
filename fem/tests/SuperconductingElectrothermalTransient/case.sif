@@ -1,0 +1,55 @@
+! Transient ohmic heating of a normal 1D conductor.
+! The exact solution of dT/dt - d^2T/dx^2 = 1, T(0,t)=T(1,t)=0, T(x,0)=0 is
+! T(x,t) = sum over odd n of 4/(n^3 pi^3) sin(n pi x) (1 - exp(-n^2 pi^2 t)).
+! Reference norm is the analytic nodal RMS of T and V at t = 0.01.
+Check Keywords "Warn"
+Header
+  Mesh DB "." "line"
+End
+Simulation
+  Coordinate System = Cartesian 1D
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Timestep Intervals = 10
+  Timestep Sizes = 0.001
+  Steady State Max Iterations = 1
+  Output Intervals = 10
+  Max Output Level = 5
+End
+Body 1
+  Equation = 1
+  Material = 1
+End
+Material 1
+  Thermal Conductivity = Real 1.0
+  Heat Capacity = Real 1.0
+  Density = Real 1.0
+  Normal Electric Conductivity = Real 1.0
+End
+Equation 1
+  Active Solvers(1) = 1
+End
+Boundary Condition 1
+  Target Boundaries = 1
+  Potential = Real 0.0
+  Temperature = Real 0.0
+End
+Boundary Condition 2
+  Target Boundaries = 2
+  Potential = Real 1.0
+  Temperature = Real 0.0
+End
+Solver 1
+  Equation = Electrothermal
+  Variable = POT[Temperature:1 Potential:1]
+  Procedure = "SuperconductingThermoElectricSolver" "SuperconductingThermoElectricSolver"
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPACK
+  Nonlinear System Max Iterations = 20
+  Nonlinear System Convergence Tolerance = 1.0e-10
+  Exec Solver = Always
+End
+
+Solver 1 :: Reference Norm = Real 0.40931481
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-5

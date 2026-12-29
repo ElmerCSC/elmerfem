@@ -1,0 +1,59 @@
+! Uniform-temperature transition test with linear resistivity interpolation.
+! With no temperature Dirichlet condition and substrate cooling, the steady
+! temperature is spatially uniform and satisfies
+!   h_v (T - T_b) = sigma(T) (V0/L)^2,
+! with sigma(T) = [(1-f_n)/sigma_s + f_n/sigma_n]^{-1}.
+! For sigma_n=1, sigma_s=10, Tc=1, w=0.05, h_v=1, T_b=0, V0=L=1 the root is
+! T = 1.0653743582476711. The potential is linear, V = x, so the analytic
+! nodal RMS norm of T and V is 0.85732798.
+Check Keywords "Warn"
+Header
+  Mesh DB "." "line"
+End
+Simulation
+  Coordinate System = Cartesian 1D
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Output Intervals(1) = 1
+  Max Output Level = 5
+End
+Body 1
+  Equation = 1
+  Material = 1
+End
+Material 1
+  Thermal Conductivity = Real 1.0
+  Heat Capacity = Real 1.0
+  Density = Real 1.0
+  Normal Electric Conductivity = Real 1.0
+  Superconducting Electric Conductivity = Real 10.0
+  Critical Temperature = Real 1.0
+  Transition Width = Real 0.05
+  Substrate Thermal Conductance = Real 1.0
+  Bath Temperature = Real 0.0
+End
+Equation 1
+  Active Solvers(1) = 1
+End
+Boundary Condition 1
+  Target Boundaries = 1
+  Potential = Real 0.0
+End
+Boundary Condition 2
+  Target Boundaries = 2
+  Potential = Real 1.0
+End
+Solver 1
+  Equation = Electrothermal
+  Variable = POT[Temperature:1 Potential:1]
+  Procedure = "SuperconductingThermoElectricSolver" "SuperconductingThermoElectricSolver"
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPACK
+  Nonlinear System Max Iterations = 100
+  Nonlinear System Convergence Tolerance = 1.0e-10
+  Conductivity Interpolation = Resistivity
+  Exec Solver = Always
+End
+
+Solver 1 :: Reference Norm = Real 0.85732798
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-5

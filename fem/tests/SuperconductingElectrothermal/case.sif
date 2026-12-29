@@ -1,0 +1,62 @@
+! Coupled ohmic-heating test for the superconducting electrothermal solver.
+! With a normal conductor the electrical equation gives J = sigma V0/L and
+! the steady thermal equation is -k T'' = J^2/sigma on [0, L], T(0)=T(L)=0.
+! For k = sigma = V0 = L = 1 the exact solution is V = x and
+! T = 0.5 x (1 - x). Reference norm is the nodal RMS of T and V: 0.41427698.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "line"
+End
+
+Simulation
+  Coordinate System = Cartesian 1D
+  Simulation Type = Steady
+  Output Intervals(1) = 1
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+  Post File = "case.vtu"
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Thermal Conductivity = Real 1.0
+  Heat Capacity = Real 1.0
+  Density = Real 1.0
+  Normal Electric Conductivity = Real 1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  Potential = Real 0.0
+  Temperature = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries = 2
+  Potential = Real 1.0
+  Temperature = Real 0.0
+End
+
+Solver 1
+  Equation = Electrothermal
+  Variable = POT[Temperature:1 Potential:1]
+  Procedure = "SuperconductingThermoElectricSolver" "SuperconductingThermoElectricSolver"
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPACK
+  Nonlinear System Max Iterations = 20
+  Nonlinear System Convergence Tolerance = 1.0e-10
+  Exec Solver = Always
+End
+
+Solver 1 :: Reference Norm = Real 0.41427698
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-5
