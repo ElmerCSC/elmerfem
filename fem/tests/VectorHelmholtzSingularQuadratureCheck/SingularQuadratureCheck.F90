@@ -500,6 +500,7 @@ CONTAINS
 
   ! Exact feature-class face pair rules against analytic powers and moments.
   REAL(KIND=dp) FUNCTION CheckFaceClassRules()
+    INTEGER :: iOrder
     REAL(KIND=dp), ALLOCATABLE :: lam(:,:), w(:)
     REAL(KIND=dp) :: total, exact, maxErr
     INTEGER :: nPts, ipt
@@ -535,16 +536,20 @@ CONTAINS
     maxErr = MAX(maxErr, ABS(total - exact) / exact)
     DEALLOCATE(lam, w)
 
-    CALL SB_FaceClassPairRule(SB_CLASS_VERTEX, 0, 0, -0.5_dp, &
-        SB_CLASS_EDGE, 0, 1, -0.5_dp, 16, lam, w, nPts)
-    total = 0.0_dp
-    DO ipt = 1, nPts
-      total = total + w(ipt) * (1.0_dp - lam(0, ipt))**(-0.5_dp) * &
-          lam(2, ipt)**(-0.5_dp)
+    ! The incident vertex and edge give the same moment in either order.
+    DO iOrder = 1, 2
+      IF (iOrder == 1) THEN
+        CALL SB_FaceClassPairRule(SB_CLASS_VERTEX, 0, 0, -0.5_dp, &
+            SB_CLASS_EDGE, 0, 1, -0.5_dp, 16, lam, w, nPts)
+      ELSE
+        CALL SB_FaceClassPairRule(SB_CLASS_EDGE, 0, 1, -0.5_dp, &
+            SB_CLASS_VERTEX, 0, 0, -0.5_dp, 16, lam, w, nPts)
+      END IF
+      total = SUM(w / SQRT((1.0_dp - lam(0,:)) * lam(2,:)))
+      exact = 2.0_dp
+      maxErr = MAX(maxErr, ABS(total - exact) / exact)
+      DEALLOCATE(lam, w)
     END DO
-    exact = 2.0_dp
-    maxErr = MAX(maxErr, ABS(total - exact) / exact)
-    DEALLOCATE(lam, w)
 
     CALL SB_FaceClassPairRule(SB_CLASS_VERTEX, 2, 0, -0.5_dp, &
         SB_CLASS_EDGE, 0, 1, -0.5_dp, 16, lam, w, nPts)
@@ -1058,6 +1063,10 @@ CONTAINS
     edgeA(1) = faceIds(0); edgeB(1) = faceIds(1)
     nuLow = 0.4_dp
     nuHigh = 0.6_dp
+
+    ! The required grading power exceeds a 32-bit integer near nu = 1/2.
+    CALL SB_SetFeatures(1, 0.5_dp + 1.0e-11_dp, 1, [103], 1, edgeA, edgeB, vertNu=[nuHigh])
+    IF (SB_GetMixedGrade() /= 8) CheckFaceNuHalfLimit = 1.0_dp
 
     CALL SB_SetFeatures(1, nuLow, 0, vertIds, 1, edgeA, edgeB)
     IF (.NOT. SB_FaceNeedsCutoff(faceIds)) THEN

@@ -33,6 +33,7 @@ MODULE SingularEdgeBasis
   INTEGER, PARAMETER :: SB_ORTH_EDGE_POINTS = 30
   INTEGER, PARAMETER :: SB_MAX_ENDPOINT_POWER = 8
   INTEGER, PARAMETER :: SB_MAX_GRADE_POWER = 8
+  INTEGER, PARAMETER :: SB_MAX_FACE_POWER = 64
 
   INTEGER, PARAMETER :: EDGE_ENDS(2,6) = RESHAPE( &
       [0,1, 0,2, 0,3, 1,2, 1,3, 2,3], [2,6])
@@ -203,7 +204,8 @@ CONTAINS
     IF (alpha <= 1.0e-12_dp) THEN
       SB_GradePower = 1
     ELSE
-      SB_GradePower = MAX(1, CEILING(1.0_dp / alpha - 1.0e-12_dp))
+      ! Bound the reciprocal before conversion near the trace integrability limit.
+      SB_GradePower = CEILING(MIN(REAL(SB_MAX_FACE_POWER,dp), 1.0_dp / alpha - 1.0e-12_dp))
     END IF
   END FUNCTION SB_GradePower
 
@@ -1227,7 +1229,7 @@ CONTAINS
         wv(i) = sw(i) * 6.0_dp * sx(i) * (1.0_dp - sx(i))
       END IF
     END DO
-    p = REAL(MIN(64, SB_GradePower(nu)), dp)
+    p = REAL(SB_GradePower(nu), dp)
     ip = 0
     DO i = 1, n
       eta = sx(i) ** p
@@ -4634,7 +4636,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     INTEGER, INTENT(OUT) :: nPts
 
     INTEGER :: tA, xA, yA, tB, xB, yB, tmp, i, j, k, other, shared, o1, o2
-    REAL(dp) :: pA, pB, alpha, beta, gamma, alphaR, rv, sv, uv, tv
+    REAL(dp) :: pA, pB, alpha, beta, gamma, alphaR, rv, sv, power
     REAL(dp), ALLOCATABLE :: lam1(:,:), w1(:), lam2(:,:), w2(:)
     REAL(dp), ALLOCATABLE :: r(:), wr(:), s(:), ws(:)
     INTEGER :: n1, n2, nr, idx, ir, is
@@ -4707,7 +4709,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       i = tA; tA = tB; tB = i
       i = xA; xA = xB; xB = i
       i = yA; yA = yB; yB = i
-      tmp = pA; pA = pB; pB = tmp
+      power = pA; pA = pB; pB = power
     END IF
 
     IF (tA == SB_CLASS_VERTEX .AND. tB == SB_CLASS_EDGE) THEN
