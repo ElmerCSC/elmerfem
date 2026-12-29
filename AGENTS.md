@@ -74,6 +74,7 @@ Check that these are available:
   - Write Fortran constructs in uppercase (`DO`, `SUBROUTINE`, `MODULE`, ...).
   - Name variables in lowercase or CamelCase, descriptively. Short names only for indexes and very local variables.
   - Indent with 2 spaces.
+  - Never write a line longer than 132 characters, the free-form limit of the standard. Split it with `&`.
   - Declare `INTENT(IN)`, `INTENT(OUT)` or `INTENT(INOUT)` for arguments where applicable.
   - Put a doxygen comment (`!>`) before every module, subroutine and function.
   - Follow the Info levels in `CALL Info('SubroutineName',Message,Level=n)`: 3 warning, 4 highest priority, 5
