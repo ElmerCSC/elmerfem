@@ -8454,7 +8454,7 @@ MODULE PElementBase
       CASE DEFAULT
 #ifdef DEBUG_PBASIS
          PRINT*,'Legendre phi: ', i
-         ERROR STOP 'no ddph > 20'
+         CALL Fatal('PElementBase','no ddph > 20')
 !        value = SQRT(1d0/(2*(2*i-1)))*(dLegendreP(i,x)-dLegendreP(i-2,x))
 #endif
       END SELECT
@@ -8767,7 +8767,7 @@ MODULE PElementBase
               48384180.0_dp + x2*(-37218600.0_dp + x2*11475735.0_dp))))))))
 #ifdef DEBUG_PBASIS
       CASE DEFAULT
-         error stop ' ddvarphi > 20 ?'
+         CALL Fatal('PElementBase','ddvarphi > 20 ?')
          IF (x==1 .OR. x==-1) THEN
             ! TEMP SOLUTION
             ! Try to interpolate value of function
@@ -9156,7 +9156,7 @@ MODULE PElementBase
 #ifdef DEBUG_PBASIS
          ! Generate derivative of n:th Legendre polynomial
 
-         ERROR STOP 'No 2nd derivative for Legendre > 20'
+         CALL Fatal('PElementBase','No 2nd derivative for Legendre > 20')
 
          ! Initialize derivative of legendre polynomial for l=20
          ! P,(20,x)=...

@@ -199,7 +199,6 @@ SUBROUTINE AdjointSSA_CostContSolver( Model,Solver,dt,TransientSimulation )
                 'It is not possible to compute SSA problems with DOFs=',&
                 DIM, ' . Aborting'
            CALL Fatal( SolverName, Message)
-           ERROR STOP
         END IF
 
       BodyForce => GetBodyForce()

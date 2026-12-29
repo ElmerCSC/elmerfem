@@ -358,7 +358,7 @@
 
 
             DO q = Rows(NoGaussPoints)+np, Rows(NoGaussPoints+1)-1,3
-              IF(Cols(q)>=0) ERROR STOP 'q'
+              IF(Cols(q)>=0) CALL Fatal('WeightedProjector','Unexpected nonnegative column index')
 
               vq(1) = Values(q)
               vq(2) = Values(q+1)

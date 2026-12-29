@@ -844,8 +844,7 @@ RECURSIVE SUBROUTINE IDSSolver( Model,Solver,Timestep,TransientSimulation )
         END IF
      END IF
      IF((PenIter.EQ.NonlinearIter).AND.(RelativeChange.GT.NonlinearTol))THEN
-        Write(*,*)'NOT CONVERGED'
-        ERROR STOP
+        CALL Fatal(SolverName,'Not converged')
      END IF
   END DO
 

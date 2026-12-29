@@ -1208,6 +1208,8 @@ CONTAINS
 
           DO FaceNumber = 1, SIZE( Eparent % FaceIndexes )
              Face => Mesh % Faces( Eparent % FaceIndexes(FaceNumber) )
+             ! The parent may also have quadrilateral faces (wedges, pyramids)
+             IF ( SIZE( Face % NodeIndexes ) /= 3 ) CYCLE
              FaceNodes(1:3) = Face % NodeIndexes(1:3)
              CALL sort( 3, FaceNodes )
 
@@ -1395,6 +1397,8 @@ CONTAINS
 
           DO FaceNumber = 1, SIZE( Eparent % FaceIndexes )
              Face => Mesh % Faces( Eparent % FaceIndexes(FaceNumber) )
+             ! The parent may also have triangular faces (wedges, pyramids)
+             IF ( SIZE( Face % NodeIndexes ) /= 4 ) CYCLE
              FaceNodes(1:4) = Face % NodeIndexes(1:4)
              CALL sort( 4, FaceNodes )
 

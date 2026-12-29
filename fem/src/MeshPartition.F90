@@ -631,7 +631,6 @@ CONTAINS
          NBulk,NFaces,Sweep,NIFFaces,work_size
     INTEGER, ALLOCATABLE :: ElemConn(:,:), ElemConnPart(:,:), NElConn(:), FaceIFIDX(:),status(:),&
          work_int(:)
-    INTEGER, POINTER :: ElFaceIdx(:)
     TYPE(NeighbourList_t), POINTER :: MFaceIFList(:)
     LOGICAL, POINTER :: MFaceIF(:)
     CHARACTER(*), PARAMETER :: FuncName="GlobalElemAdjacency"
@@ -862,12 +861,9 @@ CONTAINS
     INTEGER, OPTIONAL, ALLOCATABLE :: PartitionPerm(:)
     !-------------------------------------
     TYPE(Element_t), POINTER :: MFacePtr(:), Element, Left, Right
-    INTEGER :: i,j,k,m,n,max_elsides,el1,el2,gface_id, gpar_id,gpar_lid,ierr,&
-         NBulk,Ngraph,NtotCon,NFaces,Sweep,NIFFaces,condim
-    INTEGER, ALLOCATABLE :: ElemConn(:,:), ElemConnPart(:,:), NElConn(:), status(:)
-    INTEGER, POINTER :: ElFaceIdx(:)
-    TYPE(NeighbourList_t), POINTER :: MFaceIFList(:)
-    LOGICAL, POINTER :: MFaceIF(:)
+    INTEGER :: i,max_elsides,el1,el2,&
+         NBulk,Ngraph,NtotCon,NFaces,condim
+    INTEGER, ALLOCATABLE :: ElemConn(:,:), ElemConnPart(:,:), NElConn(:)
     CHARACTER(*), PARAMETER :: FuncName="LocalElemAdjacency"
 
     NBulk = Mesh % NumberOfBulkElements
@@ -1029,11 +1025,11 @@ CONTAINS
     INTEGER, ALLOCATABLE :: ElemAdj(:),ElemStart(:),ElemIdx(:),ElemAdjProc(:)
     INTEGER, OPTIONAL :: COMM
     !---------------------------
-    TYPE(Element_t), POINTER :: Element, Faces(:)
+    TYPE(Element_t), POINTER :: Element
     INTEGER, POINTER :: neighList(:)
     INTEGER :: MPI_COMM, i,j,k,n,DIM,counter,put_count,NBulk,NNodes,loc,NNeighParts,NElems,&
          ierr,part,tot_send,nn,nl,nli,nti,vli,vti,ElemCount
-    INTEGER, ALLOCATABLE :: NeighParts(:),NodeNeighs(:),NNcount(:),NeighPartIDX(:),&
+    INTEGER, ALLOCATABLE :: NodeNeighs(:),NNcount(:),NeighPartIDX(:),&
          eptr(:),eind(:),vptr(:),vind(:),stats(:),work_arr(:),proc_arr(:)
     REAL(KIND=dp) :: t1,t2
     LOGICAL :: Debug
@@ -1429,7 +1425,7 @@ CONTAINS
       INTEGER, INTENT(IN) :: nelem, nvertex
       INTEGER :: eptr(:), eind(:)
       INTEGER, ALLOCATABLE :: vptr(:), vind(:)
-      INTEGER :: i, j, v, eli, eti, ind, tmpi, tmpip, allocstat
+      INTEGER :: i, j, eli, eti, ind, allocstat
 
       ! Initialize vertex structure (enough storage for nvertex vertices
       ! having eptr(nelem+1) elements)
@@ -1804,10 +1800,9 @@ CONTAINS
     TYPE(Nodes_t), POINTER :: Nodes
     TYPE(BoundaryInfo_t), POINTER :: bInfo
     TYPE(NeighbourList_t), POINTER :: work_neighlist(:)
-    REAL(KIND=dp), ALLOCATABLE :: work_xyz(:,:)
     REAL(KIND=dp), POINTER CONTIG :: work_x(:),work_y(:), work_z(:)
-    INTEGER :: i,j,counter,NNodes,NBulk, NBdry,NewNNodes, NewNElems, NewNBulk,&
-         NewNbdry, ElNNodes
+    INTEGER :: i,j,counter,NNodes,NBulk, NBdry,NewNNodes, NewNElems, &
+         ElNNodes
     INTEGER, ALLOCATABLE :: Nodeno_map(:),EIdx_map(:)
     INTEGER, POINTER :: NodeIndexes(:), work_pInt(:)
     LOGICAL, POINTER :: RmElement(:),work_logical(:)
@@ -2288,7 +2283,7 @@ CONTAINS
 
     TYPE( MeshPack_t), ALLOCATABLE, TARGET :: SentPack(:)
     TYPE(Element_t), POINTER :: Element, Parent
-    INTEGER :: i,j,k,l,n,nblk,nbdry,allocstat,part,elemcode,geom_id,sweep
+    INTEGER :: i,j,k,l,n,nblk,nbdry,allocstat,part,elemcode,sweep
     LOGICAL :: CheckNeighbours, IsBulk
     TYPE(NeighbourList_t),POINTER  :: NeighbourList(:)
     TYPE(MeshPack_t), POINTER :: PPack
@@ -2621,7 +2616,7 @@ CONTAINS
     LOGICAL :: ParallelMesh
     TYPE( MeshPack_t), ALLOCATABLE, TARGET :: SentPack(:), RecPack(:)
     !------------------------
-    INTEGER :: i,j,n,ierr,ni,nr,nl,status(MPI_STATUS_SIZE)
+    INTEGER :: i,n,ierr,ni,nr,nl,status(MPI_STATUS_SIZE)
     INTEGER, ALLOCATABLE :: Requests(:)
     LOGICAL :: HaveHalo
     CHARACTER(*), PARAMETER :: FuncName='CommunicateMeshPieces'
@@ -2779,9 +2774,8 @@ CONTAINS
     !---------------------------
     TYPE(Element_t), POINTER :: Element
     TYPE(ElementType_t), POINTER :: Etype
-    INTEGER :: i,j,k,n,t,allocstat,part,elemcode
-    INTEGER :: gind,lind,rcount,icount,nbrdy,i1,i2
-    TYPE(NeighbourList_t),POINTER  :: NeighbourList(:)
+    INTEGER :: i,j,k,n,allocstat,part,elemcode
+    INTEGER :: gind,icount,i1,i2
     TYPE(MeshPack_t), POINTER :: PPack
     INTEGER :: NPart
     INTEGER, ALLOCATABLE, SAVE :: IndPart(:)
@@ -2965,8 +2959,8 @@ CONTAINS
     TYPE( MeshPack_t), ALLOCATABLE, TARGET :: RecPack(:)
     !----------------------------------
     TYPE(Element_t), POINTER :: Element, Element0
-    INTEGER :: i,j,k,n,t,nbulk,nbdry,allocstat,part,elemcode,elemindex,geom_id,sweep,partindex
-    INTEGER :: gind,lind,rcount,icount,lcount,minelem,maxelem,newnbdry,newnodes,newnbulk
+    INTEGER :: i,j,k,n,t,nbulk,nbdry,allocstat,part,elemcode,elemindex,geom_id,partindex
+    INTEGER :: rcount,icount,lcount,minelem,maxelem,newnbdry,newnodes,newnbulk
     LOGICAL :: IsBulk, Found, HaveParent
     TYPE(MeshPack_t), POINTER :: PPack
     INTEGER, ALLOCATABLE :: GlobalToLocalElem(:), LeftParent(:), RightParent(:)
@@ -3495,7 +3489,7 @@ CONTAINS
     INTEGER :: DIM
     !--------------------------------------
     INTEGER :: i,j,k,n,loc,ierr,nneighs, counter
-    INTEGER, ALLOCATABLE :: GDOFsSend(:), GDOFsRecv(:), LocalNNum(:),PartSendCount(:),work_arr(:),&
+    INTEGER, ALLOCATABLE :: GDOFsSend(:), LocalNNum(:),PartSendCount(:),work_arr(:),&
          requests(:)
     LOGICAL, POINTER :: iface(:)
     LOGICAL, ALLOCATABLE :: PartMaybeNeigh(:)
@@ -3626,7 +3620,7 @@ CONTAINS
     LOGICAL, ALLOCATABLE :: PartIsNearby(:)
     !---------------------------
     REAL(KIND=dp), ALLOCATABLE :: MyBBox(:),BBoxes(:)
-    INTEGER :: i,j,ierr, bbsz
+    INTEGER :: i,ierr, bbsz
     CHARACTER(*), PARAMETER :: FuncName = 'FindMeshNeighboursGeometric'
 
     bbsz = 2*DIM !size of bounding box
@@ -3682,7 +3676,7 @@ CONTAINS
      IMPLICIT NONE
 !------------------------------------------------------------------------------
      TYPE(Model_t) :: Model
-     TYPE(Mesh_t), POINTER :: Mesh, ParallelMesh
+     TYPE(Mesh_t), POINTER :: Mesh
      TYPE(ValueList_t), POINTER :: Params
 !------------------------------------------------------------------------------
      TYPE(ValueList_t), POINTER :: SectionParams
@@ -3940,7 +3934,7 @@ CONTAINS
      SUBROUTINE InheritHaloToBulkPart()
 
        TYPE(Element_t), POINTER :: Element, Parent
-       INTEGER :: t, tB, LeftRight, BoundPart, NoHerited, NoConflict, ElemIndx
+       INTEGER :: t, tB, LeftRight, BoundPart, NoHerited, NoConflict
        INTEGER :: npart, npartB
        INTEGER, ALLOCATABLE, SAVE :: IndPart(:), IndPartB(:)
 
@@ -4012,7 +4006,7 @@ CONTAINS
      SUBROUTINE InheritBulkToBoundaryPart()
 
        TYPE(Element_t), POINTER :: Element, Parent
-       INTEGER :: t, LeftRight, BoundPart, NoHerited, NoConflict, ElemIndx, ParentParts(2)
+       INTEGER :: t, LeftRight, NoHerited, NoConflict, ElemIndx, ParentParts(2)
 
        CALL Info(FuncName,'Inheriting the bulk partitioning into the boundary mesh')
 
@@ -4307,7 +4301,7 @@ CONTAINS
      SUBROUTINE GenerateDGHalo()
 
        TYPE(Element_t), POINTER :: Element
-       INTEGER :: t, nblk, nbndry, nelem, nhalo, ntothalo, ownerpart, i, j, MinPart, MaxPart
+       INTEGER :: t, nblk, nbndry, nelem, nhalo, ntothalo, ownerpart, MinPart, MaxPart
        LOGICAL, ALLOCATABLE :: NodeActive(:)
        INTEGER :: TmpNeighbours(20)
 
@@ -4520,7 +4514,7 @@ CONTAINS
        LOGICAL :: StartFromBC
 
        TYPE(Element_t), POINTER :: Element
-       INTEGER :: t, ExtendLayers, NoExtend, ElemIndx, NoHits, TestPart, NumberOfParts
+       INTEGER :: t, ExtendLayers, NoExtend, NoHits, TestPart, NumberOfParts
        LOGICAL, ALLOCATABLE :: ActiveNode(:)
        INTEGER, ALLOCATABLE :: RefHits(:)
        INTEGER :: allocstat
@@ -4741,10 +4735,10 @@ CONTAINS
 
        INTEGER :: NumberOfParts
 
-       INTEGER :: i,j,k,eq_id, bc_id
+       INTEGER :: i,j,k,eq_id
        TYPE(ValueList_t), POINTER :: ValueList
        TYPE(Element_t), POINTER :: Element
-       LOGICAL :: Found, SeparateBoundarySets
+       LOGICAL :: Found
        INTEGER :: allocstat
 
        ElementSet = 0
@@ -4787,6 +4781,7 @@ CONTAINS
 
          Element => Mesh % Elements(i)
          eq_id = ListGetInteger( Model % Bodies(Element % BodyId) % Values,'Equation', Found )
+         j = 0
          IF( eq_id > 0 ) j = EquationPart( eq_id )
          IF( j == 0 ) THEN
            CALL Fatal(FuncName,'"Partition Set" in Equation '//I2S(eq_id)//' is undefined!')
@@ -4812,9 +4807,9 @@ CONTAINS
 
       CHARACTER(:), ALLOCATABLE :: CoordTransform, SetMethod
       LOGICAL :: GotCoordTransform, SetNodes
-      INTEGER :: SumPartitions, NoPartitions, NoCand
+      INTEGER :: NoPartitions
       LOGICAL :: Found, GotMethod
-      INTEGER :: i,j,NoCandElements
+      INTEGER :: i,NoCandElements
       REAL(KIND=dp) :: BoundaryFraction
       INTEGER, POINTER :: PartDivs(:)
 

@@ -581,7 +581,7 @@ CONTAINS
         ELSE
           PRINT *,'TriangleIsoLineWeights: this should not occur'
           PRINT *,s(1),s(2),s(3)
-          ERROR STOP
+          CALL Fatal('TriangleIsoLineWeights','This should not occur')
         END IF
       END IF
 !------------------------------------------------------------------------------

@@ -181,7 +181,7 @@ CONTAINS
             print*,ddxFromNodaldx(i,1,:), ddbasisddx(i,1,:)
             print*,ddxFromNodaldx(i,2,:), ddbasisddx(i,2,:)
             print*,ddxFromNodaldx(i,3,:), ddbasisddx(i,3,:)
-            ERROR STOP "ddx's don't match"
+            CALL Fatal('TestSolver',"ddx's don't match")
           END IF
         END DO
       END IF
@@ -296,7 +296,7 @@ CONTAINS
      IF( scal < 1.d-10 ) RETURN
      IF( err > scal*eps ) THEN
        PRINT*,err, '>', scal*eps, str
-       ERROR STOP "Test failed."
+       CALL Fatal('TestSolver','Test failed')
      END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE CheckValue

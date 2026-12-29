@@ -216,8 +216,7 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
       CALL MMG2D_mmg2dlib(mmgMesh,mmgSol,ier)
       IF ( ier == MMG5_STRONGFAILURE ) THEN
-        PRINT*,"BAD ENDING OF MMG3DLIB: UNABLE TO SAVE MESH"
-        ERROR STOP MMG5_STRONGFAILURE
+        CALL Fatal('MMG2DSolver','Bad ending of MMG2DLIB: unable to save mesh')
       ELSE IF ( ier == MMG5_LOWFAILURE ) THEN
         PRINT*,"BAD ENDING OF MMG3DLIB"
       ENDIF

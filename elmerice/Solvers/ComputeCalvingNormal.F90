@@ -106,8 +106,7 @@ SUBROUTINE ComputeCalvingNormalSolver( Model, Solver, dt, TransientSimulation )
      Permutation => NormalSolution % Perm
      Nvector = 0.0_dp !wipe out previous
   ELSE
-     PRINT *,'FATAL: Unable to set pointer to the current solution'
-     ERROR STOP
+     CALL Fatal('ComputeCalvingNormal','Unable to set pointer to the current solution')
   END IF
 
 
