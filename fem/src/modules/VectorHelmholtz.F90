@@ -211,7 +211,7 @@ SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
   USE VectorHelmholtzUtils
   USE SingularQuadrature
   USE SingularFeatures, ONLY : SingularFeatureSet_t, SF_Init, SF_Clear, &
-      SF_ReadFeatureFile, SF_RegisterFeatures, &
+      SF_ReadFeatureFile, SF_AutoDetectWedges, SF_RegisterFeatures, &
       SF_ValidateFeatures, SF_EnsureMeshTopology
   USE SingularEdgeBasis, ONLY : SB_UnregisterSolver, &
       SB_ActivateSolver
@@ -234,6 +234,7 @@ SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
   CHARACTER(LEN=1024) :: fname
   TYPE(Mesh_t), POINTER :: Mesh
   TYPE(SingularFeatureSet_t) :: featSet
+  LOGICAL :: autoDetect, hasFeatureFile
 !------------------------------------------------------------------------------
   SolverParams => GetSolverParams()
   Mesh => Solver % Mesh
@@ -316,8 +317,10 @@ SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
     IF (.NOT. (singNu > 0.0_dp .AND. singNu < 1.0_dp)) CALL Fatal( &
         'VectorHelmholtzSolver_Init', &
         'Singularity Exponent must satisfy 0 < nu < 1')
-    fname = ListGetString(SolverParams, 'Singular Features File', Found)
-    IF (.NOT. Found) CALL Fatal( &
+    autoDetect = ListGetLogical(SolverParams, 'Auto Detect Singular Wedges', Found)
+    IF (.NOT. Found) autoDetect = .FALSE.
+    fname = ListGetString(SolverParams, 'Singular Features File', hasFeatureFile)
+    IF (.NOT. hasFeatureFile .AND. .NOT. autoDetect) CALL Fatal( &
         'VectorHelmholtzSolver_Init', &
         'Singular Edge Basis Order given without Singular Features File')
 
@@ -332,9 +335,11 @@ SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
           'Singular edge basis requires all bulk elements to be tetrahedra')
     END DO
     CALL SF_Init(featSet)
-    CALL SF_ReadFeatureFile(fname, singNu, featSet, &
-        'VectorHelmholtzSolver_Init')
-    CALL SF_ValidateFeatures(Solver, featSet, 'VectorHelmholtzSolver_Init')
+    IF (hasFeatureFile) THEN
+      CALL SF_ReadFeatureFile(fname, singNu, featSet, 'VectorHelmholtzSolver_Init')
+      CALL SF_ValidateFeatures(Solver, featSet, 'VectorHelmholtzSolver_Init')
+    END IF
+    IF (autoDetect) CALL SF_AutoDetectWedges(Model, Solver, featSet, 'VectorHelmholtzSolver_Init')
     CALL SF_RegisterFeatures(singOrder, singNu, featSet, &
         solverId=Solver % SolverId, Mesh=Mesh, phiCounts=.TRUE., &
         phiActive=UsePhiMultiplier)
