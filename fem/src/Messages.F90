@@ -381,14 +381,12 @@ CONTAINS
        WRITE( Message, '(A,A,A)') TRIM(Message),': ',TRIM(ErrorMessage)
      END IF
 
-     WRITE( *, '(A)', ADVANCE='YES' ) Message
-
      !Provide a stack trace if no caller info provided
 #ifdef __GFORTRAN__
      IF(.NOT.PRESENT(Caller)) CALL BACKTRACE
 #endif
 
-     ERROR STOP EXIT_ERROR
+     CALL Fatal( 'Assert', TRIM(Message) )
 !-----------------------------------------------------------------------
    END SUBROUTINE Assert
 !-----------------------------------------------------------------------

@@ -189,8 +189,7 @@
 
      ELSE
 
-       PRINT*,'Solver: ERROR: Unknown global coordinate system: ',TRIM(eq),' Aborting'
-       ERROR STOP
+       CALL Fatal('Solver','Unknown global coordinate system: '//TRIM(eq))
 
      END IF
 

@@ -3969,7 +3969,7 @@ SUBROUTINE FaceElementOrientation(Element, ReverseSign, FaceIndex, Nodes)
         PRINT *, 'CONFLICTING SIGN REVERSIONS SUGGESTED'
         PRINT *, ReverseSign(1:4)
         PRINT *, ReverseSign2(1:4)
-        ERROR STOP EXIT_ERROR
+        CALL Fatal('ElemInfo','Conflicting sign reversions suggested')
       END IF
     END IF
 

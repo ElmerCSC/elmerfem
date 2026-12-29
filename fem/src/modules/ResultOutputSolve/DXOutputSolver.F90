@@ -486,7 +486,7 @@
                 WRITE (0, *) 'Sorry! Element type ',                    &
                     Model % Elements(i) % TYPE % ElementCode, &
                     ' not supported! '
-                ERROR STOP
+                CALL Fatal('DXOutputSolver','Element type not supported')
               END SELECT
             END DO
           END SUBROUTINE GetNElem

@@ -542,8 +542,8 @@ CONTAINS
     END IF
 
     IF (iInfo(1)<0) THEN
-      PRINT *, 'Error occurred in umf4sym: ', iInfo(1)
-      ERROR STOP EXIT_ERROR
+      WRITE(Message,'(A,I0)') 'Error occurred in umf4sym: ', iInfo(1)
+      CALL Fatal('DirectSolve',Message)
     END IF
 
     IF ( BigMode ) THEN
@@ -553,8 +553,8 @@ CONTAINS
     END IF
 
     IF (iinfo(1)<0) THEN
-      PRINT*, 'Error occurred in umf4num: ', iinfo(1)
-      ERROR STOP EXIT_ERROR
+      WRITE(Message,'(A,I0)') 'Error occurred in umf4num: ', iinfo(1)
+      CALL Fatal('DirectSolve',Message)
     ENDIF
 
     IF ( BigMode ) THEN
@@ -576,8 +576,8 @@ CONTAINS
   END IF
 
   IF (iinfo(1)<0) THEN
-    PRINT*, 'Error occurred in umf4sol: ', iinfo(1)
-    ERROR STOP EXIT_ERROR
+    WRITE(Message,'(A,I0)') 'Error occurred in umf4sol: ', iinfo(1)
+    CALL Fatal('DirectSolve',Message)
   END IF
 
   FreeFactorize = ListGetLogical( Solver % Values, &
@@ -4735,8 +4735,8 @@ CONTAINS
           values, rows, cols, idum, nrhs, iparm, msglvl, ddum, ddum, ierror, dparm)
 
         IF (ierror /= 0) THEN
-          WRITE(*,*) 'The following ERROR was detected: ', ierror
-          ERROR STOP EXIT_ERROR
+          WRITE(Message,'(A,I0)') 'The following ERROR was detected: ', ierror
+          CALL Fatal('DirectSolve',Message)
         END IF
 
 !..     Factorization.
@@ -4745,8 +4745,8 @@ CONTAINS
          values, rows, cols, idum, nrhs, iparm, msglvl, ddum, ddum, ierror, dparm)
 
         IF (ierror /= 0) THEN
-           WRITE(*,*) 'The following ERROR was detected: ', ierror
-          ERROR STOP EXIT_ERROR
+           WRITE(Message,'(A,I0)') 'The following ERROR was detected: ', ierror
+          CALL Fatal('DirectSolve',Message)
         ENDIF
       END IF
 

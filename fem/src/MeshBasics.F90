@@ -1605,7 +1605,7 @@ CONTAINS
          IF(k>0) THEN
            cPerm(j)=k;
 
-           IF(.NOT.ASSOCIATED(Mesh % ParallelInfo % NeighbourList(k) % Neighbours)) ERROR STOP 'a'
+           IF(.NOT.ASSOCIATED(Mesh % ParallelInfo % NeighbourList(k) % Neighbours)) CALL Fatal('MeshBasics','Neighbour list not associated for existing node')
 
            ! All radiation elements are copied to all partitions, hence their
            ! nodes are shared by all partitions. Keep the first neighbour.
@@ -1640,7 +1640,7 @@ CONTAINS
          Mesh % ParallelInfo % Ginterface(n_Coord) = .TRUE.
          Mesh % ParallelInfo % GlobalDofs(n_Coord) = Recv_Nbr(j)
 
-         IF(ASSOCIATED(Mesh % ParallelInfo % NeighbourList(n_Coord) % Neighbours)) ERROR STOP 'b'
+         IF(ASSOCIATED(Mesh % ParallelInfo % NeighbourList(n_Coord) % Neighbours)) CALL Fatal('MeshBasics','Neighbour list already associated for new node')
 
          ! Shared by all partitions, the sending one first
          ALLOCATE(Mesh % ParallelInfo % NeighbourList(n_Coord) % Neighbours(ParEnv % PEs))
@@ -1714,12 +1714,12 @@ CONTAINS
          DO k=1,SIZE(Neighbours)
            IF(Neighbours(k) == Element % PartIndex) EXIT
          END DO
-         if ( k>SIZE(Neighbours) ) error stop 'fail0'
+         if ( k>SIZE(Neighbours) ) CALL Fatal('MeshBasics','Element owner not found in neighbours')
 
          l = Neighbours(1); Neighbours(1) = Element % PartIndex; Neighbours(k) = l
          if ( Element % PartIndex == parenv % mype) then
-            IF ( .NOT.ASSOCIATED(element % boundaryinfo % left ) ) error stop 'fail1'
-            IF ( neighbours(1) /= parenv % mype ) error stop 'fail2'
+            IF ( .NOT.ASSOCIATED(element % boundaryinfo % left ) ) CALL Fatal('MeshBasics','Left parent not associated for owned boundary element')
+            IF ( neighbours(1) /= parenv % mype ) CALL Fatal('MeshBasics','First neighbour is not this partition for owned boundary element')
          end if
        END DO
      END DO

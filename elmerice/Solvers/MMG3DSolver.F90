@@ -40,8 +40,7 @@ SUBROUTINE OptimizeMesh_MMG3D(Model,Solver,dt,TransientSimulation)
 
   CALL MMG3D_mmg3dlib(mmgMesh,mmgSol,ier)
   IF ( ier == MMG5_STRONGFAILURE ) THEN
-    PRINT*,"BAD ENDING OF MMG3DLIB: UNABLE TO SAVE MESH"
-    ERROR STOP MMG5_STRONGFAILURE
+    CALL Fatal('OptimizeMesh_MMG3D','Bad ending of MMG3DLIB: unable to save mesh')
   ELSE IF ( ier == MMG5_LOWFAILURE ) THEN
     PRINT*,"BAD ENDING OF MMG3DLIB"
   ENDIF

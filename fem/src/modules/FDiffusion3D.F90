@@ -432,8 +432,7 @@ CONTAINS
 !   Numerical integration
 !------------------------------------------------------------------------------
     IF ( Bubbles ) THEN
-       PRINT*,'FourierDiffusion3DSolver: LocalMatrix: Cannot handle bubbles.'
-       ERROR STOP
+       CALL Fatal('FourierDiffusion3DSolver','LocalMatrix: Cannot handle bubbles.')
        IntegStuff = GaussPoints( Element, Element % Type % GaussPoints2 )
        NBasis = 2*n
     ELSE
