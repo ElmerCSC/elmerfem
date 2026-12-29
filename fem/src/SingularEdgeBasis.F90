@@ -37,8 +37,6 @@ MODULE SingularEdgeBasis
 
   INTEGER, PARAMETER :: EDGE_ENDS(2,6) = RESHAPE( &
       [0,1, 0,2, 0,3, 1,2, 1,3, 2,3], [2,6])
-  INTEGER, PARAMETER :: FACE_VERTS(3,4) = RESHAPE( &
-      [0,1,2, 0,1,3, 0,2,3, 1,2,3], [3,4])
   INTEGER, PARAMETER :: ELMER_EDGE_ENDS(2,6) = RESHAPE( &
       [0,1, 1,2, 0,2, 0,3, 1,3, 2,3], [2,6])
   INTEGER, PARAMETER :: ELMER_FACE_VERTS(3,4) = RESHAPE( &
@@ -112,9 +110,6 @@ MODULE SingularEdgeBasis
 
   PUBLIC :: SingularDescriptor_t
   PUBLIC :: SingularTrianglePiece_t
-  PUBLIC :: SingularBasisCount
-  PUBLIC :: EnumerateSingularBasis
-  PUBLIC :: EvaluateStandardBasis
   PUBLIC :: EvaluateSingularBasis
   PUBLIC :: GradedDuffyRule
   PUBLIC :: DuffyTriangleRule
@@ -226,7 +221,7 @@ CONTAINS
 !> Generalized smoothstep and derivative with vanishing derivatives of order
 !> p0-1 and p1-1 at 0 and 1. For p0=p1=2 this is 3t^2 - 2t^3.
 !------------------------------------------------------------------------------
-  PURE FUNCTION BetaStep(t, p0, p1) RESULT(v)
+  PURE RECURSIVE FUNCTION BetaStep(t, p0, p1) RESULT(v)
     REAL(dp), INTENT(IN) :: t
     INTEGER, INTENT(IN) :: p0, p1
     REAL(dp) :: v, c, b, term, tp
@@ -367,7 +362,7 @@ CONTAINS
     REAL(dp), INTENT(IN) :: xi(0:3), gxi(0:3,3)
     REAL(dp), INTENT(OUT) :: val(3), curl(3)
     REAL(dp) :: nu, aa, da(0:3), bval, db(0:3), dphi(0:3), base, wgt, pw
-    REAL(dp) :: wi(3), curlw(3), grada(3), gradb(3), gradab(3), w(3)
+    REAL(dp) :: wi(3), curlw(3), grada(3), gradb(3), w(3)
     INTEGER :: i, j, k, l, nodes(4), q, r
     LOGICAL :: shifted(4)
 
@@ -536,14 +531,14 @@ CONTAINS
     TYPE(SingularDescriptor_t), INTENT(IN) :: desc
     REAL(dp), INTENT(IN) :: nu, xi(0:3), gxi(0:3,3)
     REAL(dp), INTENT(OUT) :: pval, pgrad(3), sval, sgrad(3)
-    REAL(dp) :: val, grad(3), poly, grada(3), gprod(3), tmp
+    REAL(dp) :: val, grad(3), poly, grada(3), gprod(3)
     INTEGER :: q, i
 
     CALL EvalPhi(desc, nu, xi, gxi, val, grad)
     SELECT CASE (desc%family)
     CASE (SB_NODE_GRAD)
       BLOCK
-        REAL(dp) :: aa, da(0:3), dval(0:3)
+        REAL(dp) :: aa, da(0:3)
         INTEGER :: j, k, l, nodes(4)
         LOGICAL :: shifted(4)
         i = desc%i; j = desc%j; k = desc%k; l = desc%l
@@ -601,355 +596,7 @@ CONTAINS
     END DO
   END SUBROUTINE SB_EvaluatePhiBasis
 
-  PURE INTEGER FUNCTION StandardBasisCount(p)
-    INTEGER, INTENT(IN) :: p
-    SELECT CASE (p)
-    CASE (1)
-      StandardBasisCount = 6
-    CASE (2)
-      StandardBasisCount = 20
-    CASE DEFAULT
-      StandardBasisCount = 0
-    END SELECT
-  END FUNCTION StandardBasisCount
-
-  PURE INTEGER FUNCTION SingularBasisCount(orderS)
-    INTEGER, INTENT(IN) :: orderS
-    INTEGER :: s, nodeCount, edgeCount
-    s = orderS
-    IF (s < 1) THEN
-      SingularBasisCount = 0
-      RETURN
-    END IF
-    nodeCount = 3 * s + 3 * s * (s - 1) / 2 + s * (s - 1) * (s - 2) / 6 + &
-        3 * s * (s + 1) / 2 + (s + 1) * s * (s - 1) / 3
-    edgeCount = s * (s + 1) + (s + 1) * s * (s - 1) / 6 + &
-        (s + 2) * (s + 1) * s / 6
-    SingularBasisCount = 4 * nodeCount + 6 * edgeCount
-  END FUNCTION SingularBasisCount
-
-  SUBROUTINE SortIntByRank(n, items, rank, sorted)
-    INTEGER, INTENT(IN) :: n, items(n), rank(0:3)
-    INTEGER, INTENT(OUT) :: sorted(n)
-    INTEGER :: q, r, key
-    sorted = items
-    DO q = 2, n
-      key = sorted(q)
-      r = q - 1
-      DO WHILE (r >= 1)
-        IF (rank(sorted(r)) <= rank(key)) EXIT
-        sorted(r + 1) = sorted(r)
-        r = r - 1
-      END DO
-      sorted(r + 1) = key
-    END DO
-  END SUBROUTINE SortIntByRank
-
-  SUBROUTINE AddDescriptor(desc, n, family, i, j, k, l, a, b, c, d, m)
-    TYPE(SingularDescriptor_t), ALLOCATABLE, INTENT(INOUT) :: desc(:)
-    INTEGER, INTENT(INOUT) :: n
-    INTEGER, INTENT(IN) :: family, i, j, k, l, a, b, c, d, m
-    TYPE(SingularDescriptor_t), ALLOCATABLE :: tmp(:)
-    IF (n >= SIZE(desc)) THEN
-      ALLOCATE(tmp(2 * SIZE(desc)))
-      tmp(1:n) = desc(1:n)
-      CALL MOVE_ALLOC(tmp, desc)
-    END IF
-    n = n + 1
-    desc(n) = SingularDescriptor_t(family, i, j, k, l, a, b, c, d, m)
-  END SUBROUTINE AddDescriptor
-
-  SUBROUTINE AddCompositions3(desc, n, family, i, j, k, l, m, total)
-    TYPE(SingularDescriptor_t), ALLOCATABLE, INTENT(INOUT) :: desc(:)
-    INTEGER, INTENT(INOUT) :: n
-    INTEGER, INTENT(IN) :: family, i, j, k, l, m, total
-    INTEGER :: a, b, c
-    DO a = 1, total - 2
-      DO b = 1, total - a - 1
-        c = total - a - b
-        CALL AddDescriptor(desc, n, family, i, j, k, l, a, b, c, 0, m)
-      END DO
-    END DO
-  END SUBROUTINE AddCompositions3
-
-  SUBROUTINE AddCompositions4(desc, n, family, i, j, k, l, m, total)
-    TYPE(SingularDescriptor_t), ALLOCATABLE, INTENT(INOUT) :: desc(:)
-    INTEGER, INTENT(INOUT) :: n
-    INTEGER, INTENT(IN) :: family, i, j, k, l, m, total
-    INTEGER :: a, b, c, d
-    DO a = 1, total - 3
-      DO b = 1, total - a - 2
-        DO c = 1, total - a - b - 1
-          d = total - a - b - c
-          CALL AddDescriptor(desc, n, family, i, j, k, l, a, b, c, d, m)
-        END DO
-      END DO
-    END DO
-  END SUBROUTINE AddCompositions4
-
-!------------------------------------------------------------------------------
-!> Enumerate the singular descriptors of order s for selected vertices/edges.
-!------------------------------------------------------------------------------
-  SUBROUTINE EnumerateSingularBasis(orderS, singularVertices, singularEdges, &
-      vertexOrder, desc, nDesc, vertexNu, edgeNu)
-    INTEGER, INTENT(IN) :: orderS
-    LOGICAL, INTENT(IN) :: singularVertices(0:3), singularEdges(0:5)
-    INTEGER, INTENT(IN) :: vertexOrder(0:3)
-    TYPE(SingularDescriptor_t), ALLOCATABLE, INTENT(OUT) :: desc(:)
-    INTEGER, INTENT(OUT) :: nDesc
-    REAL(dp), INTENT(IN), OPTIONAL :: vertexNu(0:3), edgeNu(0:5)
-
-    INTEGER :: rank(0:3), s, maxDesc
-    INTEGER :: i, j, k, l, q, r, other, nOthers, others(3), tmp(3)
-    INTEGER :: fj(3), fk(3), fl(3), nf, orderFace(3), qsort, rsort, key
-    INTEGER :: edgeI(6), edgeJ(6), nEdge, ei, ej, rem(2), k0, l0
-    INTEGER :: third(2), opp(2), a, b, c, e
-
-    nDesc = 0
-    ALLOCATE(desc(1))
-    desc(1) = SingularDescriptor_t()
-    IF (orderS < 1) RETURN
-    s = orderS
-    maxDesc = MAX(1, SingularBasisCount(s))
-    DEALLOCATE(desc)
-    ALLOCATE(desc(maxDesc))
-
-    DO q = 0, 3
-      rank(vertexOrder(q)) = q
-    END DO
-
-    ! Node-singular sets.
-    DO i = 0, 3
-      IF (.NOT. singularVertices(i)) CYCLE
-
-      nOthers = 0
-      DO q = 0, 3
-        IF (q /= i) THEN
-          nOthers = nOthers + 1
-          others(nOthers) = q
-        END IF
-      END DO
-      tmp = others
-      CALL SortIntByRank(3, tmp, rank, others)
-
-      ! Gradient edge functions.
-      DO q = 1, 3
-        j = others(q)
-        nOthers = 0
-        DO r = 1, 3
-          IF (others(r) /= j) THEN
-            nOthers = nOthers + 1
-            rem(nOthers) = others(r)
-          END IF
-        END DO
-        k = rem(1); l = rem(2)
-        DO a = 1, s
-          b = s + 1 - a
-          CALL AddDescriptor(desc, nDesc, SB_NODE_GRAD, i, j, k, l, &
-              a, b, 0, 0, s + 1)
-        END DO
-      END DO
-
-      ! Gradient face functions and face list.
-      nf = 0
-      DO q = 1, 4
-        IF (ALL(FACE_VERTS(:, q) /= i)) CYCLE
-        nOthers = 0
-        DO r = 1, 3
-          IF (FACE_VERTS(r, q) /= i) THEN
-            nOthers = nOthers + 1
-            tmp(nOthers) = FACE_VERTS(r, q)
-          END IF
-        END DO
-        CALL SortIntByRank(2, tmp(1:2), rank, rem)
-        j = rem(1); k = rem(2)
-        l = -1
-        DO r = 0, 3
-          IF (ALL(FACE_VERTS(:, q) /= r)) THEN
-            l = r
-            EXIT
-          END IF
-        END DO
-        nf = nf + 1
-        fj(nf) = j; fk(nf) = k; fl(nf) = l
-        DO a = 1, s
-          DO b = 1, s + 1 - a - 1
-            c = s + 1 - a - b
-            IF (c < 1) CYCLE
-            CALL AddDescriptor(desc, nDesc, SB_NODE_GRAD, i, j, k, l, &
-                a, b, c, 0, s + 1)
-          END DO
-        END DO
-      END DO
-
-      ! Gradient volume functions.
-      j = others(1)
-      nOthers = 0
-      DO r = 1, 3
-        IF (others(r) /= j) THEN
-          nOthers = nOthers + 1
-          rem(nOthers) = others(r)
-        END IF
-      END DO
-      k = rem(1); l = rem(2)
-      IF (s >= 3) THEN
-        CALL AddCompositions4(desc, nDesc, SB_NODE_GRAD, i, j, k, l, &
-            s + 1, s + 1)
-      END IF
-
-      ! Rotational face functions.
-      DO q = 1, nf
-        j = fj(q); k = fk(q); l = fl(q)
-        CALL AddCompositions3(desc, nDesc, SB_NODE_ROT, i, j, k, l, &
-            s + 2, s + 2)
-      END DO
-
-      ! Rotational volume functions: two lowest-ranked faces at each point.
-      orderFace = [1, 2, 3]
-      DO q = 2, MIN(3, nf)
-        key = orderFace(q)
-        rsort = q - 1
-        DO WHILE (rsort >= 1)
-          qsort = orderFace(rsort)
-          IF (rank(fj(qsort)) < rank(fj(key))) EXIT
-          IF (rank(fj(qsort)) == rank(fj(key))) THEN
-            IF (rank(fk(qsort)) < rank(fk(key))) EXIT
-            IF (rank(fk(qsort)) == rank(fk(key)) .AND. &
-                rank(fl(qsort)) <= rank(fl(key))) EXIT
-          END IF
-          orderFace(rsort + 1) = orderFace(rsort)
-          rsort = rsort - 1
-        END DO
-        orderFace(rsort + 1) = key
-      END DO
-      DO q = 1, MIN(2, nf)
-        r = orderFace(q)
-        j = fj(r); k = fk(r); l = fl(r)
-        CALL AddCompositions4(desc, nDesc, SB_NODE_ROT, i, j, k, l, &
-            s + 2, s + 2)
-      END DO
-    END DO
-
-    ! Edge-singular sets.
-    nEdge = 0
-    DO q = 0, 5
-      IF (.NOT. singularEdges(q)) CYCLE
-      i = EDGE_ENDS(1, q + 1); j = EDGE_ENDS(2, q + 1)
-      IF (rank(i) > rank(j)) THEN
-        k = i; i = j; j = k
-      END IF
-      ! Insertion sort by (rank(i), rank(j)).
-      r = nEdge
-      DO WHILE (r >= 1)
-        IF (rank(edgeI(r)) < rank(i)) EXIT
-        IF (rank(edgeI(r)) == rank(i) .AND. rank(edgeJ(r)) <= rank(j)) EXIT
-        edgeI(r + 1) = edgeI(r); edgeJ(r + 1) = edgeJ(r)
-        r = r - 1
-      END DO
-      edgeI(r + 1) = i; edgeJ(r + 1) = j
-      nEdge = nEdge + 1
-    END DO
-
-    DO q = 1, nEdge
-      i = edgeI(q); j = edgeJ(q)
-      nOthers = 0
-      DO r = 0, 3
-        IF (r /= i .AND. r /= j) THEN
-          nOthers = nOthers + 1
-          tmp(nOthers) = r
-        END IF
-      END DO
-      CALL SortIntByRank(2, tmp(1:2), rank, rem)
-      k0 = rem(1); l0 = rem(2)
-      third = [k0, l0]
-      opp = [l0, k0]
-      DO r = 1, 2
-        CALL AddCompositions3(desc, nDesc, SB_EDGE_GRAD, i, j, &
-            third(r), opp(r), s + 2, s + 2)
-      END DO
-      IF (s >= 2) THEN
-        CALL AddCompositions4(desc, nDesc, SB_EDGE_GRAD, i, j, k0, l0, &
-            s + 2, s + 2)
-      END IF
-      CALL AddCompositions4(desc, nDesc, SB_EDGE_ROT, i, j, k0, l0, &
-          s + 3, s + 3)
-    END DO
-
-    DO q = 1, nDesc
-      SELECT CASE (desc(q) % family)
-      CASE (SB_NODE_GRAD, SB_NODE_ROT)
-        IF (PRESENT(vertexNu)) THEN
-          desc(q) % nu = vertexNu(desc(q) % i)
-        ELSE
-          desc(q) % nu = SB_Nu
-        END IF
-      CASE (SB_EDGE_GRAD, SB_EDGE_ROT)
-        IF (PRESENT(edgeNu)) THEN
-          e = -1
-          DO r = 0, 5
-            IF ((EDGE_ENDS(1, r + 1) == desc(q) % i .AND. &
-                EDGE_ENDS(2, r + 1) == desc(q) % j) .OR. &
-                (EDGE_ENDS(1, r + 1) == desc(q) % j .AND. &
-                EDGE_ENDS(2, r + 1) == desc(q) % i)) THEN
-              e = r
-              EXIT
-            END IF
-          END DO
-          IF (e < 0) CALL SB_Error('edge descriptor does not match any local edge')
-          desc(q) % nu = edgeNu(e)
-        ELSE
-          desc(q) % nu = SB_Nu
-        END IF
-      END SELECT
-    END DO
-  END SUBROUTINE EnumerateSingularBasis
-
-!------------------------------------------------------------------------------
-!> Evaluate standard Nedi/elec first-family basis of order p=1 or p=2.
-!------------------------------------------------------------------------------
-  SUBROUTINE EvaluateStandardBasis(p, xi, gxi, vals, curls)
-    INTEGER, INTENT(IN) :: p
-    REAL(dp), INTENT(IN) :: xi(0:3), gxi(0:3,3)
-    REAL(dp), INTENT(OUT) :: vals(:,:), curls(:,:)
-    INTEGER, PARAMETER :: EDGE_SPEC(2,12) = RESHAPE( &
-        [0,0, 0,1, 1,0, 1,2, 2,0, 2,3, 3,1, 3,2, 4,1, 4,3, 5,2, 5,3], [2,12])
-    INTEGER, PARAMETER :: INT_SPEC(2,8) = RESHAPE( &
-        [0,2, 3,0, 0,3, 4,0, 1,3, 5,0, 3,3, 5,1], [2,8])
-    REAL(dp) :: wi(3,6), curlw(3,6), sc, tmp(3)
-    INTEGER :: q, e, node, a, b, k
-
-    vals(:, 1:MIN(SIZE(vals,2), 20)) = 0.0_dp
-    curls(:, 1:MIN(SIZE(curls,2), 20)) = 0.0_dp
-    DO e = 1, 6
-      a = EDGE_ENDS(1, e); b = EDGE_ENDS(2, e)
-      wi(:, e) = xi(b) * gxi(a,:) - xi(a) * gxi(b,:)
-      curlw(:, e) = 2.0_dp * CrossProd(gxi(b,:), gxi(a,:))
-    END DO
-    IF (p == 1) THEN
-      DO e = 1, 6
-        vals(:, e) = wi(:, e)
-        curls(:, e) = curlw(:, e)
-      END DO
-      RETURN
-    END IF
-    DO q = 1, 12
-      e = EDGE_SPEC(1, q) + 1
-      node = EDGE_SPEC(2, q)
-      sc = 3.0_dp * xi(node) - 1.0_dp
-      vals(:, q) = sc * wi(:, e)
-      curls(:, q) = sc * curlw(:, e) + &
-          3.0_dp * CrossProd(gxi(node,:), wi(:, e))
-    END DO
-    DO q = 1, 8
-      e = INT_SPEC(1, q) + 1
-      node = INT_SPEC(2, q)
-      sc = 4.5_dp * xi(node)
-      vals(:, 12 + q) = sc * wi(:, e)
-      curls(:, 12 + q) = 4.5_dp * (xi(node) * curlw(:, e) + &
-          CrossProd(gxi(node,:), wi(:, e)))
-    END DO
-  END SUBROUTINE EvaluateStandardBasis
-
+!> Evaluate the active descriptors and their curls in physical coordinates.
   SUBROUTINE EvaluateSingularBasis(desc, nDesc, nu, xi, gxi, vals, curls)
     TYPE(SingularDescriptor_t), INTENT(IN) :: desc(:)
     INTEGER, INTENT(IN) :: nDesc
@@ -1707,38 +1354,15 @@ CONTAINS
     REAL(dp), INTENT(IN), OPTIONAL :: vertNu(:), edgeNu(:)
     LOGICAL, INTENT(IN), OPTIONAL :: PhiOnly
     INTEGER :: idx
-    LOGICAL :: po
-    REAL(dp) :: zNu(MAX(1,nVert))
-    REAL(dp) :: zENu(MAX(1,nEdge))
 
-    po = .FALSE.
-    IF (PRESENT(PhiOnly)) po = PhiOnly
-    zNu = nu; zENu = nu
-    IF (PRESENT(vertNu)) THEN
-      IF (nVert > 0) zNu(1:nVert) = vertNu(1:nVert)
-    END IF
-    IF (PRESENT(edgeNu)) THEN
-      IF (nEdge > 0) zENu(1:nEdge) = edgeNu(1:nEdge)
-    END IF
     IF (ASSOCIATED(SB_QuadCleanup)) CALL SB_QuadCleanup()
     SB_OrthLocked = .FALSE.
     idx = SB_FindSolverConfig(0)
     IF (idx == 0) THEN
       idx = SB_NewConfigSlot(0)
     END IF
-    IF (PRESENT(vertNu) .AND. PRESENT(edgeNu)) THEN
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, vertNu, edgeNu, .FALSE., .FALSE., .FALSE., po)
-    ELSE IF (PRESENT(vertNu)) THEN
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, vertNu, zENu, .FALSE., .FALSE., .FALSE., po)
-    ELSE IF (PRESENT(edgeNu)) THEN
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, zNu, edgeNu, .FALSE., .FALSE., .FALSE., po)
-    ELSE
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, zNu, zENu, .FALSE., .FALSE., .FALSE., po)
-    END IF
+    CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
+        nEdge, edgeA, edgeB, vertNu, edgeNu, .FALSE., .FALSE., .FALSE., PhiOnly)
     CALL SB_LoadConfig(idx, NULL())
   END SUBROUTINE SB_SetFeatures
 
@@ -1768,22 +1392,13 @@ CONTAINS
     INTEGER, INTENT(IN) :: vertIds(:), edgeA(:), edgeB(:)
     REAL(dp), INTENT(IN), OPTIONAL :: vertNu(:), edgeNu(:)
     LOGICAL, INTENT(IN), OPTIONAL :: phiCounts, phiActive, orth, phiOnly
-    LOGICAL :: pc, pa, or, po
+    LOGICAL :: pc, pa, or
     INTEGER :: idx
-    REAL(dp) :: zNu(MAX(1,nVert)), zENu(MAX(1,nEdge))
 
-    pc = .FALSE.; pa = .FALSE.; or = .FALSE.; po = .FALSE.
+    pc = .FALSE.; pa = .FALSE.; or = .FALSE.
     IF (PRESENT(phiCounts)) pc = phiCounts
     IF (PRESENT(phiActive)) pa = phiActive
     IF (PRESENT(orth)) or = orth
-    IF (PRESENT(phiOnly)) po = phiOnly
-    zNu = nu; zENu = nu
-    IF (PRESENT(vertNu)) THEN
-      IF (nVert > 0) zNu(1:nVert) = vertNu(1:nVert)
-    END IF
-    IF (PRESENT(edgeNu)) THEN
-      IF (nEdge > 0) zENu(1:nEdge) = edgeNu(1:nEdge)
-    END IF
     idx = SB_FindSolverConfig(solverId)
     IF (idx == 0) THEN
       idx = SB_NewConfigSlot(solverId)
@@ -1792,19 +1407,8 @@ CONTAINS
       IF (ALLOCATED(SB_Configs(idx) % phiLinks)) &
           DEALLOCATE(SB_Configs(idx) % phiLinks)
     END IF
-    IF (PRESENT(vertNu) .AND. PRESENT(edgeNu)) THEN
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, vertNu, edgeNu, pc, pa, or, po)
-    ELSE IF (PRESENT(vertNu)) THEN
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, vertNu, zENu, pc, pa, or, po)
-    ELSE IF (PRESENT(edgeNu)) THEN
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, zNu, edgeNu, pc, pa, or, po)
-    ELSE
-      CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-          nEdge, edgeA, edgeB, zNu, zENu, pc, pa, or, po)
-    END IF
+    CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
+        nEdge, edgeA, edgeB, vertNu, edgeNu, pc, pa, or, phiOnly)
     CALL SB_LoadConfig(idx, Mesh)
   END SUBROUTINE SB_RegisterSolver
 
@@ -1985,7 +1589,7 @@ CONTAINS
 
   PURE LOGICAL FUNCTION SB_IsPhiOnlyFor(solverId)
     INTEGER, INTENT(IN) :: solverId
-    INTEGER :: q, r
+    INTEGER :: r
     SB_IsPhiOnlyFor = .FALSE.
     IF (SB_ActiveConfig <= 0) RETURN
     IF (.NOT. SB_Configs(SB_ActiveConfig) % phiCounts) RETURN
@@ -2205,7 +1809,7 @@ CONTAINS
     INTEGER, INTENT(IN) :: globalIds(0:3)
     INTEGER, INTENT(OUT) :: edgeCount(0:5), faceCount(0:3), bubbleCount
     LOGICAL :: vMask(0:3), eMask(0:5)
-    INTEGER :: q, r, u, v, w, s, nf, fVerts(3)
+    INTEGER :: q, r, u, v, s, nf, fVerts(3)
     CALL SB_ElementMasksElmer(globalIds, vMask, eMask)
     s = SB_Order
     DO q = 0, 5
@@ -2314,9 +1918,9 @@ CONTAINS
     INTEGER :: rank(0:3), s, totalCount, q, r, e, f, u, v, w, i, j, k, l
     INTEGER :: ec(0:5), fc(0:3), bc
     LOGICAL :: vMask(0:3), eMask(0:5)
-    INTEGER :: fv(3), tmp(3), fList(3,4), nfList, nfJ(3), nfK(3), nfL(3)
-    INTEGER :: orderFace(3), faceCountI, t1, t2
-    INTEGER :: k0, l0, third, opp, rem(3), nrem
+    INTEGER :: fv(3), tmp(3), nfList, nfJ(3), nfK(3), nfL(3)
+    INTEGER :: orderFace(3), t1, t2
+    INTEGER :: k0, l0, third, rem(3), nrem
 
     CALL SB_EntityCountsElmer(globalIds, ec, fc, bc)
     totalCount = SUM(ec) + SUM(fc) + bc
@@ -3344,7 +2948,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     REAL(dp), ALLOCATABLE :: Br(:,:), Ur(:,:), Rr(:,:), Qrr(:,:)
     REAL(dp), ALLOCATABLE :: Cfull(:,:), Ct(:,:), X(:,:)
     REAL(dp) :: gxi(0:3, 3), vals(3), curls(3), sw, beta
-    INTEGER :: nDesc, nGrad, nPts, m, D, ng, nr, ip, j, pass, a, nV, nE
+    INTEGER :: nDesc, nGrad, nPts, m, D, ng, nr, ip, j, pass, nV, nE
 
     CALL SB_BuildOrthTemplate(btype, orderS, desc, nDesc, nGrad)
     m = nDesc
@@ -4254,7 +3858,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     INTEGER :: tA, xA, yA, tB, xB, yB
     REAL(dp) :: pA, pB
     REAL(dp), ALLOCATABLE :: xi1(:,:), w1(:), xi2(:,:), w2(:), xi3(:,:), w3(:)
-    INTEGER :: n1, n2, n3, idx, ir, is, it, cc, nr, i, j, k, l, common, row
+    INTEGER :: n1, n2, n3, idx, ir, is, it, cc, nr, i, j, k, l, common
     REAL(dp) :: alpha, beta, rv, sv, uv, tv, xv, tmp
     INTEGER :: a1, a2, c1, c2
     REAL(dp) :: V(0:3, 0:3), e(0:3, 0:3)
@@ -4625,7 +4229,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
 !------------------------------------------------------------------------------
 !> Build the quadrature rule for one pair of feature classes on a triangular
 !> face. Classes are the polynomial class, vertex classes and edge classes as
-!> in the tetrahedral SR_ClassPairRule; pwr values follow the tetrahedral
+!> in the tetrahedral SB_ClassPairRule; pwr values follow the tetrahedral
 !> convention (singular exponent minus two).
 !------------------------------------------------------------------------------
   SUBROUTINE SB_FaceClassPairRule(ftypeA, aA, bA, pwrA, ftypeB, aB, bB, pwrB, &
@@ -4637,9 +4241,9 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
 
     INTEGER :: tA, xA, yA, tB, xB, yB, tmp, i, j, k, other, shared, o1, o2
     REAL(dp) :: pA, pB, alpha, beta, gamma, alphaR, rv, sv, power
-    REAL(dp), ALLOCATABLE :: lam1(:,:), w1(:), lam2(:,:), w2(:)
+    REAL(dp), ALLOCATABLE :: lam1(:,:), w1(:)
     REAL(dp), ALLOCATABLE :: r(:), wr(:), s(:), ws(:)
-    INTEGER :: n1, n2, nr, idx, ir, is
+    INTEGER :: n1, nr, idx, ir, is
 
     tA = ftypeA; xA = aA; yA = bA; pA = pwrA
     tB = ftypeB; xB = aB; yB = bB; pB = pwrB
@@ -4824,7 +4428,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
     REAL(dp) :: grada(3)
     REAL(dp) :: W(3), cW(3), gradAC(3), gradC(3), gradD(3), grad_r(3)
     REAL(dp) :: wtmp(3), wp(3), ws(3), tmp(3)
-    INTEGER :: i, j, k, l, nodes(4), q, r
+    INTEGER :: i, j, k, l, nodes(4), r
     LOGICAL :: shifted(4)
 
     IF (desc%nu > 0.0_dp) THEN

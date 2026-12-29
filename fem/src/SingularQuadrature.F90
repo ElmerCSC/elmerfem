@@ -453,14 +453,14 @@
      TYPE(FeatureFaceEntry_t), POINTER, INTENT(INOUT) :: entry
 
      LOGICAL :: vMask(0:2), eMask(0:2)
-     REAL(KIND=dp) :: vNu(0:2), eNu(0:2), classNu(0:7), wtTemp
+     REAL(KIND=dp) :: vNu(0:2), eNu(0:2), classNu(0:7)
      INTEGER :: classType(0:7), classA(0:7), classB(0:7)
      INTEGER(int64) :: classBit(0:7), maskPass(3)
      REAL(KIND=dp) :: signPass(3), forcePass(3)
      INTEGER :: nClass, nRule, iClass, jClass, e, a, b, q, nPart, nTot
-     INTEGER :: nPass, ip, iPt, idx, nPtsTmp
+     INTEGER :: nPass, ip, iPt, idx
      REAL(KIND=dp), ALLOCATABLE :: lam(:,:), wt(:)
-     REAL(KIND=dp) :: uu, vv, ss, pA, pB, aa
+     REAL(KIND=dp) :: uu, vv, ss, pA, pB
      CHARACTER(LEN=256) :: msg
 
      CALL SB_GetFaceFeatures(globalIds, vMask, vNu, eMask, eNu)

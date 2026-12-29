@@ -305,7 +305,7 @@ CONTAINS
           gxiP, seen))
       IF (.NOT. (seen(SB_ORTH_EDGE_NODE) .AND. seen(SB_ORTH_FACE_NODE) .AND. &
           seen(SB_ORTH_FACE_EDGE))) maxErr = MAX(maxErr, 1.0_dp)
-      err = CheckApplyBlocks(gids4, desc, nDesc, orderS, nu, gxiP)
+      err = CheckApplyBlocks(desc, nDesc, orderS, nu, gxiP)
       maxErr = MAX(maxErr, err)
       DEALLOCATE(desc)
     END DO
@@ -345,7 +345,7 @@ CONTAINS
       maxErr = MAX(maxErr, CheckBlocks(gids4, desc, nDesc, orderS, nu, &
           gxiP, seen))
       IF (.NOT. ALL(seen)) maxErr = MAX(maxErr, 1.0_dp)
-      err = CheckApplyBlocks(gids4, desc, nDesc, orderS, nu, gxiP)
+      err = CheckApplyBlocks(desc, nDesc, orderS, nu, gxiP)
       maxErr = MAX(maxErr, err)
       DEALLOCATE(desc)
     END DO
@@ -396,9 +396,9 @@ CONTAINS
     CheckBlocks = maxErr
   END FUNCTION CheckBlocks
 
-  REAL(KIND=dp) FUNCTION CheckApplyBlocks(gids4, desc, nDesc, orderS, nu, &
+  REAL(KIND=dp) FUNCTION CheckApplyBlocks(desc, nDesc, orderS, nu, &
       gxiP)
-    INTEGER, INTENT(IN) :: gids4(0:3), nDesc, orderS
+    INTEGER, INTENT(IN) :: nDesc, orderS
     TYPE(SingularDescriptor_t), INTENT(IN) :: desc(nDesc)
     REAL(KIND=dp), INTENT(IN) :: nu, gxiP(0:3,3)
     INTEGER :: pos, bt, m, mOut, i, q
@@ -675,7 +675,6 @@ CONTAINS
       REAL(KIND=dp) :: gradV(3,1)
       TYPE(SingularDescriptor_t) :: desc(1)
       TYPE(GaussIntegrationPoints_t) :: IP
-      LOGICAL :: hasRule
       nu = 2.0_dp / 3.0_dp
       gids4 = [101, 102, 103, 104]
       vertIds(1) = 0
