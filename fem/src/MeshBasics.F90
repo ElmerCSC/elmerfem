@@ -1603,7 +1603,8 @@ CONTAINS
          IF(k>0) THEN
            cPerm(j)=k;
 
-           IF(.NOT.ASSOCIATED(Mesh % ParallelInfo % NeighbourList(k) % Neighbours)) CALL Fatal('MeshBasics','Neighbour list not associated for existing node')
+           IF(.NOT.ASSOCIATED(Mesh % ParallelInfo % NeighbourList(k) % Neighbours)) &
+               CALL Fatal('MeshBasics','Neighbour list not associated for existing node')
 
            ! All radiation elements are copied to all partitions, hence their
            ! nodes are shared by all partitions. Keep the first neighbour.
@@ -1638,7 +1639,8 @@ CONTAINS
          Mesh % ParallelInfo % Ginterface(n_Coord) = .TRUE.
          Mesh % ParallelInfo % GlobalDofs(n_Coord) = Recv_Nbr(j)
 
-         IF(ASSOCIATED(Mesh % ParallelInfo % NeighbourList(n_Coord) % Neighbours)) CALL Fatal('MeshBasics','Neighbour list already associated for new node')
+         IF(ASSOCIATED(Mesh % ParallelInfo % NeighbourList(n_Coord) % Neighbours)) &
+             CALL Fatal('MeshBasics','Neighbour list already associated for new node')
 
          ! Shared by all partitions, the sending one first
          ALLOCATE(Mesh % ParallelInfo % NeighbourList(n_Coord) % Neighbours(ParEnv % PEs))
@@ -1716,8 +1718,10 @@ CONTAINS
 
          l = Neighbours(1); Neighbours(1) = Element % PartIndex; Neighbours(k) = l
          if ( Element % PartIndex == parenv % mype) then
-            IF ( .NOT.ASSOCIATED(element % boundaryinfo % left ) ) CALL Fatal('MeshBasics','Left parent not associated for owned boundary element')
-            IF ( neighbours(1) /= parenv % mype ) CALL Fatal('MeshBasics','First neighbour is not this partition for owned boundary element')
+            IF ( .NOT.ASSOCIATED(element % boundaryinfo % left ) ) &
+                CALL Fatal('MeshBasics','Left parent not associated for owned boundary element')
+            IF ( neighbours(1) /= parenv % mype ) &
+                CALL Fatal('MeshBasics','First neighbour is not this partition for owned boundary element')
          end if
        END DO
      END DO
