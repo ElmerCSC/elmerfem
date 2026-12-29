@@ -108,6 +108,21 @@
          'too many OpenMP threads for the quadrature cache')
    END FUNCTION QuadCacheIndex
 
+!> Isolate mixed terms with Q(a+b) - Q(a) - Q(b).
+   PURE SUBROUTINE ClassPairPasses(a, b, count, masks, signs, forceScale)
+     INTEGER(int64), INTENT(IN) :: a, b
+     INTEGER, INTENT(OUT) :: count
+     INTEGER(int64), INTENT(OUT) :: masks(3)
+     REAL(dp), INTENT(OUT) :: signs(3), forceScale(3)
+
+     count = MERGE(1, 3, a == b)
+     masks = [IOR(a,b), a, b]
+     signs = [1.0_dp, -1.0_dp, -1.0_dp]
+     forceScale = 0.0_dp
+     ! The polynomial class comes first. Its mixed pass counts each singular load once.
+     IF (a == SB_PolyClassBit()) forceScale(count) = signs(count)
+   END SUBROUTINE ClassPairPasses
+
 !------------------------------------------------------------------------------
 !> Build the component-class composite quadrature for one singular tetrahedron
 !> into a cache entry. Each point carries the class bit mask selecting the
@@ -210,22 +225,7 @@
          IF (SIZE(wt) /= nPart) CALL Fatal('SingularQuadrature', &
              'class pair quadrature point count mismatch')
 
-         IF (iClass == jClass) THEN
-           nPass = 1
-           maskPass(1) = classBit(iClass)
-           signPass(1) = 1.0_dp
-           forcePass(1) = 0.0_dp
-           IF (iClass == 0) forcePass(1) = 1.0_dp
-         ELSE
-           nPass = 3
-           maskPass(1) = IOR(classBit(iClass), classBit(jClass))
-           signPass(1) = 1.0_dp; forcePass(1) = 0.0_dp
-           maskPass(2) = classBit(iClass)
-           signPass(2) = -1.0_dp; forcePass(2) = 0.0_dp
-           maskPass(3) = classBit(jClass)
-           signPass(3) = -1.0_dp; forcePass(3) = 0.0_dp
-           IF (iClass == 0) forcePass(3) = -1.0_dp
-         END IF
+         CALL ClassPairPasses(classBit(iClass), classBit(jClass), nPass, maskPass, signPass, forcePass)
 
          DO ip = 1, nPass
            DO iPt = 1, nPart
@@ -537,22 +537,7 @@
          IF (SIZE(wt) /= nPart) CALL Fatal('SingularQuadrature', &
              'face class pair quadrature point count mismatch')
 
-         IF (iClass == jClass) THEN
-           nPass = 1
-           maskPass(1) = classBit(iClass)
-           signPass(1) = 1.0_dp
-           forcePass(1) = 0.0_dp
-           IF (iClass == 0) forcePass(1) = 1.0_dp
-         ELSE
-           nPass = 3
-           maskPass(1) = IOR(classBit(iClass), classBit(jClass))
-           signPass(1) = 1.0_dp; forcePass(1) = 0.0_dp
-           maskPass(2) = classBit(iClass)
-           signPass(2) = -1.0_dp; forcePass(2) = 0.0_dp
-           maskPass(3) = classBit(jClass)
-           signPass(3) = -1.0_dp; forcePass(3) = 0.0_dp
-           IF (iClass == 0) forcePass(3) = -1.0_dp
-         END IF
+         CALL ClassPairPasses(classBit(iClass), classBit(jClass), nPass, maskPass, signPass, forcePass)
 
          DO ip = 1, nPass
            DO iPt = 1, nPart
