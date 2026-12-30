@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Elmer forum
+    url: https://www.elmerfem.org/forum/
+    about: Free form discussion on using Elmer and setting up models etc.

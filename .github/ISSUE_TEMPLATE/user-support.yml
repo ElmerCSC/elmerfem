@@ -1,0 +1,53 @@
+name: User support question
+description: Ask how to set up or run a model with Elmer
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Many questions are already answered on the [Elmer discussion forum](https://www.elmerfem.org/forum/),
+        in the [manuals](https://github.com/ElmerCSC/elmerfem-manuals) and in the tests under `fem/tests`.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to model
+      description: The physics, geometry and quantities of interest
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What is unclear, and what you have tried so far
+    validations:
+      required: true
+  - type: textarea
+    id: case
+    attributes:
+      label: Case files
+      description: |
+        The .sif file and the mesh or the input that generates it. Attach files by dragging them here
+        (zip several files).
+  - type: textarea
+    id: log
+    attributes:
+      label: Output
+      description: The relevant part of the solver output or error message
+      render: text
+  - type: input
+    id: solvers
+    attributes:
+      label: Solvers used
+      placeholder: "e.g. HeatSolver, StatCurrentSolver, WhitneyAVSolver"
+  - type: input
+    id: version
+    attributes:
+      label: Elmer version
+      description: The version line printed by ElmerSolver, or the git commit and branch you built
+      placeholder: "e.g. 26.1 (Rev: 5fd224426) or devel 5fd224426"
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and how Elmer was installed
+      placeholder: "e.g. Windows 11, installer; Ubuntu 24.04, PPA; built from source"

@@ -105,6 +105,17 @@ Check that these are available:
    library changes in the ElmerSolver Manual, every new keyword in either.
 5. Before a pull request, run the relevant tests. If unsure which, run `ctest -LE slow`.
 
+## Work coordination
+Ongoing work is tracked as `wip` issues on https://github.com/orgs/ElmerCSC/projects/5.
+- Before starting a topic, search open `wip` issues for the files you will touch
+  (`gh issue list -l wip --search "<file>"`) and tell the user about overlaps.
+- When starting, open a topic issue and put "Closes #n" in the PR. People use the "Work topic" form; `gh` ignores
+  forms, so set the label, the form's headings and the project yourself:
+  `gh issue create --label wip --assignee @me --title "[WIP] <topic>" --body "<body>"`, with the body sections
+  `### Summary`, `### Area`, `### Files affected`, `### Branch` and `### Rough schedule`, then
+  `gh project item-add 5 --owner ElmerCSC --url <issue URL>`.
+- When the files change, update the issue's "Files affected" section.
+
 ## When a test fails
 Investigate before reporting.
 - Re-run the test on an unmodified `devel` to separate a regression from a pre-existing failure.

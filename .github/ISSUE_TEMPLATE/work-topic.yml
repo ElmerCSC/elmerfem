@@ -1,0 +1,47 @@
+name: Work topic
+description: Tell others what you are working on, so that overlaps are seen early
+title: "[WIP] "
+labels: ["wip"]
+projects: ["ElmerCSC/5"]
+body:
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: One line, what and why
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Library (fem/src)
+        - Solver modules
+        - MPI/OpenMP
+        - ElmerIce
+        - ElmerGrid
+        - ElmerGUI
+        - Tests
+        - Build/CI
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Files affected
+      description: e.g. MeshUtils.F90, HeatSolve.F90
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: branch
+    attributes:
+      label: Branch
+  - type: textarea
+    id: schedule
+    attributes:
+      label: Rough schedule
+      description: When and how long do you plan to work with the topic

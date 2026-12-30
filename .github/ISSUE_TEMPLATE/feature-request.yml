@@ -1,0 +1,49 @@
+name: Feature request
+description: Propose a new capability or an improvement to an existing one
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Need
+      description: The problem you want to solve and why the current features do not cover it
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: |
+        How it could work: equations or method, new or changed keywords and .sif syntax, references.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Library (fem/src)
+        - Solver modules
+        - MPI/OpenMP
+        - ElmerIce
+        - ElmerGrid
+        - ElmerGUI
+        - Tests
+        - Build/CI
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you use now, or other approaches you considered
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - I would like to implement this
+        - I can help with testing or a test case
+        - I am asking someone else to implement this
