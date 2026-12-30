@@ -1,0 +1,76 @@
+Check Keywords "Warn"
+Header
+  Mesh DB "." "tinycube"
+End
+Simulation
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Max Output Level = 6
+End
+Constants
+  Permittivity of Vacuum = 1.0
+  Permeability of Vacuum = 1.0
+End
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+Include vacuum.inc
+Equation 1
+  Active Solvers(4) = 1 2 3 4
+  Angular Frequency = Real 1.0
+End
+Solver 1
+  Equation = "VectorHelmholtz1"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Variable = "E1[E1 re:1 E1 im:1]"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = Logical True
+  Quadratic Approximation = Logical True
+  Include iterative.inc
+  Singular Edge Basis Order = 1
+  Singularity Exponent = Real 0.6666666666666666
+  Singular Features File = "vertex.dat"
+End
+Solver 2
+  Equation = "VectorHelmholtz2"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Variable = "E2[E2 re:1 E2 im:1]"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = Logical True
+  Quadratic Approximation = Logical True
+  Include iterative.inc
+  Singular Edge Basis Order = 2
+  Singularity Exponent = Real 0.5
+  Singular Features File = "edge.dat"
+End
+
+Solver 3
+  Equation = "Field check E1"
+  Procedure = "CheckField" "CheckFieldNorm"
+  Variable = "-nooutput -global field_norm_E1"
+  No Matrix = Logical True
+  Potential Variable = "E1"
+End
+Solver 4
+  Equation = "Field check E2"
+  Procedure = "CheckField" "CheckFieldNorm"
+  Variable = "-nooutput -global field_norm_E2"
+  No Matrix = Logical True
+  Potential Variable = "E2"
+End
+Solver 3 :: Reference Norm = 4.97054832E-03
+Solver 3 :: Reference Norm Tolerance = 1.0E-4
+Solver 4 :: Reference Norm = 7.64425618E-03
+Solver 4 :: Reference Norm Tolerance = 1.0E-4
+
+Boundary Condition 1
+  Name = "PEC"
+  Target Boundaries(6) = 1 2 3 4 5 6
+  E1 re {e} = Real 0.0
+  E1 im {e} = Real 0.0
+  E2 re {e} = Real 0.0
+  E2 im {e} = Real 0.0
+End

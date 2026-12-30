@@ -1,0 +1,44 @@
+Check Keywords "Warn"
+Header
+  Mesh DB "." "tinycube"
+End
+Simulation
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Max Output Level = 6
+End
+Constants
+  Permittivity of Vacuum = 1.0
+  Permeability of Vacuum = 1.0
+End
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+Include @medium@.inc
+Equation 1
+  Active Solvers(2) = 1 2
+  Angular Frequency = Real @omega@
+End
+Solver 1
+  Equation = "VectorHelmholtz"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = True
+  Quadratic Approximation = True
+  Include @method@.inc
+  Singular Edge Basis Order = 1
+  Singular Features File = "@features@.dat"
+@quadrature@End
+Solver 2
+  Equation = "Field check E"
+  Procedure = "CheckField" "@check@"
+  Variable = "-nooutput -global field_norm_E"
+  No Matrix = Logical True
+  Potential Variable = "E"
+End
+Include robin.inc
+Solver @reference@ :: Reference Norm = @norm@
+Solver @reference@ :: Reference Norm Tolerance = @tolerance@
