@@ -3541,6 +3541,7 @@ CONTAINS
 !------------------------------------------------------------------------------
   SUBROUTINE NodalTorque(T, TorqueGroups)
 !------------------------------------------------------------------------------
+   USE MeshBasics, ONLY : CommunicateParallelSystemTag
    IMPLICIT NONE
    INTEGER, ALLOCATABLE, INTENT(OUT) :: TorqueGroups(:)
    REAL(KIND=dp), ALLOCATABLE, INTENT(OUT) :: T(:)
@@ -3556,11 +3557,12 @@ CONTAINS
    INTEGER, POINTER :: LocalGroups(:)
    REAL(KIND=dp), ALLOCATABLE :: axes(:,:)
 
-   LOGICAL, ALLOCATABLE :: VisitedNode(:,:)
+   LOGICAL, ALLOCATABLE :: NodeTag(:)
+   TYPE(ParallelInfo_t), POINTER :: ParallelInfo
    INTEGER, ALLOCATABLE :: AllGroups(:)
 
    REAL(KIND=dp) :: origin(3), axisvector(3), P(3), F(3), v1(3), v2(3), nrm
-   INTEGER :: pnodal, nnt, ElemNodeDofs(27), ndofs, globalnode, ng, ngroups, &
+   INTEGER :: pnodal, globalnode, ng, group, ngroups, &
      n, maxngroups, m, k, num_origins, num_axes, pivot
    LOGICAL :: Found
 
@@ -3637,54 +3639,50 @@ CONTAINS
    END IF
 
    ng = size(TorqueGroups,1)
-   ALLOCATE(T(ng*3))
-   ALLOCATE(VisitedNode(Mesh % NumberOfNodes, ng))
-   VisitedNode = .FALSE.
+   ALLOCATE(T(ng), NodeTag(Mesh % NumberOfNodes))
    T = 0._dp
 
-   DO pnodal=1,GetNOFActive()
-     Element => GetActiveElement(pnodal)
-     BodyParams => GetBodyParams(Element)
-     LocalGroups => ListGetIntegerArray(BodyParams, "Torque Groups", Found)
-     IF(.NOT. Found) CYCLE
-     ndofs = GetElementDOFs(ElemNodeDofs)
-     DO nnt=1,ndofs
-       globalnode = ElemNodeDofs(nnt)
-       F(1) = NF % Values( 3*(NF % Perm((globalnode))-1) + 1)
-       F(2) = NF % Values( 3*(NF % Perm((globalnode))-1) + 2)
-       F(3) = NF % Values( 3*(NF % Perm((globalnode))-1) + 3)
+   DO ng=1,SIZE(TorqueGroups)
+     group = TorqueGroups(ng)
+
+     origin = 0._dp
+     IF (group <= num_origins) origin = origins(group,1:3)
+     axisvector = [0._dp, 0._dp, 1._dp]
+     IF (group <= num_axes) axisvector = axes(group,1:3)
+
+     ! Mark the nodes of the group. The nodal forces include only the contributions of the
+     ! elements of this partition, hence the nodes that belong to the group in some other
+     ! partition are needed too.
+     NodeTag = .FALSE.
+     DO pnodal=1,GetNOFActive()
+       Element => GetActiveElement(pnodal)
+       BodyParams => GetBodyParams(Element)
+       LocalGroups => ListGetIntegerArray(BodyParams, "Torque Groups", Found)
+       IF(.NOT. Found) CYCLE
+       IF( ANY( LocalGroups == group ) ) NodeTag(Element % NodeIndexes) = .TRUE.
+     END DO
+     IF( Parallel ) THEN
+       ParallelInfo => Mesh % ParallelInfo
+       CALL CommunicateParallelSystemTag( ParallelInfo, Ltag = NodeTag )
+     END IF
+
+     DO globalnode=1,Mesh % NumberOfNodes
+       IF( .NOT. NodeTag(globalnode) ) CYCLE
+       k = NF % Perm(globalnode)
+       IF( k == 0 ) CYCLE
+       F = 0._dp
+       F(1:fdim) = NF % Values(fdim*(k-1)+1:fdim*k)
        P(1) = Mesh % Nodes % x(globalnode)
        P(2) = Mesh % Nodes % y(globalnode)
        P(3) = Mesh % Nodes % z(globalnode)
-       DO ng=1,size(LocalGroups)
-         IF (.NOT. VisitedNode(globalnode, LocalGroups(ng))) THEN
-           VisitedNode(globalnode, LocalGroups(ng)) = .TRUE.
-           IF (LocalGroups(ng) > num_origins) THEN
-             origin = 0._dp
-           ELSE
-             origin = origins(LocalGroups(ng),1:3)
-           END IF
-           IF (LocalGroups(ng) > num_axes) THEN
-             axisvector = 0._dp
-             axisvector(3) = 1._dp
-           ELSE
-             axisvector = axes(LocalGroups(ng), 1:3)
-           END IF
-           v1 = P - origin
-           v1 = v1 - SUM(axisvector*v1)*axisvector
-           v2 = CrossProduct(v1,F)
-           T(LocalGroups(ng)) = T(LocalGroups(ng)) + sum(axisvector*v2)
-         END IF
-       END DO
+       v1 = P - origin
+       v1 = v1 - SUM(axisvector*v1)*axisvector
+       v2 = CrossProduct(v1,F)
+       T(ng) = T(ng) + SUM(axisvector*v2)
      END DO
 
+     IF( Parallel ) T(ng) = ParallelReduction(T(ng)) / NoSlices
    END DO
-
-   IF( Parallel ) THEN
-     DO ng=1,SIZE(TorqueGroups)
-       T(ng) = ParallelReduction(T(ng)) / NoSlices
-     END DO
-   END IF
 
 !------------------------------------------------------------------------------
  END SUBROUTINE NodalTorque
