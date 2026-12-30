@@ -2228,6 +2228,10 @@ CONTAINS
         Nodes % y(1:n) = BMesh1 % Nodes % y(Indexes(1:n))
         Nodes % z(1:n) = BMesh1 % Nodes % z(Indexes(1:n))
 
+        ! For p-elements also the slots after the nodes are used in ElementInfo
+        Nodes % x(n+1:) = 0.0_dp
+        Nodes % y(n+1:) = 0.0_dp
+
         ! Center in the original coordinates
         Center(1) = SUM( Nodes % x(1:ne) ) / ne
         Center(2) = SUM( Nodes % y(1:ne) ) / ne
@@ -2343,6 +2347,8 @@ CONTAINS
             NodesM % y(i) = SUM( Tangent2 * r )
             NodesM % z(i) = SUM( Normal * r )
           END DO
+          NodesM % x(nM+1:) = 0.0_dp
+          NodesM % y(nM+1:) = 0.0_dp
 
           ! Now we can make the 2nd quick search in the nt-system.
           ! Now the tangential coordinates can be treated exactly.
