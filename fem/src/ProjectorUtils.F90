@@ -53,6 +53,11 @@ MODULE ProjectorUtils
   USE ListMatrix
   IMPLICIT NONE
 
+  PRIVATE
+  PUBLIC :: GenerateProjectors, GenerateRobinProjectors, RobinProjector, &
+      GenerateConstraintMatrix, ReleaseConstraintMatrix, GenerateAddMatrix, &
+      ReleaseProjectors, StoreCyclicProjector
+
 CONTAINS
 
 !------------------------------------------------------------------------------

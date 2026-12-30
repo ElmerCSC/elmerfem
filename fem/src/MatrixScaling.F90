@@ -50,6 +50,10 @@ MODULE MatrixScaling
                               ParallelInitSolve, ParallelMatrixVector, ParallelVector
     IMPLICIT NONE
 
+    PRIVATE
+    PUBLIC :: RowwiseOneNorms, ScaleLinearSystem, RowEquilibration, BackScaleLinearSystem, &
+        ReverseRowEquilibration, ScaleLinearSystemVectors
+
 CONTAINS
 
 !------------------------------------------------------------------------------

@@ -52,7 +52,7 @@ Solver 3
    Linear System Complex = Logical True
    Linear System preconditioning = Circuit
    Linear System ILU Order = Integer 2
-   Linear System Convergence Tolerance = 1.e-7
+   Linear System Convergence Tolerance = 1.e-10
    Linear System Max Iterations = 3000
    Linear System Residual Output = 1000
    Linear System Abort not Converged = False
