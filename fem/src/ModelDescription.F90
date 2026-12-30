@@ -4348,6 +4348,8 @@ CONTAINS
     INTEGER ::i,j,k,k2,n,nt,Node,DOFs,SavedCount,Timestep,NSDOFs,nlen, ResultIndex
     INTEGER :: nNodes, Stat, FieldSize, PermSize, FieldSize2, PermSize2
     INTEGER, SAVE :: FmtVersion, DofCount, TotalDofs
+! nvfortran -O2 miscompiles this routine, restart results go wrong
+!pgi$r opt=1
     INTEGER, ALLOCATABLE :: Perm(:)
 
     TYPE(Solver_t),   POINTER :: Solver

@@ -441,80 +441,81 @@ CONTAINS
 
      !$ INTEGER, EXTERNAL :: omp_get_max_threads
 !------------------------------------------------------------------------------
+     ! Dummy names differ from the host variables since nvfortran confuses them
      INTERFACE
-        SUBROUTINE RadiatorFactors3D(n, Surf, Type, Coord, Normals, &
-           RT_n, RT_Surf, RT_Data, RT_Perm, RT_Type, RT_Coord, &
-               NofRadiators, RadiatorCoord, LineFlag, Factors, Feps, &
-                 Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, Combine, ClosedForm, ShaftStat, Clip, RayCull, &
+        SUBROUTINE RadiatorFactors3D(n_c, Surf_c, Type_c, Coord_c, Normals_c, &
+           RT_n_c, RT_Surf_c, RT_Data_c, RT_Perm_c, RT_Type_c, RT_Coord_c, &
+               NofRadiators_c, RadiatorCoord, LineFlag_c, Factors, Feps, &
+                 Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, CombineFlag, ClosedForm, ShaftStat, Clip, RayCull, &
                    RelAeps, MaxLev) BIND(C)
 
           USE, INTRINSIC :: ISO_C_BINDING
           IMPLICIT NONE
           INTEGER, PARAMETER :: dp = 8
-          INTEGER  :: n, NofRadiators
-          INTEGER :: Surf(*), Type(*)
-          REAL(KIND=dp) :: Coord(*), Normals(*), RadiatorCoord(*)
+          INTEGER  :: n_c, NofRadiators_c
+          INTEGER :: Surf_c(*), Type_c(*)
+          REAL(KIND=dp) :: Coord_c(*), Normals_c(*), RadiatorCoord(*)
 
-          INTEGER :: RT_n
-          INTEGER :: RT_Surf(*), RT_Type(*), RT_Perm(*)
-          REAL(KIND=dp) :: RT_Data(*), RT_Coord(*), Factors(*)
+          INTEGER :: RT_n_c
+          INTEGER :: RT_Surf_c(*), RT_Type_c(*), RT_Perm_c(*)
+          REAL(KIND=dp) :: RT_Data_c(*), RT_Coord_c(*), Factors(*)
 
           REAL(KIND=dp) :: Feps, Aeps, Reps
-          INTEGER :: Nr, NInteg2, NInteg3, NInteg4, Combine, LineFlag
+          INTEGER :: Nr, NInteg2, NInteg3, NInteg4, CombineFlag, LineFlag_c
           INTEGER :: ClosedForm, ShaftStat, Clip, RayCull, MaxLev
           REAL(KIND=dp) :: RelAeps
         END SUBROUTINE RadiatorFactors3D
 
 
-        SUBROUTINE ViewFactors3D(n, Surf, Type, Coord, Normals, &
-          RT_n, RT_Surf, RT_Data, RT_Perm, RT_Type, RT_Coord, &
-              Factors, Feps, Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, Combine, &
-              nLocal, mpiRank, nProcs, ClosedForm, ShaftStat, Clip, RayCull, RelAeps, MaxLev) BIND(C)
+        SUBROUTINE ViewFactors3D(n_c, Surf_c, Type_c, Coord_c, Normals_c, &
+          RT_n_c, RT_Surf_c, RT_Data_c, RT_Perm_c, RT_Type_c, RT_Coord_c, &
+              Factors, Feps, Aeps, Reps, Nr, NInteg2, NInteg3, NInteg4, CombineFlag, &
+              nLocal_c, mpiRank, nTasks, ClosedForm, ShaftStat, Clip, RayCull, RelAeps, MaxLev) BIND(C)
 
             USE, INTRINSIC :: ISO_C_BINDING
             IMPLICIT NONE
             INTEGER, PARAMETER :: dp = 8
-            INTEGER :: n
-            INTEGER :: Surf(*), Type(*)
-            REAL(KIND=dp) :: Coord(*), Normals(*)
+            INTEGER :: n_c
+            INTEGER :: Surf_c(*), Type_c(*)
+            REAL(KIND=dp) :: Coord_c(*), Normals_c(*)
 
-            INTEGER :: RT_n
-            INTEGER :: RT_Surf(*), RT_Type(*), RT_Perm(*)
-            REAL(KIND=dp) :: RT_Coord(*), Factors(*), RT_data(*)
+            INTEGER :: RT_n_c
+            INTEGER :: RT_Surf_c(*), RT_Type_c(*), RT_Perm_c(*)
+            REAL(KIND=dp) :: RT_Coord_c(*), Factors(*), RT_data_c(*)
 
             REAL(KIND=dp) :: Feps, Aeps, Reps
-            INTEGER :: Nr, NInteg2, NInteg3, NInteg4, Combine
-            INTEGER :: nLocal, mpiRank, nProcs, ClosedForm, ShaftStat, Clip, RayCull, MaxLev
+            INTEGER :: Nr, NInteg2, NInteg3, NInteg4, CombineFlag
+            INTEGER :: nLocal_c, mpiRank, nTasks, ClosedForm, ShaftStat, Clip, RayCull, MaxLev
             REAL(KIND=dp) :: RelAeps
         END SUBROUTINE ViewFactors3D
 
 
         ! Number of rows ViewFactors3D computes on the given MPI rank
-        FUNCTION ViewFactorsLocalRows(n, mpiRank, nProcs) RESULT(nLocal) BIND(C)
+        FUNCTION ViewFactorsLocalRows(n_c, mpiRank, nTasks) RESULT(nLocal_c) BIND(C)
             IMPLICIT NONE
-            INTEGER :: n, mpiRank, nProcs, nLocal
+            INTEGER :: n_c, mpiRank, nTasks, nLocal_c
         END FUNCTION ViewFactorsLocalRows
 
 
         ! Copy the entries computed by the rank src for the rows first <= i < last (from
         ! zero) from Packed to Buf, or from Buf to the full rows. See ViewFactors.c.
-        FUNCTION ViewFactorsExchange(n, src, nProcs, first, last, Packed, Buf, Rows) &
+        FUNCTION ViewFactorsExchange(n_c, src, nTasks, first, last, Packed, Buf, Rows) &
             RESULT(cnt) BIND(C)
             USE, INTRINSIC :: ISO_C_BINDING
             IMPLICIT NONE
             INTEGER, PARAMETER :: dp = 8
-            INTEGER :: n, src, nProcs, first, last
+            INTEGER :: n_c, src, nTasks, first, last
             REAL(KIND=dp), OPTIONAL :: Packed(*), Buf(*), Rows(*)
             INTEGER(KIND=C_LONG_LONG) :: cnt
         END FUNCTION ViewFactorsExchange
 
 
-        SUBROUTINE ViewFactorsAxis(n, surf, crd, vf, idiv, fast) BIND(C)
+        SUBROUTINE ViewFactorsAxis(n_c, surf_c, crd, vf, idiv, fast) BIND(C)
             USE, INTRINSIC :: ISO_C_BINDING
             IMPLICIT NONE
             INTEGER, PARAMETER :: dp = 8
             REAL(KIND=dp) :: crd(*), vf(*)
-            INTEGER :: n, surf(*), idiv, fast
+            INTEGER :: n_c, surf_c(*), idiv, fast
         END SUBROUTINE ViewFactorsAxis
 
         ! Free what the two kernels keep between the calls
@@ -3292,7 +3293,7 @@ CONTAINS
        Crd(3*n)   = Mesh % Nodes % z(i)
      END DO
 
-     IF( PRESENT(Comm) ) CALL GatherToAll()
+     IF( PRESENT(Comm) ) CALL GatherToAll( IData, NodeId, Crd )
 
      ! Order the elements
      DO step=1,2
@@ -3415,7 +3416,10 @@ CONTAINS
      END SUBROUTINE SetElement
 
      ! Replace the data by that of all the tasks
-     SUBROUTINE GatherToAll()
+     ! The arrays are arguments since nvfortran misses MOVE_ALLOC on host variables
+     SUBROUTINE GatherToAll( IData, NodeId, Crd )
+       INTEGER, ALLOCATABLE :: IData(:), NodeId(:)
+       REAL(KIND=dp), ALLOCATABLE :: Crd(:)
        INTEGER, ALLOCATABLE :: Counts(:,:), Displs(:), IAll(:)
        REAL(KIND=dp), ALLOCATABLE :: RAll(:)
        INTEGER :: i, np, ierr

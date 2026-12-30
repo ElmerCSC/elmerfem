@@ -6,7 +6,7 @@ SUBROUTINE reluctfun(Model, n, X, Y)
   TYPE(Model_t) :: Model
   INTEGER :: n
   REAL(KIND=dp) :: X(*)
-  REAL(KIND=dp), POINTER CONTIG :: Y(:,:)
+  REAL(KIND=dp) :: Y(:,:)
 
   INTEGER :: i
   REAL(KIND=dp) :: B(2), Babs, Habs, nu

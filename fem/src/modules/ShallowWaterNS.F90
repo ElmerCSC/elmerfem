@@ -1,3 +1,5 @@
+! nvfortran -O2 miscompiles this solver, so optimize it at level 1 only
+!pgi$g opt=1
 !/*****************************************************************************/
 ! *
 ! *  Elmer, A Finite Element Software for Multiphysical Problems

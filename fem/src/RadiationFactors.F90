@@ -140,7 +140,8 @@
      REAL(KIND=dp), ALLOCATABLE :: DenseG(:,:), BlockFac(:,:)
      INTEGER, ALLOCATABLE :: Pivots(:)
      INTEGER :: BlockRows(MaxBlock), nBlock, iBlock
-     REAL(KIND=dp), ALLOCATABLE, TARGET, SAVE :: G_Full(:,:)
+     ! A pointer since nvfortran mishandles this host allocatable in the internal routines
+     REAL(KIND=dp), POINTER, SAVE :: G_Full(:,:) => NULL()
 
      INTEGER(KIND=AddrInt) :: mvProc, AddrFunc
      EXTERNAL AddrFunc
@@ -311,7 +312,7 @@
      ELSE
        ActiveTasks = ActiveMe
      END IF
-     CALL SetRadiationCommunicator()
+     CALL SetRadiationCommunicator(SplitTasks)
 
      IF ( RadiationSurfaces == 0 ) THEN
        IF( FirstTime ) THEN
@@ -2019,7 +2020,9 @@
 
      ! Communicator for the tasks that have radiation surfaces. This is called by all.
      !---------------------------------------------------------------------------
-     SUBROUTINE SetRadiationCommunicator()
+     ! SplitTasks is an argument since nvfortran misses its reallocation as a host variable
+     SUBROUTINE SetRadiationCommunicator(SplitTasks)
+       LOGICAL, ALLOCATABLE :: SplitTasks(:)
        LOGICAL :: Same
        INTEGER :: ierr
 
@@ -3255,12 +3258,12 @@
        MatrixEntries = SUM(RowSpace(1:n))
 
        AllocDone = ASSOCIATED(G) .AND. .NOT. UseFullMatrix
-       AllocDone = AllocDone .OR. ALLOCATED(G_full) .AND. UseFullMatrix
+       AllocDone = AllocDone .OR. ASSOCIATED(G_full) .AND. UseFullMatrix
 
        ! The bodies have different matrices
        IF(.NOT. AllocDone .OR. UpdateViewFactors .OR. MaxRadiationBody > 1) THEN
          IF (UseFullMatrix) THEN
-           IF (ALLOCATED(G_full)) DEALLOCATE(G_full)
+           IF (ASSOCIATED(G_full)) DEALLOCATE(G_full)
            ALLOCATE(G_full(n,n)); G_full = 0.0_dp
          ELSE
            IF(ASSOCIATED(G)) CALL FreeMatrix(G)

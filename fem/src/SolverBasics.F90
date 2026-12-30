@@ -4677,7 +4677,9 @@ END FUNCTION SearchNodeL
     INTEGER :: AdaptOrder, AdaptNp, Np, RelOrder, BaseNp, BaseRelOrder
     REAL(KIND=dp) :: MinLim, MaxLim, MinV, MaxV, V
     LOGICAL :: UseAdapt, Found,ElementalRule
-    LOGICAL :: ElementalRelRule, RelStated(8)
+    ! Stated and ParsedOrder are here since nvfortran does not allow a BLOCK in OpenMP critical
+    LOGICAL :: ElementalRelRule, RelStated(8), Stated(8)
+    INTEGER :: ParsedOrder(8)
     INTEGER :: i,j,n,ElementalNp(8),ElementalRelOrder(8),prevVisited = -1
     LOGICAL :: Debug, InitDone, pRef, IsBC, prevIsBC, AdaptSplit, UseNameSpace, EdgePRef
     INTEGER :: EdgeBasisDegree
@@ -4823,17 +4825,13 @@ END FUNCTION SearchNodeL
       ! boundary of a tetrahedron being a triangle.
       GaussDef = ListGetString( pSolver % Values,'Element Relative Integration Order',Found )
       IF( Found ) THEN
-        BLOCK
-          INTEGER :: ParsedOrder(8)
-          LOGICAL :: Stated(8)
-          CALL ParseElementalGaussRules( GaussDef, ParsedOrder, Stated )
-          DO i=1,8
-            IF( Stated(i) ) THEN
-              ElementalRelOrder(i) = ParsedOrder(i)
-              RelStated(i) = .TRUE.
-            END IF
-          END DO
-        END BLOCK
+        CALL ParseElementalGaussRules( GaussDef, ParsedOrder, Stated )
+        DO i=1,8
+          IF( Stated(i) ) THEN
+            ElementalRelOrder(i) = ParsedOrder(i)
+            RelStated(i) = .TRUE.
+          END IF
+        END DO
       END IF
       ElementalRelRule = ANY( RelStated )
       AdaptNp = 0

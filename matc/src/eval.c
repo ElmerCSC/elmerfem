@@ -1781,7 +1781,7 @@ static int bc_valid(MTC_TLS *T, BC_PROG *bc)
   (!((n) >= 1 && (x)[0] != 0) && !((n) >= 2 && (x)[1] != 0))
 
 /* Threaded dispatch (computed goto) where the compiler has it. */
-#if defined(__GNUC__) && !defined(BC_NO_THREADED)
+#if defined(__GNUC__) && !defined(__NVCOMPILER) && !defined(BC_NO_THREADED)
 #define BC_THREADED 1
 #endif
 

@@ -452,6 +452,8 @@ CONTAINS
   SUBROUTINE LocalMatrixVec( Element, n, nd, nb, VecAsm )
 !------------------------------------------------------------------------------
     USE LinearForms
+    ! Explicit since nvfortran otherwise loses host names here
+    USE DefUtils
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: n, nd, nb
     TYPE(Element_t), POINTER :: Element

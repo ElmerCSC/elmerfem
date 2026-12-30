@@ -1710,6 +1710,7 @@ END FUNCTION PointFaceDistance
 
     SAVE :: subcase, j, j2, j3, j4, mmax, s1, s2
     !$OMP THREADPRIVATE(subcase, j, j2, j3, j4, mmax, s1, s2)
+    ! Passed to the internal routines since nvfortran fails on THREADPRIVATE host variables
 
     ElemType = Element % TYPE % ElementCode
     n = Element % TYPE % NumberOfNodes
@@ -1733,22 +1734,22 @@ END FUNCTION PointFaceDistance
 
     CASE( 303 )
       ! Triangle being cut by a 1D levelset.
-      CALL SplitTriangle()
+      CALL SplitTriangle(j, j2, j3, j4, mmax, s1, s2, subcase)
 
     CASE( 404 )
       ! Triangle being cut by a 1D levelset.
-      CALL SplitQuad()
+      CALL SplitQuad(j, j2, j3, j4, mmax, s1, s2, subcase)
 
     CASE( 504 )
       ! Tetrahedron being cut by a planar levelset.
-      CALL SplitTetra()
+      CALL SplitTetra(j, j2, j3, j4, mmax, s1, s2, subcase)
       
     CASE( 706 )
       ! Extruded prism is based on traingle being cut by 1D levelset.
       ! This is possible while numbering first goes through bottom triangle.  
       SplitCase = SplitCase / 2
       LocalInds = 0
-      CALL SplitTriangle()      
+      CALL SplitTriangle(j, j2, j3, j4, mmax, s1, s2, subcase)      
       k = COUNT(LocalInds(1:3)>0)
       IF(k>0) LocalInds(k+1:2*k) = LocalInds(1:k) + 3      
       
@@ -1756,7 +1757,7 @@ END FUNCTION PointFaceDistance
       ! Extruded hex is based on quadrilateral being cut by 1D levelset.
       SplitCase = SplitCase / 2
       LocalInds = 0
-      CALL SplitQuad()      
+      CALL SplitQuad(j, j2, j3, j4, mmax, s1, s2, subcase)      
       k = COUNT(LocalInds(1:4)>0)
       IF(k>0) LocalInds(k+1:2*k) = LocalInds(1:k) + 4
       
@@ -1771,7 +1772,9 @@ END FUNCTION PointFaceDistance
   CONTAINS
 
 
-    SUBROUTINE SplitTriangle()
+    SUBROUTINE SplitTriangle(j, j2, j3, j4, mmax, s1, s2, subcase)
+      INTEGER :: j, j2, j3, j4, mmax, subcase
+      REAL(KIND=dp) :: s1, s2
 
       SELECT CASE( SplitCase ) 
 
@@ -1914,7 +1917,9 @@ END FUNCTION PointFaceDistance
     END SUBROUTINE SplitTriangle
 
     
-    SUBROUTINE SplitQuad()
+    SUBROUTINE SplitQuad(j, j2, j3, j4, mmax, s1, s2, subcase)
+      INTEGER :: j, j2, j3, j4, mmax, subcase
+      REAL(KIND=dp) :: s1, s2
 
       SELECT CASE(SplitCase)
 
@@ -2104,7 +2109,9 @@ END FUNCTION PointFaceDistance
     !
     ! Edges of 504: 1=(1,2), 2=(2,3), 3=(3,1), 4=(1,4), 5=(2,4), 6=(3,4).
     !---------------------------------------------------------------------------------
-    SUBROUTINE SplitTetra()
+    SUBROUTINE SplitTetra(j, j2, j3, j4, mmax, s1, s2, subcase)
+      INTEGER :: j, j2, j3, j4, mmax, subcase
+      REAL(KIND=dp) :: s1, s2
 
       INTEGER, PARAMETER :: TetEdge(4,4) = RESHAPE( [0,1,3,4, 1,0,2,5, 3,2,0,6, 4,5,6,0], [4,4] )
       INTEGER :: Sgn(4), i, k, ref, npos, nneg, nzero, a, b, c, d
