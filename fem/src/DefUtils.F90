@@ -6517,6 +6517,8 @@ CONTAINS
        x => Solver % Variable
      END IF
 
+     CALL CheckPeriodicEdgeBCs()
+
      IF(.NOT.ALLOCATED(A % ConstrainedDOF)) THEN
        ALLOCATE(A % ConstrainedDOF(A % NumberOfRows))
        A % ConstrainedDOF = .FALSE.
@@ -7400,6 +7402,9 @@ CONTAINS
 
 
 
+     ! Antiperiodic conforming DOFs that are mapped to themselves must be zero
+     CALL SetSelfAntiPeriodicDofs()
+
      ! Pass on the constraints of DOFs outside the local system to the partitions
      ! that have them. Done before releasing any constraints.
      IF (CollectOrphans) THEN
@@ -7447,6 +7452,100 @@ CONTAINS
      CALL Info('DefUtils::DefaultDirichletBCs','Dirichlet boundary conditions set', Level=12)
 
   CONTAINS
+
+!------------------------------------------------------------------------------
+!> "Periodic BC" ties only the nodal DOFs. Stop if it is requested for a field
+!> that has edge DOFs, since these would silently be left without the condition.
+!------------------------------------------------------------------------------
+     SUBROUTINE CheckPeriodicEdgeBCs()
+       INTEGER :: bc_id, comp
+       LOGICAL :: Found, Hit
+       CHARACTER(:), ALLOCATABLE :: str
+
+       IF( .NOT. ListCheckPresentAnyBC( CurrentModel,'Periodic BC' ) ) RETURN
+       IF( .NOT. ListGetLogical( Params,'Hcurl Basis',Found ) ) THEN
+         IF( .NOT. ALLOCATED( Solver % Def_Dofs ) ) RETURN
+         IF( ALL( Solver % Def_Dofs(:,:,2) <= 0 ) ) RETURN
+       END IF
+
+       DO bc_id = 1, CurrentModel % NumberOfBCs
+         BC => CurrentModel % BCs(bc_id) % Values
+         IF( .NOT. ListCheckPresent( BC,'Periodic BC' ) ) CYCLE
+         DO comp = 0, x % DOFs
+           IF( comp == 0 ) THEN
+             str = TRIM( x % Name )
+           ELSE
+             str = ComponentName( x % Name, comp )
+           END IF
+           Hit = ListCheckPresent( BC,'Periodic BC '//str ) .OR. &
+               ListCheckPresent( BC,'Anti Periodic BC '//str ) .OR. &
+               ListCheckPresent( BC,'Periodic BC Scale '//str ) .OR. &
+               ListCheckPresent( BC,'Periodic BC '//str//' {e}' ) .OR. &
+               ListCheckPresent( BC,'Anti Periodic BC '//str//' {e}' ) .OR. &
+               ListCheckPresent( BC,'Periodic BC Scale '//str//' {e}' )
+           IF( Hit ) CALL Fatal('DefaultDirichletBCs','> Periodic BC < in boundary condition '// &
+               I2S(bc_id)//' cannot be used for "'//str//'" that has edge dofs, use > Conforming BC < '// &
+               'or > Mortar BC < instead!')
+         END DO
+       END DO
+     END SUBROUTINE CheckPeriodicEdgeBCs
+
+
+!------------------------------------------------------------------------------
+!> When conforming BCs are eliminated with a change of sign, the DOFs that are
+!> mapped to themselves (e.g. the ones on the rotation axis) must be equal to
+!> their own negative, i.e. zero. Values given by the user are not overwritten,
+!> but there is a warning if they are in conflict with the antiperiodicity.
+!------------------------------------------------------------------------------
+     SUBROUTINE SetSelfAntiPeriodicDofs()
+       TYPE(Mesh_t), POINTER :: Mesh
+       INTEGER :: q, p, k, comp, cnt, badcnt, q0
+       LOGICAL :: Found
+       LOGICAL, SAVE :: Warned = .FALSE.
+
+       IF( .NOT. ListGetLogical( Params,'Apply Conforming BCs',Found ) ) RETURN
+       Mesh => Solver % Mesh
+       IF( .NOT. ASSOCIATED( Mesh % PeriodicPerm ) ) RETURN
+       IF( .NOT. ASSOCIATED( Mesh % PeriodicZero ) ) RETURN
+       IF( .NOT. ASSOCIATED( x % Perm ) ) RETURN
+
+       ! With normal-tangential vectors the change of sign is in the rotated coordinates,
+       ! and it does not tell that the vector is zero at the nodes.
+       q0 = 1
+       IF( x % DOFs > 1 .AND. Solver % NormalTangential % NormalTangentialNOFNodes > 0 ) &
+           q0 = Mesh % NumberOfNodes + 1
+
+       cnt = 0
+       badcnt = 0
+       DO q = q0, MIN( SIZE( x % Perm ), SIZE( Mesh % PeriodicZero ) )
+         IF( .NOT. Mesh % PeriodicZero(q) ) CYCLE
+         IF( Mesh % PeriodicPerm(q) > 0 ) CYCLE
+         p = x % Perm(q)
+         DO comp = 1, x % DOFs
+           IF( p > 0 ) THEN
+             k = Offset + x % DOFs*(p-1) + comp
+             IF( A % ConstrainedDOF(k) ) THEN
+               IF( ABS( A % Dvalues(k) ) > 0.0_dp ) badcnt = badcnt + 1
+               CYCLE
+             END IF
+             A % ConstrainedDOF(k) = .TRUE.
+             A % Dvalues(k) = 0.0_dp
+             cnt = cnt + 1
+           ELSE
+             CALL AddOrphan( q, comp, 0.0_dp )
+           END IF
+         END DO
+       END DO
+
+       IF( cnt > 0 ) CALL Info('DefaultDirichletBCs', &
+           'Antiperiodic dofs mapped to themselves set to zero: '//I2S(cnt),Level=7)
+       IF( badcnt > 0 .AND. .NOT. Warned ) THEN
+         CALL Warn('DefaultDirichletBCs','Nonzero values given for "'//TRIM(x % Name)// &
+             '" at '//I2S(badcnt)//' dofs where antiperiodicity requires zero (e.g. on the axis)!')
+         Warned = .TRUE.
+       END IF
+     END SUBROUTINE SetSelfAntiPeriodicDofs
+
 
 !------------------------------------------------------------------------------
 !> Record a constraint of a DOF (given by its Perm index) that is not in the

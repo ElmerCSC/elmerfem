@@ -3553,10 +3553,11 @@ CONTAINS
       CALL Info(Caller,'Initial number of slave dofs: '//I2S(n), Level = 10 )
 
       ! Eliminate the redundant nodes by default.
-      ! These are noded that depend on themselves.
+      ! These are nodes that depend on themselves. If the sign changes they are not redundant:
+      ! x=-x means that they are zero, e.g. on the rotation axis.
       EliminateUnneeded = ListGetLogical( BC,&
           'Level Projector Eliminate Redundant Nodes',Found )
-      IF(.NOT. Found ) EliminateUnneeded = .TRUE.
+      IF(.NOT. Found ) EliminateUnneeded = ( NodeScale > 0.0_dp )
 
       IF( EliminateUnneeded ) THEN
         m = 0
@@ -3701,9 +3702,10 @@ CONTAINS
         END DO
       END DO
 
+      ! As for the nodes, the common edges are not redundant if the sign changes.
       EliminateUnneeded = ListGetLogical( BC,&
           'Level Projector Eliminate Redundant Edges',Found )
-      IF(.NOT. Found ) EliminateUnneeded = .TRUE.
+      IF(.NOT. Found ) EliminateUnneeded = ( EdgeScale > 0.0_dp )
 
       IF( EliminateUnneeded ) THEN
         n = SUM( EdgePerm )
@@ -8482,7 +8484,7 @@ CONTAINS
     LOGICAL :: GotIt, UseQuadrantTree, Success, WeakProjector, &
         Rotational, AntiRotational, Sliding, AntiSliding, Repeating, AntiRepeating, &
         NodalJump, Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
-        Flat, Plane, AntiPlane, LevelProj, FullCircle, Cylindrical, &
+        Flat, Plane, AntiPlane, LevelProj, ReduceDim, FullCircle, Cylindrical, &
         ParallelNumbering, TimestepNumbering, EnforceOverlay, NormalProj
     TYPE(Mesh_t), POINTER ::  BMesh1, BMesh2, PMesh
     REAL(KIND=dp) :: NodeScale, EdgeScale, Radius, Coeff
@@ -8624,12 +8626,21 @@ CONTAINS
     END IF
 
     LevelProj = ListGetLogical( BC,'Level Projector',GotIt)
-    IF( Rotational .OR. Cylindrical .OR. Radial .OR. Flat .OR. Plane .OR. Axial ) THEN
-      IF(.NOT. GotIt ) THEN
-        CALL Info(Caller,'Enforcing > Level Projector = True < with dimensional reduction',&
-            Level = 7 )
-        LevelProj = .TRUE.
+    ReduceDim = Rotational .OR. Cylindrical .OR. Radial .OR. Flat .OR. Plane .OR. Axial
+    IF( .NOT. PRESENT( Galerkin ) ) THEN
+      ! This is for "Periodic BC" that needs the projector P in x=Px, whereas the level
+      ! projector is of type [Q-P]. Hence use the nodal projector on the mapped meshes.
+      IF( LevelProj ) CALL Info(Caller,&
+          'Ignoring > Level Projector < as it is not applicable to > Periodic BC <',Level=5)
+      LevelProj = .FALSE.
+      IF( ( AntiRadial .OR. AntiPlane ) .AND. .NOT. ( ListCheckPrefix( BC,'Anti Periodic BC' ) &
+          .OR. ListGetLogical( BC,'Antisymmetric BC',GotIt ) ) ) THEN
+        CALL Warn(Caller,'With > Periodic BC < the sign is changed only by > Anti Periodic BC "var" <')
       END IF
+    ELSE IF( ReduceDim .AND. .NOT. GotIt ) THEN
+      CALL Info(Caller,'Enforcing > Level Projector = True < with dimensional reduction',&
+          Level = 7 )
+      LevelProj = .TRUE.
     END IF
 
 
@@ -8705,12 +8716,10 @@ CONTAINS
 
     ! If we have dimensionally reduced projector but don't use LevelProjector
     ! to integrate over it, then ensure that the 3rd coordinate is set to zero.
-    ! Before the dimensional reduction it could be any of the true coordinates.
-    IF( .NOT. LevelProj ) THEN
-      IF( Rotational .OR. Cylindrical .OR. Radial .OR. Flat .OR. Plane .OR. Axial ) THEN
-        BMesh1 % Nodes % z = 0.0_dp
-        BMesh2 % Nodes % z = 0.0_dp
-      END IF
+    ! This is done after the mapping since that may need the coordinate.
+    IF( ReduceDim .AND. .NOT. LevelProj ) THEN
+      BMesh1 % Nodes % z = 0.0_dp
+      BMesh2 % Nodes % z = 0.0_dp
     END IF
 
     Repeating = ( Rotational .OR. Sliding .OR. Axial ) .AND. .NOT. FullCircle
@@ -9178,6 +9187,7 @@ CONTAINS
           CALL Info('GeneratePeriodicProjectors','Deallocating conforming data of wrong size!',Level=20)
           DEALLOCATE( Mesh % PeriodicPerm )
           DEALLOCATE( Mesh % PeriodicFlip )
+          DEALLOCATE( Mesh % PeriodicZero )
         END IF
       END IF
 
@@ -9186,11 +9196,13 @@ CONTAINS
         CALL Info('GeneratePeriodicProjectors','Allocating for conforming data!',Level=20)
         ALLOCATE( Mesh % PeriodicPerm(n) )
         ALLOCATE( Mesh % PeriodicFlip(n) )
+        ALLOCATE( Mesh % PeriodicZero(n) )
       END IF
       PerPerm => Mesh % PeriodicPerm
       PerPerm = 0
       PerFlip => Mesh % PeriodicFlip
       PerFlip = .FALSE.
+      Mesh % PeriodicZero = .FALSE.
 
       DO i = 1,Model % NumberOfBCs
         k = ListGetInteger( Model % BCs(i) % Values, 'Conforming BC', Found )
@@ -9827,6 +9839,20 @@ CONTAINS
 
       IF( eind == EdgeIndsM(mini) ) THEN
         samecount = samecount + 1
+
+        ! The edge is mapped to itself, e.g. it is on the rotation axis. If the sign changes
+        ! the dofs must be zero. The mapping may also reverse the direction of the edge,
+        ! which affects only the first dof.
+        IF( .NOT. ( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) ) CYCLE
+        coordprod = (EdgeX(1,i1)-EdgeX(2,i1)) * (EdgeMX(1,mini)-EdgeMX(2,mini)) + &
+            (EdgeY(1,i1)-EdgeY(2,i1)) * (EdgeMY(1,mini)-EdgeMY(2,mini))
+        IF(dim==3) coordprod = coordprod + &
+            (EdgeZ(1,i1)-EdgeZ(2,i1)) * (EdgeMZ(1,mini)-EdgeMZ(2,mini))
+        DO i=1,edofs
+          IF( AntiPer .NEQV. ( i == 1 .AND. coordprod < 0 ) ) THEN
+            Mesh % PeriodicZero(n0 + edofs*(eind-1) + i) = .TRUE.
+          END IF
+        END DO
         CYCLE
       END IF
 
@@ -10485,6 +10511,11 @@ CONTAINS
       ! Assume that the closest node is a hit
       IF( j1 == BMesh2 % InvPerm(mini) ) THEN
         samecount = samecount + 1
+
+        ! The node is mapped to itself. If the sign changes the dof must be zero.
+        IF( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) THEN
+          IF( AntiPeriodic ) Mesh % PeriodicZero(j1) = .TRUE.
+        END IF
         CYCLE
       END IF
 

@@ -2938,6 +2938,7 @@ CONTAINS
       DO i=1,Projector % NumberOfRows
          ii = Projector % InvPerm(i)
          IF( ii == 0 ) CYCLE
+         IF( PeriodicToItself( Projector, i, Scale ) ) CYCLE
          k = Perm(ii)
          IF ( .NOT. Done(ii) .AND. k>0 ) THEN
             k = NDOFs * (k-1) + DOF
@@ -3052,6 +3053,9 @@ CONTAINS
     DO i=1,Projector % NumberOfRows
        ii = Projector % InvPerm(i)
        IF( ii == 0 ) CYCLE
+       IF( .NOT. Jump ) THEN
+         IF( PeriodicToItself( Projector, i, Scale ) ) CYCLE
+       END IF
 
        k = Perm( ii )
        IF ( .NOT. Done(ii) .AND. k > 0 ) THEN
@@ -3089,6 +3093,34 @@ CONTAINS
     END DO
 !------------------------------------------------------------------------------
    END SUBROUTINE SetPeriodicBoundariesPass2
+!------------------------------------------------------------------------------
+
+
+!> Is this row of a nodal projector the trivial condition x=x? That is the case for nodes
+!> that are common for the two boundaries, e.g. the ones on the rotation axis. There is
+!> nothing to set for them, and including them would result to an empty matrix row.
+!------------------------------------------------------------------------------
+   FUNCTION PeriodicToItself( Projector, Row, Scale ) RESULT ( Trivial )
+!------------------------------------------------------------------------------
+     TYPE(Matrix_t) :: Projector
+     INTEGER :: Row
+     REAL(KIND=dp) :: Scale      !< Is -1 when the sign does not change
+     LOGICAL :: Trivial
+!------------------------------------------------------------------------------
+     INTEGER :: l
+     REAL(KIND=dp) :: SelfWeight
+
+     Trivial = .FALSE.
+     IF( ABS( Scale + 1.0_dp ) > 1.0d-8 ) RETURN
+
+     SelfWeight = 0.0_dp
+     DO l = Projector % Rows(Row), Projector % Rows(Row+1)-1
+       IF( Projector % Cols(l) == Projector % InvPerm(Row) ) &
+           SelfWeight = SelfWeight + Projector % Values(l)
+     END DO
+     Trivial = ( ABS( SelfWeight - 1.0_dp ) < 1.0d-8 )
+!------------------------------------------------------------------------------
+   END FUNCTION PeriodicToItself
 !------------------------------------------------------------------------------
 
 

@@ -1112,6 +1112,8 @@ MODULE Types
 
      INTEGER, POINTER :: PeriodicPerm(:) => NULL()
      LOGICAL, POINTER :: PeriodicFlip(:) => NULL()
+     ! Conforming dofs mapped to themselves with a change of sign, i.e. they must be zero
+     LOGICAL, POINTER :: PeriodicZero(:) => NULL()
 
      INTEGER, POINTER :: InvPerm(:) => NULL()
 

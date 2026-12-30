@@ -33,7 +33,7 @@ SUBROUTINE MortarProjectorCheck( Model,Solver,dt,Transient )
   LOGICAL, ALLOCATABLE :: IsSlave(:)
   REAL(KIND=dp), ALLOCATABLE :: f(:), fm(:)
   REAL(KIND=dp) :: TotErr, SumRef
-  LOGICAL :: Found, GotSum
+  LOGICAL :: Found, GotSum, Galerkin
 !------------------------------------------------------------------------------
   Mesh => GetMesh()
   nn = Mesh % NumberOfNodes
@@ -70,7 +70,10 @@ SUBROUTINE MortarProjectorCheck( Model,Solver,dt,Transient )
     CALL SetEdgeDofs()
 
     nparents = NumberOfParents()
-    P => PeriodicProjector( Model, Mesh, i, trgt, Solver % Mesh % MeshDim, USolver = Solver )
+    ! Give the type explicitly as for the mortar BCs. If not given, then the projector is
+    ! assumed to be for "Periodic BC" and > Level Projector < is ignored.
+    Galerkin = ListGetLogical( BC,'Galerkin Projector',Found )
+    P => PeriodicProjector( Model, Mesh, i, trgt, Solver % Mesh % MeshDim, Galerkin, Solver )
     IF( NumberOfParents() /= nparents ) CALL AddError(i,'Parents of the mesh altered',1.0_dp)
 
     SumRef = ListGetConstReal( BC,'Check Sum',GotSum )
