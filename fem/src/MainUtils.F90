@@ -5816,6 +5816,13 @@ CONTAINS
        END DO
        IF( .NOT. ASSOCIATED(pMesh,Mesh) .AND. ASSOCIATED(pMesh) ) THEN
          IF( .NOT. ListCheckPresent( Params,'Relative Mesh Level') ) THEN
+           ! The matrix and field of this solver are for the original mesh. They should be
+           ! created again for the finest mesh, but that has not been implemented.
+           IF( SplitByMultigrid( pMesh ) ) THEN
+             CALL Fatal('SolverActivate','Solver '//I2S(Solver % SolverId)//' uses the same mesh as a &
+                 &geometric multigrid solver with "MG Equal Split", which is not supported. Give the solver &
+                 &its own "Mesh", or set "Relative Mesh Level = Integer 0" to use the original coarse mesh.')
+           END IF
            CALL Info('SolverActivate','By some logic the mesh is switched here to child mesh!!!')
            CALL Info('SolverActivate','Changing Solver '//I2S(Solver % SolverId)//&
                ' mesh to be the '//TRIM(I2S(i))//'th Child mesh: '&
@@ -6123,6 +6130,35 @@ CONTAINS
       END IF
 
       OutputPE = sOutputPE
+!------------------------------------------------------------------------------
+
+   CONTAINS
+
+!------------------------------------------------------------------------------
+!> Does this solver have a matrix or a field, while the finer mesh was created by the
+!> geometric multigrid of another solver? The solvers without, as for saving of
+!> results, may use the finest mesh.
+!------------------------------------------------------------------------------
+     FUNCTION SplitByMultigrid( FineMesh ) RESULT ( Split )
+!------------------------------------------------------------------------------
+       TYPE(Mesh_t), POINTER :: FineMesh
+       LOGICAL :: Split
+!------------------------------------------------------------------------------
+       INTEGER :: j
+!------------------------------------------------------------------------------
+       Split = ASSOCIATED( Solver % Matrix )
+       IF( .NOT. Split ) THEN
+         IF( ASSOCIATED( Solver % Variable ) ) Split = ASSOCIATED( Solver % Variable % Perm )
+       END IF
+       IF( .NOT. Split ) RETURN
+
+       DO j=1,Model % NumberOfSolvers
+         IF( .NOT. Model % Solvers(j) % MultiGridEqualSplit ) CYCLE
+         IF( ASSOCIATED( FineMesh, Model % Solvers(j) % Mesh ) ) RETURN
+       END DO
+       Split = .FALSE.
+!------------------------------------------------------------------------------
+     END FUNCTION SplitByMultigrid
 !------------------------------------------------------------------------------
    END SUBROUTINE SolverActivate
 !------------------------------------------------------------------------------
