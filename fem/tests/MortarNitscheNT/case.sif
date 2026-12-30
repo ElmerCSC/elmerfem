@@ -1,0 +1,81 @@
+! Nitsche type of interface condition for a vector with three components in 2D, when
+! the first two are in the normal-tangential system at the inclined interface.
+! The exact solution (y,1-2y,3y) should be recovered.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "mesh"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Target Bodies(2) = 1 2
+  Equation = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = "Vector Laplace"
+  Procedure = "VectorLaplace" "VectorLaplace"
+  Variable = Velo
+  Variable Dofs = 3
+
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = True
+  Apply Mortar BCs = Logical True
+End
+
+! Error at the nodes, the norm is one plus the maximum error
+Solver 2
+  Equation = "Error"
+  Procedure = "VectorLaplace" "NodalError"
+  Variable = Error
+End
+
+Boundary Condition 1
+  Name = "Bottom"
+  Target Boundaries(1) = 1
+  Velo 1 = Real 0.0
+  Velo 2 = Real 1.0
+  Velo 3 = Real 0.0
+End
+
+Boundary Condition 2
+  Name = "Top"
+  Target Boundaries(1) = 4
+  Velo 1 = Real 2.0
+  Velo 2 = Real -3.0
+  Velo 3 = Real 6.0
+End
+
+Boundary Condition 3
+  Name = "Interface, slave"
+  Target Boundaries(1) = 2
+  Normal-Tangential Velo = Logical True
+  Mortar BC = Integer 4
+  Plane Projector = Logical True
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Nitsche Projector = Logical True
+  Nitsche Penalty = Real 1.0e-2
+End
+
+Boundary Condition 4
+  Name = "Interface, master"
+  Target Boundaries(1) = 3
+  Normal-Tangential Velo = Logical True
+End
+
+Solver 2 :: Reference Norm = 1.0
+Solver 2 :: Reference Norm Tolerance = 1.0e-9

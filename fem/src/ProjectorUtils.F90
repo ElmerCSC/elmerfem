@@ -45,7 +45,7 @@ MODULE ProjectorUtils
   USE SolverBasics, ONLY : LagrangeMultiplierName, VectorValuesRange
   USE MeshBasics, ONLY : IntegralProjector
   USE MortarUtils, ONLY : PeriodicProjector
-  USE ElementUtils, ONLY : FreeMatrix, RotateMatrix
+  USE ElementUtils, ONLY : FreeMatrix
   USE MatrixAssembly, ONLY : AddToMatrixElement
   USE CoordinateSystems, ONLY : CoordinateSystemDimension, CurrentCoordinateSystem, &
       Cylindric, CylindricSymmetric, AxisSymmetric
@@ -181,7 +181,7 @@ CONTAINS
          IF( StoreCyclic ) THEN
            ! Don't release projectors in case they are cyclic
            ! Instead reassign the pointer.
-           CALL StoreCyclicProjector(PSolver,Proj,Found)
+           CALL StoreCyclicProjector(PSolver,i,Proj,Found)
            IF(Found) THEN
              Solver % MortarBCs(i) % Projector => Proj
              Solver % MortarBCsChanged = .TRUE.
@@ -210,7 +210,7 @@ CONTAINS
 
        ! Store new projector to the cyclic set
        IF( StoreCyclic ) THEN
-         IF(.NOT. StaticProj ) CALL StoreCyclicProjector(PSolver,Proj)
+         IF(.NOT. StaticProj ) CALL StoreCyclicProjector(PSolver,i,Proj)
        END IF
 
      END DO
@@ -495,7 +495,7 @@ CONTAINS
 
      INTEGER, POINTER :: Perm(:)
      INTEGER :: i,j,j2,k,k2,l,l2,dofs,maxperm,permsize,bc_ind,constraint_ind,row,col,col2,&
-         mcount,bcount,kk,cdofs,dim
+         mcount,bcount,ncount,kk,cdofs,dim
      TYPE(Matrix_t), POINTER :: Atmp,Btmp, Ctmp
      LOGICAL :: AllocationsDone, CreateSelf, ComplexMatrix, TransposePresent, Found, &
          SetDof, SomeSet, SomeSkip, SumProjectors, NewRow, SumThis
@@ -569,6 +569,7 @@ CONTAINS
      row    = 0
      mcount = 0
      bcount = 0
+     ncount = 0
      Ctmp => Solver % ConstraintMatrix
      IF( ASSOCIATED( Ctmp ) ) THEN
        DO WHILE(ASSOCIATED(Ctmp))
@@ -595,7 +596,10 @@ CONTAINS
        DO bc_ind=1,Model % NumberOFBCs + Model % NumberOfBodyForces
          Atmp => Solver % MortarBCs(bc_ind) % Projector
          IF( .NOT. ASSOCIATED( Atmp ) ) CYCLE
-         IF( Atmp % ProjectorType == PROJECTOR_TYPE_NITSCHE ) CYCLE
+         IF( Atmp % ProjectorType == PROJECTOR_TYPE_NITSCHE ) THEN
+           ncount = ncount + 1
+           CYCLE
+         END IF
          bcount = bcount + 1
          row = row + Atmp % NumberOfRows
        END DO
@@ -1003,7 +1007,10 @@ CONTAINS
      END IF
 
      Solver % Matrix % ConstraintMatrix => Btmp
-     Solver % MortarBCsChanged = .FALSE.
+
+     ! If there are also projectors of type Nitsche leave the flag on.
+     ! GenerateAddMatrix still needs it, and turns it off.
+     IF( ncount == 0 ) Solver % MortarBCsChanged = .FALSE.
 
      IF( InfoActive(20) ) THEN
        WRITE(Message,'(A,ES15.6)') 'Sum of constraint matrix entries: ',SUM(Btmp % Values)
@@ -1965,20 +1972,22 @@ CONTAINS
        IF( .NOT. Found ) ComplexMatrix = ( Dofs == 2*dim)
      END IF
 
-     IF( ComplexMatrix ) THEN
-       cdofs = MIN(dofs,2*dim)
-     ELSE
-       cdofs = MIN(dofs,dim)
+     ! By default the condition is applied to all components. As for the constraints the
+     ! pressure is ignored in contact mechanics.
+     cdofs = dofs
+     IF( .NOT. ComplexMatrix .AND. dofs == dim+1 ) THEN
+       IF( ListGetLogical( Solver % Values,'Apply Contact BCs',Found ) ) cdofs = dim
      END IF
 
-     ALLOCATE( ActiveComponents(cdofs), SetDefined(cdofs) )
+     ALLOCATE( ActiveComponents(dofs), SetDefined(dofs) )
 
 
 
      DO bc_ind = Model % NumberOFBCs + Model % NumberOfBodyForces,1,-1
 
        ! This is the default i.e. all components are applied mortar BCs
-       ActiveComponents = .TRUE.
+       ActiveComponents = .FALSE.
+       ActiveComponents(1:cdofs) = .TRUE.
        Reorder = .TRUE.
 
        IsBodyForce = ( bc_ind > Model % NumberOfBCs )
@@ -2069,19 +2078,19 @@ CONTAINS
        TYPE(Matrix_t) :: Atmp
 
        REAL(KIND=dp), ALLOCATABLE :: Vals(:), Zeros(:)
-       INTEGER, ALLOCATABLE :: Cols(:)
-       INTEGER :: dofi,jc,n
-       INTEGER :: NormalInd(1), NodeCols(3)
-       REAL(KIND=dp) :: NodeMatrix(3,3), NodeForce(3)
+       INTEGER, ALLOCATABLE :: Cols(:), MeshCols(:)
+       INTEGER :: dofi,dofj,jc,n,ntdim
+       REAL(KIND=dp) :: RotRow(3,3), RotCol(3,3), RotMat(3,3)
        TYPE(NormalTangential_t), POINTER :: NT
-       LOGICAL :: RotateNT
+       LOGICAL :: RotateNT, RowRotated, ColRotated
 
-       IF( .NOT. ANY(ActiveComponents(1:dofs)) ) RETURN
+       IF( .NOT. ANY(ActiveComponents) ) RETURN
 
        RotateNT = .FALSE.
        NT => Solver % NormalTangential
+       ntdim = CoordinateSystemDimension()
        IF(ASSOCIATED(NT)) THEN
-         RotateNT =  ( NT % NormalTangentialNOFNodes > 0 .AND. dofs > 1)
+         RotateNT = ( NT % NormalTangentialNOFNodes > 0 .AND. dofs > 1 .AND. dofs >= ntdim )
        END IF
 
        j = 0
@@ -2089,7 +2098,7 @@ CONTAINS
          j = MAX(j, Atmp % Rows(i+1) - Atmp % Rows(i))
        END DO
        n = j * dofs
-       ALLOCATE(Vals(n),Cols(n),Zeros(n))
+       ALLOCATE(Vals(n),Cols(n),MeshCols(n),Zeros(n))
        Zeros = 0.0_dp
 
 
@@ -2116,7 +2125,10 @@ CONTAINS
              kk = Perm(i)
            END IF
            IF( kk == 0 ) CYCLE
-           IF ( SkipConstrained .AND. ConstrainedDof(kk) ) CYCLE
+           ! For vectors this is checked separately for each component
+           IF ( SkipConstrained .AND. dofs == 1 ) THEN
+             IF( ConstrainedDof(kk) ) CYCLE
+           END IF
          END IF
 
          valsum = 0.0_dp
@@ -2161,28 +2173,37 @@ CONTAINS
 
            k2 = k2+1
            Cols(k2) = col2
+           MeshCols(k2) = col
            Vals(k2) = Scale * val
          END DO
 
          IF(RotateNT) THEN
+           ! The components of some nodes are in the n-t system. As in the assembly the
+           ! block between nodes i and j is Vals*R_i*R_j^T, where R is the identity if
+           ! the node is not rotated.
+           CALL NodeRotation( i, RotRow, RowRotated )
            DO j=1,k2
-             NodeMatrix = 0.0_dp
-             NodeForce = 0.0_dp
-             DO k=1,dim
-               ! We copy the Nitsche entry of the matrix in a vector valued entry.
-               NodeMatrix(k,k) = Vals(k2)
-               NodeCols(k) = dofs*(Cols(k2)-1)+j
-             END DO
-
-             ! This is not correct since this is not a local square matrix where we would
-             ! operate the matrix from left and right WITH same rotation matrix.
-             NormalInd(1) = NT % BoundaryReorder(kk)
-             IF(NormalInd(1) > 0) THEN
-               CALL RotateMatrix( NodeMatrix, NodeForce, 1, dim, dofs, &
-                   NormalInd, NT % BoundaryNormals, NT % BoundaryTangent1, NT % BoundaryTangent2 )
+             CALL NodeRotation( MeshCols(j), RotCol, ColRotated )
+             IF( RowRotated .OR. ColRotated ) THEN
+               IF( .NOT. ALL( ActiveComponents(1:ntdim) ) ) CALL Fatal(Caller,&
+                   'Nitsche condition for some components only is not possible with normal-tangential dofs!')
              END IF
-             DO k=1,dim
-               CALL List_AddMatrixRow(Btmp % ListMatrix,dofs*(kk-1)+i,dim,NodeCols,NodeMatrix(k,1:dim),SortedInput=.TRUE.)
+             RotMat = MATMUL( RotRow, TRANSPOSE( RotCol ) )
+
+             DO dofi=1,dofs
+               IF( .NOT. ActiveComponents(dofi) ) CYCLE
+               row = dofs*(kk-1)+dofi
+               IF( SkipConstrained ) THEN
+                 IF( ConstrainedDof(row) ) CYCLE
+               END IF
+               IF( dofi > ntdim ) THEN
+                 CALL AddToMatrixElement( Btmp, row, dofs*(Cols(j)-1)+dofi, Vals(j) )
+               ELSE
+                 DO dofj=1,ntdim
+                   CALL AddToMatrixElement( Btmp, row, dofs*(Cols(j)-1)+dofj, &
+                       Vals(j) * RotMat(dofi,dofj) )
+                 END DO
+               END IF
              END DO
            END DO
          ELSE IF(dofs > 1) THEN
@@ -2190,6 +2211,9 @@ CONTAINS
            DO dofi=1,dofs
              Cols(1:k2) = Cols(1:k2)+1
              IF( .NOT. ActiveComponents(dofi) ) CYCLE
+             IF( SkipConstrained ) THEN
+               IF( ConstrainedDof(dofs*(kk-1)+dofi) ) CYCLE
+             END IF
              CALL List_AddMatrixRow(Btmp % ListMatrix,dofs*(kk-1)+dofi,k2,Cols,Vals,SortedInput=.TRUE.)
              ! We should ensure by construction that the complex matrix includes all the entries to allow
              ! all linear solvers.
@@ -2209,6 +2233,39 @@ CONTAINS
 
      END SUBROUTINE AddNitscheMatrix
 
+
+     ! Rotation of the components of a mesh dof to the n-t system, see RotateNTSystem.
+     SUBROUTINE NodeRotation( MeshInd, R, Rotated )
+       INTEGER :: MeshInd
+       REAL(KIND=dp) :: R(3,3)
+       LOGICAL :: Rotated
+
+       TYPE(NormalTangential_t), POINTER :: NT
+       INTEGER :: m
+
+       R = 0.0_dp
+       DO m=1,3
+         R(m,m) = 1.0_dp
+       END DO
+       Rotated = .FALSE.
+
+       NT => Solver % NormalTangential
+       IF( MeshInd > SIZE( NT % BoundaryReorder ) ) RETURN
+       m = NT % BoundaryReorder(MeshInd)
+       IF( m <= 0 ) RETURN
+       Rotated = .TRUE.
+
+       IF( CoordinateSystemDimension() < 3 ) THEN
+         R(1,1:2) = NT % BoundaryNormals(m,1:2)
+         R(2,1) = -NT % BoundaryNormals(m,2)
+         R(2,2) =  NT % BoundaryNormals(m,1)
+       ELSE
+         R(1,:) = NT % BoundaryNormals(m,:)
+         R(2,:) = NT % BoundaryTangent1(m,:)
+         R(3,:) = NT % BoundaryTangent2(m,:)
+       END IF
+     END SUBROUTINE NodeRotation
+
    END SUBROUTINE GenerateAddMatrix
 
 
@@ -2220,16 +2277,29 @@ CONTAINS
      TYPE(Model_t) :: Model
      TYPE(Solver_t) :: Solver
 
-     TYPE(ValueList_t), POINTER :: BC
      TYPE(Matrix_t), POINTER :: Projector
-     INTEGER :: i
-
+     TYPE(CyclicProjector_t), POINTER :: ProjTable(:)
+     INTEGER :: i,j
 
      IF( .NOT. ASSOCIATED( Solver % MortarBCs ) ) RETURN
 
-     DO i=1,Model % NumberOFBCs
-       BC => Model % BCs(i) % Values
+     DO i=1,SIZE( Solver % MortarBCs )
        Projector => Solver % MortarBCs(i) % Projector
+
+       ! The active projector may be one of the stored ones, do not release it twice
+       ProjTable => Solver % MortarBCs(i) % CyclicProjectors
+       IF( ASSOCIATED( ProjTable ) ) THEN
+         DO j=1,SIZE( ProjTable )
+           IF( .NOT. ASSOCIATED( ProjTable(j) % Projector ) ) CYCLE
+           IF( ASSOCIATED( ProjTable(j) % Projector, Projector ) ) CYCLE
+           IF( ASSOCIATED( ProjTable(j) % Projector % EMatrix ) ) THEN
+             CALL FreeMatrix( ProjTable(j) % Projector % EMatrix )
+           END IF
+           CALL FreeMatrix( ProjTable(j) % Projector )
+         END DO
+         DEALLOCATE( Solver % MortarBCs(i) % CyclicProjectors )
+       END IF
+
        IF( ASSOCIATED( Projector ) ) THEN
          IF( ASSOCIATED( Projector % EMatrix ) ) THEN
            CALL FreeMatrix( Projector % Ematrix )
@@ -2245,24 +2315,20 @@ CONTAINS
    !> There are two operation modes.
    !> a) Fetching a precomputed projector when GotProj argument is provided.
    !> b) Storing a projector when no GotProj argument is provided.
+   !> Each boundary condition of each solver has a table of its own.
    !----------------------------------------------------------------------
-   SUBROUTINE StoreCyclicProjector(Solver,Proj,GotProj)
-     TYPE ProjTable_t
-       TYPE(Matrix_t), POINTER :: Proj
-     END TYPE ProjTable_t
+   SUBROUTINE StoreCyclicProjector(Solver,BCInd,Proj,GotProj)
      TYPE(Solver_t) :: Solver
+     INTEGER :: BCInd
      TYPE(Matrix_t), POINTER :: Proj
      LOGICAL, OPTIONAL :: GotProj
 
      TYPE(Variable_t), POINTER :: v
-     TYPE(Matrix_t), POINTER :: A
      TYPE(Model_t), POINTER :: Model
      LOGICAL :: Found
-     TYPE(ProjTable_t), POINTER :: ProjTable(:)
-     INTEGER :: n, i, Ncycle, Ntime, Nstore, Ntimes
+     TYPE(CyclicProjector_t), POINTER :: ProjTable(:)
+     INTEGER :: Ncycle, Ntime, Nstore, Ntimes
      LOGICAL :: SetProj
-
-     SAVE ProjTable
 
      Model => CurrentModel
      Ncycle = ListGetInteger( Model % Simulation,'Periodic Timesteps')
@@ -2272,16 +2338,11 @@ CONTAINS
      v => VariableGet( Solver % Mesh % Variables, 'timestep' )
      Ntime = NINT(v % Values(1))
 
-     A => Solver % Matrix
-     n = A % NumberOfRows
-
      ! allocate space for projectors
-     IF(.NOT. ASSOCIATED( ProjTable ) ) THEN
-       ALLOCATE( ProjTable(Ncycle) )
-       DO i=1,Ncycle
-         ProjTable(i) % Proj => NULL()
-       END DO
+     IF(.NOT. ASSOCIATED( Solver % MortarBCs(BCInd) % CyclicProjectors ) ) THEN
+       ALLOCATE( Solver % MortarBCs(BCInd) % CyclicProjectors(Ncycle) )
      END IF
+     ProjTable => Solver % MortarBCs(BCInd) % CyclicProjectors
 
      ! Nstrore in [1,Ncycle]
      Nstore = MODULO( Ntime-1,Ncycle)+1
@@ -2291,7 +2352,7 @@ CONTAINS
        IF( Ntime <= Ncycle ) THEN
          Proj => NULL()
        ELSE
-         Proj => ProjTable(Nstore) % Proj
+         Proj => ProjTable(Nstore) % Projector
        END IF
        GotProj = ASSOCIATED( Proj )
        IF( InfoActive(20) ) THEN
@@ -2299,8 +2360,8 @@ CONTAINS
        END IF
      ELSE
        ! storing projector
-       SetProj = .NOT. ASSOCIATED( ProjTable(Nstore) % Proj )
-       IF( SetProj ) ProjTable(Nstore) % Proj => Proj
+       SetProj = .NOT. ASSOCIATED( ProjTable(Nstore) % Projector )
+       IF( SetProj ) ProjTable(Nstore) % Projector => Proj
        IF( InfoActive(20) ) THEN
          PRINT *,'Setting cyclic projector:',SetProj,Ntime,Nstore,Ncycle,ASSOCIATED(Proj)
        END IF

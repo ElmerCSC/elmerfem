@@ -1148,8 +1148,14 @@ MODULE Types
      INTEGER, POINTER :: colours(:) => Null()
    END TYPE Graphcolour_t
 
+   TYPE CyclicProjector_t
+     TYPE(Matrix_t), POINTER :: Projector => NULL()
+   END TYPE CyclicProjector_t
+
    TYPE MortarBC_t
      TYPE(Matrix_t), POINTER :: Projector => NULL()
+     ! Projectors of this BC over one period, see "Store Cyclic Projector"
+     TYPE(CyclicProjector_t), POINTER :: CyclicProjectors(:) => NULL()
      INTEGER, POINTER :: Perm(:) => NULL()
      REAL(KIND=dp), POINTER :: Rhs(:) => NULL()
      REAL(KIND=dp), POINTER :: Diag(:) => NULL()
