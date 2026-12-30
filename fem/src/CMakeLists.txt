@@ -42,7 +42,7 @@ SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
   umf4_f77wrapper.c VankaCreate.F90 ParticleUtils.F90 Feti.F90
   cholmod.c InterpolateMeshToMesh.F90 MeshInterpolation.F90 MeshInterpolationInterface.F90
   WeightedProjector.F90 Ip2DgFieldInElement.F90 InterpVarToVar.F90 PElementVisual.F90 IpFieldInterface.F90
-  LinearForms.F90 H1Basis.F90 CircuitUtils.F90 BackwardError.F90
+  LinearForms.F90 H1Basis.F90 SingularEdgeBasis.F90 SingularQuadrature.F90 SingularFeatures.F90 CircuitUtils.F90 BackwardError.F90
   ElmerSolver.F90 MagnetoDynamicsUtils.F90 VectorHelmholtzUtils.F90 LumpingUtils.F90
   ZirkaHysteresis.F90 SolidMechanicsUtils.F90 MatrixAssembly.F90
   OptimizationUtils.F90 MeshGenerate.F90 ViewUtils.F90 ViewFactorUtils.F90)

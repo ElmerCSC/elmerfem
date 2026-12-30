@@ -1,0 +1,82 @@
+! Two singular-enabled VectorHelmholtz solvers in one run, each with an
+! isolated singular configuration: solver 1 uses a singular vertex with
+! order 1, solver 2 a singular edge with a different exponent and order 2.
+! Both norms must match their single-solver reference values.
+Check Keywords "Warn"
+Header
+  Mesh DB "." "tinycube"
+End
+Simulation
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Max Output Level = 6
+End
+Constants
+  Permittivity of Vacuum = 1.0
+  Permeability of Vacuum = 1.0
+End
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+Body Force 1
+  Current Density Im 1 = Variable Coordinate 1, Coordinate 2, Coordinate 3
+    Real MATC "0.3 + 0.3*tx(1) + 0.4*tx(2)"
+  Current Density Im 2 = Variable Coordinate 1, Coordinate 2, Coordinate 3
+    Real MATC "-0.2 - 0.3*tx(0) - 0.2*tx(2)"
+  Current Density Im 3 = Variable Coordinate 1, Coordinate 2, Coordinate 3
+    Real MATC "0.5 - 0.4*tx(0) + 0.2*tx(1)"
+End
+Material 1
+  Relative Permittivity = 1.0
+  Relative Reluctivity = 1.0
+End
+Equation 1
+  Active Solvers(2) = 1 2
+  Angular Frequency = Real 1.0
+End
+Solver 1
+  Equation = "VectorHelmholtz1"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Variable = "E1[E1 re:1 E1 im:1]"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = Logical True
+  Quadratic Approximation = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Linear System Preconditioning = None
+  Linear System Abort Not Converged = False
+  Singular Edge Basis Order = 1
+  Singularity Exponent = Real 0.6666666666666666
+  Singular Features File = "features1.txt"
+End
+Solver 2
+  Equation = "VectorHelmholtz2"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Variable = "E2[E2 re:1 E2 im:1]"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = Logical True
+  Quadratic Approximation = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Linear System Preconditioning = None
+  Linear System Abort Not Converged = False
+  Singular Edge Basis Order = 2
+  Singularity Exponent = Real 0.5
+  Singular Features File = "features2.txt"
+End
+Solver 1 :: Reference Norm = 1.2453412E-01
+Solver 1 :: Reference Norm Tolerance = 1.0E-4
+Solver 2 :: Reference Norm = 3.1603893E-01
+Solver 2 :: Reference Norm Tolerance = 1.0E-4
+
+Boundary Condition 1
+  Name = "PEC"
+  Target Boundaries(6) = 1 2 3 4 5 6
+  E1 re {e} = Real 0.0
+  E1 im {e} = Real 0.0
+  E2 re {e} = Real 0.0
+  E2 im {e} = Real 0.0
+End

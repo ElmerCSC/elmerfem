@@ -205,8 +205,16 @@ END SUBROUTINE VectorHelmholtzSolver_Init0
 !------------------------------------------------------------------------------
 SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
+  USE, INTRINSIC :: iso_fortran_env, ONLY : int64
   USE DefUtils
+  USE ElemInfo, ONLY : InitSingElemCache
   USE VectorHelmholtzUtils
+  USE SingularQuadrature
+  USE SingularFeatures, ONLY : SingularFeatureSet_t, SF_Init, SF_Clear, &
+      SF_ReadFeatureFile, SF_AutoDetectWedges, SF_RegisterFeatures, &
+      SF_ValidateFeatures, SF_EnsureMeshTopology
+  USE SingularEdgeBasis, ONLY : SB_UnregisterSolver, &
+      SB_ActivateSolver
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -216,11 +224,30 @@ SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
   LOGICAL :: Transient
 !------------------------------------------------------------------------------
   TYPE(ValueList_t), POINTER :: SolverParams
-  LOGICAL :: Found, FindEigen
+  LOGICAL :: Found, FindEigen, PiolaLocal, SecondLocal, GradVersion
+  LOGICAL :: UsePhiMultiplier, HasSingular
+  INTEGER :: eMax, fMax, bMax
   INTEGER :: i, j, soln
-  CHARACTER(LEN=MAX_NAME_LEN) :: sname
+  CHARACTER(LEN=MAX_NAME_LEN) :: sname, quadScheme
+  INTEGER :: singOrder, bdeg
+  REAL(KIND=dp) :: singNu
+  CHARACTER(LEN=1024) :: fname
+  TYPE(Mesh_t), POINTER :: Mesh
+  TYPE(SingularFeatureSet_t) :: featSet
+  LOGICAL :: autoDetect, hasFeatureFile
 !------------------------------------------------------------------------------
   SolverParams => GetSolverParams()
+  Mesh => Solver % Mesh
+  CALL SB_UnregisterSolver(Solver % SolverId)
+  CALL RegisterSingularQuadratureCleanup()
+
+  quadScheme = ListGetString(SolverParams, 'Singular Quadrature Scheme', Found)
+  IF (Found) THEN
+    IF (TRIM(ADJUSTL(quadScheme)) /= 'exact' .AND. &
+        TRIM(ADJUSTL(quadScheme)) /= 'smoothstep') CALL Fatal( &
+        'VectorHelmholtzSolver_Init', &
+        'Unknown "Singular Quadrature Scheme": '//TRIM(quadScheme))
+  END IF
 
   ! A parallel run needs an early allocation of precvalues. Create a flag to
   ! inform the function CreateMatrix.
@@ -268,7 +295,75 @@ SUBROUTINE VectorHelmholtzSolver_Init(Model,Solver,dt,Transient)
 
   CALL DefinePortParameters(Model, Solver % Mesh)
 
+  singOrder = ListGetInteger(SolverParams, 'Singular Edge Basis Order', Found)
+  IF (Found .AND. singOrder < 0) CALL Fatal('VectorHelmholtzSolver_Init', 'Negative Singular Edge Basis Order')
+  HasSingular = Found .AND. singOrder > 0
+  IF (HasSingular .AND. singOrder > 3) CALL Fatal('VectorHelmholtzSolver_Init', &
+      'Singular Edge Basis Order > 3 is not supported')
+  IF (HasSingular) THEN
+    CALL EdgeElementStyle(SolverParams, PiolaLocal, SecondLocal, &
+        BasisDegree=bdeg, GradientVersion=GradVersion)
+    IF (.NOT. PiolaLocal .OR. SecondLocal .OR. bdeg /= 2) THEN
+      CALL Fatal('VectorHelmholtzSolver_Init', &
+          'Singular edge basis requires the quadratic first-family edge element')
+    END IF
+    IF (GradVersion) CALL Fatal('VectorHelmholtzSolver_Init', &
+        'Singular edge basis is incompatible with Gradient Basis Functions')
+    UsePhiMultiplier = ListGetLogical(SolverParams, 'Use Lagrange Multiplier', Found)
+    IF (ListGetLogical(SolverParams, 'Use Gauss Law', Found)) UsePhiMultiplier = .FALSE.
+    IF (ListGetLogical(SolverParams, 'Lorenz Condition', Found)) UsePhiMultiplier = .FALSE.
+    singNu = ListGetConstReal(SolverParams, 'Singularity Exponent', Found)
+    IF (.NOT. Found) singNu = 2.0_dp / 3.0_dp
+    IF (.NOT. (singNu > 0.0_dp .AND. singNu < 1.0_dp)) CALL Fatal( &
+        'VectorHelmholtzSolver_Init', &
+        'Singularity Exponent must satisfy 0 < nu < 1')
+    autoDetect = ListGetLogical(SolverParams, 'Auto Detect Singular Wedges', Found)
+    IF (.NOT. Found) autoDetect = .FALSE.
+    fname = ListGetString(SolverParams, 'Singular Features File', hasFeatureFile)
+    IF (.NOT. hasFeatureFile .AND. .NOT. autoDetect) CALL Fatal( &
+        'VectorHelmholtzSolver_Init', &
+        'Singular Edge Basis Order given without Singular Features File')
 
+    CALL SF_EnsureMeshTopology(Mesh, 'VectorHelmholtzSolver_Init')
+    IF (.NOT. ASSOCIATED(Mesh % Edges)) THEN
+      CALL Fatal('VectorHelmholtzSolver_Init', &
+          'Singular edge basis requires mesh edges; request creation of edges')
+    END IF
+    DO i = 1, Mesh % NumberOfBulkElements
+      IF (Mesh % Elements(i) % TYPE % ElementCode /= 504) CALL Fatal( &
+          'VectorHelmholtzSolver_Init', &
+          'Singular edge basis requires all bulk elements to be tetrahedra')
+    END DO
+    CALL SF_Init(featSet)
+    IF (hasFeatureFile) THEN
+      CALL SF_ReadFeatureFile(fname, singNu, featSet, 'VectorHelmholtzSolver_Init')
+      CALL SF_ValidateFeatures(Solver, featSet, 'VectorHelmholtzSolver_Init')
+    END IF
+    IF (autoDetect) CALL SF_AutoDetectWedges(Model, Solver, featSet, 'VectorHelmholtzSolver_Init')
+    CALL SF_RegisterFeatures(singOrder, singNu, featSet, &
+        solverId=Solver % SolverId, Mesh=Mesh, phiCounts=.TRUE., &
+        phiActive=UsePhiMultiplier)
+    CALL InitSingElemCache()
+    CALL Info('VectorHelmholtzSolver_Init', &
+        'Singular edge basis order '//I2S(singOrder)//' with '// &
+        I2S(featSet % nVert)//' singular vertices and '//I2S(featSet % nEdge)// &
+        ' singular edges', Level=5)
+    CALL SF_Clear(featSet)
+    IF (.NOT. ListGetLogical(SolverParams, 'Bubbles in Global System', Found)) &
+        CALL Fatal('VectorHelmholtzSolver_Init', 'Singular edge basis requires "Bubbles in Global System = True"')
+
+    eMax = Mesh % MaxSBEdgeDOFs
+    fMax = Mesh % MaxSBFaceDOFs
+    bMax = Mesh % MaxSBBubbleDOFs
+    Mesh % MaxElementDOFs = MAX(Mesh % MaxElementDOFs, &
+        6 * eMax + 4 * fMax + bMax + 20 + &
+        6 * Mesh % MaxPhiEdgeDOFs + 4 * Mesh % MaxPhiFaceDOFs + &
+        Mesh % MaxPhiBubbleDOFs)
+  END IF
+
+  CALL SB_ActivateSolver(Solver % SolverId, Mesh)
+
+CONTAINS
 !------------------------------------------------------------------------------
 END SUBROUTINE VectorHelmholtzSolver_Init
 !------------------------------------------------------------------------------
@@ -282,8 +377,14 @@ END SUBROUTINE VectorHelmholtzSolver_Init
 !------------------------------------------------------------------------------
 SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
 !------------------------------------------------------------------------------
+  USE, INTRINSIC :: iso_fortran_env, ONLY : int64
   USE DefUtils
   USE VectorHelmholtzUtils
+  USE SingularQuadrature
+  USE SingularEdgeBasis, ONLY : SB_ActivateSolver, SB_IsActiveFor, &
+      SB_PhiIsActiveFor, SB_GetNu, SB_FaceNeedsCutoff, &
+      SB_EnumerateElmerPhiDescriptors, SB_EvaluatePhiBasis, &
+      SB_EvaluatePhiBasisMasked, SB_PolyClassBit, SingularDescriptor_t
 
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -309,6 +410,8 @@ SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
   TYPE(Matrix_t), POINTER :: AmsMat, AmsScalMat
   TYPE(Solver_t), POINTER :: AmsSolver, AmsScalSolver
   LOGICAL :: AmsCurlCurlForm, AmsMonolithic
+  LOGICAL :: SmoothstepQuadrature
+  CHARACTER(LEN=MAX_NAME_LEN) :: QuadScheme
 
   CHARACTER(*), PARAMETER :: Caller = 'VectorHelmholtzSolver'
 !------------------------------------------------------------------------------
@@ -318,6 +421,9 @@ SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
   CALL Info(Caller,'Solving harmonic electromagnetic wave equation!',Level=5 )
 
   SolverParams => GetSolverParams()
+  QuadScheme = ListGetString(SolverParams, 'Singular Quadrature Scheme', Found)
+  SmoothstepQuadrature = Found .AND. &
+      TRIM(ADJUSTL(QuadScheme)) == 'smoothstep'
   CALL EdgeElementStyle(Solver % Values, PiolaVersion, BasisDegree = EdgeBasisDegree )
 
   IF(CoordinateSystemDimension() == 2 .AND. .NOT. PiolaVersion ) THEN
@@ -328,6 +434,7 @@ SUBROUTINE VectorHelmholtzSolver( Model,Solver,dt,Transient )
   !---------------------------------------------------------------
   Mesh => GetMesh()
   pSolver => Solver
+  CALL SB_ActivateSolver(pSolver % SolverId, Mesh)
 
   IF( Solver % Variable % dofs /= 2) THEN
     CALL Fatal (Caller, &
@@ -686,6 +793,8 @@ CONTAINS
 !-----------------------------------------------------------------------------
   SUBROUTINE LocalMatrix( Element, n, nd, nb, InitHandles )
 !------------------------------------------------------------------------------
+    USE GeneralUtils, ONLY : SortI
+    USE PElementMaps, ONLY : getTetraEdgeMap
     TYPE(Element_t), POINTER :: Element
     INTEGER :: n, nd, nb
     LOGICAL :: InitHandles
@@ -696,19 +805,33 @@ CONTAINS
     COMPLEX(KIND=dp), ALLOCATABLE :: AmsSTIFF(:,:), AmsSTIFF2(:,:), AmsFORCE(:)
     COMPLEX(KIND=dp), ALLOCATABLE, SAVE :: CurlMat(:,:)
     REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:),WBasis(:,:),RotWBasis(:,:)
-    LOGICAL :: Stat, WithNDOFs, ConductorBody
+    REAL(KIND=dp), ALLOCATABLE :: BasisS(:), dBasisdxS(:,:)
+    REAL(KIND=dp), POINTER :: PointForce(:)
+    INTEGER(int64), POINTER :: PointMask(:)
+    LOGICAL :: Stat, WithNDOFs, ConductorBody, Multiplier
     LOGICAL :: AllocationsDone = .FALSE.
-    INTEGER :: t, i, j, m, np, p, q, ndofs
+    LOGICAL :: SingElem, SingPasses
+    REAL(KIND=dp) :: fweight
+    INTEGER :: t, i, j, m, np, p, q, ndofs, isq
+    INTEGER :: nE, nScalar, nDescPhi, sIdx, iScalar, eIdx, aV, bV
+    INTEGER :: eStart(0:5), eCnt(0:5), fStart(0:3), fCnt(0:3), bStart, bCnt
+    INTEGER :: gids(0:3), vorder(4), keys(4), edgeEnds(2,0:5)
+    LOGICAL :: PhiActive
+    REAL(KIND=dp) :: xil(0:3), gxil(0:3,3)
+    REAL(KIND=dp), ALLOCATABLE :: phiGrads(:,:), scalGrads(:,:)
+    TYPE(SingularDescriptor_t), ALLOCATABLE :: sdesc(:)
     TYPE(GaussIntegrationPoints_t) :: IP
     TYPE(Nodes_t), SAVE :: Nodes
     TYPE(ValueHandle_t), SAVE :: CondCoeff_h, EpsCoeff_h, CurrDens_h, MuCoeff_h
 
     SAVE AllocationsDone, WBasis, RotWBasis, Basis, dBasisdx, &
-        MASS, STIFF, Gauge, PREC, FORCE, AmsSTIFF, AmsSTIFF2, AmsFORCE
+        BasisS, dBasisdxS, MASS, STIFF, Gauge, PREC, FORCE, AmsSTIFF, &
+        AmsSTIFF2, AmsFORCE
 
     IF(.NOT. AllocationsDone ) THEN
       m = Mesh % MaxElementDOFs
       ALLOCATE( WBasis(m,3), RotWBasis(m,3), Basis(m), dBasisdx(m,3), &
+          BasisS(m), dBasisdxS(m,3), &
           MASS(m,m), STIFF(m,m), Gauge(m,m), PREC(m,m), CurlMat(m,m), FORCE(m) )
      IF(AmsAny) THEN
        ALLOCATE(AmsSTIFF(3*m,3*m), AmsFORCE(3*m), AmsStiff2(m,m))
@@ -741,7 +864,29 @@ CONTAINS
     ndofs = MAXVAL(Solver % Def_Dofs(GetElementFamily(Element),:,1))
     np = n * ndofs
 
+    PhiActive = SB_PhiIsActiveFor(pSolver % SolverId) .AND. &
+        Element % TYPE % ElementCode == 504
+    nScalar = 0
+    nDescPhi = 0
+    IF (PhiActive) THEN
+      gids(0:3) = Element % NodeIndexes(1:4)
+      IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+          gids = Mesh % ParallelInfo % GlobalDOFs(gids)
+      vorder = [0, 1, 2, 3]
+      keys = gids
+      CALL SortI(4, keys, vorder)
+      CALL SB_EnumerateElmerPhiDescriptors(gids, vorder, sdesc, nDescPhi, &
+          eStart, eCnt, fStart, fCnt, bStart, bCnt)
+      nScalar = 6 + nDescPhi
+      ALLOCATE(phiGrads(3,nDescPhi), scalGrads(3,n+nScalar))
+      DO eIdx = 0, 5
+        edgeEnds(:,eIdx) = getTetraEdgeMap(eIdx+1)
+      END DO
+    END IF
+    nE = nd - np - nScalar
+
     WithNDOFs = ( ndofs > 0 )
+    Multiplier = ( ndofs == 1 ) .AND. .NOT. (UseGaussLaw .OR. LorenzCondition)
     IF (WithNDOFs) THEN
       ! Eigen analysis is possible with the Coulomb gauge (n:2) and Kikuchi's mixed
       ! formulation (n:1, without Gauss's law and the Lorenz condition):
@@ -758,14 +903,63 @@ CONTAINS
 
     ! Numerical integration:
     !----------------------
-    IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
-        EdgeBasisDegree = EdgeBasisDegree)
+    SingElem = .FALSE.
+    IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+        Element % TYPE % ElementCode == 504) THEN
+      IF (Element % SBDOFs > 0) SingElem = .TRUE.
+      IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+        DO i = 1, Element % TYPE % NumberOfEdges
+          IF (Mesh % Edges(Element % EdgeIndexes(i)) % SBDOFs > 0) SingElem = .TRUE.
+        END DO
+      END IF
+      IF (ASSOCIATED(Element % FaceIndexes)) THEN
+        DO i = 1, Element % TYPE % NumberOfFaces
+          IF (Mesh % Faces(Element % FaceIndexes(i)) % SBDOFs > 0) SingElem = .TRUE.
+        END DO
+      END IF
+    END IF
+    SingPasses = .FALSE.
+    IF (SingElem) THEN
+      isq = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+      IF (.NOT. Found) isq = 12
+      gids(0:3) = Element % NodeIndexes(1:4)
+      IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+          gids = Mesh % ParallelInfo % GlobalDOFs(gids)
+      IF (SmoothstepQuadrature) THEN
+        CALL GetSmoothstepTetraQuadrature(gids, isq, PiolaVersion, IP)
+      ELSE
+        SingPasses = .TRUE.
+        CALL GetFeatureTetraQuadrature(gids, isq, PiolaVersion, IP, &
+            PointMask, PointForce)
+      END IF
+    ELSE
+      IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
+          EdgeBasisDegree = EdgeBasisDegree)
+    END IF
 
     DO t=1,IP % n
 
-      stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
-          IP % W(t), detJ, Basis, dBasisdx, EdgeBasis = Wbasis, &
-          RotBasis = RotWBasis, USolver = pSolver )
+      IF (SingPasses) THEN
+        stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
+            IP % W(t), detJ, Basis, dBasisdx, EdgeBasis = Wbasis, &
+            RotBasis = RotWBasis, USolver = pSolver, &
+            SB_ClassMask = PointMask(t) )
+        IF (IAND(PointMask(t), SB_PolyClassBit()) /= 0_int64) THEN
+          BasisS = Basis
+          dBasisdxS = dBasisdx
+        ELSE
+          BasisS = 0.0_dp
+          dBasisdxS = 0.0_dp
+        END IF
+        fweight = PointForce(t)
+      ELSE
+        stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
+            IP % W(t), detJ, Basis, dBasisdx, EdgeBasis = Wbasis, &
+            RotBasis = RotWBasis, USolver = pSolver )
+        BasisS = Basis
+        dBasisdxS = dBasisdx
+        fweight = 1.0_dp
+      END IF
       weight = detJ * IP % s(t)
 
       ! Compute element stiffness matrix and force vector:
@@ -778,9 +972,9 @@ CONTAINS
       END IF
 
       ! This is present always
-      DO p = 1,nd-np
+      DO p = 1,nE
         i = p+np
-        DO q = 1,nd-np
+        DO q = 1,nE
           j = q+np
           ! the mu^-1 curl E . curl v
           CurlMat(i,j) = CurlMat(i,j) + muinv * &
@@ -793,37 +987,65 @@ CONTAINS
       ConductorBody = Found .AND. ABS(Cond) > AEPS
       IF( ConductorBody ) THEN
         IF (EigenProblem) CALL Fatal(Caller, 'Eigenvalue problem does not support electric conductivity')
-        DO p = 1,nd-np
+        DO p = 1,nE
           i = p+np
-          DO q = 1,nd-np
+          DO q = 1,nE
             j = q+np
             ! the term i\omega\sigma E.v
             STIFF(i,j) = STIFF(i,j) - im * Omega * Cond * &
                 SUM(WBasis(q,:) * WBasis(p,:)) * weight
           END DO
 
-          IF (WithNdofs) THEN
+          IF (WithNdofs .AND. .NOT. Multiplier) THEN
             DO q = 1,n
               j = (q-1)*ndofs + 1
               STIFF(i,j) = STIFF(i,j) + im * Omega * Cond * &
-                  SUM(dBasisdx(q,:) * WBasis(p,:)) * weight
+                  SUM(dBasisdxS(q,:) * WBasis(p,:)) * weight
             END DO
           END IF
         END DO
       END IF
 
+      Eps = ListGetElementComplex( EpsCoeff_h, Basis, Element, Found, GaussPoint = t )
+      IF( Found ) THEN
+        Eps = Eps0 * Eps
+      ELSE
+        Eps = Eps0
+      END IF
+
+      IF (PhiActive) THEN
+        xil(0:3) = Basis(1:4)
+        gxil(0:3,1:3) = dBasisdx(1:4,1:3)
+        IF (nDescPhi > 0) THEN
+          IF (SingPasses) THEN
+            CALL SB_EvaluatePhiBasisMasked(sdesc, nDescPhi, SB_GetNu(), &
+                xil, gxil, PointMask(t), phiGrads)
+          ELSE
+            CALL SB_EvaluatePhiBasis(sdesc, nDescPhi, SB_GetNu(), xil, &
+                gxil, grads=phiGrads)
+          END IF
+        END IF
+        scalGrads(:,1:n) = TRANSPOSE(dBasisdxS(1:n,:))
+        sIdx = n
+        DO eIdx = 0, 5
+          aV = edgeEnds(1,eIdx)
+          bV = edgeEnds(2,eIdx)
+          sIdx = sIdx + 1
+          scalGrads(:,sIdx) = 4.0_dp * (BasisS(bV) * dBasisdxS(aV,:) + BasisS(aV) * dBasisdxS(bV,:))
+          ASSOCIATE(first => eStart(eIdx), count => eCnt(eIdx))
+            scalGrads(:,sIdx+1:sIdx+count) = phiGrads(:,first+1:first+count)
+            sIdx = sIdx + count
+          END ASSOCIATE
+        END DO
+        scalGrads(:,sIdx+1:) = phiGrads(:,SUM(eCnt)+1:)
+      END IF
+
       ! If not low frequency model, assemble the term that makes this the wave equation
       IF(.NOT. LowFrequencyModel ) THEN
-        Eps = ListGetElementComplex( EpsCoeff_h, Basis, Element, Found, GaussPoint = t )
-        IF( Found ) THEN
-          Eps = Eps0 * Eps
-        ELSE
-          Eps = Eps0
-        END IF
 
-        DO p = 1,nd-np
+        DO p = 1,nE
           i = p+np
-          DO q = 1,nd-np
+          DO q = 1,nE
             j = q+np
             ! the term \omega^2 \epsilon E.v
             MASS(i,j) = MASS(i,j) + Eps * &
@@ -835,9 +1057,9 @@ CONTAINS
       ! Potential current source
       L = ListGetElementComplex3D( CurrDens_h, Basis, Element, Found, GaussPoint = t )
       IF( Found .AND. .NOT. EigenProblem) THEN
-        DO p = 1,nd-np
+        DO p = 1,nE
           i = p+np
-          FORCE(i) = FORCE(i) + im * Omega * (SUM(L*WBasis(p,:))) * weight
+          FORCE(i) = FORCE(i) + im * Omega * (SUM(L*WBasis(p,:))) * weight * fweight
         END DO
       END IF
 
@@ -853,15 +1075,15 @@ CONTAINS
             ! Use an implied equation about the conservation of charge
             DO p = 1,n
               i = (p-1)*ndofs + 1
-              DO q = 1,nd-np
+              DO q = 1,nE
                 j = q+np
-                Gauge(i,j) = Gauge(i,j) - im * Omega * Cond * SUM(WBasis(q,:) * dBasisdx(p,:)) * weight
-                Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdx(p,:)) * weight
+                Gauge(i,j) = Gauge(i,j) - im * Omega * Cond * SUM(WBasis(q,:) * dBasisdxS(p,:)) * weight
+                Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdxS(p,:)) * weight
               END DO
 
               DO q = 1,n
                 j = (q-1)*ndofs + 1
-                Gauge(i,j) = Gauge(i,j) + im * Omega * Cond * SUM(dBasisdx(p,:) * dBasisdx(q,:)) * weight
+                Gauge(i,j) = Gauge(i,j) + im * Omega * Cond * SUM(dBasisdxS(p,:) * dBasisdxS(q,:)) * weight
               END DO
             END DO
           ELSE
@@ -871,9 +1093,9 @@ CONTAINS
               ! E = A - grad V. In the case of eigen analysis these terms are proportional
               ! to the eigenvalue w^2 and hence belong to the mass matrix.
               i = (p-1)*ndofs + 1
-              DO q = 1,nd-np
+              DO q = 1,nE
                 j = q+np
-                cw = Eps * SUM(WBasis(q,:) * dBasisdx(p,:)) * weight
+                cw = Eps * SUM(WBasis(q,:) * dBasisdxS(p,:)) * weight
                 IF (EigenProblem) THEN
                   MASS(i,j) = MASS(i,j) - cw
                   MASS(j,i) = MASS(j,i) - cw
@@ -885,7 +1107,7 @@ CONTAINS
 
               DO q = 1,n
                 j = (q-1)*ndofs + 1
-                cw = Eps * SUM(dBasisdx(q,:) * dBasisdx(p,:)) * weight
+                cw = Eps * SUM(dBasisdxS(q,:) * dBasisdxS(p,:)) * weight
                 IF (EigenProblem) THEN
                   MASS(i,j) = MASS(i,j) + cw
                 ELSE
@@ -899,10 +1121,10 @@ CONTAINS
             ! The second DOF is related to the gauge condition div A =  0 (TO DO: Add
             ! Lorenz condition as an alternative)
             i = p*ndofs
-            DO q = 1,nd-np
+            DO q = 1,nE
               j = q+np
-              Gauge(i,j) = Gauge(i,j) - SUM(WBasis(q,:) * dBasisdx(p,:)) * weight
-              Gauge(j,i) = Gauge(j,i) - SUM(WBasis(q,:) * dBasisdx(p,:)) * weight
+              Gauge(i,j) = Gauge(i,j) - SUM(WBasis(q,:) * dBasisdxS(p,:)) * weight
+              Gauge(j,i) = Gauge(j,i) - SUM(WBasis(q,:) * dBasisdxS(p,:)) * weight
             END DO
           END DO
         ELSE
@@ -910,38 +1132,38 @@ CONTAINS
             IF (ConductorBody .AND. ChargeConservation) THEN
               ! Use an implied equation about the conservation of charge
               DO i = 1,np
-                DO q = 1,nd-np
+                DO q = 1,nE
                   j = q+np
-                  Gauge(i,j) = Gauge(i,j) - im * Omega * Cond * SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
-                  Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
+                  Gauge(i,j) = Gauge(i,j) - im * Omega * Cond * SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
+                  Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
                 END DO
                 DO j = 1,np
-                  Gauge(i,j) = Gauge(i,j) + im * Omega * Cond * SUM(dBasisdx(i,:) * dBasisdx(j,:)) * weight
+                  Gauge(i,j) = Gauge(i,j) + im * Omega * Cond * SUM(dBasisdxS(i,:) * dBasisdxS(j,:)) * weight
                 END DO
               END DO
             ELSE
               ! Add -w^2 div D = -w^2 rho in a weak form when E = A - grad V:
               DO i = 1,np
-                DO q = 1,nd-np
+                DO q = 1,nE
                   j = q+np
-                  Gauge(i,j) = Gauge(i,j) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
-                  Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
+                  Gauge(i,j) = Gauge(i,j) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
+                  Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
                 END DO
                 DO j = 1,np
-                  Gauge(i,j) = Gauge(i,j) - Omega**2 * Eps * SUM(dBasisdx(i,:) * dBasisdx(j,:)) * weight
+                  Gauge(i,j) = Gauge(i,j) - Omega**2 * Eps * SUM(dBasisdxS(i,:) * dBasisdxS(j,:)) * weight
                 END DO
               END DO
             END IF
           ELSE IF (LorenzCondition) THEN
             ! Here Gauss's law is not employed, only the Lorenz gauge is introduced
             DO i = 1,np
-              DO q = 1,nd-np
+              DO q = 1,nE
                 j = q+np
-                Gauge(i,j) = Gauge(i,j) - SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
-                Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
+                Gauge(i,j) = Gauge(i,j) - SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
+                Gauge(j,i) = Gauge(j,i) + Omega**2 * Eps * SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
               END DO
               DO j = 1,np
-                Gauge(i,j) = Gauge(i,j) + Omega**2 * Eps / muinv * Basis(i) * Basis(j) * weight
+                Gauge(i,j) = Gauge(i,j) + Omega**2 * Eps / muinv * BasisS(i) * BasisS(j) * weight
               END DO
             END DO
           ELSE
@@ -959,13 +1181,24 @@ CONTAINS
               IF (ConductorBody) EpsC = EpsC + im * Omega * Cond
             END IF
             DO i = 1,np
-              DO q = 1,nd-np
+              DO q = 1,nE
                 j = q+np
-                cw = EpsC * SUM(WBasis(q,:) * dBasisdx(i,:)) * weight
+                cw = EpsC * SUM(WBasis(q,:) * dBasisdxS(i,:)) * weight
                 Gauge(i,j) = Gauge(i,j) + cw
                 Gauge(j,i) = Gauge(j,i) + cw
               END DO
             END DO
+            IF (PhiActive) THEN
+              DO sIdx = 1, nScalar
+                iScalar = np + nE + sIdx
+                DO q = 1, nE
+                  j = np + q
+                  cw = EpsC * SUM(WBasis(q,:) * scalGrads(:,n+sIdx)) * weight
+                  Gauge(iScalar, j) = Gauge(iScalar, j) + cw
+                  Gauge(j, iScalar) = Gauge(j, iScalar) + cw
+                END DO
+              END DO
+            END IF
           END IF
         END IF
       END IF
@@ -993,32 +1226,32 @@ CONTAINS
           DO p = 1,n
             DO q = 1,n
               IF(.NOT. LowFrequencyModel ) THEN
-                aw = -Omega**2 * Eps * Basis(q) * Basis(p) * cm
+                aw = -Omega**2 * Eps * BasisS(q) * BasisS(p) * cm
               END IF
               IF(ConductorBody) THEN
-                ac = -im * Omega * Cond * Basis(p) * Basis(q) * cc
+                ac = -im * Omega * Cond * BasisS(p) * BasisS(q) * cc
               END IF
               
               IF( ASSOCIATED( AmsMat ) ) THEN
                 IF(AmsCurlCurlForm) THEN
                   ! The grad-div operator is now zero.
-                  atot(1,1) = dBasisdx(q,3) * dBasisdx(p,3) + dBasisdx(q,2) * dBasisdx(p,2)
-                  atot(1,2) = -dBasisdx(q,1) * dBasisdx(p,2)
-                  atot(1,3) = -dBasisdx(q,1) * dBasisdx(p,3)
+                  atot(1,1) = dBasisdxS(q,3) * dBasisdxS(p,3) + dBasisdxS(q,2) * dBasisdxS(p,2)
+                  atot(1,2) = -dBasisdxS(q,1) * dBasisdxS(p,2)
+                  atot(1,3) = -dBasisdxS(q,1) * dBasisdxS(p,3)
 
-                  atot(2,1) = -dBasisdx(q,2) * dBasisdx(p,1)
-                  atot(2,2) = dBasisdx(q,1) * dBasisdx(p,1) + dBasisdx(q,3) * dBasisdx(p,3)
-                  atot(2,3) = -dBasisdx(q,2) * dBasisdx(p,3)
+                  atot(2,1) = -dBasisdxS(q,2) * dBasisdxS(p,1)
+                  atot(2,2) = dBasisdxS(q,1) * dBasisdxS(p,1) + dBasisdxS(q,3) * dBasisdxS(p,3)
+                  atot(2,3) = -dBasisdxS(q,2) * dBasisdxS(p,3)
 
-                  atot(3,1) = -dBasisdx(q,3) * dBasisdx(p,1)
-                  atot(3,2) = -dBasisdx(q,3) * dBasisdx(p,2)
-                  atot(3,3) = dBasisdx(q,1) * dBasisdx(p,1) + dBasisdx(q,2) * dBasisdx(p,2)
+                  atot(3,1) = -dBasisdxS(q,3) * dBasisdxS(p,1)
+                  atot(3,2) = -dBasisdxS(q,3) * dBasisdxS(p,2)
+                  atot(3,3) = dBasisdxS(q,1) * dBasisdxS(p,1) + dBasisdxS(q,2) * dBasisdxS(p,2)
 
                   ! Multiply after creating the curl-curl because of so many terms...
                   atot = weight * muinv * cc * atot
                 ELSE
                   ! grad-div operator
-                  am = muinv * cc * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                  am = muinv * cc * SUM(dBasisdxS(p,:)*dBasisdxS(q,:))
                   atot = 0.0_dp
                 END IF
 
@@ -1041,9 +1274,9 @@ CONTAINS
                 am = 0.0_dp
                 ac = 0.0_dp
                 IF(.NOT. LowFrequencyModel ) &
-                    am = -omega**2 * eps * cm * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                    am = -omega**2 * eps * cm * SUM(dBasisdxS(p,:)*dBasisdxS(q,:))
                 IF(ConductorBody) &
-                    ac = -im * Omega * Cond * cc * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+                    ac = -im * Omega * Cond * cc * SUM(dBasisdxS(p,:)*dBasisdxS(q,:))
                 AmsSTIFF2(p,q) = AmsSTIFF2(p,q) + weight * ( am + ac )
               END IF
             END DO
@@ -1162,11 +1395,15 @@ CONTAINS
     INTEGER, SAVE :: ExtendedNnz = -1
     INTEGER :: bc_id, nkeys, port, ndp, Active, t, i, j, k, ip_ind, m, n, nd, np, ndofs, p, q, r, s, c, &
         n0, e, ndpTot
-    REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:), WBasis(:,:), RotWBasis(:,:), RowVals(:,:)
-    REAL(KIND=dp) :: DetJ, weight, scl
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:), dBasisdx(:,:), WBasis(:,:), RotWBasis(:,:), &
+        WStd(:,:), RowVals(:,:)
+    REAL(KIND=dp) :: DetJ, weight, scl, faceCutoff, faceCoords(3,3)
     COMPLEX(KIND=dp), ALLOCATABLE :: Gv(:), Qv(:)
     COMPLEX(KIND=dp) :: B, L(3), Et(3), Etil(3), mur, muinv, Nrm, NrmTot, val
-    LOGICAL :: Found, GotPort, stat, Augmented
+    LOGICAL :: Found, GotPort, stat, Augmented, HasQuad
+    REAL(KIND=dp), POINTER :: IPu(:) => NULL(), IPv(:) => NULL(), &
+        IPw(:) => NULL(), IPs(:) => NULL()
+    INTEGER :: faceGids(0:2), nPtsQ, isqFace
 !------------------------------------------------------------------------------
     A => Solver % Matrix
     Augmented = ListGetLogical(SolverParams, 'Port Mode Projection Augmented', Found)
@@ -1202,7 +1439,7 @@ CONTAINS
     ALLOCATE(Loc(A % NumberOfRows/2), PortDofs(A % NumberOfRows/2), Indexes(m), &
         ColInd(A % NumberOfRows+2), ColPos(A % NumberOfRows))
     IF (Assemble) THEN
-      ALLOCATE(Basis(m), dBasisdx(m,3), WBasis(m,3), RotWBasis(m,3), &
+      ALLOCATE(Basis(m), dBasisdx(m,3), WBasis(m,3), RotWBasis(m,3), WStd(m,3), &
           Gv(A % NumberOfRows/2), Qv(A % NumberOfRows/2))
       CALL ListInitElementKeyword(MuCoeff_h, 'Material', 'Relative Reluctivity', InitIm=.TRUE.)
       IF (Augmented) THEN
@@ -1271,7 +1508,35 @@ CONTAINS
         CALL ElectricPortModel(2, Solver, Face, GotPort)
         IF (.NOT. GotPort) CYCLE
 
-        IP = GaussPoints(Face, PReferenceElement=PiolaVersion, EdgeBasisDegree=EdgeBasisDegree)
+        HasQuad = .FALSE.
+        IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+            Face % TYPE % ElementCode == 303 .AND. &
+            ASSOCIATED(Face % BoundaryInfo)) THEN
+          DO i = 1, 3
+            faceGids(i-1) = Face % NodeIndexes(i)
+            faceCoords(1,i) = Nodes % x(i)
+            faceCoords(2,i) = Nodes % y(i)
+            faceCoords(3,i) = Nodes % z(i)
+            IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+                faceGids(i-1) = Mesh % ParallelInfo % GlobalDOFs(faceGids(i-1))
+          END DO
+          BC => Model % BCs(bc_id) % Values
+          faceCutoff = ListGetConstReal(BC, 'Surface Participation Cutoff', Found)
+          IF (.NOT. Found .OR. faceCutoff <= 0.0_dp) faceCutoff = 1.0e-9_dp
+          isqFace = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+          IF (.NOT. Found) isqFace = 12
+          CALL GetSingularFaceQuadrature(faceGids, isqFace, IPu, IPv, IPw, IPs, &
+              nPtsQ, HasQuad, faceCoords=faceCoords, cutoff=faceCutoff)
+        END IF
+        IF (HasQuad) THEN
+          IP % n = nPtsQ
+          IP % u => IPu
+          IP % v => IPv
+          IP % w => IPw
+          IP % s => IPs
+        ELSE
+          IP = GaussPoints(Face, PReferenceElement=PiolaVersion, EdgeBasisDegree=EdgeBasisDegree)
+        END IF
         DO ip_ind=1,IP % n
           stat = ElementInfo(Face, Nodes, IP % U(ip_ind), IP % V(ip_ind), IP % W(ip_ind), detJ, Basis, dBasisdx, &
               EdgeBasis = WBasis, RotBasis = RotWBasis, USolver = pSolver)
@@ -1285,7 +1550,14 @@ CONTAINS
           muinv = mur * mu0inv
 
           L = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
-          CALL ElectricPortModel(3, Solver, Face, GotPort, B, L, Basis, dBasisdx, WBasis, Et, Etil, muinv)
+          IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+              Face % TYPE % ElementCode == 303 .AND. &
+              ASSOCIATED(Face % BoundaryInfo)) THEN
+            CALL ExtractStandardFaceBasis(Face, Mesh, WBasis, WStd)
+            CALL ElectricPortModel(3, Solver, Face, GotPort, B, L, Basis, dBasisdx, WStd, Et, Etil,muinv=muinv)
+          ELSE
+            CALL ElectricPortModel(3, Solver, Face, GotPort, B, L, Basis, dBasisdx, WBasis, Et, Etil,muinv=muinv)
+          END IF
 
           Nrm = Nrm + muinv * SUM(Et * Etil) * weight
           DO i=np+1,nd
@@ -1457,8 +1729,9 @@ CONTAINS
         AmsSTIFF(:,:), AmsSTIFF2(:,:), AmsForce(:)
     COMPLEX(KIND=dp) :: ElSurfCurr(3), B, L(3), muinv, TemGrad(3), MagLoad(3), BetaPar, &
         PortBeta, jn, Cond, SurfImp, epsr, mur, ep
-    REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:),WBasis(:,:),RotWBasis(:,:)
-    REAL(KIND=dp) :: th, DetJ, weight, TestVec(3), TrialVec(3), Normal(3)
+    REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:),WBasis(:,:),RotWBasis(:,:),WStd(:,:)
+    REAL(KIND=dp) :: th, DetJ, weight, TestVec(3), TrialVec(3), Normal(3), &
+        faceCutoff, faceCoords(3,3)
     LOGICAL :: Stat, Found, UpdateStiff, WithNdofs, Multiplier, ThinSheet, GoodConductor, Absorb
     LOGICAL :: LineElement, DegenerateElement, Regularize, Consistent
     LOGICAL :: AllocationsDone = .FALSE.
@@ -1469,15 +1742,21 @@ CONTAINS
     TYPE(ValueHandle_t), SAVE :: ElSurfCurr_h, MagLoad_h, ElRobin_h, MuCoeff_h, EpsCoeff_h, Absorb_h, TemRe_h, TemIm_h, ExtPot_h
     TYPE(ValueHandle_t), SAVE :: TransferCoeff_h, ElCurrent_h, Thickness_h, RelNu_h, CondCoeff_h
     TYPE(ValueHandle_t), SAVE :: GoodConductor_h, ChargeConservation_h
-    LOGICAL :: GotPort
+    LOGICAL :: GotPort, HasQuad, ExactFace, FaceNeedsCutoff
+    REAL(KIND=dp), POINTER :: IPu(:) => NULL(), IPv(:) => NULL(), &
+        IPw(:) => NULL(), IPs(:) => NULL()
+    INTEGER(int64), POINTER :: PointMask(:) => NULL()
+    REAL(KIND=dp), POINTER :: PointForce(:) => NULL()
+    REAL(KIND=dp) :: fscale
+    INTEGER :: faceGids(0:2), nPtsQ, isqFace
 
 
     SAVE AllocationsDone, WBasis, RotWBasis, Basis, dBasisdx, FORCE, STIFF, MASS, &
-        AmsSTIFF, AmsSTIFF2, AmsForce
+        AmsSTIFF, AmsSTIFF2, AmsForce, WStd
 
     IF(.NOT. AllocationsDone ) THEN
       m = Mesh % MaxElementDOFs
-      ALLOCATE( WBasis(m,3), RotWBasis(m,3), Basis(m), dBasisdx(m,3),&
+      ALLOCATE( WBasis(m,3), RotWBasis(m,3), WStd(m,3), Basis(m), dBasisdx(m,3),&
           FORCE(m),STIFF(m,m),MASS(m,m))
       IF(AmsAny) THEN
         ALLOCATE(AmsSTIFF(3*m,3*m),AmsSTIFF2(m,m), AmsForce(3*m))
@@ -1537,10 +1816,65 @@ CONTAINS
 
     CALL ElectricPortModel(2,Solver,Element,GotPort)
 
-    ! Numerical integration:
-    !-----------------------
-    IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
-        EdgeBasisDegree=EdgeBasisDegree )
+    ! Numerical integration: exact feature-class rule on straight singular
+    ! faces with L2 edge traces (all face edge exponents above 1/2); graded
+    ! cutoff-aware face rule as fallback for legacy smoothstep, ports, curved
+    ! or higher-order faces, and non-integrable nu <= 1/2 edge traces.
+    FaceNeedsCutoff = .FALSE.
+    ExactFace = .FALSE.
+    IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+        Element % TYPE % ElementCode == 303 .AND. &
+        ASSOCIATED(Element % BoundaryInfo)) THEN
+      DO i = 1, 3
+        faceGids(i-1) = Element % NodeIndexes(i)
+        faceCoords(1,i) = Nodes % x(i)
+        faceCoords(2,i) = Nodes % y(i)
+        faceCoords(3,i) = Nodes % z(i)
+        IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+            faceGids(i-1) = Mesh % ParallelInfo % GlobalDOFs(faceGids(i-1))
+      END DO
+      FaceNeedsCutoff = SB_FaceNeedsCutoff(faceGids)
+    END IF
+    IF (.NOT. SmoothstepQuadrature .AND. .NOT. FaceNeedsCutoff .AND. &
+        SB_IsActiveFor(pSolver % SolverId) .AND. &
+        Element % TYPE % ElementCode == 303 .AND. &
+        Element % TYPE % NumberOfNodes == 3 .AND. &
+        ASSOCIATED(Element % BoundaryInfo) .AND. .NOT. GotPort) THEN
+      isqFace = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+      IF (.NOT. Found) isqFace = 12
+      CALL GetFeatureFaceQuadrature(faceGids, isqFace, IPu, IPv, IPw, IPs, &
+          nPtsQ, ExactFace, PointMask, PointForce, Piola=.TRUE.)
+      IF (ExactFace) THEN
+        IP % n = nPtsQ
+        IP % u => IPu
+        IP % v => IPv
+        IP % w => IPw
+        IP % s => IPs
+      END IF
+    END IF
+    IF (.NOT. ExactFace) THEN
+      HasQuad = .FALSE.
+      IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+          Element % TYPE % ElementCode == 303 .AND. &
+          ASSOCIATED(Element % BoundaryInfo)) THEN
+        faceCutoff = ListGetConstReal(BC, 'Surface Participation Cutoff', Found)
+        IF (.NOT. Found .OR. faceCutoff <= 0.0_dp) faceCutoff = 1.0e-9_dp
+        isqFace = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+        IF (.NOT. Found) isqFace = 12
+        CALL GetSingularFaceQuadrature(faceGids, isqFace, IPu, IPv, IPw, IPs, &
+            nPtsQ, HasQuad, faceCoords=faceCoords, cutoff=faceCutoff)
+      END IF
+      IF (HasQuad) THEN
+        IP % n = nPtsQ
+        IP % u => IPu
+        IP % v => IPv
+        IP % w => IPw
+        IP % s => IPs
+      ELSE
+        IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
+            EdgeBasisDegree=EdgeBasisDegree )
+      END IF
+    END IF
 
     IF (WithNdofs) THEN
       Regularize = UseGaussLaw .AND. ListGetElementLogical( ChargeConservation_h, Element, Found )
@@ -1559,7 +1893,12 @@ CONTAINS
         ! TO DO: Call ElementInfo instead
         stat = EdgeElementInfo(Element, Nodes, IP % U(t), IP % V(t), IP % W(t), detF = detJ, &
             Basis = Basis, EdgeBasis = Wbasis, RotBasis = RotWBasis, dBasisdx = dBasisdx, &
-            BasisDegree = EdgeBasisDegree, ApplyPiolaTransform = .TRUE.)
+            BasisDegree = EdgeBasisDegree, ApplyPiolaTransform = .TRUE., USolver = pSolver)
+      ELSE IF (ExactFace) THEN
+        stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
+            IP % W(t), detJ, Basis, dBasisdx, &
+            EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver, &
+            SB_ClassMask = PointMask(t) )
       ELSE
         stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), &
             IP % W(t), detJ, Basis, dBasisdx, &
@@ -1628,7 +1967,14 @@ CONTAINS
         SurfImp = CMPLX(1.0_dp, -1.0_dp, KIND=dp) * SQRT(omega/(2.0_dp * Cond * muinv))
         B = im * (omega/muinv) / SurfImp
       ELSE IF(GotPort) THEN
-        CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,muinv=muinv)
+        IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+            Element % TYPE % ElementCode == 303 .AND. &
+            ASSOCIATED(Element % BoundaryInfo)) THEN
+          CALL ExtractStandardFaceBasis(Element, Mesh, WBasis, WStd)
+          CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis,dBasisdx,WStd,muinv=muinv)
+        ELSE
+          CALL ElectricPortModel(3,Solver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,muinv=muinv)
+        END IF
 
         !IF(t==1 .AND. MODULO(Element % ElementIndex,20) == 1) &
         !    PRINT *,'B11:',Element % ElementIndex,B,SUM(L),Element % BoundaryInfo % Constraint
@@ -1647,6 +1993,24 @@ CONTAINS
         !    PRINT *,'B22:',Element % ElementIndex,B,SUM(L),Element % BoundaryInfo % Constraint
       END IF
 
+      IF (UseGaussLaw .AND. WithNdofs .AND. .NOT. Multiplier) THEN
+        jn = ListGetElementComplex(ElCurrent_h, Basis, Element, Found, GaussPoint = t)
+        BetaPar = ListGetElementComplex(TransferCoeff_h, Basis, Element, Found, GaussPoint = t)
+        IF (Found) THEN
+          ep = ListGetElementComplex(ExtPot_h, Basis, Element, Found, GaussPoint = t)
+          IF (Found) jn = jn + 2 * BetaPar * ep
+        END IF
+      END IF
+
+      fscale = 1.0_dp
+      IF (ExactFace) THEN
+        fscale = PointForce(t)
+        IF (IAND(PointMask(t), SB_PolyClassBit()) == 0_int64) THEN
+          Basis(1:n) = 0.0_dp
+          dBasisdx(1:n,1:3) = 0.0_dp
+        END IF
+      END IF
+
       IF (.NOT. WithNdofs) THEN
         IF (ABS(B) < AEPS .AND. ABS(DOT_PRODUCT(L,L)) < AEPS) CYCLE
       END IF
@@ -1654,7 +2018,7 @@ CONTAINS
 
       DO i = 1,nd-np
         p = i+np
-        FORCE(p) = FORCE(p) - muinv * SUM(L*WBasis(i,:)) * weight
+        FORCE(p) = FORCE(p) - muinv * SUM(L*WBasis(i,:)) * weight * fscale
         DO j = 1,nd-np
           q = j+np
           STIFF(p,q) = STIFF(p,q) - muinv * B * &
@@ -1759,13 +2123,6 @@ CONTAINS
             END DO
           END IF
 
-          jn = ListGetElementComplex(ElCurrent_h, Basis, Element, Found, GaussPoint = t)
-          BetaPar = ListGetElementComplex(TransferCoeff_h, Basis, Element, Found, GaussPoint = t)
-          IF( Found ) THEN
-            ep = ListGetElementComplex(ExtPot_h, Basis, Element, Found, GaussPoint = t)
-            IF(Found) jn = jn + 2 * BetaPar * ep
-          END IF
-
           DO p = 1,n
             i = (p-1)*ndofs + 1
             FORCE(i) = FORCE(i) - im * omega * jn * Basis(p) * weight
@@ -1808,6 +2165,26 @@ CONTAINS
  END SUBROUTINE VectorHelmholtzSolver
 !------------------------------------------------------------------------------
 
+
+!------------------------------------------------------------------------------
+!> Release global singular basis state and quadrature caches when a model is
+!> freed, so sequential solver runs in one process start clean.
+!------------------------------------------------------------------------------
+SUBROUTINE VectorHelmholtzSolver_Finalize(Model,Solver,dt,TransientSimulation)
+  USE DefUtils
+  USE SingularEdgeBasis, ONLY : SB_ClearFeatures, SB_SetQuadCleanup
+
+  IMPLICIT NONE
+!------------------------------------------------------------------------------
+  TYPE(Solver_t) :: Solver
+  TYPE(Model_t) :: Model
+  REAL(KIND=dp) :: dt
+  LOGICAL :: TransientSimulation
+!------------------------------------------------------------------------------
+  CALL SB_ClearFeatures()
+  CALL SB_SetQuadCleanup()
+!------------------------------------------------------------------------------
+END SUBROUTINE VectorHelmholtzSolver_Finalize
 
 !------------------------------------------------------------------------------
 SUBROUTINE VectorHelmholtz_Dummy(Model,Solver,dt,Transient)
@@ -2062,8 +2439,12 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
 !------------------------------------------------------------------------------
  SUBROUTINE VectorHelmholtzCalcFields(Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
+   USE, INTRINSIC :: iso_fortran_env, ONLY : int64
    USE DefUtils
    USE VectorHelmholtzUtils
+   USE SingularQuadrature
+   USE SingularEdgeBasis, ONLY : SB_ActivateSolver, SB_IsActiveFor, &
+       SB_PolyClassBit
 
    IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -2073,7 +2454,7 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
    LOGICAL :: Transient
 !------------------------------------------------------------------------------
    REAL(KIND=dp), ALLOCATABLE :: WBasis(:,:), SOL(:,:), RotWBasis(:,:), Basis(:), &
-       dBasisdx(:,:)
+       dBasisdx(:,:), BasisPoly(:), dBasisPoly(:,:)
    REAL(KIND=dp) :: s,u,v,w,Norm
    REAL(KIND=dp) :: detJ, Omega, Energy, Energy_im
    ! REAL(KIND=dp) :: C_ip
@@ -2106,6 +2487,8 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
 
    LOGICAL :: PiolaVersion, ElementalFields, NodalFields
    LOGICAL :: UseGaussLaw, LorenzCondition, EigenAnalysis, WithPotential
+   LOGICAL :: SmoothstepQuadrature
+   CHARACTER(LEN=MAX_NAME_LEN) :: QuadScheme
    INTEGER :: NOFEigen, iEigen
    TYPE(ValueList_t), POINTER :: SolverParams
    TYPE(ValueHandle_t), SAVE :: EpsCoeff_h, CurrDens_h, MuCoeff_h
@@ -2127,6 +2510,10 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
 
    ! Pointer to primary solver
    pSolver => Model % Solvers(soln)
+   CALL SB_ActivateSolver(pSolver % SolverId, pSolver % Mesh)
+   QuadScheme = ListGetString(pSolver % Values, 'Singular Quadrature Scheme', Found)
+   SmoothstepQuadrature = Found .AND. &
+       TRIM(ADJUSTL(QuadScheme)) == 'smoothstep'
 
    Pname = ListGetString( SolverParams,'Potential Variable', Found )
    IF(Found ) THEN
@@ -2232,7 +2619,8 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
    n = Mesh % MaxElementDOFs
 
    ALLOCATE( MASS(n,n), FORCE(n,fields), Pivot(n) )
-   ALLOCATE( WBasis(n,3), SOL(2,n), RotWBasis(n,3), Basis(n), dBasisdx(n,3) )
+   ALLOCATE( WBasis(n,3), SOL(2,n), RotWBasis(n,3), Basis(n), dBasisdx(n,3), &
+       BasisPoly(n), dBasisPoly(n,3) )
 
    SOL = 0._dp
    Energy = 0._dp; Energy_im = 0._dp
@@ -2427,6 +2815,7 @@ END SUBROUTINE VectorHelmholtzCalcFields_Init
 
    END DO EIGEN_MODES
 
+
    IF(ALLOCATED(Gforce)) DEALLOCATE(Gforce)
    DEALLOCATE( MASS,FORCE,Pivot)
 
@@ -2479,19 +2868,18 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> Copy the field computed for the current eigenmode to the eigenvectors of
 !> the field variable. A field with 2*m components [re_1,...,re_m,im_1,...,im_m]
-!> gets complex eigenvectors with m components, which is the convention used by
-!> the eigenmode output of ElmerSolver. The scalar components of the real and
-!> imaginary parts (such as "Electric field re 1") get real-valued eigenvectors
-!> similarly to the components of the primary variable, as these are what the
-!> vtu output writes.
+!> gets complex eigenvectors with m entries per node, following the layout
+!> expected by the ElmerSolver post-file writer and the primary variable.
+!> The scalar component variables get their real or imaginary parts in their
+!> eigenvector arrays.
 !------------------------------------------------------------------------------
   SUBROUTINE StoreEigenmode(Var)
 !------------------------------------------------------------------------------
     TYPE(Variable_t), POINTER :: Var
 !------------------------------------------------------------------------------
     TYPE(Variable_t), POINTER :: CompVar
-    CHARACTER(:), ALLOCATABLE :: BaseName, Suffix, PartName, CompName
-    INTEGER :: k, l, m, nn, Part
+    CHARACTER(:), ALLOCATABLE :: CompName
+    INTEGER :: k, l, m, nn
 !------------------------------------------------------------------------------
     IF (.NOT. ASSOCIATED(Var)) RETURN
 
@@ -2499,56 +2887,41 @@ CONTAINS
     nn = SIZE(Var % Values) / Var % DOFs
 
     IF (.NOT. ASSOCIATED(Var % EigenVectors)) THEN
-      ALLOCATE(Var % EigenValues(NOFEigen), Var % EigenVectors(NOFEigen, m*nn))
+      ALLOCATE(Var % EigenValues(NOFEigen), &
+          Var % EigenVectors(NOFEigen, m*nn))
       Var % EigenValues = pSolver % Variable % EigenValues
       Var % EigenVectors = 0.0_dp
     END IF
 
     DO k=1,nn
       DO l=1,m
-        Var % EigenVectors(iEigen,m*(k-1)+l) = CMPLX( Var % Values(2*m*(k-1)+l), &
-            Var % Values(2*m*(k-1)+m+l), KIND=dp )
+        Var % EigenVectors(iEigen, m*(k-1)+l) = CMPLX( &
+            Var % Values(2*m*(k-1)+l), Var % Values(2*m*(k-1)+m+l), KIND=dp )
       END DO
     END DO
 
-    ! The parts of an elemental field "X E" are named as "X re E" and "X im E"
-    BaseName = TRIM(ComponentName(Var % Name))
-    k = LEN(BaseName)
-    Suffix = ''
-    IF (Var % TYPE == Variable_on_nodes_on_elements .AND. k > 2) THEN
-      IF (BaseName(k-1:k) == ' e') THEN
-        BaseName = BaseName(1:k-2)
-        Suffix = ' e'
-      END IF
-    END IF
-
-    DO Part=1,2
-      IF (Part == 1) THEN
-        PartName = BaseName//' re'//Suffix
-      ELSE
-        PartName = BaseName//' im'//Suffix
-      END IF
-
-      DO l=1,m
-        IF (m > 1) THEN
-          CompName = ComponentName(PartName, l)
-        ELSE
-          CompName = PartName
-        END IF
-        CompVar => VariableGet(Mesh % Variables, CompName, ThisOnly=.TRUE.)
-        IF (.NOT. ASSOCIATED(CompVar)) CYCLE
-
+    DO l=1,m
+      CompName = TRIM(ComponentName(Var % Name, l))
+      CompVar => VariableGet(Mesh % Variables, CompName, ThisOnly=.TRUE.)
+      IF (ASSOCIATED(CompVar)) THEN
         IF (.NOT. ASSOCIATED(CompVar % EigenVectors)) THEN
           ALLOCATE(CompVar % EigenVectors(NOFEigen, nn))
           CompVar % EigenVectors = 0.0_dp
           CompVar % EigenValues => Var % EigenValues
         END IF
-        IF (Part == 1) THEN
-          CompVar % EigenVectors(iEigen,:) = REAL(Var % EigenVectors(iEigen,l::m))
-        ELSE
-          CompVar % EigenVectors(iEigen,:) = AIMAG(Var % EigenVectors(iEigen,l::m))
+        CompVar % EigenVectors(iEigen,:) = REAL(Var % EigenVectors(iEigen,l::m))
+      END IF
+
+      CompName = TRIM(ComponentName(Var % Name, m+l))
+      CompVar => VariableGet(Mesh % Variables, CompName, ThisOnly=.TRUE.)
+      IF (ASSOCIATED(CompVar)) THEN
+        IF (.NOT. ASSOCIATED(CompVar % EigenVectors)) THEN
+          ALLOCATE(CompVar % EigenVectors(NOFEigen, nn))
+          CompVar % EigenVectors = 0.0_dp
+          CompVar % EigenValues => Var % EigenValues
         END IF
-      END DO
+        CompVar % EigenVectors(iEigen,:) = AIMAG(Var % EigenVectors(iEigen,l::m))
+      END IF
     END DO
 !------------------------------------------------------------------------------
   END SUBROUTINE StoreEigenmode
@@ -2556,15 +2929,56 @@ CONTAINS
 
 
   SUBROUTINE CalcFieldsLocalAssembly()
+    LOGICAL :: SingElem, SingPasses, IncludePoly
+    INTEGER :: isq, singIdx, nScalar, nE, singGids(0:3)
+    INTEGER(int64), POINTER :: PointMask(:)
+    REAL(KIND=dp), POINTER :: PointForce(:)
+    REAL(KIND=dp) :: s_all, s_force
+    COMPLEX(KIND=dp) :: EV(3), EP(3), EdotJ_vec, EdotJ_pot, divS_quad
 
     nd = GetElementNOFDOFs(uSolver=pSolver)
+    nScalar = PhiLocalDOFCount(Element, pSolver % Mesh, pSolver)
+    nE = nd - np - nScalar
     CALL GetElementNodes( Nodes )
     CALL GetLocalMode()
 
     ! Calculate nodal fields:
     ! -----------------------
-    IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
-        EdgeBasisDegree = EdgeBasisDegree)
+    SingElem = .FALSE.
+    IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+        Element % TYPE % ElementCode == 504) THEN
+      IF (Element % SBDOFs > 0) SingElem = .TRUE.
+      IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+        DO singIdx = 1, Element % TYPE % NumberOfEdges
+          IF (Mesh % Edges(Element % EdgeIndexes(singIdx)) % SBDOFs > 0) &
+              SingElem = .TRUE.
+        END DO
+      END IF
+      IF (ASSOCIATED(Element % FaceIndexes)) THEN
+        DO singIdx = 1, Element % TYPE % NumberOfFaces
+          IF (Mesh % Faces(Element % FaceIndexes(singIdx)) % SBDOFs > 0) &
+              SingElem = .TRUE.
+        END DO
+      END IF
+    END IF
+    SingPasses = .FALSE.
+    IF (SingElem) THEN
+      isq = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+      IF (.NOT. Found) isq = 12
+      singGids(0:3) = Element % NodeIndexes(1:4)
+      IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+          singGids = Mesh % ParallelInfo % GlobalDOFs(singGids)
+      IF (SmoothstepQuadrature) THEN
+        CALL GetSmoothstepTetraQuadrature(singGids, isq, PiolaVersion, IP)
+      ELSE
+        SingPasses = .TRUE.
+        CALL GetFeatureTetraQuadrature(singGids, isq, PiolaVersion, IP, &
+            PointMask, PointForce)
+      END IF
+    ELSE
+      IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
+          EdgeBasisDegree = EdgeBasisDegree)
+    END IF
 
     MASS  = 0._dp
     FORCE = 0._dp
@@ -2576,12 +2990,27 @@ CONTAINS
       v = IP % V(j)
       w = IP % W(j)
 
-      stat = ElementInfo(Element,Nodes,u,v,w,detJ,Basis,dBasisdx, &
-          EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver )
+      IF (SingPasses) THEN
+        stat = ElementInfo(Element,Nodes,u,v,w,detJ,Basis,dBasisdx, &
+            EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver, &
+            SB_ClassMask = PointMask(j) )
+        IncludePoly = IAND(PointMask(j), SB_PolyClassBit()) /= 0_int64
+      ELSE
+        stat = ElementInfo(Element,Nodes,u,v,w,detJ,Basis,dBasisdx, &
+            EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver )
+        IncludePoly = .TRUE.
+      END IF
+      IF (IncludePoly) THEN
+        BasisPoly = Basis
+        dBasisPoly = dBasisdx
+      ELSE
+        BasisPoly = 0.0_dp
+        dBasisPoly = 0.0_dp
+      END IF
 
       IF (Omega > 0.0_dp) THEN
-        B = CMPLX(MATMUL( SOL(2,np+1:nd), RotWBasis(1:nd-np,:) ) / (Omega), &
-            MATMUL( SOL(1,np+1:nd), RotWBasis(1:nd-np,:)) / (-Omega), KIND=dp)
+        B = CMPLX(MATMUL( SOL(2,np+1:np+nE), RotWBasis(1:nE,:) ) / (Omega), &
+            MATMUL( SOL(1,np+1:np+nE), RotWBasis(1:nE,:)) / (-Omega), KIND=dp)
       ELSE
         ! An eigenmode without a positive eigenvalue has no well-defined frequency
         B = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
@@ -2607,59 +3036,79 @@ CONTAINS
         PR_ip = Eps0
       END IF
 
-      EF_ip=CMPLX(MATMUL(SOL(1,np+1:nd),WBasis(1:nd-np,:)), MATMUL(SOL(2,np+1:nd),WBasis(1:nd-np,:)),KIND=dp)
+      EV = CMPLX(MATMUL(SOL(1,np+1:np+nE),WBasis(1:nE,:)), &
+          MATMUL(SOL(2,np+1:np+nE),WBasis(1:nE,:)),KIND=dp)
+      EP = 0.0_dp
       IF (WithPotential) THEN
         DO k=1,3
-          EF_ip(k) = EF_ip(k) - &
-              CMPLX(SUM(SOL(1,1:np:ndofs)*dBasisdx(1:n,k)), SUM(SOL(2,1:np:ndofs)*dBasisdx(1:n,k)),KIND=dp)
+          EP(k) = -CMPLX(SUM(SOL(1,1:np:ndofs)*dBasisPoly(1:n,k)), &
+              SUM(SOL(2,1:np:ndofs)*dBasisPoly(1:n,k)),KIND=dp)
         END DO
       END IF
+      EF_ip = EV + EP
       ExHc = ComplexCrossProduct(EF_ip, CONJG(H))
 
-      EdotJ = SUM(EF_ip*CONJG(J_ip))
-      divS = 0.5_dp*(im * Omega * (SUM(B*CONJG(H)) + SUM(EF_ip * CONJG(PR_ip * EF_ip))) - EdotJ)
+      EdotJ_vec = SUM(EV*CONJG(J_ip))
+      EdotJ_pot = SUM(EP*CONJG(J_ip))
+      EdotJ = EdotJ_vec + EdotJ_pot
+      divS_quad = 0.5_dp * im * Omega * &
+          (SUM(B*CONJG(H)) + SUM(EF_ip * CONJG(PR_ip * EF_ip)))
+      divS = divS_quad - 0.5_dp * EdotJ
 
-      s = IP % s(j) * detJ
+      s_all = IP % s(j) * detJ
+      IF (SingPasses) THEN
+        s_force = s_all * PointForce(j)
+      ELSE
+        s_force = s_all
+      END IF
 
-      Energy = Energy + REAL(divS)*s
-      Energy_im = Energy_im + AIMAG(divS)*s
+      Energy = Energy + REAL(divS_quad)*s_all - 0.5_dp * &
+          (REAL(EdotJ_vec)*s_force + REAL(EdotJ_pot)*s_all)
+      Energy_im = Energy_im + AIMAG(divS_quad)*s_all - 0.5_dp * &
+          (AIMAG(EdotJ_vec)*s_force + AIMAG(EdotJ_pot)*s_all)
       DO p=1,n
         DO q=1,n
-          MASS(p,q)=MASS(p,q)+s*Basis(p)*Basis(q)
+          MASS(p,q)=MASS(p,q)+s_all*BasisPoly(p)*BasisPoly(q)
         END DO
         k = 0
         IF (ASSOCIATED(MFD) .OR. ASSOCIATED(EL_MFD)) THEN
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s*REAL(B)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s_force*REAL(B)*Basis(p)
           k = k+3
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s*AIMAG(B)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s_force*AIMAG(B)*Basis(p)
           k = k+3
         END IF
         IF ( ASSOCIATED(MFS).OR.ASSOCIATED(EL_MFS)) THEN
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s*REAL(H)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s_force*REAL(H)*Basis(p)
           k = k+3
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s*AIMAG(H)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s_force*AIMAG(H)*Basis(p)
           k = k+3
         END IF
         IF ( ASSOCIATED(EF).OR.ASSOCIATED(EL_EF)) THEN
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s*REAL(EF_ip)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3) + &
+              (s_force*REAL(EV) + s_all*REAL(EP))*Basis(p)
           k = k+3
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+s*AIMAG(EF_ip)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3) + &
+              (s_force*AIMAG(EV) + s_all*AIMAG(EP))*Basis(p)
           k = k+3
         END IF
         IF ( ASSOCIATED(PV).OR.ASSOCIATED(EL_PV)) THEN
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+0.5_dp*s*REAL(ExHc)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+0.5_dp*s_all*REAL(ExHc)*Basis(p)
           k = k+3
-          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+0.5_dp*s*AIMAG(ExHc)*Basis(p)
+          FORCE(p,k+1:k+3) = FORCE(p,k+1:k+3)+0.5_dp*s_all*AIMAG(ExHc)*Basis(p)
           k = k+3
         END IF
         IF ( ASSOCIATED(DIVPV) .OR. ASSOCIATED(EL_DIVPV)) THEN
-          FORCE(p,k+1) = FORCE(p,k+1) + s*REAL(divS)*Basis(p)
+          FORCE(p,k+1) = FORCE(p,k+1) + (REAL(divS_quad)*s_all - &
+              0.5_dp*(REAL(EdotJ_vec)*s_force + REAL(EdotJ_pot)*s_all))*Basis(p)
           k=k+1
-          FORCE(p,k+1) = FORCE(p,k+1) + s*AIMAG(divS)*Basis(p)
+          FORCE(p,k+1) = FORCE(p,k+1) + (AIMAG(divS_quad)*s_all - &
+              0.5_dp*(AIMAG(EdotJ_vec)*s_force + AIMAG(EdotJ_pot)*s_all))*Basis(p)
           k=k+1
-          FORCE(p,k+1) = FORCE(p,k+1) + 0.5_dp*s*REAL(EdotJ)*Basis(p)
+          FORCE(p,k+1) = FORCE(p,k+1) + 0.5_dp * &
+              (REAL(EdotJ_vec)*s_force + REAL(EdotJ_pot)*s_all)*Basis(p)
           k=k+1
-          FORCE(p,k+1) = FORCE(p,k+1) + 0.5_dp*s*AIMAG(EdotJ)*Basis(p)
+          FORCE(p,k+1) = FORCE(p,k+1) + 0.5_dp * &
+              (AIMAG(EdotJ_vec)*s_force + AIMAG(EdotJ_pot)*s_all)*Basis(p)
           k=k+1
         END IF
 
@@ -2670,15 +3119,56 @@ CONTAINS
 
 
   SUBROUTINE ElPotLocalAssembly()
+    LOGICAL :: SingElem, SingPasses, IncludePoly
+    INTEGER :: isq, singIdx, nScalar, nE, singGids(0:3)
+    INTEGER(int64), POINTER :: PointMask(:)
+    REAL(KIND=dp), POINTER :: PointForce(:)
+    REAL(KIND=dp) :: s_all, s_force
+    COMPLEX(KIND=dp) :: EV(3), EP(3)
 
     nd = GetElementNOFDOFs(uSolver=pSolver)
+    nScalar = PhiLocalDOFCount(Element, pSolver % Mesh, pSolver)
+    nE = nd - np - nScalar
     CALL GetElementNodes( Nodes )
     CALL GetLocalMode()
 
     ! Calculate nodal fields:
     ! -----------------------
-    IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
-        EdgeBasisDegree = EdgeBasisDegree)
+    SingElem = .FALSE.
+    IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+        Element % TYPE % ElementCode == 504) THEN
+      IF (Element % SBDOFs > 0) SingElem = .TRUE.
+      IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+        DO singIdx = 1, Element % TYPE % NumberOfEdges
+          IF (Mesh % Edges(Element % EdgeIndexes(singIdx)) % SBDOFs > 0) &
+              SingElem = .TRUE.
+        END DO
+      END IF
+      IF (ASSOCIATED(Element % FaceIndexes)) THEN
+        DO singIdx = 1, Element % TYPE % NumberOfFaces
+          IF (Mesh % Faces(Element % FaceIndexes(singIdx)) % SBDOFs > 0) &
+              SingElem = .TRUE.
+        END DO
+      END IF
+    END IF
+    SingPasses = .FALSE.
+    IF (SingElem) THEN
+      isq = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+      IF (.NOT. Found) isq = 12
+      singGids(0:3) = Element % NodeIndexes(1:4)
+      IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+          singGids = Mesh % ParallelInfo % GlobalDOFs(singGids)
+      IF (SmoothstepQuadrature) THEN
+        CALL GetSmoothstepTetraQuadrature(singGids, isq, PiolaVersion, IP)
+      ELSE
+        SingPasses = .TRUE.
+        CALL GetFeatureTetraQuadrature(singGids, isq, PiolaVersion, IP, &
+            PointMask, PointForce)
+      END IF
+    ELSE
+      IP = GaussPoints(Element, PReferenceElement=PiolaVersion, &
+          EdgeBasisDegree = EdgeBasisDegree)
+    END IF
 
     MASS  = 0._dp
     FORCE = 0._dp
@@ -2690,24 +3180,52 @@ CONTAINS
       v = IP % V(j)
       w = IP % W(j)
 
-      stat = ElementInfo(Element,Nodes,u,v,w,detJ,Basis,dBasisdx, &
-          EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver )
-
-      EF_ip = CMPLX(MATMUL(SOL(1,np+1:nd),WBasis(1:nd-np,:)), MATMUL(SOL(2,np+1:nd),WBasis(1:nd-np,:)),KIND=dp)
-      IF (WithPotential) THEN
-        DO k=1,3
-          EF_ip(k) = EF_ip(k) - &
-              CMPLX(SUM(SOL(1,1:np:ndofs)*dBasisdx(1:n,k)), SUM(SOL(2,1:np:ndofs)*dBasisdx(1:n,k)),KIND=dp)
-        END DO
+      IF (SingPasses) THEN
+        stat = ElementInfo(Element,Nodes,u,v,w,detJ,Basis,dBasisdx, &
+            EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver, &
+            SB_ClassMask = PointMask(j) )
+        IncludePoly = IAND(PointMask(j), SB_PolyClassBit()) /= 0_int64
+      ELSE
+        stat = ElementInfo(Element,Nodes,u,v,w,detJ,Basis,dBasisdx, &
+            EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = pSolver )
+        IncludePoly = .TRUE.
+      END IF
+      IF (IncludePoly) THEN
+        BasisPoly = Basis
+        dBasisPoly = dBasisdx
+      ELSE
+        BasisPoly = 0.0_dp
+        dBasisPoly = 0.0_dp
       END IF
 
-      s = IP % s(j) * detJ
+      EV = CMPLX(MATMUL(SOL(1,np+1:np+nE),WBasis(1:nE,:)), &
+          MATMUL(SOL(2,np+1:np+nE),WBasis(1:nE,:)),KIND=dp)
+      EP = 0.0_dp
+      IF (WithPotential) THEN
+        DO k=1,3
+          EP(k) = -CMPLX(SUM(SOL(1,1:np:ndofs)*dBasisPoly(1:n,k)), &
+              SUM(SOL(2,1:np:ndofs)*dBasisPoly(1:n,k)),KIND=dp)
+        END DO
+      END IF
+      EF_ip = EV + EP
+
+      s_all = IP % s(j) * detJ
+      IF (SingPasses) THEN
+        s_force = s_all * PointForce(j)
+      ELSE
+        s_force = s_all
+      END IF
       DO p=1,n
         DO q=1,n
-          MASS(p,q) = MASS(p,q)+s * SUM(dBasisdx(p,:)*dBasisdx(q,:))
+          MASS(p,q) = MASS(p,q)+s_all * &
+              SUM(dBasisPoly(p,:)*dBasisPoly(q,:))
         END DO
-        FORCE(p,1) = FORCE(p,1) + s * SUM(REAL(EF_ip(:)*dBasisdx(p,:)))
-        FORCE(p,2) = FORCE(p,2) + s * SUM(AIMAG(EF_ip(:)*dBasisdx(p,:)))
+        FORCE(p,1) = FORCE(p,1) + s_force * &
+            SUM(REAL(EV(:)*dBasisdx(p,:))) + s_all * &
+            SUM(REAL(EP(:)*dBasisdx(p,:)))
+        FORCE(p,2) = FORCE(p,2) + s_force * &
+            SUM(AIMAG(EV(:)*dBasisdx(p,:))) + s_all * &
+            SUM(AIMAG(EP(:)*dBasisdx(p,:)))
       END DO
     END DO
 

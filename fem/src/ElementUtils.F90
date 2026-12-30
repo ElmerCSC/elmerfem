@@ -408,6 +408,8 @@ CONTAINS
         LocalNodes, Equation, DGSolver, GlobalBubbles, &
         NodalDofsOnly, ProjectorDofs, CalcNonZeros )
 !------------------------------------------------------------------------------
+    USE SingularEdgeBasis, ONLY : SB_IsActiveFor, SB_PhiIsActiveFor, &
+        SB_PhiBoundaryIsActiveFor
     TYPE(Model_t)  :: Model
     TYPE(Solver_t) :: Solver
     TYPE(Mesh_t)   :: Mesh
@@ -422,7 +424,8 @@ CONTAINS
     LOGICAL, OPTIONAL :: CalcNonZeros
 !------------------------------------------------------------------------------
     INTEGER :: t,i,j,k,l,m,k1,k2,n,p,q,e1,e2,f1,f2, EDOFs, FDOFs, BDOFs, This, istat
-    INTEGER :: NDOFs, DOFsPerNode
+    INTEGER :: NDOFs, DOFsPerNode, nEdgeDofs, nFaceDofs, nBubDofs
+    INTEGER :: PhiEdgeOffset, PhiFaceOffset, PhiBubbleOffset
     INTEGER, ALLOCATABLE :: InvPerm(:), IndirectPairs(:)
     LOGICAL :: Flag, FoundDG, GB, DB, Found, Radiation, DoProjectors, &
         DoNonZeros, DgIndirect
@@ -458,12 +461,24 @@ CONTAINS
     BDOFs = Mesh % MaxBDOFs
     EDOFs = Mesh % MaxEdgeDOFs
     FDOFs = Mesh % MaxFaceDOFs
+    IF (SB_IsActiveFor(Solver % SolverId)) THEN
+      BDOFs = Mesh % MaxSBBubbleDOFs
+      EDOFs = Mesh % MaxSBEdgeDOFs
+      FDOFs = Mesh % MaxSBFaceDOFs
+    END IF
     IF( PRESENT( NodalDofsOnly ) ) THEN
       IF( NodalDofsOnly ) THEN
         EDOFS = 0
         FDOFS = 0
       END IF
     END IF
+    PhiEdgeOffset = NDOFs * Mesh % NumberOfNodes + &
+        EDOFs * Mesh % NumberOfEdges + FDOFs * Mesh % NumberOfFaces + &
+        BDOFs * Mesh % NumberOfBulkElements
+    PhiFaceOffset = PhiEdgeOffset + &
+        Mesh % MaxPhiEdgeDOFs * Mesh % NumberOfEdges
+    PhiBubbleOffset = PhiFaceOffset + &
+        Mesh % MaxPhiFaceDOFs * Mesh % NumberOfFaces
 
     IF( PRESENT( ProjectorDofs ) ) THEN
       DoProjectors = ProjectorDofs
@@ -880,7 +895,25 @@ CONTAINS
          n = Element % NDOFs
          IF( EDOFS > 0 ) n = n + Element % TYPE % NumberOfEdges * EDOFs
          IF( FDOFS > 0 ) n = n + Element % TYPE % NumberOfFaces * FDOFs
-         IF ( GB ) n = n + Element % BDOFs
+         IF ( GB ) THEN
+             IF ( SB_IsActiveFor(Solver % SolverId) .AND. &
+                 Element % TYPE % ElementCode == 504 ) THEN
+               n = n + Element % SBDOFs
+             ELSE
+               n = n + Element % BDOFs
+             END IF
+           END IF
+         IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. &
+             Element % TYPE % ElementCode == 504) THEN
+           n = n + Element % TYPE % NumberOfEdges * Mesh % MaxPhiEdgeDOFs + &
+               Element % TYPE % NumberOfFaces * Mesh % MaxPhiFaceDOFs + &
+               Mesh % MaxPhiBubbleDOFs
+         END IF
+         IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+             Element % TYPE % ElementCode == 303) THEN
+           n = n + Element % TYPE % NumberOfEdges * Mesh % MaxPhiEdgeDOFs + &
+               Element % TYPE % NumberOfFaces * Mesh % MaxPhiFaceDOFs
+         END IF
 
          IF ( n > IndexSize ) THEN
             IndexSize = n
@@ -907,7 +940,10 @@ CONTAINS
          IF ( EDOFs > 0 ) THEN
             IF ( ASSOCIATED(Element % EdgeIndexes) ) THEN
               DO j=1,Element % TYPE % NumberOFEdges
-                 DO i=1, Mesh % Edges(Element % EdgeIndexes(j)) % BDOFs
+                 nEdgeDofs = Mesh % Edges(Element % EdgeIndexes(j)) % BDOFs
+                 IF (SB_IsActiveFor(Solver % SolverId)) &
+                     nEdgeDofs = 2 + Mesh % Edges(Element % EdgeIndexes(j)) % SBDOFs
+                 DO i=1, nEdgeDofs
                    n = n + 1
                    Indexes(n) = EDOFs * (Element % EdgeIndexes(j)-1) + i &
                                 + NDOFs * Mesh % NumberOfNodes
@@ -930,7 +966,10 @@ CONTAINS
          IF ( FDOFS > 0 ) THEN
            IF ( ASSOCIATED(Element % FaceIndexes) ) THEN
              DO j=1,Element % TYPE % NumberOFFaces
-               DO i=1, Mesh % Faces(Element % FaceIndexes(j)) % BDOFs
+               nFaceDofs = Mesh % Faces(Element % FaceIndexes(j)) % BDOFs
+               IF (SB_IsActiveFor(Solver % SolverId)) &
+                   nFaceDofs = 2 + Mesh % Faces(Element % FaceIndexes(j)) % SBDOFs
+               DO i=1, nFaceDofs
                  n = n + 1
                  Indexes(n) = FDOFs*(Element % FaceIndexes(j)-1) + i + &
                      NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges
@@ -950,13 +989,74 @@ CONTAINS
            END IF
          END IF
 
-         IF ( GB .AND. ASSOCIATED(Element % BubbleIndexes) ) THEN
-            DO i=1,Element % BDOFs
+         IF ( GB .AND. ( ASSOCIATED(Element % BubbleIndexes) .OR. &
+              ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) ) ) THEN
+            nBubDofs = Element % BDOFs
+            IF ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) &
+                nBubDofs = Element % SBDOFs
+            DO i=1,nBubDofs
               n = n + 1
-              Indexes(n) = FDOFs*Mesh % NumberOfFaces + &
-                   NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges + &
-                        Element % BubbleIndexes(i)
+              IF ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) THEN
+                Indexes(n) = FDOFs*Mesh % NumberOfFaces + &
+                     NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges + &
+                     BDOFs * ( Element % ElementIndex - 1 ) + i
+              ELSE
+                Indexes(n) = FDOFs*Mesh % NumberOfFaces + &
+                     NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges + &
+                     Element % BubbleIndexes(i)
+              END IF
             END DO
+         END IF
+
+         IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. &
+             Element % TYPE % ElementCode == 504) THEN
+           IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+             DO j=1,Element % TYPE % NumberOfEdges
+               Edge1 => Mesh % Edges(Element % EdgeIndexes(j))
+               DO i=1,Edge1 % SBPhiDOFs
+                 n = n + 1
+                 Indexes(n) = PhiEdgeOffset + Mesh % MaxPhiEdgeDOFs * &
+                     (Element % EdgeIndexes(j)-1) + i
+               END DO
+             END DO
+           END IF
+           IF (ASSOCIATED(Element % FaceIndexes)) THEN
+             DO j=1,Element % TYPE % NumberOfFaces
+               Face1 => Mesh % Faces(Element % FaceIndexes(j))
+               DO i=1,Face1 % SBPhiDOFs
+                 n = n + 1
+                 Indexes(n) = PhiFaceOffset + Mesh % MaxPhiFaceDOFs * &
+                     (Element % FaceIndexes(j)-1) + i
+               END DO
+             END DO
+           END IF
+           DO i=1,Element % SBPhiDOFs
+             n = n + 1
+             Indexes(n) = PhiBubbleOffset + Mesh % MaxPhiBubbleDOFs * &
+                 (Element % ElementIndex-1) + i
+           END DO
+         ELSE IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+             Element % TYPE % ElementCode == 303) THEN
+           IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+             DO j=1,Element % TYPE % NumberOfEdges
+               Edge1 => Mesh % Edges(Element % EdgeIndexes(j))
+               DO i=1,Edge1 % SBPhiDOFs
+                 n = n + 1
+                 Indexes(n) = PhiEdgeOffset + Mesh % MaxPhiEdgeDOFs * &
+                     (Element % EdgeIndexes(j)-1) + i
+               END DO
+             END DO
+           END IF
+           IF (ASSOCIATED(Element % FaceIndexes)) THEN
+             DO j=1,Element % TYPE % NumberOfFaces
+               Face1 => Mesh % Faces(Element % FaceIndexes(j))
+               DO i=1,Face1 % SBPhiDOFs
+                 n = n + 1
+                 Indexes(n) = PhiFaceOffset + Mesh % MaxPhiFaceDOFs * &
+                     (Element % FaceIndexes(j)-1) + i
+               END DO
+             END DO
+           END IF
          END IF
 
          IF( PSA ) THEN
@@ -1217,6 +1317,8 @@ CONTAINS
         LocalNodes,Equation, DGSolver, GlobalBubbles, &
         NodalDofsOnly, ProjectorDofs, CalcNonZeros )
 !------------------------------------------------------------------------------
+    USE SingularEdgeBasis, ONLY : SB_IsActiveFor, SB_PhiIsActiveFor, &
+        SB_PhiBoundaryIsActiveFor
     TYPE(Model_t)  :: Model
     TYPE(Solver_t) :: Solver
     TYPE(Mesh_t)   :: Mesh
@@ -1231,7 +1333,8 @@ CONTAINS
     LOGICAL, OPTIONAL :: CalcNonZeros
 !------------------------------------------------------------------------------
     INTEGER :: t,i,j,k,l,m,k1,k2,n,p,q,e1,e2,f1,f2, nReord, EDOFs, FDOFs, BDOFs, This, istat, nthr
-    INTEGER :: NDOFs, DOFsPerNode
+    INTEGER :: NDOFs, DOFsPerNode, nEdgeDofs, nFaceDofs, nBubDofs
+    INTEGER :: PhiEdgeOffset, PhiFaceOffset, PhiBubbleOffset
     LOGICAL :: Flag, FoundDG, GB, Found, Radiation, DoProjectors, DoNonZeros
     INTEGER, ALLOCATABLE :: InvPerm(:)
     TYPE(Matrix_t), POINTER :: Projector
@@ -1271,12 +1374,24 @@ CONTAINS
     BDOFs = Mesh % MaxBDOFs
     EDOFs = Mesh % MaxEdgeDOFs
     FDOFs = Mesh % MaxFaceDOFs
+    IF (SB_IsActiveFor(Solver % SolverId)) THEN
+      BDOFs = Mesh % MaxSBBubbleDOFs
+      EDOFs = Mesh % MaxSBEdgeDOFs
+      FDOFs = Mesh % MaxSBFaceDOFs
+    END IF
     IF( PRESENT( NodalDofsOnly ) ) THEN
       IF( NodalDofsOnly ) THEN
         EDOFS = 0
         FDOFS = 0
       END IF
     END IF
+    PhiEdgeOffset = NDOFs * Mesh % NumberOfNodes + &
+        EDOFs * Mesh % NumberOfEdges + FDOFs * Mesh % NumberOfFaces + &
+        BDOFs * Mesh % NumberOfBulkElements
+    PhiFaceOffset = PhiEdgeOffset + &
+        Mesh % MaxPhiEdgeDOFs * Mesh % NumberOfEdges
+    PhiBubbleOffset = PhiFaceOffset + &
+        Mesh % MaxPhiFaceDOFs * Mesh % NumberOfFaces
 
     IF( PRESENT( ProjectorDofs ) ) THEN
       DoProjectors = ProjectorDofs
@@ -1382,11 +1497,13 @@ CONTAINS
     IF (.NOT. FoundDG) THEN
 
       !$OMP PARALLEL &
-      !$OMP SHARED(LocalNodes, List, Equation, NDOFs, EDOFS, FDOFS, GB, &
+      !$OMP SHARED(LocalNodes, List, Equation, NDOFs, EDOFS, FDOFS, BDOFs, GB, &
       !$OMP        Reorder, Model, Mesh, NumberOfMeshColours, CurrentColourStart, NeedLocking, &
-      !$OMP        CurrentColourEnd, CurrentColourList, ElementsList, Solver, BoundaryColour) &
+      !$OMP        CurrentColourEnd, CurrentColourList, ElementsList, Solver, BoundaryColour, &
+      !$OMP        PhiEdgeOffset, PhiFaceOffset, PhiBubbleOffset) &
       !$OMP PRIVATE(Element, Indexes, istat, IndexSize, IndexReord, &
       !$OMP         IPerm, n, i, j, nReord, k1, k2, Lptr, DOFsPerNode, &
+      !$OMP         nEdgeDofs, nFaceDofs, nBubDofs, &
       !$OMP         CurrentColour, Edge1, Face1) &
       !$OMP DEFAULT(NONE)
 
@@ -1437,7 +1554,25 @@ CONTAINS
             n = Element % NDOFs
             IF( EDOFS > 0 ) n = n + Element % TYPE % NumberOfEdges * EDOFs
             IF( FDOFS > 0 ) n = n + Element % TYPE % NumberOfFaces * FDOFs
-            IF ( GB ) n = n + Element % BDOFs
+            IF ( GB ) THEN
+             IF ( SB_IsActiveFor(Solver % SolverId) .AND. &
+                 Element % TYPE % ElementCode == 504 ) THEN
+               n = n + Element % SBDOFs
+             ELSE
+               n = n + Element % BDOFs
+             END IF
+           END IF
+            IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. &
+                Element % TYPE % ElementCode == 504) THEN
+              n = n + Element % TYPE % NumberOfEdges * Mesh % MaxPhiEdgeDOFs + &
+                  Element % TYPE % NumberOfFaces * Mesh % MaxPhiFaceDOFs + &
+                  Mesh % MaxPhiBubbleDOFs
+            END IF
+            IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+                Element % TYPE % ElementCode == 303) THEN
+              n = n + Element % TYPE % NumberOfEdges * Mesh % MaxPhiEdgeDOFs + &
+                  Element % TYPE % NumberOfFaces * Mesh % MaxPhiFaceDOFs
+            END IF
 
             ! Reallocate index permutation if needed
             IF ( n > IndexSize ) THEN
@@ -1468,7 +1603,10 @@ CONTAINS
             IF ( EDOFs > 0 ) THEN
                IF ( ASSOCIATED(Element % EdgeIndexes) ) THEN
                   DO j=1,Element % TYPE % NumberOFEdges
-                     DO i=1, Mesh % Edges(Element % EdgeIndexes(j)) % BDOFs
+                     nEdgeDofs = Mesh % Edges(Element % EdgeIndexes(j)) % BDOFs
+                     IF (SB_IsActiveFor(Solver % SolverId)) &
+                         nEdgeDofs = 2 + Mesh % Edges(Element % EdgeIndexes(j)) % SBDOFs
+                     DO i=1, nEdgeDofs
                         n = n + 1
                         Indexes(n) = EDOFs * (Element % EdgeIndexes(j)-1) + i &
                              + NDOFs * Mesh % NumberOfNodes
@@ -1490,7 +1628,10 @@ CONTAINS
             IF ( FDOFS > 0 ) THEN
                IF ( ASSOCIATED(Element % FaceIndexes) ) THEN
                   DO j=1,Element % TYPE % NumberOFFaces
-                     DO i=1, Mesh % Faces(Element % FaceIndexes(j)) % BDOFs
+                     nFaceDofs = Mesh % Faces(Element % FaceIndexes(j)) % BDOFs
+                     IF (SB_IsActiveFor(Solver % SolverId)) &
+                         nFaceDofs = 2 + Mesh % Faces(Element % FaceIndexes(j)) % SBDOFs
+                     DO i=1, nFaceDofs
                         n = n + 1
                         Indexes(n) = FDOFs*(Element % FaceIndexes(j)-1) + i + &
                              NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges
@@ -1498,7 +1639,9 @@ CONTAINS
                   END DO
                END IF
 
-               IF ( GB.AND. ASSOCIATED(Element % BoundaryInfo) ) THEN
+               IF ( GB .AND. ASSOCIATED(Element % BoundaryInfo) .AND. &
+                   ASSOCIATED(Element % FaceIndexes) .AND. &
+                   SIZE(Element % FaceIndexes) > 0 ) THEN
                  Face1 => Mesh % Faces(Element % FaceIndexes(1))
                  IF(Element % Type % ElementCode==Face1 % Type % ElementCode) THEN
                    DO i=1, Element % BDOFs
@@ -1510,13 +1653,74 @@ CONTAINS
                END IF
             END IF
 
-            IF ( GB .AND. ASSOCIATED(Element % BubbleIndexes) ) THEN
-               DO i=1,Element % BDOFs
+            IF ( GB .AND. ( ASSOCIATED(Element % BubbleIndexes) .OR. &
+                 ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) ) ) THEN
+               nBubDofs = Element % BDOFs
+               IF ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) &
+                   nBubDofs = Element % SBDOFs
+               DO i=1,nBubDofs
                   n = n + 1
-                  Indexes(n) = FDOFs*Mesh % NumberOfFaces + &
-                       NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges + &
-                       Element % BubbleIndexes(i)
+                  IF ( SB_IsActiveFor(Solver % SolverId) .AND. Element % TYPE % ElementCode == 504 ) THEN
+                     Indexes(n) = FDOFs*Mesh % NumberOfFaces + &
+                          NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges + &
+                          BDOFs * ( Element % ElementIndex - 1 ) + i
+                  ELSE
+                     Indexes(n) = FDOFs*Mesh % NumberOfFaces + &
+                          NDOFs * Mesh % NumberOfNodes + EDOFs*Mesh % NumberOfEdges + &
+                          Element % BubbleIndexes(i)
+                  END IF
                END DO
+            END IF
+
+            IF (SB_PhiIsActiveFor(Solver % SolverId) .AND. &
+                Element % TYPE % ElementCode == 504) THEN
+              IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+                DO j=1,Element % TYPE % NumberOfEdges
+                  Edge1 => Mesh % Edges(Element % EdgeIndexes(j))
+                  DO i=1,Edge1 % SBPhiDOFs
+                    n = n + 1
+                    Indexes(n) = PhiEdgeOffset + Mesh % MaxPhiEdgeDOFs * &
+                        (Element % EdgeIndexes(j)-1) + i
+                  END DO
+                END DO
+              END IF
+              IF (ASSOCIATED(Element % FaceIndexes)) THEN
+                DO j=1,Element % TYPE % NumberOfFaces
+                  Face1 => Mesh % Faces(Element % FaceIndexes(j))
+                  DO i=1,Face1 % SBPhiDOFs
+                    n = n + 1
+                    Indexes(n) = PhiFaceOffset + Mesh % MaxPhiFaceDOFs * &
+                        (Element % FaceIndexes(j)-1) + i
+                  END DO
+                END DO
+              END IF
+              DO i=1,Element % SBPhiDOFs
+                n = n + 1
+                Indexes(n) = PhiBubbleOffset + Mesh % MaxPhiBubbleDOFs * &
+                    (Element % ElementIndex-1) + i
+              END DO
+            ELSE IF (SB_PhiBoundaryIsActiveFor(Solver % SolverId) .AND. &
+                Element % TYPE % ElementCode == 303) THEN
+              IF (ASSOCIATED(Element % EdgeIndexes)) THEN
+                DO j=1,Element % TYPE % NumberOfEdges
+                  Edge1 => Mesh % Edges(Element % EdgeIndexes(j))
+                  DO i=1,Edge1 % SBPhiDOFs
+                    n = n + 1
+                    Indexes(n) = PhiEdgeOffset + Mesh % MaxPhiEdgeDOFs * &
+                        (Element % EdgeIndexes(j)-1) + i
+                  END DO
+                END DO
+              END IF
+              IF (ASSOCIATED(Element % FaceIndexes)) THEN
+                DO j=1,Element % TYPE % NumberOfFaces
+                  Face1 => Mesh % Faces(Element % FaceIndexes(j))
+                  DO i=1,Face1 % SBPhiDOFs
+                    n = n + 1
+                    Indexes(n) = PhiFaceOffset + Mesh % MaxPhiFaceDOFs * &
+                        (Element % FaceIndexes(j)-1) + i
+                  END DO
+                END DO
+              END IF
             END IF
 
             nReord=0
