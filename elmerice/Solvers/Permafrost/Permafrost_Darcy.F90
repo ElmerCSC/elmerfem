@@ -1019,7 +1019,8 @@ CONTAINS
              FORCE(p) = FORCE(p) + Weight * FlowBalanceWeight *&
              SUM(fluxTAtIP(1:DIM)*dBasisdx(p,1:DIM))
         IF (ComputeDt) THEN
-          FORCE(p) = FORCE(p) + Weight * CgwpTAtIP * Basis(p)* TemperatureDtAtIP !dT/dt + v* grad T
+          ! Move the thermal part of water mass storage to the right-hand side.
+          FORCE(p) = FORCE(p) - Weight * CgwpTAtIP * Basis(p) * TemperatureDtAtIP
           IF (.NOT. NoSalinity) &
                FORCE(p) = FORCE(p) + Weight * CgwpYcAtIP * Basis(p) * SalinityDtAtIP ! dyc/dt + v* grad yc
         END IF
