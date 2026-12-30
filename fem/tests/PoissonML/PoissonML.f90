@@ -41,7 +41,7 @@ SUBROUTINE PoissonSolver( Model,Solver,dt,TransientSimulation )
   TYPE(ValueList_t), POINTER :: BodyForce, BC
 
   REAL(KIND=dp), POINTER :: x(:)
-  REAL(KIND=dp), ALLOCATABLE :: b(:)
+  REAL(KIND=dp), ALLOCATABLE :: b(:), STIFF(:,:), FORCE(:), LOAD(:)
 
   INTEGER, ALLOCATABLE :: inds(:)
 
@@ -76,23 +76,16 @@ SUBROUTINE PoissonSolver( Model,Solver,dt,TransientSimulation )
 
    !System assembly:
    !----------------
-!$omp parallel do private(t,i,n,nb,nd,element,bodyforce,found)
+!$omp parallel do private(t,i,n,nb,nd,element,bodyforce,found,stiff,force,load)
    DO t=1,Active
      Element => GetActiveElement(t)
      n  = GetElementNOFNodes(Element)
      nd = GetElementNOFDOFs(Element)
      nb = GetElementNOFBDOFs(Element)
 
-     BLOCK
-       ! Per-iteration automatic arrays: STIFF/FORCE/LOAD used to be SAVEd
-       ! allocatables shared via an OMP "private" clause, but privatizing an
-       ! already-allocated allocatable gives each thread an UNALLOCATED copy
-       ! (the allocation is not inherited) -- LocalMatrix's assumed-shape
-       ! dummies then received an invalid actual argument, causing the
-       ! intermittent SIGSEGV. Automatic arrays sized here are genuinely
-       ! thread-local and correctly shaped for every call, no allocation or
-       ! private-clause bookkeeping required.
-       REAL(KIND=dp) :: STIFF(nd+nb,nd+nb), FORCE(nd+nb), LOAD(n)
+     ! Private allocatables, unallocated on entry, allocated per element
+     ! (not a BLOCK with automatic arrays, nvfortran does not allow it here)
+       ALLOCATE( STIFF(nd+nb,nd+nb), FORCE(nd+nb), LOAD(n) )
 
        Load = 0.0_dp
        BodyForce => GetBodyForce(Element)
@@ -108,7 +101,7 @@ SUBROUTINE PoissonSolver( Model,Solver,dt,TransientSimulation )
        ed(t) % nd = nd
        ed(t) % Stiff = STIFF(1:nd,1:nd)
        ed(t) % Force = FORCE(1:nd)
-     END BLOCK
+       DEALLOCATE( STIFF, FORCE, LOAD )
      ed(t) % dofIndeces = [(i,i=1,nd)]
      nd =  GetElementDOFs(ed(t) % dofIndeces, Element)
      ed(t) % dofIndeces = Solver % Variable % Perm(ed(t) % dofIndeces)
@@ -117,7 +110,7 @@ SUBROUTINE PoissonSolver( Model,Solver,dt,TransientSimulation )
 
 
    ! BC's
-!$omp parallel do private(t,i,j,n,nd,bc,found,element)
+!$omp parallel do private(t,i,j,n,nd,bc,found,element,stiff,force,load)
    DO t=1,GetNOFBoundaryElements()
      Element => GetBoundaryElement(t)
 
@@ -125,8 +118,7 @@ SUBROUTINE PoissonSolver( Model,Solver,dt,TransientSimulation )
      nd = GetElementNofDOFs(Element)
      j = t + Active
 
-     BLOCK
-       REAL(KIND=dp) :: STIFF(nd,nd), FORCE(nd), LOAD(n)
+       ALLOCATE( STIFF(nd,nd), FORCE(nd), LOAD(n) )
 
        BC => GetBC(Element)
        IF ( ASSOCIATED(BC)) THEN
@@ -140,7 +132,7 @@ SUBROUTINE PoissonSolver( Model,Solver,dt,TransientSimulation )
        ed(j) % nd = nd
        ed(j) % Stiff = STIFF(1:nd,1:nd)
        ed(j) % Force = FORCE(1:nd)
-     END BLOCK
+       DEALLOCATE( STIFF, FORCE, LOAD )
      ed(j) % dofIndeces = [(i,i=1,nd)]
      nd =  GetElementDOFs(ed(j) % dofIndeces, Element)
      ed(j) % dofIndeces = Solver % Variable % Perm(ed(j) % dofIndeces)

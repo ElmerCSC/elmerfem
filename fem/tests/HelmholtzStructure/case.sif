@@ -57,22 +57,18 @@ Solver 1
   Eigen System Convergence Tolerance = Real 1.0e-6
 
   Linear System Scaling = Logical True
-  Linear System Symmetric = Logical True
 
-  Linear System Solver = Direct
+  Linear System Solver = iterative !Direct
   Linear System Direct Method = UMFPack
-  Linear System Convergence Tolerance = 1.0e-6
+
+  Linear System Convergence Tolerance = 1.0e-8
   Linear System Iterative Method = Bicgstab
-  Linear System Max Iterations = 500
-  Linear System Preconditioning = ILU1
+  Linear System Max Iterations = 1000
+  Linear System Preconditioning = BILU2
   Linear System Residual Output = 0
   Linear System Abort Not Converged = True
 
-  Nonlinear System Convergence Tolerance = 1.0e-05
   Nonlinear System Max Iterations = 1
-  Nonlinear System Newton After Iterations = 3
-  Nonlinear System Newton After Tolerance = 1.0e-02
-  Nonlinear System Relaxation Factor = 1.0
 End
 
 
@@ -84,15 +80,11 @@ Solver 2
 
   Procedure = "HelmholtzSolve" "HelmholtzSolver" 
 
-  Linear System Solver = Direct
-
+  Linear System Solver = iterative !Direct
   Linear System Direct Method = umfpack
 
-  Displacement Variable EigenMode = Integer 3
-  Displacement Variable Frequency = Logical True
-
-  Linear System Iterative Method = "BiCGStab"
-  Linear System Max Iterations = 300
+  Linear System Iterative Method = "BiCGStabl"
+  Linear System Max Iterations = 1000
   Linear System Convergence Tolerance = 1.0e-08
   Linear System Abort Not Converged = True
   Linear System Preconditioning = "ILU2"
@@ -101,11 +93,10 @@ Solver 2
 
   Steady State Convergence Tolerance = 1.0e-05
 
-  Nonlinear System Convergence Tolerance = 1.0e-05
   Nonlinear System Max Iterations = 1
-  Nonlinear System Newton After Iterations = 3
-  Nonlinear System Newton After Tolerance = 1.0e-02
-  Nonlinear System Relaxation Factor = 1
+
+  Displacement Variable EigenMode = Integer 3
+  Displacement Variable Frequency = Logical True
 End
 
 Solver 3

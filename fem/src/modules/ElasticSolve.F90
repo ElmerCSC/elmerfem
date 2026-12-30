@@ -6144,8 +6144,8 @@ CONTAINS
        CompressibilityDefined, AxialSymmetry, NormalTangential, &
        PseudoTraction, MixedFormulation, LargeDeflection)
 !------------------------------------------------------------------------------
-    USE Integration
-    USE LinearAlgebra
+    ! Explicit since nvfortran otherwise loses host names here
+    USE DefUtils
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: BoundaryMatrix(:,:), BoundaryVector(:)
     REAL(KIND=dp) :: LoadVector(:,:), NodalSpringCoeff(:,:,:)

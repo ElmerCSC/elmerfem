@@ -215,14 +215,14 @@ SUBROUTINE JfixPotentialSolver( Model,Solver,dt,Transient )
     ! The bulk Laplacian depends only on the mesh geometry, so keep it between
     ! calls while the node coordinates stay put (a moving/deforming mesh
     ! needs a fresh assembly).
-    IF ( BulkAssembled ) BulkAssembled = .NOT. JfixMeshMoved()
+    IF ( BulkAssembled ) BulkAssembled = .NOT. JfixMeshMoved(BulkCoord)
     IF ( BulkAssembled ) THEN
       CALL RestoreBulkMatrix( A )
     ELSE
       A % Values = 0.0_dp
       CALL JfixBulkAssembly()
       CALL CopyBulkMatrix( A )
-      CALL JfixStoreCoordinates()
+      CALL JfixStoreCoordinates(BulkCoord)
       BulkAssembled = .TRUE.
     END IF
 
@@ -324,9 +324,11 @@ CONTAINS
 ! Jfix field. The complex system is solved component-wise so this is always real.
 !------------------------------------------------------------------------------
 !> Remember the node coordinates the bulk matrix was assembled with.
+!> BulkCoord is an argument since nvfortran misses its allocation as a host variable.
 !------------------------------------------------------------------------------
-  SUBROUTINE JfixStoreCoordinates()
+  SUBROUTINE JfixStoreCoordinates(BulkCoord)
 !------------------------------------------------------------------------------
+    REAL(KIND=dp), ALLOCATABLE :: BulkCoord(:,:)
     INTEGER :: nn
 
     nn = Mesh % NumberOfNodes
@@ -344,8 +346,9 @@ CONTAINS
 !------------------------------------------------------------------------------
 !> True if the node coordinates differ from those of the stored bulk matrix.
 !------------------------------------------------------------------------------
-  FUNCTION JfixMeshMoved() RESULT( Moved )
+  FUNCTION JfixMeshMoved(BulkCoord) RESULT( Moved )
 !------------------------------------------------------------------------------
+    REAL(KIND=dp), ALLOCATABLE :: BulkCoord(:,:)
     LOGICAL :: Moved
     INTEGER :: nn
 

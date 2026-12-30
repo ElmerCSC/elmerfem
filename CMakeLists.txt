@@ -225,6 +225,12 @@ IF("${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
   ENDIF()
 ENDIF()
 
+# nvfortran treats backslash in strings as an escape unless told otherwise
+IF("${CMAKE_Fortran_COMPILER_ID}" MATCHES "NVHPC|PGI")
+  SET(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -Mbackslash")
+  SET(HAVE_QP OFF)
+ENDIF()
+
 
 # Import targets with information for using MPI or the MPI stub
 ADD_LIBRARY(Elmer::MPI_Fortran INTERFACE IMPORTED)

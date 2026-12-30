@@ -1486,6 +1486,13 @@ CONTAINS
        END IF
        EXIT
      END DO
+     ! Drop the carriage return of a CRLF line, nvfortran keeps it
+     IF( nread > 0 ) THEN
+       IF( Line(nread:nread) == CHAR(13) ) THEN
+         Line(nread:nread) = ' '
+         nread = nread - 1
+       END IF
+     END IF
    END SUBROUTINE ReadLineInto
 !------------------------------------------------------------------------------
 
