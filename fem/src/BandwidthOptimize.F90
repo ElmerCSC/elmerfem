@@ -184,7 +184,9 @@ CONTAINS
 !-------------------------------------------------------------------------------
 use spariterglobals
 
-     INTEGER, DIMENSION(:) :: Perm, InvInitialReorder
+     INTEGER, DIMENSION(:) :: Perm
+     ! Optional since the caller passes it unallocated when not optimizing
+     INTEGER, OPTIONAL :: InvInitialReorder(:)
      LOGICAL :: Optimize, UseOptimized
      CHARACTER(LEN=*) :: Equation
      TYPE(ListMatrix_t) :: ListMatrix(:)

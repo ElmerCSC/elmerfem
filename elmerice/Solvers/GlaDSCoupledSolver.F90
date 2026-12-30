@@ -1884,9 +1884,9 @@ CONTAINS
        Force = SUM( LoadVector(1:n)*Basis(1:n) )
        ! contribution from volume source (using handle)
        !LoadAtIP = ListGetElementReal( Load_h, Basis, Element, Found, GaussPoint=t)
-       IF (Found) THEN
-         Force = Force + LoadAtIP
-       END IF
+       !IF (Found) THEN
+       !  Force = Force + LoadAtIP
+       !END IF
        Force = Force + Vfactor * (Phi0 + (ng - 1.0_dp) * PhiG)
 
        !------------------------------------------------------------------------------

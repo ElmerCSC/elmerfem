@@ -3972,7 +3972,7 @@ CONTAINS
 !------------------------------------------------------------------------------
        REAL(KIND=dp) :: Basis(n),dBasisdx(n,3),DetJ,L(3),Normal(3)
        REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3), B(2, 3), &
-                        SOL(2,32), Flux(2), Area
+                        SOL(:,:), Flux(2), Area
        LOGICAL :: Stat
        TYPE(GaussIntegrationPoints_t) :: IP
        INTEGER :: j, k, np, vDOFs
