@@ -1981,7 +1981,10 @@ CONTAINS
     IF(.NOT.Found) DualMaster = .TRUE.
 
     NodeScale = ListGetConstReal( BC, 'Mortar BC Scaling', Found)
-    IF(.NOT. Found ) NodeScale = 1.0_dp
+    IF(.NOT. Found ) THEN
+      NodeScale = 1.0_dp
+      IF( ListGetLogical( BC,'Antisymmetric BC',Found ) ) NodeScale = -1.0_dp
+    END IF
 
     MaxNormalDot = ListGetCReal( BC,'Max Search Normal',Found)
     IF(.NOT. Found ) MaxNormalDot = -0.1d0
@@ -3435,6 +3438,16 @@ CONTAINS
       END IF
     END IF
 
+    ! The strong generic projectors cannot rotate the master elements by the axial periods.
+    ! Hence use the weak projector, and stop if a strong one was requested.
+    IF( Naxial > 1 .AND. StrongProjector ) THEN
+      IF( Found ) CALL Fatal(Caller,&
+          'Strong projector is not implemented for > Axial Projector <, use > Level Projector Strong = False <')
+      CALL Info(Caller,'Using weak projector as the strong one is not implemented for axial systems',Level=7)
+      StrongProjector = .FALSE.
+      WeakProjector = .TRUE.
+    END IF
+
     ! The projectors for nodes and edges can be created either in a strong way
     ! or weak way. The strong way results to a sparse projector. For extruded
     ! layers it can be quite optimal, except for the edges with a skew.
@@ -3444,6 +3457,9 @@ CONTAINS
       StrongNodes = ListGetLogical( BC,'Level Projector Nodes Strong',Found )
       IF(.NOT. Found) THEN
         StrongNodes = StrongProjector
+      ELSE IF( StrongNodes .AND. Naxial > 1 .AND. .NOT. StrongConformingNodes ) THEN
+        CALL Fatal(Caller,&
+            'Strong projector is not implemented for > Axial Projector <, use > Level Projector Nodes Strong = False <')
       END IF
     END IF
 
@@ -4196,7 +4212,9 @@ CONTAINS
 
       INTEGER :: ne, nn, i, nrow, eind, eindm, sgn
       INTEGER, POINTER :: PerPerm(:)
+      INTEGER, ALLOCATABLE :: SelfSign(:)
       LOGICAL, POINTER :: PerFlip(:)
+      REAL(KIND=dp) :: val
 
       CALL Info('AddEdgeProjectorStrongConforming','Creating strong projector for conforming edges',Level=8)
 
@@ -4205,11 +4223,11 @@ CONTAINS
 
       nn = Mesh % NumberOfNodes
 
-      ALLOCATE( PerPerm(nn+ne), PerFlip(nn+ne) )
-      PerPerm = 0; PerFlip = .FALSE.
+      ALLOCATE( PerPerm(nn+ne), PerFlip(nn+ne), SelfSign(ne) )
+      PerPerm = 0; PerFlip = .FALSE.; SelfSign = 0
 
       ! Permutation that tells which slave edge depends on which master edge (1-to-1 map)
-      CALL ConformingEdgePerm(Mesh, BMesh1, BMesh2, PerPerm, PerFlip )
+      CALL ConformingEdgePerm(Mesh, BMesh1, BMesh2, PerPerm, PerFlip, SelfSign = SelfSign )
 
       DO i=nn+1,nn+ne
         IF( PerPerm(i) == 0 ) CYCLE
@@ -4231,7 +4249,23 @@ CONTAINS
         EdgePerm(eind) = 0
       END DO
 
-      DEALLOCATE( PerPerm, PerFlip )
+      ! The edges mapped to themselves, e.g. on the rotation axis. If the sign changes
+      ! the condition x=-x means that they are zero, otherwise there is nothing to set.
+      DO eind=1,ne
+        IF( SelfSign(eind) == 0 ) CYCLE
+        nrow = EdgePerm(eind)
+        IF( nrow == 0 ) CYCLE
+        val = 1.0_dp - SelfSign(eind) * EdgeScale
+        IF( ABS( val ) < 1.0d-8 ) CYCLE
+
+        nrow = EdgeRow0 + nrow
+        Projector % InvPerm(nrow) = EdgeCol0 + eind
+        CALL List_AddToMatrixElement(Projector % ListMatrix, nrow, &
+            EdgeCol0 + eind, val * EdgeCoeff )
+        EdgePerm(eind) = 0
+      END DO
+
+      DEALLOCATE( PerPerm, PerFlip, SelfSign )
 
       CALL Info('AddEdgeProjectorStrongConforming','Created strong constraints for conforming edge dofs',Level=10)
 
@@ -4246,17 +4280,20 @@ CONTAINS
 
       INTEGER :: nn, i, nrow, ind, indm, sgn
       INTEGER, POINTER :: PerPerm(:)
+      LOGICAL, ALLOCATABLE :: SelfMapped(:)
+      REAL(KIND=dp) :: val
 
       CALL Info('AddNodeProjectorStrongConforming','Creating strong projector for conforming nodal DOFs',Level=8)
 
 
       nn = Mesh % NumberOfNodes
 
-      ALLOCATE( PerPerm(nn) )
+      ALLOCATE( PerPerm(nn), SelfMapped(nn) )
       PerPerm = 0
+      SelfMapped = .FALSE.
 
       ! Permutation that tells which slave edge depends on which master node (1-to-1 map)
-      CALL ConformingNodePerm(Mesh, BMesh1, BMesh2, PerPerm )
+      CALL ConformingNodePerm(Mesh, BMesh1, BMesh2, PerPerm, SelfMapped = SelfMapped )
 
       DO i=1, nn
         IF( PerPerm(i) == 0 ) CYCLE
@@ -4277,7 +4314,21 @@ CONTAINS
         NodePerm(ind) = 0
       END DO
 
-      DEALLOCATE( PerPerm )
+      ! The nodes mapped to themselves, e.g. on the rotation axis. If the sign changes
+      ! the condition x=-x means that they are zero, otherwise there is nothing to set.
+      val = 1.0_dp - NodeScale
+      IF( ABS( val ) > 1.0d-8 ) THEN
+        DO ind=1,nn
+          IF( .NOT. SelfMapped(ind) ) CYCLE
+          nrow = NodePerm(ind)
+          IF( nrow == 0 ) CYCLE
+          Projector % InvPerm(nrow) = ind
+          CALL List_AddToMatrixElement(Projector % ListMatrix, nrow, ind, val * NodeCoeff )
+          NodePerm(ind) = 0
+        END DO
+      END IF
+
+      DEALLOCATE( PerPerm, SelfMapped )
 
       CALL Info('AddNodeProjectorStrongConforming','Created strong constraints for conforming node dofs',Level=10)
 
@@ -8485,7 +8536,7 @@ CONTAINS
         Rotational, AntiRotational, Sliding, AntiSliding, Repeating, AntiRepeating, &
         NodalJump, Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
         Flat, Plane, AntiPlane, LevelProj, ReduceDim, FullCircle, Cylindrical, &
-        ParallelNumbering, TimestepNumbering, EnforceOverlay, NormalProj
+        ParallelNumbering, TimestepNumbering, EnforceOverlay, NormalProj, ChangeSign
     TYPE(Mesh_t), POINTER ::  BMesh1, BMesh2, PMesh
     REAL(KIND=dp) :: NodeScale, EdgeScale, Radius, Coeff
     TYPE(ValueList_t), POINTER :: BC
@@ -8602,7 +8653,14 @@ CONTAINS
 
     NodeScale = ListGetConstReal( BC, 'Mortar BC Scaling',GotIt)
     IF(.NOT.Gotit ) THEN
-      IF( AntiRadial .OR. AntiPlane ) THEN
+      ChangeSign = AntiRadial .OR. AntiPlane
+      ! For the repeating projectors "Antisymmetric BC" changes the sign of every second period,
+      ! and for "Periodic BC" the sign is changed when the condition is applied.
+      IF( PRESENT( Galerkin ) .AND. .NOT. ( Rotational .OR. Sliding .OR. Axial ) ) THEN
+        IF( ListCheckPresent( BC,'Antisymmetric BC' ) ) &
+            ChangeSign = ListGetLogical( BC,'Antisymmetric BC',GotIt )
+      END IF
+      IF( ChangeSign ) THEN
         NodeScale = -1._dp
       ELSE
         NodeScale = 1.0_dp
@@ -9742,12 +9800,13 @@ CONTAINS
   ! Create a permutation to eliminate edge DOFs in a conforming case.
   !---------------------------------------------------------------------------------
   SUBROUTINE ConformingEdgePerm( Mesh, BMesh1, BMesh2, PerPerm, PerFlip, AntiPeriodic, &
-      GradientVersion)
+      GradientVersion, SelfSign)
     TYPE(Mesh_t) :: Mesh, BMesh1, BMesh2
     INTEGER, POINTER :: PerPerm(:)
     LOGICAL, POINTER :: PerFlip(:)
     LOGICAL, OPTIONAL :: AntiPeriodic
     LOGICAL, OPTIONAL :: GradientVersion
+    INTEGER, OPTIONAL :: SelfSign(:)  !< Edges mapped to themselves: 1 same direction, -1 reversed
 !    TYPE(Solver_t), POINTER, OPTIONAL :: Solver ! Solver would be needed to use mGetElementDOFs
     !---------------------------------------------------------------------------------
     INTEGER :: n, e, em, eind, eindm, k1, k2, km1, km2, i1, i2, &
@@ -9843,11 +9902,12 @@ CONTAINS
         ! The edge is mapped to itself, e.g. it is on the rotation axis. If the sign changes
         ! the dofs must be zero. The mapping may also reverse the direction of the edge,
         ! which affects only the first dof.
-        IF( .NOT. ( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) ) CYCLE
         coordprod = (EdgeX(1,i1)-EdgeX(2,i1)) * (EdgeMX(1,mini)-EdgeMX(2,mini)) + &
             (EdgeY(1,i1)-EdgeY(2,i1)) * (EdgeMY(1,mini)-EdgeMY(2,mini))
         IF(dim==3) coordprod = coordprod + &
             (EdgeZ(1,i1)-EdgeZ(2,i1)) * (EdgeMZ(1,mini)-EdgeMZ(2,mini))
+        IF( PRESENT( SelfSign ) ) SelfSign(eind) = MERGE( -1, 1, coordprod < 0 )
+        IF( .NOT. ( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) ) CYCLE
         DO i=1,edofs
           IF( AntiPer .NEQV. ( i == 1 .AND. coordprod < 0 ) ) THEN
             Mesh % PeriodicZero(n0 + edofs*(eind-1) + i) = .TRUE.
@@ -10445,11 +10505,12 @@ CONTAINS
 
   ! Create a permutation to eliminate nodal DOFs in a conforming case.
   !----------------------------------------------------------------------
-  SUBROUTINE ConformingNodePerm( Mesh, BMesh1, BMesh2, PerPerm, PerFlip, AntiPeriodic )
+  SUBROUTINE ConformingNodePerm( Mesh, BMesh1, BMesh2, PerPerm, PerFlip, AntiPeriodic, SelfMapped )
     TYPE(Mesh_t) :: Mesh, BMesh1, BMesh2
     INTEGER, POINTER :: PerPerm(:)
     LOGICAL, POINTER, OPTIONAL :: PerFlip(:)
     LOGICAL, OPTIONAL :: AntiPeriodic
+    LOGICAL, OPTIONAL :: SelfMapped(:)  !< Nodes that are mapped to themselves
     !----------------------------------------------------------------------
     INTEGER :: n, i1, i2, j1, mini, samecount, doubleusecount, hitcount
     REAL(KIND=dp) :: x1, y1, z1, x2, y2, z2
@@ -10511,6 +10572,7 @@ CONTAINS
       ! Assume that the closest node is a hit
       IF( j1 == BMesh2 % InvPerm(mini) ) THEN
         samecount = samecount + 1
+        IF( PRESENT( SelfMapped ) ) SelfMapped(j1) = .TRUE.
 
         ! The node is mapped to itself. If the sign changes the dof must be zero.
         IF( PRESENT( AntiPeriodic ) .AND. ASSOCIATED( Mesh % PeriodicZero ) ) THEN
