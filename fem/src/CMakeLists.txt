@@ -9,7 +9,7 @@ ADD_SUBDIRECTORY(view3d)
 ADD_SUBDIRECTORY(viewaxis)
 
 IF(WITH_MPI)
-  SET(ELMERSOLVER_OUTPUT_NAME "ElmerSolver_mpi")
+  SET(ELMERSOLVER_OUTPUT_NAME "ElmerSolver_mpi") 
 ELSE()
   SET(ELMERSOLVER_OUTPUT_NAME "ElmerSolver")
 ENDIF()
@@ -27,7 +27,7 @@ SET(solverlib_SOURCES AddrFunc.F90 NavierStokes.F90 NavierStokesGeneral.F90
   MaterialModels.F90 DirectSolve.F90 IterSolve.F90
   IterativeMethods.F90 PermonInterface.F90 TimeIntegrate.F90 Types.F90 SolveBand.F90
   ElementUtils.F90 Radiation.F90 fft.c Load.c Differentials.F90
-  FreeSurface.F90
+  FreeSurface.F90 
   Walls.F90 MatrixScaling.F90 SolverBasics.F90 BoundaryConditionUtils.F90 SolveCore.F90 ContactUtils.F90 ProjectorUtils.F90 SolverUtils.F90 SolveSBand.F90 CPUTime.c Interpolation.F90
   MainUtils.F90 Adaptive.F90 EigenSolve.F90 HashTable.F90 MortarUtils.F90
   MeshAllocations.F90 MeshIO.F90 GeometryFitting.F90
@@ -63,12 +63,17 @@ IF(WITH_OpenMP AND "${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
     COMPILE_FLAGS "--param vect-epilogues-nomask=0")
 ENDIF()
 
+IF(WITH_YAC)
+  LIST(APPEND solverlib_SOURCES elmer_coupling.F90)
+ENDIF()
+
+
 IF(WITH_EXTOPTIM)
   LIST(APPEND solverlib_SOURCES minpack.F90 minpack_kinds.F90
   PowellOptBobyqa.F90 PowellOptNewuoa.F90)
   SET(HAVE_EXTOPTIM TRUE)
-ENDIF()
-
+ENDIF() 
+      
 IF(WITH_LUA)
   INCLUDE_DIRECTORIES(${LUA_INCLUDE_DIR})
   LIST(APPEND solverlib_SOURCES Lua.F90 elmer_lua_iface.c)
@@ -122,7 +127,7 @@ ENDIF()
 # Extract additional compile flags
 GET_DIRECTORY_PROPERTY( ELMER_CDEFS COMPILE_DEFINITIONS )
 FOREACH( d ${ELMER_CDEFS} )
- SET(ELMER_F90FLAGS "${ELMER_F90FLAGS} -D${d}")
+	 SET(ELMER_F90FLAGS "${ELMER_F90FLAGS} -D${d}")
 ENDFOREACH()
 
 
@@ -179,12 +184,12 @@ ENDIF()
 # Create pkg-config file if requested
 IF(CREATE_PKGCONFIG_FILE)
   CONFIGURE_FILE(elmer.in.pc elmer.pc @ONLY)
-  INSTALL(FILES ${CMAKE_CURRENT_BINARY_DIR}/elmer.pc
+  INSTALL(FILES ${CMAKE_CURRENT_BINARY_DIR}/elmer.pc 
     DESTINATION "share/pkgconfig")
 ENDIF(CREATE_PKGCONFIG_FILE)
 
 # Copy elements.def and SOLVER.KEYWORDS (to enable testing)
-CONFIGURE_FILE(${CMAKE_CURRENT_SOURCE_DIR}/elements.def
+CONFIGURE_FILE(${CMAKE_CURRENT_SOURCE_DIR}/elements.def 
   ${CMAKE_CURRENT_BINARY_DIR}/elements.def COPYONLY)
 CONFIGURE_FILE(${CMAKE_CURRENT_SOURCE_DIR}/SOLVER.KEYWORDS
   ${CMAKE_CURRENT_BINARY_DIR}/SOLVER.KEYWORDS COPYONLY)
@@ -203,7 +208,7 @@ SET_TARGET_PROPERTIES(mpi_stubs
 SET_TARGET_PROPERTIES(elmersolver
                       PROPERTIES LINKER_LANGUAGE Fortran)
 
-#We want MMG & Zoltan in the RPATH (if found), but given how many other
+#We want MMG & Zoltan in the RPATH (if found), but given how many other 
 #components use ELMERSOLVER_RPATH_STRING, it seemed best to make
 #a local copy just for ElmerSolver and libelmersolver
 SET(ELMERSOLVER_RPATH_STRING_MOD "${ELMERSOLVER_RPATH_STRING}")
@@ -220,7 +225,7 @@ IF(HAVE_PARMMG)
   SET(ELMERLIB_RPATH_STRING "${ELMERLIB_RPATH_STRING}:${PARMMG_LIBDIR}")
   #TODO - add to RPath
 ENDIF()
-
+  
 IF(HAVE_ZOLTAN)
   IF(USE_SYSTEM_ZOLTAN)
     TARGET_LINK_LIBRARIES(elmersolver Zoltan::zoltan)
@@ -321,6 +326,10 @@ IF(WITH_MPI)
     LIST(APPEND ELMERSOLVER_LIBRARIES ${FETI4I_LIBRARIES})
   ENDIF()
 
+  IF(YAC_LIBRARIES)
+    LIST(APPEND ELMERSOLVER_LIBRARIES ${YAC_LIBRARIES})
+  ENDIF()
+
   # Executable
   TARGET_LINK_LIBRARIES(Solver_TGT Elmer::MPI_Fortran elmersolver ${ELMERSOLVER_LIBRARIES})
 
@@ -339,7 +348,7 @@ ELSE()
 ENDIF()
 IF(WITH_ROCALUTION)
   TARGET_LINK_LIBRARIES(elmersolver roc::rocalution)
-ENDIF()
+ENDIF()  
 
 IF(WITH_AMGX)
   #TARGET_LINK_LIBRARIES(elmersolver Elmer::MPI_C "${AMGX_LIBRARY};${CUDA_LIBRARIES}")
@@ -356,7 +365,7 @@ IF (WITH_CHOLMOD)
   SET(CURR_CFLAGS "-DHAVE_CHOLMOD")
   TARGET_INCLUDE_DIRECTORIES(elmersolver PRIVATE "${CHOLMOD_INCLUDE_DIR};${SPQR_INCLUDE_DIR}")
   TARGET_LINK_LIBRARIES(elmersolver "${CHOLMOD_LIBRARIES};${SPQR_LIBRARIES}")
-ENDIF()
+ENDIF()    
 
 IF (WITH_CUDSS)
   #FIND_PACKAGE(CUDAToolkit REQUIRED)
@@ -385,7 +394,7 @@ ENDIF()
 
 # ElmerSolver
 #ADD_EXECUTABLE(ElmerSolver Solver.F90)
-#TARGET_LINK_LIBRARIES(ElmerSolver ${ELMERSOLVER_LIBRARIES}
+#TARGET_LINK_LIBRARIES(ElmerSolver ${ELMERSOLVER_LIBRARIES} 
                                   #mpi_stubs)
 
 # ViewFactors
@@ -427,7 +436,7 @@ ENDIF()
 INSTALL(TARGETS elmerf90_bin RUNTIME DESTINATION "bin")
 INSTALL(TARGETS elmerld_bin RUNTIME DESTINATION "bin")
 
-
+                  
 INSTALL(DIRECTORY ${CMAKE_Fortran_MODULE_DIRECTORY}/.
                   DESTINATION "share/elmersolver/include")
 

@@ -3,7 +3,7 @@
 ! *  Elmer, A Finite Element Software for Multiphysical Problems
 ! *
 ! *  Copyright 1st April 1995 - , CSC - IT Center for Science Ltd., Finland
-! *
+! * 
 ! * This library is free software; you can redistribute it and/or
 ! * modify it under the terms of the GNU Lesser General Public
 ! * License as published by the Free Software Foundation; either
@@ -13,22 +13,22 @@
 ! * but WITHOUT ANY WARRANTY; without even the implied warranty of
 ! * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 ! * Lesser General Public License for more details.
-! *
+! * 
 ! * You should have received a copy of the GNU Lesser General Public
-! * License along with this library (in file ../LGPL-2.1); if not, write
-! * to the Free Software Foundation, Inc., 51 Franklin Street,
+! * License along with this library (in file ../LGPL-2.1); if not, write 
+! * to the Free Software Foundation, Inc., 51 Franklin Street, 
 ! * Fifth Floor, Boston, MA  02110-1301  USA
 ! *
 ! *****************************************************************************/
 !
 !/******************************************************************************
 ! *
-! *  Authors: Jouni Malinen, Juha Ruokolainen
+! *  Authors: Jouni Malinen, Juha Ruokolainen, Thomas Zwinger
 ! *  Email:   Juha.Ruokolainen@csc.fi
 ! *  Web:     http://www.csc.fi/elmer
 ! *  Address: CSC - IT Center for Science Ltd.
 ! *           Keilaranta 14
-! *           02101 Espoo, Finland
+! *           02101 Espoo, Finland 
 ! *
 ! *  Original Date: 2000
 ! *
@@ -48,12 +48,21 @@ MODULE SParIterComm
 
 !$ USE omp_lib ! conditionally, for the thread ids in the inner products below
 
+  USE Messages, ONLY: Info, Fatal, Message, OutputPE, InfoActive
+#ifdef HAVE_XIOS
+  USE Messages, ONLY: USE_XIOS
+#endif
+#ifdef HAVE_YAC
+  USE Messages, ONLY: USE_YAC
+#endif
   USE LoadMod, ONLY : RealTime, ElmerHwlocNoGL
   USE Messages
   USE SParIterGlobals
 
-#ifdef HAVE_XIOS
-  USE XIOS
+! always use mpi_handshake if YAC is involved; if only XIOS is used, use
+! mpi_handshake if XIOS requires it
+#if defined(HAVE_YAC) || (defined(HAVE_XIOS) && defined(XIOS_HAS_MPI_HANDSHAKE))
+#  define ELMER_USE_MPI_HANDSHAKE
 #endif
 
 #ifndef HAVE_PARMMG
@@ -63,6 +72,50 @@ MODULE SParIterComm
 #endif
   USE ElmerBsendPool, ONLY : ElmerBsendFlush
 
+#ifdef ELMER_USE_MPI_HANDSHAKE
+  ! do some compatibility checks first
+#  ifdef ELMER_COLOUR
+#    error "It looks like you are trying to use ELMER_COLOUR and mpi_handshake"
+#    error "at the same time. These features are incompatible. Please review"
+#    error "your configuration and dependencies."
+#  endif
+
+#  if defined(HAVE_XIOS) && !defined(XIOS_HAS_MPI_HANDSHAKE)
+#    error "XIOS does not offer the MPI Handshake API (XIOS_HAS_MPI_HANDSHAKE"
+#    error "unset) is not defined, but ELMER_USE_MPI_HANDSHAKE is set."
+#    error "This is incompatible with YAC."
+#  endif
+
+  ! import APIs to get code_id / global_id if needed
+# ifdef HAVE_YAC
+  USE elmer_coupling, ONLY: coupler_get_code_id
+# endif
+
+# ifdef HAVE_XIOS
+  USE XIOS, ONLY: xios_get_global_id
+# endif
+
+  ! import mpi_handshake from YAC or XIOS
+# ifdef HAVE_YAC
+  ! prefer mpi_handshake from YAC if HAVE_YAC
+  USE elmer_coupling, ONLY: mpi_handshake => elmer_coupling_mpi_handshake, &
+                        MAX_GROUPNAME_LEN => elmer_coupling_MAX_GROUPNAME_LEN
+# elif defined(HAVE_XIOS)
+  ! use mpi_handshake from XIOS if only HAVE_XIOS used without HAVE_YAC
+  USE XIOS, ONLY: mpi_handshake => xios_mpi_handshake, &
+              MAX_GROUPNAME_LEN => xios_MAX_GROUPNAME_LEN
+# else
+#   error "ELMER_USE_MPI_HANDSHAKE defined without HAVE_YAC or HAVE_XIOS"
+# endif
+#endif
+
+#ifdef HAVE_YAC
+  USE elmer_coupling, ONLY: coupling_init, coupling_finalize
+#endif
+
+#ifdef HAVE_XIOS
+  USE XIOS, ONLY: xios_initialize, xios_context_finalize, xios_finalize
+#endif
 
   IMPLICIT NONE
 
@@ -85,6 +138,27 @@ MODULE SParIterComm
   INTEGER :: PMMGPARAM_globalnum = PMMG_IPARAM_globalNum
 #elif defined(ELMER_HAVE_MPIF_HEADER)
   INCLUDE "mpif.h"
+#endif
+
+#ifdef ELMER_USE_MPI_HANDSHAKE
+  ! Used for MPI_handshake
+  ! Classify communicator groups with labels
+  INTEGER, PARAMETER :: MAX_NUM_GROUPS = 3
+  INTEGER :: NUM_GROUPS = 0
+  INTEGER :: GROUP_IDX
+  CHARACTER(LEN=MAX_GROUPNAME_LEN) :: GROUP_NAMES(MAX_NUM_GROUPS)
+  INTEGER :: GROUP_COMMS(MAX_NUM_GROUPS)
+
+  ! Group for ranks using Elmer, i.e. only Elmer
+  INTEGER :: ELMER_GROUP_IDX = -1
+
+  ! Group for ranks using Coupler, i.e. Elmer + ICON
+  INTEGER :: COUPLER_GROUP_IDX = -1
+  CHARACTER(LEN=MAX_GROUPNAME_LEN) :: COUPLER_LABEL
+
+    ! Group for ranks using XIOS, i.e. only Elmer (XIOS clients) + XIOS server
+  INTEGER :: XIOS_GROUP_IDX = -1
+  CHARACTER(LEN=MAX_GROUPNAME_LEN) :: XIOS_LABEL
 #endif
 
   TYPE iBuff_t
@@ -121,7 +195,7 @@ CONTAINS
      INTEGER :: n, i, sz, ierr
      LOGICAL :: isfine
      INTEGER(KIND=1), ALLOCATABLE, SAVE :: send_buffer(:)
-     INTERFACE
+     INTERFACE 
         SUBROUTINE MPI_BUFFER_ATTACH( buf, n, ierr)
            INTEGER(KIND=1) :: buf(*)
            INTEGER :: n, ierr
@@ -188,7 +262,7 @@ CONTAINS
 !------------------------------------------------------------------------
 !> Initialize parallel execution environment
 !-----------------------------------------------------------------------
-   FUNCTION ParCommInit( ) RESULT ( ParallelEnv )
+   FUNCTION ParCommInit( ) RESULT ( ParallelEnv ) 
 !-----------------------------------------------------------------------
      TYPE (ParEnv_t), POINTER :: ParallelEnv
 
@@ -196,6 +270,8 @@ CONTAINS
 
     INTEGER :: ierr
     INTEGER :: req, prov
+    CHARACTER(LEN=*), PARAMETER :: xios_config_file = "iodef.xml"
+
 
     !******************************************************************
 
@@ -236,35 +312,106 @@ CONTAINS
 #endif
     IF ( ierr /= 0 ) RETURN
 
+    ! Only needed for MPI_COMM_SPLIT if not using mpi_handshake
     CALL MPI_COMM_SIZE( MPI_COMM_WORLD, ParEnv % PEs, ierr )
     CALL MPI_COMM_RANK( MPI_COMM_WORLD, ParEnv % MyPE, ierr )
 
-! Use XIOS library for IO
-! Must have xios and iodef.xml present
 #ifdef HAVE_XIOS
-    INQUIRE(FILE="iodef.xml", EXIST=USE_XIOS)
+    WRITE(Message,'(A,A)') "Check for XIOS config file", xios_config_file
+    INQUIRE(FILE=xios_config_file, EXIST=USE_XIOS)
     IF (USE_XIOS) THEN
-      CALL SetExecID()
-      CALL xios_initialize(TRIM(ExecID),return_comm=ELMER_COMM_WORLD)
+      WRITE(Message,'(A,A)') "Use XIOS with config file", xios_config_file
     ELSE
-#ifndef ELMER_COLOUR
-#define ELMER_COLOUR 0
+      WRITE(Message,'(A)') "XIOS config file not found, not using XIOS"
+    END IF
 #endif
-      CALL MPI_COMM_SPLIT(MPI_COMM_WORLD,ELMER_COLOUR,&
-           ParEnv % MyPE,ELMER_COMM_WORLD,ierr)
-    ENDIF
-#else
-    ! The colour could be set to be some different if we want to couple ElmerSolver with some other
-    ! software having MPI colour set to zero.
-#ifndef ELMER_COLOUR
-#define ELMER_COLOUR 0
-#endif
-    CALL MPI_COMM_SPLIT(MPI_COMM_WORLD,ELMER_COLOUR,&
-         ParEnv % MyPE,ELMER_COMM_WORLD,ierr)
-#endif
-    ParEnv % ActiveComm = ELMER_COMM_WORLD
 
-!ELMER_COMM_WORLD=MPI_COMM_WORLD
+#ifdef HAVE_YAC
+    USE_YAC = .TRUE.
+#endif
+
+#ifdef ELMER_USE_MPI_HANDSHAKE
+  ! Use mpi_handshake for comm splitting
+  ! Add Elmer group for comm splitting
+  NUM_GROUPS = NUM_GROUPS + 1
+  ELMER_GROUP_IDX = NUM_GROUPS
+  CALL SetExecID()
+  GROUP_NAMES(ELMER_GROUP_IDX) = TRIM(ExecID)
+
+#  ifdef HAVE_XIOS
+    ! add XIOS group for comm splitting
+    IF (USE_XIOS) THEN
+      ! Query handshake group label from xios
+      CALL xios_get_global_id(XIOS_LABEL)
+      ! Add Group XIOS
+      NUM_GROUPS = NUM_GROUPS + 1
+      XIOS_GROUP_IDX = NUM_GROUPS
+      GROUP_NAMES(XIOS_GROUP_IDX) = XIOS_LABEL
+    END IF
+#  endif
+
+#  ifdef HAVE_YAC
+    ! add YAC group for comm splitting
+    IF (USE_YAC) THEN
+      ! Query mpi_handshake group label from coupler
+      CALL coupler_get_code_id(COUPLER_LABEL)
+      ! Add Group for coupler
+      NUM_GROUPS = NUM_GROUPS + 1
+      COUPLER_GROUP_IDX = NUM_GROUPS
+      GROUP_NAMES(COUPLER_GROUP_IDX) = COUPLER_LABEL
+    END IF
+#  endif
+
+  IF (NUM_GROUPS > MAX_NUM_GROUPS) THEN
+    WRITE( Message,'(A)') 'Too many communication groups defined.'
+    CALL Fatal( 'ParCommInit', Message )
+  END IF
+
+  IF (USE_XIOS .OR. USE_YAC) THEN
+    CALL mpi_handshake(MPI_COMM_WORLD, GROUP_NAMES(1:NUM_GROUPS),&
+    GROUP_COMMS(1:NUM_GROUPS))
+    ! Set ELMER_COMM_WORLD determined through mpi_handshake
+    ELMER_COMM_WORLD = GROUP_COMMS(ELMER_GROUP_IDX)
+  ELSE
+#endif
+
+! The colour could be set to be some different if we want to couple
+! ElmerSolver with some other software having MPI colour set to zero.
+#ifndef ELMER_COLOUR
+#define ELMER_COLOUR 0
+#endif
+
+CALL MPI_COMM_SPLIT(MPI_COMM_WORLD,ELMER_COLOUR,&
+ParEnv % MyPE,ELMER_COMM_WORLD,ierr)
+
+#ifdef ELMER_USE_MPI_HANDSHAKE
+  END IF
+#endif
+
+! Use XIOS library for IO
+! Must HAVE_XIOS and xios_config_file present
+#ifdef HAVE_XIOS
+    IF (USE_XIOS) THEN
+        WRITE( Message,'(A,A)') &
+          "Using XIOS with config-file:", &
+          TRIM(xios_config_file)
+
+        CALL INFO("SparIterComm",Message,Level=25)
+        CALL SetExecID()
+#        ifdef ELMER_USE_MPI_HANDSHAKE
+        CALL xios_initialize( &
+              TRIM(ExecID), &
+              global_comm=GROUP_COMMS(XIOS_GROUP_IDX))
+#        else
+        CALL xios_initialize( &
+              TRIM(ExecID), &
+              return_comm=ELMER_COMM_WORLD)
+#        endif
+    END IF
+#endif
+    
+    ! Set ParEnv values according to ELMER_COMM_WORLD
+    ParEnv % ActiveComm = ELMER_COMM_WORLD
 
     CALL MPI_COMM_SIZE( ELMER_COMM_WORLD, ParEnv % PEs, ierr )
     IF ( ierr /= 0 ) THEN
@@ -277,7 +424,7 @@ CONTAINS
          WRITE( Message,'(A,I0)') 'Initialize #PEs: ', ParEnv % PEs
          CALL Info( 'ParCommInit',Message, Level=5 )
        END IF
-
+         
        IF ( ierr /= 0 ) THEN
           WRITE( Message,'(A,I0,A)') 'MPI Initialization failed ! (ierr=', ierr, ')'
           CALL Fatal( 'ParCommInit', Message )
@@ -289,6 +436,23 @@ CONTAINS
        ! A default buffer for MPI_BSEND outside of Elmer, see CheckBuffer.
        CALL CheckBuffer( 0 )
     END IF
+
+    ! Use YAC library for coupling
+    ! Needs initialized  ParEnv % MyPE.
+#ifdef HAVE_YAC
+    IF (USE_YAC) THEN
+      IF ( .NOT. ParEnv % Initialized ) THEN
+        WRITE( Message,'(A)') 'ParEnv not initialized before coupling_init'
+        CALL Fatal( 'ParCommInit', Message )
+      END IF
+
+      CALL INFO("SparIterComm",Message,Level=25)
+      ! TODO: Refactor to also provide GROUP_NAMES(XIOS_GROUP_IDX) here
+      ! CALL coupling_init(ParEnv % MyPE ,&
+      ! GROUP_COMMS(COUPLER_GROUP_IDX), GROUP_NAMES(ELMER_GROUP_IDX))
+      CALL coupling_init(ParEnv % MyPE, GROUP_COMMS(COUPLER_GROUP_IDX))
+    END IF
+#endif
 !-----------------------------------------------------------------------
   END FUNCTION ParCommInit
 !-----------------------------------------------------------------------
@@ -326,7 +490,7 @@ CONTAINS
     ALLOCATE( Active(ParEnv % PEs) )
 
     IF ( .NOT. ASSOCIATED(ParEnv % Active) ) THEN
-      ALLOCATE( ParEnv % Active(ParEnv % PEs) )
+       ALLOCATE( ParEnv % Active(ParEnv % PEs) )
     END IF
 
     ParEnv % Active = .FALSE.
@@ -364,7 +528,7 @@ CONTAINS
 
     ! Local variables
     INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
-
+    
     INTEGER :: i, j, k, m, ii, n, sz, ierr, proc, MinActive
     INTEGER, ALLOCATABLE :: Active(:), buf(:)
 
@@ -698,7 +862,7 @@ CONTAINS
     list % clist(list % count) = val
 !-----------------------------------------------------------------------
   END SUBROUTINE AddToCommonList2
-!-----------------------------------------------------------------------
+!-----------------------------------------------------------------------  
 
 !-----------------------------------------------------------------------
  SUBROUTINE SyncNeighbours(ParEnv)
@@ -728,9 +892,9 @@ CONTAINS
   END SUBROUTINE SyncNeighbours
 !-----------------------------------------------------------------------
 
-!-----------------------------------------------------------------------
+!-----------------------------------------------------------------------  
   FUNCTION MeshNeighbours(Mesh,IsNeighbour) RESULT(num)
-!-----------------------------------------------------------------------
+!-----------------------------------------------------------------------  
       INTEGER :: i,j,num
       TYPE(Mesh_t) :: Mesh
       LOGICAL :: IsNeighbour(:)
@@ -746,9 +910,9 @@ CONTAINS
       END DO
       IsNeighbour(ParEnv % myPE+1) = .FALSE.
       num = COUNT(IsNeighbour)
-!-----------------------------------------------------------------------
+!-----------------------------------------------------------------------  
   END FUNCTION MeshNeighbours
-!-----------------------------------------------------------------------
+!-----------------------------------------------------------------------  
 
 
 !-----------------------------------------------------------------------
@@ -1057,7 +1221,7 @@ CONTAINS
      LOGICAL, OPTIONAL :: Allmesh
 !-----------------------------------------------------------------------
 
-     TYPE Edgen_t
+     TYPE Edgen_t 
        INTEGER :: n = 0
        LOGICAL :: interface = .FALSE.
        INTEGER, POINTER :: neighbours(:) => NULL()
@@ -1081,7 +1245,7 @@ CONTAINS
      LOGICAL, POINTER :: IsNeighbour(:)
      TYPE(Element_t), POINTER :: Element
 !-------------------------------------------------------------------------------
-
+     
     IF ( .NOT. ASSOCIATED(Mesh % Edges) ) RETURN
     IF ( Mesh % NumberOfEdges <= 0 ) RETURN
 
@@ -1276,19 +1440,19 @@ CONTAINS
     DEALLOCATE( gorder, grevorder, gdofs, edgen, tosend )
     IF ( AllM ) DEALLOCATE(IsNeighbour)
     CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
-!--------------------------------------------------------------------
+!--------------------------------------------------------------------  
   END SUBROUTINE SParEdgeNumbering
-!--------------------------------------------------------------------
+!--------------------------------------------------------------------  
 
 
-!-----------------------------------------------------------------------
+!-----------------------------------------------------------------------  
    SUBROUTINE SParFaceNumbering( Mesh, Allmesh )
      USE GeneralUtils
      TYPE(Mesh_t) :: Mesh
      LOGICAL, OPTIONAL :: Allmesh
 !-----------------------------------------------------------------------
 
-     TYPE Facen_t
+     TYPE Facen_t 
        INTEGER :: n = 0
        LOGICAL :: interface = .FALSE.
        INTEGER, POINTER :: neighbours(:) => NULL()
@@ -1397,7 +1561,7 @@ CONTAINS
 
     !
     ! Order the whole of the facal structure
-    ! according to the changed order of the
+    ! according to the changed order of the 
     ! global numbers:
     ! --------------------------------------
     DO i=1,n
@@ -1507,7 +1671,7 @@ CONTAINS
       CALL MPI_RECV( DataSize, 1, MPI_INTEGER, &
          MPI_ANY_SOURCE, 400, ELMER_COMM_WORLD, status, ierr )
 
-      proc = status(MPI_SOURCE)
+      proc = status(MPI_SOURCE) 
       IF( datasize > 0 ) THEN
         ALLOCATE( buf(DataSize*2) )
         CALL MPI_RECV( buf, DataSize*2, MPI_INTEGER, &
@@ -1533,7 +1697,7 @@ CONTAINS
 
 !--------------------------------------------------------------------
   END SUBROUTINE SParFaceNumbering
-!--------------------------------------------------------------------
+!--------------------------------------------------------------------  
 
 
 !--------------------------------------------------------------------
@@ -1607,7 +1771,7 @@ CONTAINS
      Reorder(n:) = IntCnts + n - 1
 !
 !    Order the whole of the nodal structure
-!    according to the changed order of the
+!    according to the changed order of the 
 !    global numbers:
 !    --------------------------------------
      DO i=1,NewNodeCnt
@@ -1640,11 +1804,11 @@ CONTAINS
         swapz =  Mesh % Nodes % z(i)
         swapi =  Mesh % ParallelInfo % GInterface(i)
         swapl => Mesh % ParallelInfo % NeighbourList(i) % Neighbours
-
+ 
         Mesh % Nodes % x(i) = Mesh % Nodes % x(k)
         Mesh % Nodes % y(i) = Mesh % Nodes % y(k)
         Mesh % Nodes % z(i) = Mesh % Nodes % z(k)
-        Mesh % ParallelInfo % GInterface(i) = Mesh % ParallelInfo % GInterface(k)
+        Mesh % ParallelInfo % GInterface(i) = Mesh % ParallelInfo % GInterface(k) 
         Mesh % ParallelInfo % NeighbourList(i) % Neighbours => &
                  Mesh % ParallelInfo % NeighbourList(k) % Neighbours
 
@@ -1769,7 +1933,7 @@ END  SUBROUTINE SParIterAllReduceOR
            destproc, 2000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
-
+   
 !----------------------------------------------------------------------
 
   req_cnt = 0
@@ -1794,7 +1958,7 @@ END  SUBROUTINE SParIterAllReduceOR
     END IF
   END DO
   CALL MPI_WaitAll( req_cnt, requests, MPI_STATUSES_IGNORE, ierr )
-
+  
   !----------------------------------------------------------------------
   !
   ! Receive the interface parts
@@ -2270,7 +2434,7 @@ END SUBROUTINE ExchangeInterfaces
            destproc, 2000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll(n, requests, MPI_STATUSES_IGNORE, ierr)
-
+   
   DO i=1,n
     recv_rows(i) = rhdr(1,i)
     recv_cols(i) = rhdr(2,i)
@@ -2342,9 +2506,9 @@ END SUBROUTINE ExchangeInterfaces
          CALL MPI_iRECV( Rcv(i) % GRows, recv_rows(i), MPI_INTEGER, &
                sproc, 2002, ELMER_COMM_WORLD, requests(req_cnt), ierr )
        ELSE
-         CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % GRows, rows,  MPI_INTEGER, &
-               sproc, 2002, ELMER_COMM_WORLD, requests(req_cnt), ierr )
-       END IF
+       CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % GRows, rows,  MPI_INTEGER, &
+             sproc, 2002, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+     END IF
      END IF
   END DO
 
@@ -2372,7 +2536,7 @@ END SUBROUTINE ExchangeInterfaces
        req_cnt = req_cnt+1
        IF ( RecvHalf(i) ) THEN
          CALL MPI_iRECV( Rcv(i) % Rows, recv_rows(i)+1, MPI_INTEGER, &
-              sproc, 2003, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+            sproc, 2003, ELMER_COMM_WORLD, requests(req_cnt), ierr )
        ELSE
          CALL MPI_iRECV( RecvdIfmatrix(sproc+1) % Rows, full_rows(i)+1, MPI_INTEGER, &
               sproc, 2003, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2404,7 +2568,7 @@ END SUBROUTINE ExchangeInterfaces
        req_cnt = req_cnt+1
        IF ( RecvHalf(i) ) THEN
          CALL MPI_iRECV( Rcv(i) % Cols, recv_cols(i), MPI_INTEGER, &
-              sproc, 2004, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+            sproc, 2004, ELMER_COMM_WORLD, requests(req_cnt), ierr )
        ELSE
          CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % Cols, full_cols(i), MPI_INTEGER, &
               sproc, 2004, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2437,7 +2601,7 @@ END SUBROUTINE ExchangeInterfaces
        req_cnt = req_cnt+1
        IF ( RecvHalf(i) ) THEN
          CALL MPI_iRECV( Rcv(i) % Values, recv_cols(i), MPI_DOUBLE_PRECISION, &
-              sproc, 2005, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+            sproc, 2005, ELMER_COMM_WORLD, requests(req_cnt), ierr )
        ELSE
          CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % Values, full_cols(i), MPI_DOUBLE_PRECISION, &
               sproc, 2005, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2471,7 +2635,7 @@ END SUBROUTINE ExchangeInterfaces
          req_cnt = req_cnt+1
          IF ( RecvHalf(i) ) THEN
            CALL MPI_iRECV( Rcv(i) % PrecValues, recv_cols(i), &
-             MPI_DOUBLE_PRECISION, sproc, 2006, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+           MPI_DOUBLE_PRECISION, sproc, 2006, ELMER_COMM_WORLD, requests(req_cnt), ierr )
          ELSE
            CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % PrecValues, full_cols(i), &
              MPI_DOUBLE_PRECISION, sproc, 2006, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2505,7 +2669,7 @@ END SUBROUTINE ExchangeInterfaces
          req_cnt = req_cnt+1
          IF ( RecvHalf(i) ) THEN
            CALL MPI_iRECV( Rcv(i) % MassValues, recv_cols(i), &
-             MPI_DOUBLE_PRECISION, sproc, 2007, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+           MPI_DOUBLE_PRECISION, sproc, 2007, ELMER_COMM_WORLD, requests(req_cnt), ierr )
          ELSE
            CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % MassValues, full_cols(i), &
              MPI_DOUBLE_PRECISION, sproc, 2007, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2540,7 +2704,7 @@ END SUBROUTINE ExchangeInterfaces
          req_cnt = req_cnt+1
          IF ( RecvHalf(i) ) THEN
            CALL MPI_iRECV( Rcv(i) % DampValues, recv_cols(i), &
-             MPI_DOUBLE_PRECISION, sproc, 2008, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+           MPI_DOUBLE_PRECISION, sproc, 2008, ELMER_COMM_WORLD, requests(req_cnt), ierr )
          ELSE
            CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % DampValues, full_cols(i), &
              MPI_DOUBLE_PRECISION, sproc, 2008, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2575,7 +2739,7 @@ END SUBROUTINE ExchangeInterfaces
          req_cnt = req_cnt+1
          IF ( RecvHalf(i) ) THEN
            CALL MPI_iRECV( Rcv(i) % ILUValues, recv_cols(i), &
-             MPI_DOUBLE_PRECISION, sproc, 2009, ELMER_COMM_WORLD, requests(req_cnt), ierr )
+           MPI_DOUBLE_PRECISION, sproc, 2009, ELMER_COMM_WORLD, requests(req_cnt), ierr )
          ELSE
            CALL MPI_iRECV( RecvdIfMatrix(sproc+1) % ILUValues, full_cols(i), &
              MPI_DOUBLE_PRECISION, sproc, 2009, ELMER_COMM_WORLD, requests(req_cnt), ierr )
@@ -2657,7 +2821,7 @@ END SUBROUTINE ExchangeIfValues
 
 !---------------------------------------------------------------------
 ! This routine sums up (or takes min or max) of parallel matrices that
-! have multiple contributions at the interfaces.
+! have multiple contributions at the interfaces. 
 !*********************************************************************
 SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
             ParallelInfo, SourceVec, op )
@@ -2754,7 +2918,7 @@ SUBROUTINE ExchangeSourceVec( SourceMatrix, SplittedMatrix, &
           3000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
-
+  
 ! --------------------------------------------------------------------
 
   req_cnt = 0
@@ -2846,7 +3010,7 @@ END SUBROUTINE ExchangeSourceVec
 !---------------------------------------------------------------------
 ! This routine is exactly as the previous one but instead of being for
 ! double precision vectors it is for integers. If you find bug in either
-! remember to harmonize the routine.
+! remember to harmonize the routine. 
 !*********************************************************************
 SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
             ParallelInfo, SourceVec, op )
@@ -2940,7 +3104,7 @@ SUBROUTINE ExchangeSourceVecInt( SourceMatrix, SplittedMatrix, &
           3000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
-
+  
 ! --------------------------------------------------------------------
 
   req_cnt = 0
@@ -3034,7 +3198,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
   INTEGER, OPTIONAL :: op
 
   TYPE(vBuff_t), ALLOCATABLE :: recv_buf(:), send_buf(:)
-
+  
   ! Local variables
   INTEGER :: i, j, k, n, datalen, ierr, sproc, destproc, ind, req_cnt,oper
   INTEGER :: owner, totalsize
@@ -3049,7 +3213,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
   IF ( PRESENT(op) ) oper=op
 
   ALLOCATE( neigh(n) )
-
+  
   n = 0
   DO i=1,ParEnv % PEs
     IF ( ParEnv % IsNeighbour(i) ) THEN
@@ -3063,9 +3227,9 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
   DO i=1,n
     OwnerPerm(neigh(i))=i
   END DO
-
+  
   ALLOCATE( send_size(n), recv_buf(n), send_buf(n) )
-
+  
   send_size = 0
   DO i = 1,SIZE(ParallelInfo % NeighbourList)
     IF( Perm(i) == 0 ) CYCLE
@@ -3100,7 +3264,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
       END IF
     END DO
   END DO
-
+  
   totalsize = SUM(send_size)
 
   !
@@ -3120,7 +3284,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
         3000, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
-
+  
 ! --------------------------------------------------------------------
 
   req_cnt = 0
@@ -3134,7 +3298,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
           3001, ELMER_COMM_WORLD, requests(req_cnt), ierr )
     END IF
   END DO
-
+  
   DO i = 1, n
     destproc = neigh(i)
     datalen = send_size(i)
@@ -3144,7 +3308,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
     END IF
   END DO
   CALL MPI_WaitAll( req_cnt, requests, MPI_STATUSES_IGNORE, ierr )
-
+  
 ! --------------------------------------------------------------------
 
   req_cnt = 0
@@ -3158,7 +3322,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
           sproc, 3002, ELMER_COMM_WORLD, requests(req_cnt), ierr )
     END IF
   END DO
-
+  
   DO i = 1, n
     destproc = neigh(i)
     datalen = send_size(i)
@@ -3190,7 +3354,7 @@ SUBROUTINE ExchangeNodalVec( ParallelInfo, Perm, SourceVec, op )
       END IF
     END DO
   END DO
-
+  
   DO i=1,n
     IF (send_size(i)>0) DEALLOCATE(send_buf(i) % Ind, send_buf(i) % Vec)
     IF (recv_size(i)>0) DEALLOCATE(recv_buf(i) % Ind, recv_buf(i) % Vec)
@@ -3294,7 +3458,7 @@ SUBROUTINE ExchangeRHSIf( SourceMatrix, SplittedMatrix, &
          3100, ELMER_COMM_WORLD, ierr )
   END DO
   CALL MPI_WaitAll( n, requests, MPI_STATUSES_IGNORE, ierr )
-
+  
 ! --------------------------------------------------------------------
 
   req_cnt = 0
@@ -3384,7 +3548,7 @@ END SUBROUTINE ExchangeRHSIf
 !> Send parts of the result vector to neighbours
 !----------------------------------------------------------------------
 SUBROUTINE ExchangeResult( SourceMatrix, SplittedMatrix, ParallelInfo, XVec )
-  USE types
+  USE Types
   IMPLICIT NONE
 
   TYPE(SplittedMatrixT) :: SplittedMatrix
@@ -3756,12 +3920,12 @@ SUBROUTINE SParActiveSUM(tsum, oper)
 
    comm = ParEnv % ActiveComm
    nact = COUNT(ParEnv % Active)
-
+   
    IF( nact <= 0 ) THEN
      comm = ELMER_COMM_WORLD
      nact = ParEnv % PEs
    END IF
-
+     
    ssum = tsum
    SELECT CASE(oper)
    CASE(0)
@@ -3814,12 +3978,12 @@ SUBROUTINE SParActiveSUMInt(tsum, oper)
 
    comm = ParEnv % ActiveComm
    nact = COUNT(ParEnv % Active)
-
+   
    IF( nact <= 0 ) THEN
      comm = ELMER_COMM_WORLD
      nact = ParEnv % PEs
    END IF
-
+     
    isum = tsum
    SELECT CASE(oper)
    CASE(0)
@@ -3849,12 +4013,12 @@ SUBROUTINE SParActiveSUMComplex(tsum, oper)
 
    comm = ParEnv % ActiveComm
    nact = COUNT(ParEnv % Active)
-
+   
    IF( nact <= 0 ) THEN
      comm = ELMER_COMM_WORLD
      nact = ParEnv % PEs
    END IF
-
+     
    SELECT CASE(oper)
    CASE(0)
      ssum = tsum
@@ -3948,10 +4112,10 @@ FUNCTION SParDotProd( ndim, x, xind, y, yind ) RESULT(dres)
      nthr = 1
 !$  nthr = omp_get_max_threads()
      IF( nthr <= 1 ) THEN
-       dres = 0
-       DO i = 1, ndim
-         dres = dres + y(i) * x(i)
-       END DO
+   dres = 0
+   DO i = 1, ndim
+      dres = dres + y(i) * x(i)
+   END DO
      ELSE
        ALLOCATE( part(nthr) )
        part = 0
@@ -4102,10 +4266,10 @@ FUNCTION SParNorm( ndim, x, xind ) RESULT(dres)
     nthr = 1
 !$  nthr = omp_get_max_threads()
     IF( nthr <= 1 ) THEN
-      dres = 0
-      DO i = 1, ndim
-        dres = dres + x(i)*x(i)
-      END DO
+  dres = 0
+  DO i = 1, ndim
+    dres = dres + x(i)*x(i)
+  END DO
     ELSE
       ALLOCATE( part(nthr) )
       part = 0
@@ -4239,9 +4403,9 @@ FUNCTION SParCDotProd( ndim, x, xind, y, yind ) result (dres)
 !$    nthr = omp_get_max_threads()
        IF( nthr <= 1 ) THEN
          dres = 0
-         DO i = 1, ndim
-           dres = dres + dconjg(x(i)) * y(i)
-         END DO
+     DO i = 1, ndim
+        dres = dres + dconjg(x(i)) * y(i)
+     END DO
        ELSE
          ALLOCATE( part(nthr) )
          part = 0
@@ -4375,9 +4539,9 @@ FUNCTION SParCNorm( ndim, x, xind ) result (norm)
 !$  nthr = omp_get_max_threads()
     IF( nthr <= 1 ) THEN
       norm = 0
-      DO i = 1, ndim
-        norm = norm + REAL(x(i))**2 + AIMAG(x(i))**2
-      END DO
+  DO i = 1, ndim
+     norm = norm + REAL(x(i))**2 + AIMAG(x(i))**2
+  END DO
     ELSE
       ALLOCATE( part(nthr) )
       part = 0
@@ -4422,13 +4586,18 @@ SUBROUTINE ParEnvFinalize()
   !*********************************************************************
   CALL ElmerBsendFlush()
   CALL MPI_BARRIER( ELMER_COMM_WORLD, ierr )
+#ifdef HAVE_YAC
+  IF (USE_YAC) THEN
+    CALL coupling_finalize()
+  END IF
+#endif
 
 #ifdef HAVE_XIOS
   IF (USE_XIOS) THEN
     CALL xios_context_finalize()
     CALL MPI_Comm_free(ELMER_COMM_WORLD, ierr)
     CALL xios_finalize()
-  ENDIF
+  END IF
 #endif
 
   IF (.NOT. ParEnv % ExternalInit) THEN

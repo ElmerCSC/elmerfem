@@ -26,6 +26,38 @@ ELSE()
   MESSAGE(WARNING "  \n Missing: >NetCDF_INCLUDE_DIR< , >NetCDF_LIBRARY<,  >NetCDFF_LIBRARY< \n some functionalities will be disabled")
 ENDIF(NetCDF_FOUND)
 
+# ------------------- #
+# -- YAC libraries -- #
+#-------------------- #
+MESSAGE(STATUS "------------------------------------------------")
+MESSAGE(STATUS "Elmer/Ice package: Looking for YAC libraries")
+
+IF(WITH_YAC)
+
+  # YAC >= 3.21.0 with CMake config and Fortran component support is required.
+  # No compatibility range: bump this minimum freely as newer YAC releases
+  # become the recommended baseline.
+  FIND_PACKAGE(YAC 3.21 CONFIG QUIET COMPONENTS Fortran)
+  IF(NOT YAC_FOUND)
+    IF(YAC_NOT_FOUND_MESSAGE)
+      # YAC's own config sets this when the base package/version matched
+      # but the requested Fortran component did not.
+      MESSAGE(FATAL_ERROR
+        "YAC ${YAC_VERSION} was found, but is missing the Fortran component. "
+        "Please rebuild YAC with Fortran enabled (for example -DYAC_ENABLE_FORTRAN=ON).")
+    ELSE()
+      MESSAGE(FATAL_ERROR
+        "YAC >= 3.21.0, built with CMake and the Fortran component enabled, is required. "
+        "Hint: install/build YAC so YACConfig.cmake is available.")
+    ENDIF()
+  ENDIF()
+
+  IF(YAC_FOUND)
+    MESSAGE(STATUS "  YAC:           " "${YAC_FOUND}")
+    MESSAGE(STATUS "  yac2elmer will be available under ElmerIceSolvers")
+  ENDIF()
+ENDIF()
+
 # ---------------------- #
 # -- HDF5 libraries -- #
 #----------------------- #
@@ -72,7 +104,7 @@ SET(ElmerIce_SRC ElmerIceUtils.F90 AIFlowSolve_nlD2.F90 AIFlowSolve_nlS2.F90
     CostSolver_Adjoint.F90  DJDBeta_Robin.F90  DJDmu_Robin.F90
     CostSolver_Robin.F90  m1qn3.F  Grid2DInterpolator.F90
     Optimize_m1qn3Parallel.F90  OutputStrainHeating.F90  UpdateExport.F90
-    IntegrateVertically.F90 EnthalpySolver.F90 SubShelfMelt.F90
+    IntegrateVertically.F90 EnthalpySolver.F90 SubShelfMelt.F90 SubShelfMeltLinearTF.F90
     ./Adjoint/Adjoint_LinearSolver.F90 ./Adjoint/Adjoint_CostDiscSolver.F90
     ./Adjoint/Adjoint_CostContSolver.F90 ./Adjoint/Adjoint_CostRegSolver.F90
     ./Adjoint/Adjoint_GradientValidation.F90
@@ -120,6 +152,11 @@ IF(HAVE_NETCDF)
   SET(ElmerIce_SRC ${ElmerIce_SRC} UGridDataReader.F90)
 ENDIF()
 
+IF(HAVE_YAC)
+  SET(ElmerIce_SRC ${ElmerIce_SRC} yac2elmer.F90)
+ENDIF()
+
+
 ADD_LIBRARY(ElmerIceSolvers SHARED ${ElmerIce_SRC})
 
 # Library object
@@ -145,6 +182,10 @@ ENDIF()
 # NetCDF depends on HDF5 and has to be added before HDF5
 IF(HAVE_NETCDF)
   TARGET_LINK_LIBRARIES(ElmerIceSolvers ${NETCDF_LIBRARIES})
+ENDIF()
+
+IF(HAVE_YAC)
+  TARGET_LINK_LIBRARIES(ElmerIceSolvers ${YAC_LIBRARIES})
 ENDIF()
 
 IF(HAVE_HDF5)

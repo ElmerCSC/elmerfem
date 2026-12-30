@@ -95,6 +95,7 @@ SET(WITH_UMFPACK TRUE CACHE BOOL "Use UMFPACK for LU factorization")
 SET(WITH_ELMERGUI FALSE CACHE BOOL "Include ElmerGUI")
 SET(WITH_ElmerIce FALSE CACHE BOOL "Include ElmerIce")
 SET(WITH_XIOS FALSE CACHE BOOL "Include XIOS")
+SET(WITH_YAC FALSE CACHE BOOL "Include YAC")
 SET(WITH_NETCDF FALSE CACHE BOOL "Include NetCDF")
 SET(WITH_ELMERGUITESTER FALSE CACHE BOOL "Include ElmerGUI tester")
 SET(WITH_ELMERGUILOGGER FALSE CACHE BOOL "Include ElmerGUI logger")
@@ -585,6 +586,15 @@ IF (WITH_XIOS)
     INCLUDE_DIRECTORIES(${XIOS_INCLUDE_DIR})
     LINK_DIRECTORIES(${XIOS_LIBRARIES})
     ADD_DEFINITIONS(-DHAVE_XIOS)
+
+    INCLUDE(testMPIHandshake)
+
+    MESSAGE(STATUS "  XIOS_HAS_MPI_HANDSHAKE: " "${XIOS_HAS_MPI_HANDSHAKE}")
+
+    IF(XIOS_HAS_MPI_HANDSHAKE)
+      ADD_DEFINITIONS(-DXIOS_HAS_MPI_HANDSHAKE)
+    ENDIF(XIOS_HAS_MPI_HANDSHAKE)
+
   ELSE(XIOS_FOUND)
     MESSAGE(STATUS "  ${XIOS_FAILMSG}")
   ENDIF(XIOS_FOUND)
@@ -610,6 +620,75 @@ IF(WITH_ADIOS2)
 
 ENDIF(WITH_ADIOS2)
 
+# YAC
+IF (WITH_YAC)
+  MESSAGE(STATUS "------------------------------------------------")
+  MESSAGE(STATUS "  Checking for YAC-related dependencies")
+
+  MESSAGE(STATUS "  MPI_FOUND:              " "${MPI_FOUND}")
+
+  IF(NOT MPI_FOUND)
+  MESSAGE(FATAL_ERROR "Building with YAC requires MPI. Please configure with "
+                      "-DWITH_MPI=ON and make sure MPI is found.")
+  ENDIF()
+
+  MESSAGE(STATUS "  NETCDF_FOUND:           " "${NETCDF_FOUND}")
+
+  IF(NOT NETCDF_FOUND)
+  MESSAGE(FATAL_ERROR "Building with YAC requires NetCDF. Please configure "
+                      "with -DWITH_NETCDF=ON and make sure NetCDF is found.")
+  ENDIF()
+
+  MESSAGE(STATUS "  XIOS_HAS_MPI_HANDSHAKE: " "${XIOS_HAS_MPI_HANDSHAKE}")
+
+  IF(WITH_XIOS)
+    IF(NOT XIOS_HAS_MPI_HANDSHAKE)
+      MESSAGE(FATAL_ERROR "Building WITH_YAC and WITH_XIOS requires "
+                          "XIOS_HAS_MPI_HANDSHAKE. Please rebuild XIOS with "
+                          "MPI handshake support.")
+    ENDIF()
+  ENDIF()
+
+  MESSAGE(STATUS "------------------------------------------------")
+  MESSAGE(STATUS "  Looking for YAC ")
+
+  # YAC >= 3.21.0 with CMake config and Fortran component support is required.
+  # No compatibility range: bump this minimum freely as newer YAC releases
+  # become the recommended baseline.
+  FIND_PACKAGE(YAC 3.21 CONFIG QUIET COMPONENTS Fortran)
+  IF(NOT YAC_FOUND)
+    IF(YAC_NOT_FOUND_MESSAGE)
+      # YAC's own config sets this when the base package/version matched
+      # but the requested Fortran component did not.
+      MESSAGE(FATAL_ERROR
+        "YAC ${YAC_VERSION} was found, but is missing the Fortran component. "
+        "Please rebuild YAC with Fortran enabled (for example -DYAC_ENABLE_FORTRAN=ON).")
+    ELSE()
+      MESSAGE(FATAL_ERROR
+        "YAC >= 3.21.0, built with CMake and the Fortran component enabled, is required. "
+        "Hint: install/build YAC so YACConfig.cmake is available.")
+    ENDIF()
+  ENDIF()
+
+  GET_TARGET_PROPERTY(YAC_INCLUDE_DIR YAC::yac_mci INTERFACE_INCLUDE_DIRECTORIES)
+  SET(YAC_LIBRARIES YAC::yac_mci)
+
+  MESSAGE(STATUS "  YAC:           " "${YAC_FOUND}")
+  MESSAGE(STATUS "  YAC_VER:       " "${YAC_VERSION}")
+  MESSAGE(STATUS "  YAC_INC:       " "${YAC_INCLUDE_DIR}")
+  MESSAGE(STATUS "  YAC_LIB :      " "${YAC_LIBRARIES}")
+
+  IF(YAC_FOUND)
+    SET(HAVE_YAC TRUE)
+    MARK_AS_ADVANCED(HAVE_YAC)
+    INCLUDE_DIRECTORIES(${YAC_INCLUDE_DIR})
+    ADD_DEFINITIONS(-DHAVE_YAC)
+  ENDIF()
+
+  MESSAGE(STATUS "------------------------------------------------")
+ENDIF(WITH_YAC)
+
+
 MESSAGE(STATUS "------------------------------------------------")
 
 # MPI and LAPACK
@@ -621,7 +700,7 @@ SET(CMAKE_REQUIRED_LIBRARIES
 
 # Mumps: supports both parallel (MPI+ScaLAPACK) and sequential builds
 IF(WITH_Mumps)
-  FIND_PACKAGE(Mumps REQUIRED)
+    FIND_PACKAGE(Mumps REQUIRED)
 ENDIF()
 
 IF(MPI_FOUND)
