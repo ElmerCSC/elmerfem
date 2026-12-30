@@ -1,0 +1,73 @@
+! Eigenvalues of the wave equation with a lumped mass matrix in serial and parallel,
+! sorted by a given criterion.
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Coordinate System = "Cartesian"
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+
+  Max Output Level = 5
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  Potential Velocity = Real 1
+End
+
+Material 1
+  Name = "Ideal"
+  Sound Speed = 1.0
+  Density = 1.0
+  Sound Damping = 0.01
+End 
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = "WaveEq"
+  Variable = "Potential"
+  Variable DOFs = 1
+  Procedure = "WaveSolver" "WaveSolver"
+  Steady State Convergence Tolerance = 1e-09
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Preconditioning = ILU0
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+
+  Eigen Analysis = True
+  Eigen System Values = 6
+  Eigen System Select = largest magnitude
+  Eigen System Sorting = String "largest real part"
+  Eigen System Max Iterations = Integer 3000
+  Eigen System Convergence Tolerance = Real 1.0e-10
+  Lumped Mass Matrix = Logical True
+End
+
+Solver 2
+  Equation = "EigenResidual"
+  Procedure = "EigenResidual" "EigenResidual"
+  Variable = -global "Eigen Residual"
+End
+
+Boundary Condition 1
+  Target Boundaries(4) = 1 2 3 4
+  Potential = Real 0
+!  Potential Velocity = Real 0
+End
+
+Solver 2 :: Reference Norm = Real 1.0
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-5
