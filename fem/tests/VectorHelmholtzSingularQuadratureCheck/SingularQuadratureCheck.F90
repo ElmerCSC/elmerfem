@@ -23,9 +23,7 @@ END SUBROUTINE SingularQuadratureCheck_Init
 
 !------------------------------------------------------------------------------
 !> Check the exact feature-class volume quadrature against high-precision
-!> singular integrals, Meixner scaling and independent analytic moments, and
-!> check face-edge, volume-edge and node orthogonalization blocks and the
-!> application of the transfer matrices.
+!> singular integrals, Meixner scaling and independent analytic moments.
 !------------------------------------------------------------------------------
 SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
 !------------------------------------------------------------------------------
@@ -77,8 +75,6 @@ SUBROUTINE SingularQuadratureCheck( Model, Solver, dt, Transient )
   ! Equal exponents and odd order put a Jacobi node exactly at the midpoint.
   CALL ReportError('Opposite edges, odd order', CheckOppositeEdgeMoment(0.5_dp, 0.5_dp, 5))
   CALL ReportError('Meixner scaling', CheckMeixnerScaling(gxiStd))
-  CALL ReportError('Face orthogonality', CheckFaceEdgeOrthogonalization(gxiPiola))
-  CALL ReportError('Volume orthogonality', CheckVolumeEdgeOrthogonalization(gxiPiola))
   CALL ReportError('Face cutoff and cache eviction', CheckBoundaryFaceRule())
   CALL ReportError('Face class pairs', CheckFaceClassRules())
   CALL ReportError('Endpoint grading', CheckFaceTraceEndpointGrading())
@@ -284,232 +280,6 @@ CONTAINS
         SB_VertexClassBit(3), vals, curls)
     SingularNormAtRadius = SQRT(SUM(vals(:,1)**2))
   END FUNCTION SingularNormAtRadius
-
-  REAL(KIND=dp) FUNCTION CheckFaceEdgeOrthogonalization(gxiP)
-    REAL(KIND=dp), INTENT(IN) :: gxiP(0:3,3)
-    INTEGER :: faceIds(0:2), gids4(0:3)
-    INTEGER :: edgeA(1), edgeB(1), vertIds(1)
-    TYPE(SingularDescriptor_t), ALLOCATABLE :: desc(:)
-    INTEGER :: nDesc, eStart(0:2), eCnt(0:2), fStart, fCnt, orderS, q
-    LOGICAL :: seen(5)
-    REAL(KIND=dp) :: nu, err, maxErr
-
-    faceIds = [101, 102, 104]
-    gids4 = [101, 102, 104, 103]
-    vertIds(1) = 104
-    edgeA(1) = 101; edgeB(1) = 102
-    maxErr = 0.0_dp
-    DO q = 1, 4
-      IF (q == 1) THEN
-        orderS = 2; nu = 2.0_dp / 3.0_dp
-      ELSE IF (q == 2) THEN
-        orderS = 2; nu = 0.5_dp
-      ELSE IF (q == 3) THEN
-        orderS = 2; nu = 0.9_dp
-      ELSE
-        orderS = 3; nu = 0.9_dp
-      END IF
-      CALL SB_SetFeatures(orderS, nu, 1, vertIds, 1, edgeA, edgeB)
-      CALL SB_SetOrthogonalize(.TRUE.)
-      CALL SB_EnumerateFaceDescriptors(faceIds, desc, nDesc, eStart, eCnt, &
-          fStart, fCnt)
-      seen = .FALSE.
-      maxErr = MAX(maxErr, CheckBlocks(gids4, desc, nDesc, orderS, nu, &
-          gxiP, seen))
-      IF (.NOT. (seen(SB_ORTH_EDGE_NODE) .AND. seen(SB_ORTH_FACE_NODE) .AND. &
-          seen(SB_ORTH_FACE_EDGE))) maxErr = MAX(maxErr, 1.0_dp)
-      err = CheckApplyBlocks(desc, nDesc, orderS, nu, gxiP)
-      maxErr = MAX(maxErr, err)
-      DEALLOCATE(desc)
-    END DO
-    CheckFaceEdgeOrthogonalization = maxErr
-  END FUNCTION CheckFaceEdgeOrthogonalization
-
-  REAL(KIND=dp) FUNCTION CheckVolumeEdgeOrthogonalization(gxiP)
-    REAL(KIND=dp), INTENT(IN) :: gxiP(0:3,3)
-    INTEGER :: gids4(0:3), vorder(0:3)
-    INTEGER :: vertIds(1), edgeA(1), edgeB(1)
-    TYPE(SingularDescriptor_t), ALLOCATABLE :: desc(:)
-    INTEGER :: nDesc, eStart(0:5), eCnt(0:5), fStart(0:3), fCnt(0:3)
-    INTEGER :: bStart, bCnt, orderS, q
-    LOGICAL :: seen(5)
-    REAL(KIND=dp) :: nu, maxErr, err
-
-    gids4 = [101, 102, 103, 104]
-    vorder = [0, 1, 2, 3]
-    vertIds(1) = 104
-    edgeA(1) = 101; edgeB(1) = 102
-    maxErr = 0.0_dp
-    DO q = 1, 4
-      IF (q == 1) THEN
-        orderS = 2; nu = 2.0_dp / 3.0_dp
-      ELSE IF (q == 2) THEN
-        orderS = 2; nu = 0.5_dp
-      ELSE IF (q == 3) THEN
-        orderS = 2; nu = 0.9_dp
-      ELSE
-        orderS = 3; nu = 0.9_dp
-      END IF
-      CALL SB_SetFeatures(orderS, nu, 1, vertIds, 1, edgeA, edgeB)
-      CALL SB_SetOrthogonalize(.TRUE.)
-      CALL SB_EnumerateElmerDescriptors(gids4, vorder, desc, nDesc, eStart, &
-          eCnt, fStart, fCnt, bStart, bCnt)
-      seen = .FALSE.
-      maxErr = MAX(maxErr, CheckBlocks(gids4, desc, nDesc, orderS, nu, &
-          gxiP, seen))
-      IF (.NOT. ALL(seen)) maxErr = MAX(maxErr, 1.0_dp)
-      err = CheckApplyBlocks(desc, nDesc, orderS, nu, gxiP)
-      maxErr = MAX(maxErr, err)
-      DEALLOCATE(desc)
-    END DO
-    CheckVolumeEdgeOrthogonalization = maxErr
-  END FUNCTION CheckVolumeEdgeOrthogonalization
-
-  REAL(KIND=dp) FUNCTION CheckBlocks(gids4, desc, nDesc, orderS, nu, &
-      gxiP, seen)
-    INTEGER, INTENT(IN) :: gids4(0:3), nDesc, orderS
-    TYPE(SingularDescriptor_t), INTENT(IN) :: desc(nDesc)
-    REAL(KIND=dp), INTENT(IN) :: nu, gxiP(0:3,3)
-    LOGICAL, INTENT(INOUT) :: seen(5)
-    INTEGER :: pos, bt, m, q
-    REAL(KIND=dp) :: err, maxErr
-    TYPE(SingularDescriptor_t), ALLOCATABLE :: block(:)
-
-    maxErr = 0.0_dp
-    pos = 1
-    IF (nDesc <= 0) THEN
-      CheckBlocks = 1.0_dp
-      RETURN
-    END IF
-    DO WHILE (pos <= nDesc)
-      bt = SB_OrthBlockType(desc(pos))
-      IF (bt < 1 .OR. bt > 5) THEN
-        CheckBlocks = 1.0_dp
-        RETURN
-      END IF
-      m = SB_OrthBlockSize(bt, orderS)
-      IF (m <= 0 .OR. pos + m - 1 > nDesc) THEN
-        CheckBlocks = 1.0_dp
-        RETURN
-      END IF
-      DO q = pos, pos + m - 1
-        IF (SB_OrthBlockType(desc(q)) /= bt) THEN
-          CheckBlocks = 1.0_dp
-          RETURN
-        END IF
-      END DO
-      ALLOCATE(block(m))
-      block(1:m) = desc(pos:pos + m - 1)
-      err = BlockOrthResidual(gids4, block, m, bt, orderS, nu, gxiP)
-      maxErr = MAX(maxErr, err)
-      seen(bt) = .TRUE.
-      DEALLOCATE(block)
-      pos = pos + m
-    END DO
-    CheckBlocks = maxErr
-  END FUNCTION CheckBlocks
-
-  REAL(KIND=dp) FUNCTION CheckApplyBlocks(desc, nDesc, orderS, nu, &
-      gxiP)
-    INTEGER, INTENT(IN) :: nDesc, orderS
-    TYPE(SingularDescriptor_t), INTENT(IN) :: desc(nDesc)
-    REAL(KIND=dp), INTENT(IN) :: nu, gxiP(0:3,3)
-    INTEGER :: pos, bt, m, mOut, i, q
-    REAL(KIND=dp), ALLOCATABLE :: Qmat(:,:), rawV(:,:), rawC(:,:)
-    REAL(KIND=dp) :: xi(0:3), resid, scale
-    REAL(KIND=dp) :: vals(3,nDesc), curls(3,nDesc)
-    INTEGER(int64) :: allMask
-
-    allMask = NOT(0_int64)
-    xi = [0.4_dp, 0.2_dp, 0.15_dp, 0.25_dp]
-    CALL SB_EvaluateSingularBasisMasked(desc, nDesc, nu, xi, gxiP, &
-        allMask, vals, curls)
-    ALLOCATE(rawV(3,nDesc), rawC(3,nDesc))
-    rawV = vals
-    rawC = curls
-    CALL SB_ApplyOrthogonalization(desc, nDesc, orderS, nu, vals, curls)
-    resid = 0.0_dp
-    scale = MAX(1.0_dp, MAXVAL(ABS(rawV)), MAXVAL(ABS(rawC)))
-    pos = 1
-    DO WHILE (pos <= nDesc)
-      bt = SB_OrthBlockType(desc(pos))
-      m = SB_OrthBlockSize(bt, orderS)
-      IF (bt < 1 .OR. bt > 5 .OR. m <= 0 .OR. pos + m - 1 > nDesc) THEN
-        CheckApplyBlocks = 1.0_dp
-        RETURN
-      END IF
-      CALL SB_GetOrthogonalTransfer(bt, orderS, nu, Qmat, mOut)
-      IF (mOut /= m) THEN
-        CheckApplyBlocks = 1.0_dp
-        RETURN
-      END IF
-      DO i = 1, m
-        DO q = 1, 3
-          resid = MAX(resid, ABS(vals(q,pos + i - 1) - &
-              SUM(Qmat(1:m,i) * rawV(q,pos:pos + m - 1))))
-          resid = MAX(resid, ABS(curls(q,pos + i - 1) - &
-              SUM(Qmat(1:m,i) * rawC(q,pos:pos + m - 1))))
-        END DO
-      END DO
-      DEALLOCATE(Qmat)
-      pos = pos + m
-    END DO
-    CheckApplyBlocks = resid / scale
-  END FUNCTION CheckApplyBlocks
-
-  REAL(KIND=dp) FUNCTION BlockOrthResidual(gids4, block, m, btype, orderS, &
-      nu, gxiP)
-    INTEGER, INTENT(IN) :: gids4(0:3), m, btype, orderS
-    TYPE(SingularDescriptor_t), INTENT(IN) :: block(m)
-    REAL(KIND=dp), INTENT(IN) :: nu, gxiP(0:3,3)
-    INTEGER :: ipt, i, j, mOut
-    INTEGER(int64), POINTER :: PointMask(:)
-    REAL(KIND=dp), POINTER :: PointForce(:)
-    REAL(KIND=dp) :: xi(0:3), wgt, resid, scale
-    REAL(KIND=dp), ALLOCATABLE :: Gmat(:,:), Qmat(:,:), Mmat(:,:), &
-        vals(:,:), curls(:,:)
-    TYPE(GaussIntegrationPoints_t) :: IP
-
-    CALL GetFeatureTetraQuadrature(gids4, 12, .FALSE., IP, PointMask, &
-        PointForce)
-    ALLOCATE(Gmat(m,m), vals(3,m), curls(3,m))
-    Gmat = 0.0_dp
-    scale = 2.0_dp * SQRT(8.0_dp)
-    DO ipt = 1, IP % n
-      xi(1) = IP % u(ipt)
-      xi(2) = IP % v(ipt)
-      xi(3) = IP % w(ipt)
-      xi(0) = 1.0_dp - xi(1) - xi(2) - xi(3)
-      CALL SB_EvaluateSingularBasisMasked(block, m, nu, xi, gxiP, &
-          PointMask(ipt), vals, curls)
-      wgt = IP % s(ipt) * scale
-      DO i = 1, m
-        DO j = 1, m
-          Gmat(i,j) = Gmat(i,j) + wgt * DOT_PRODUCT(vals(:,i), vals(:,j))
-        END DO
-      END DO
-    END DO
-    CALL SB_GetOrthogonalTransfer(btype, orderS, nu, Qmat, mOut)
-    IF (mOut /= m) THEN
-      BlockOrthResidual = 1.0_dp
-      RETURN
-    END IF
-    ALLOCATE(Mmat(m,m))
-    Mmat = MATMUL(TRANSPOSE(Qmat), MATMUL(Gmat, Qmat))
-    resid = 0.0_dp
-    DO i = 1, m
-      DO j = 1, m
-        IF ( i == j ) THEN
-          resid = MAX(resid, ABS(Mmat(i,j) - 1.0_dp))
-        ELSE
-          resid = MAX(resid, ABS(Mmat(i,j)))
-        END IF
-      END DO
-    END DO
-    DEALLOCATE(Gmat, Qmat, Mmat, vals, curls)
-    BlockOrthResidual = resid
-  END FUNCTION BlockOrthResidual
-
 
   ! Exact feature-class face pair rules against analytic powers and moments.
   REAL(KIND=dp) FUNCTION CheckFaceClassRules()
@@ -1026,7 +796,7 @@ CONTAINS
   END FUNCTION CheckDuplicateFeatures
 
   ! Simulate two sequential solver lifetimes in one process: clearing the
-  ! singular state must drop prior solver ids, order, orth cache and face cache.
+  ! Clearing features must release solver IDs and cached face rules.
   REAL(KIND=dp) FUNCTION CheckLifecycleReset()
     INTEGER :: vertIds(1), edgeA(1), edgeB(1), faceIds(0:2), nPts
     REAL(KIND=dp), POINTER :: u(:), v(:), w(:), s(:)
@@ -1039,15 +809,13 @@ CONTAINS
     CALL RegisterSingularQuadratureCleanup()
     CALL SB_SetFeatures(2, 0.6_dp, 1, vertIds, 1, edgeA, edgeB)
     CALL SB_SetSolverId(101)
-    CALL SB_SetOrthogonalize(.TRUE.)
     CALL GetSingularFaceQuadrature(faceIds, 8, u, v, w, s, nPts, hasRule)
     err = 0.0_dp
     IF (.NOT. hasRule .OR. nPts <= 0) err = 1.0_dp
 
     CALL SB_ClearFeatures()
     CALL SB_SetQuadCleanup()
-    IF (SB_IsActive() .OR. SB_IsActiveFor(101) .OR. &
-        SB_IsOrthogonalized()) err = 1.0_dp
+    IF (SB_IsActive() .OR. SB_IsActiveFor(101)) err = 1.0_dp
     IF (SB_GetOrder() /= 0 .OR. SB_GetNu() /= 0.0_dp) err = 1.0_dp
 
     CALL RegisterSingularQuadratureCleanup()
@@ -1055,7 +823,6 @@ CONTAINS
     edgeA(1) = 102; edgeB(1) = 103
     CALL SB_SetFeatures(3, 0.7_dp, 1, vertIds, 1, edgeA, edgeB)
     CALL SB_SetSolverId(202)
-    CALL SB_SetOrthogonalize(.TRUE.)
     IF (.NOT. SB_IsActiveFor(202) .OR. SB_IsActiveFor(101)) err = 1.0_dp
     IF (SB_GetOrder() /= 3 .OR. ABS(SB_GetNu() - 0.7_dp) > 1.0e-12_dp) err = 1.0_dp
     CALL GetSingularFaceQuadrature(faceIds, 8, u, v, w, s, nPts, hasRule)

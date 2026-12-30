@@ -1,5 +1,4 @@
-! Direct checks of the feature-class volume quadrature and face-edge
-! orthogonalization blocks without solving a physical field.
+! Check feature-class quadrature without solving a field.
 Check Keywords "Warn"
 
 Header

@@ -28,11 +28,6 @@ MODULE SingularEdgeBasis
 
   INTEGER, PARAMETER, PUBLIC :: SB_NODE_GRAD = 1, SB_NODE_ROT = 2, &
       SB_EDGE_GRAD = 3, SB_EDGE_ROT = 4
-  INTEGER, PARAMETER, PUBLIC :: SB_ORTH_EDGE_NODE = 1, &
-      SB_ORTH_FACE_NODE = 2, SB_ORTH_FACE_EDGE = 3, &
-      SB_ORTH_VOLUME_NODE = 4, SB_ORTH_VOLUME_EDGE = 5
-  INTEGER, PARAMETER :: SB_ORTH_VERTEX_POINTS = 24
-  INTEGER, PARAMETER :: SB_ORTH_EDGE_POINTS = 30
   INTEGER, PARAMETER :: SB_MAX_ENDPOINT_POWER = 8
   INTEGER, PARAMETER :: SB_MAX_GRADE_POWER = 8
   INTEGER, PARAMETER :: SB_MAX_FACE_POWER = 64
@@ -47,12 +42,10 @@ MODULE SingularEdgeBasis
   ! The squared edge trace has a logarithmic divergence at nu = 1/2.
   REAL(dp), PARAMETER, PUBLIC :: SB_FaceCutoffLimit = 0.5_dp + 0.5e-9_dp
   LOGICAL :: SB_Active = .FALSE.
-  INTEGER :: SB_SolverId = -1
   INTEGER, PUBLIC :: SB_FeatureVersion = 0
   LOGICAL :: SB_PhiActive = .FALSE.
   LOGICAL :: SB_PhiBoundaryActive = .FALSE.
   LOGICAL :: SB_PhiCountsEnabled = .FALSE.
-  INTEGER :: SB_PhiSolverId = -1
   INTEGER :: SB_Order = 0
   REAL(dp) :: SB_Nu = 0.0_dp
   INTEGER :: SB_NVert = 0, SB_NEdge = 0
@@ -74,13 +67,10 @@ MODULE SingularEdgeBasis
     INTEGER, ALLOCATABLE :: edgeIds(:,:)
     REAL(dp), ALLOCATABLE :: edgeNu(:)
     INTEGER :: version = 0
-    LOGICAL :: orth = .FALSE.
     LOGICAL :: phiActive = .FALSE.
     LOGICAL :: phiCounts = .FALSE.
     LOGICAL :: phiOnly = .FALSE.
     LOGICAL :: phiBoundary = .FALSE.
-    INTEGER :: nPhiLinks = 0
-    INTEGER, ALLOCATABLE :: phiLinks(:)
     TYPE(Mesh_t), POINTER :: mesh => NULL()
     INTEGER :: nEdges = 0, nFaces = 0, nBulk = 0
     INTEGER, ALLOCATABLE :: edgeSB(:), faceSB(:), elemSB(:)
@@ -92,17 +82,6 @@ MODULE SingularEdgeBasis
   INTEGER :: SB_NConfigs = 0
   INTEGER :: SB_ActiveConfig = 0
   INTEGER :: SB_NextVersion = 0
-
-  LOGICAL :: SB_OrthActive = .FALSE.
-  TYPE :: SB_OrthEntry_t
-    INTEGER :: order = -1
-    INTEGER(int64) :: nuKey = 0_int64
-    INTEGER :: QSize(5) = 0
-    REAL(dp), ALLOCATABLE :: QMat(:,:,:)
-  END TYPE SB_OrthEntry_t
-  TYPE(SB_OrthEntry_t), TARGET, ALLOCATABLE :: SB_OrthCache(:)
-  INTEGER :: SB_OrthCount = 0
-  LOGICAL :: SB_OrthLocked = .FALSE.
 
   ABSTRACT INTERFACE
     SUBROUTINE SB_QuadCleanupProc()
@@ -117,10 +96,8 @@ MODULE SingularEdgeBasis
   PUBLIC :: DuffyTriangleRule
   PUBLIC :: GradedTriangleRule
   PUBLIC :: SB_SetFeatures
-  PUBLIC :: SB_SetPhiFeatures
   PUBLIC :: SB_ClearFeatures
   PUBLIC :: SB_RegisterSolver, SB_ActivateSolver, SB_UnregisterSolver
-  PUBLIC :: SB_LinkPhiOnly, SB_IsPhiOnlyFor, SB_HasSolverConfig
   PUBLIC :: SB_IsActive, SB_IsActiveFor
   PUBLIC :: SB_SetSolverId
   PUBLIC :: SB_GetOrder
@@ -144,9 +121,6 @@ MODULE SingularEdgeBasis
   PUBLIC :: SB_EnumerateElmerPhiDescriptors
   PUBLIC :: EvalPhi
   PUBLIC :: SB_EvaluatePhiBasis
-  PUBLIC :: SB_SetOrthogonalize, SB_IsOrthogonalized
-  PUBLIC :: SB_GetOrthogonalTransfer, SB_ApplyOrthogonalization
-  PUBLIC :: SB_OrthBlockType, SB_OrthBlockSize
   PUBLIC :: SB_GetFaceFeatures, SB_TriangleFeaturePieces
   PUBLIC :: SB_FaceNeedsCutoff
   PUBLIC :: SB_ClassPairRule, GaussJacobi01Both
@@ -205,19 +179,6 @@ CONTAINS
       SB_GradePower = CEILING(MIN(REAL(SB_MAX_FACE_POWER,dp), 1.0_dp / alpha - 1.0e-12_dp))
     END IF
   END FUNCTION SB_GradePower
-
-!------------------------------------------------------------------------------
-!> Bounded radial grading power for the orthogonalization collapse rules.
-!> It follows the singular exponent instead of a fixed nu = 2/3 value.
-!------------------------------------------------------------------------------
-  PURE INTEGER FUNCTION SB_OrthMapBeta(nu)
-    REAL(dp), INTENT(IN) :: nu
-    IF (nu > 0.0_dp .AND. nu < 1.0_dp) THEN
-      SB_OrthMapBeta = MAX(2, MIN(SB_MAX_GRADE_POWER, SB_GradePower(nu)))
-    ELSE
-      SB_OrthMapBeta = 3
-    END IF
-  END FUNCTION SB_OrthMapBeta
 
 !------------------------------------------------------------------------------
 !> Generalized smoothstep and derivative with vanishing derivatives of order
@@ -908,13 +869,13 @@ CONTAINS
 !> Fill one solver configuration with sorted singular vertex and edge tables.
 !------------------------------------------------------------------------------
   SUBROUTINE SB_FillConfig(cfg, orderS, nu, nVert, vertIds, nEdge, edgeA, edgeB, &
-      vertNu, edgeNu, phiCounts, phiActive, orth, phiOnly)
+      vertNu, edgeNu, phiCounts, phiActive, phiOnly)
     TYPE(SB_Config_t), INTENT(INOUT) :: cfg
     INTEGER, INTENT(IN) :: orderS, nVert, nEdge
     REAL(dp), INTENT(IN) :: nu
     INTEGER, INTENT(IN) :: vertIds(:), edgeA(:), edgeB(:)
     REAL(dp), INTENT(IN), OPTIONAL :: vertNu(:), edgeNu(:)
-    LOGICAL, INTENT(IN) :: phiCounts, phiActive, orth
+    LOGICAL, INTENT(IN) :: phiCounts, phiActive
     LOGICAL, INTENT(IN), OPTIONAL :: phiOnly
     INTEGER :: q, r, key, ea, eb, keya, keyb
     INTEGER(int64) :: keyNuA, keyNuB
@@ -940,7 +901,6 @@ CONTAINS
     cfg%phiBoundary = .FALSE.
     cfg%phiActive = phiActive
     cfg%phiCounts = phiCounts
-    cfg%orth = orth
     cfg%version = SB_NextVersion + 1
     SB_NextVersion = cfg%version
     cfg%mesh => NULL()
@@ -1065,9 +1025,6 @@ CONTAINS
         IF (SB_Configs(q) % solverId < 0) THEN
           idx = q
           SB_Configs(idx) % solverId = solverId
-          SB_Configs(idx) % nPhiLinks = 0
-          IF (ALLOCATED(SB_Configs(idx) % phiLinks)) &
-              DEALLOCATE(SB_Configs(idx) % phiLinks)
           SB_Configs(idx) % mesh => NULL()
           RETURN
         END IF
@@ -1086,8 +1043,6 @@ CONTAINS
     SB_NConfigs = SB_NConfigs + 1
     idx = SB_NConfigs
     SB_Configs(idx) % solverId = solverId
-    SB_Configs(idx) % nPhiLinks = 0
-    IF (ALLOCATED(SB_Configs(idx) % phiLinks)) DEALLOCATE(SB_Configs(idx) % phiLinks)
     SB_Configs(idx) % mesh => NULL()
   END FUNCTION SB_NewConfigSlot
 
@@ -1102,21 +1057,6 @@ CONTAINS
       END IF
     END DO
   END FUNCTION SB_FindSolverConfig
-
-  INTEGER FUNCTION SB_FindConfigForSolver(solverId) RESULT(idx)
-    INTEGER, INTENT(IN) :: solverId
-    INTEGER :: q, r
-    idx = SB_FindSolverConfig(solverId)
-    IF (idx > 0) RETURN
-    DO q = 1, SB_NConfigs
-      DO r = 1, SB_Configs(q) % nPhiLinks
-        IF (SB_Configs(q) % phiLinks(r) == solverId) THEN
-          idx = q
-          RETURN
-        END IF
-      END DO
-    END DO
-  END FUNCTION SB_FindConfigForSolver
 
 !------------------------------------------------------------------------------
 !> Apply one configuration's entity DOF counts to the mesh.
@@ -1278,12 +1218,9 @@ CONTAINS
       SB_PhiActive = .FALSE.
       SB_PhiCountsEnabled = .FALSE.
       SB_PhiBoundaryActive = .FALSE.
-      SB_SolverId = -1
-      SB_PhiSolverId = -1
       SB_Order = 0
       SB_Nu = 0.0_dp
       SB_MixedGrade = 3
-      SB_OrthActive = .FALSE.
       SB_NVert = 0
       SB_NEdge = 0
       IF (ALLOCATED(SB_VertIds)) DEALLOCATE(SB_VertIds)
@@ -1297,8 +1234,6 @@ CONTAINS
     cfg => SB_Configs(idx)
     SB_ActiveConfig = idx
     SB_Active = cfg % active
-    SB_SolverId = cfg % solverId
-    SB_PhiSolverId = cfg % solverId
     SB_PhiActive = cfg % phiActive
     SB_PhiCountsEnabled = cfg % phiCounts
     SB_PhiBoundaryActive = cfg % phiBoundary
@@ -1327,20 +1262,6 @@ CONTAINS
       SB_EdgeIds(:, 1:cfg % nEdge) = cfg % edgeIds(:, 1:cfg % nEdge)
       SB_EdgeNu(1:cfg % nEdge) = cfg % edgeNu(1:cfg % nEdge)
     END IF
-    SB_OrthActive = cfg % orth
-    IF (SB_OrthActive .AND. SB_Order >= 1) THEN
-      SB_OrthLocked = .FALSE.
-      CALL SB_EnsureOrthCache(SB_Order, SB_Nu)
-      BLOCK
-        INTEGER :: q
-        DO q = 1, SB_NVert
-          CALL SB_EnsureOrthCache(SB_Order, SB_VertNu(q))
-        END DO
-        DO q = 1, SB_NEdge
-          CALL SB_EnsureOrthCache(SB_Order, SB_EdgeNu(q))
-        END DO
-      END BLOCK
-    END IF
     IF (ASSOCIATED(Mesh)) CALL SB_ApplyConfigToMesh(idx, Mesh)
   END SUBROUTINE SB_LoadConfig
 
@@ -1349,68 +1270,46 @@ CONTAINS
 !> This legacy form keeps a default configuration that SB_SetSolverId may bind.
 !------------------------------------------------------------------------------
   SUBROUTINE SB_SetFeatures(orderS, nu, nVert, vertIds, nEdge, edgeA, edgeB, &
-      vertNu, edgeNu, PhiOnly)
-    INTEGER, INTENT(IN) :: orderS, nVert, nEdge
-    REAL(dp), INTENT(IN) :: nu
-    INTEGER, INTENT(IN) :: vertIds(nVert), edgeA(nEdge), edgeB(nEdge)
-    REAL(dp), INTENT(IN), OPTIONAL :: vertNu(:), edgeNu(:)
-    LOGICAL, INTENT(IN), OPTIONAL :: PhiOnly
-    INTEGER :: idx
-
-    IF (ASSOCIATED(SB_QuadCleanup)) CALL SB_QuadCleanup()
-    SB_OrthLocked = .FALSE.
-    idx = SB_FindSolverConfig(0)
-    IF (idx == 0) THEN
-      idx = SB_NewConfigSlot(0)
-    END IF
-    CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-        nEdge, edgeA, edgeB, vertNu, edgeNu, .FALSE., .FALSE., .FALSE., PhiOnly)
-    CALL SB_LoadConfig(idx, NULL())
-  END SUBROUTINE SB_SetFeatures
-
-!------------------------------------------------------------------------------
-!> Register singular features for an H1 potential enrichment without activating
-!> the H(curl) edge basis that shares the same feature tables.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_SetPhiFeatures(orderS, nu, nVert, vertIds, nEdge, edgeA, edgeB, &
       vertNu, edgeNu)
     INTEGER, INTENT(IN) :: orderS, nVert, nEdge
     REAL(dp), INTENT(IN) :: nu
     INTEGER, INTENT(IN) :: vertIds(nVert), edgeA(nEdge), edgeB(nEdge)
     REAL(dp), INTENT(IN), OPTIONAL :: vertNu(:), edgeNu(:)
-    CALL SB_SetFeatures(orderS, nu, nVert, vertIds, nEdge, edgeA, edgeB, &
-        vertNu, edgeNu, PhiOnly=.TRUE.)
-  END SUBROUTINE SB_SetPhiFeatures
+    INTEGER :: idx
+
+    IF (ASSOCIATED(SB_QuadCleanup)) CALL SB_QuadCleanup()
+    idx = SB_FindSolverConfig(0)
+    IF (idx == 0) THEN
+      idx = SB_NewConfigSlot(0)
+    END IF
+    CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
+        nEdge, edgeA, edgeB, vertNu, edgeNu, .FALSE., .FALSE.)
+    CALL SB_LoadConfig(idx, NULL())
+  END SUBROUTINE SB_SetFeatures
 
 !------------------------------------------------------------------------------
 !> Register one singular-enabled solver with its own feature configuration.
 !------------------------------------------------------------------------------
   SUBROUTINE SB_RegisterSolver(solverId, Mesh, orderS, nu, nVert, vertIds, &
-      nEdge, edgeA, edgeB, vertNu, edgeNu, phiCounts, phiActive, orth, phiOnly)
+      nEdge, edgeA, edgeB, vertNu, edgeNu, phiCounts, phiActive, phiOnly)
     INTEGER, INTENT(IN) :: solverId
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER, INTENT(IN) :: orderS, nVert, nEdge
     REAL(dp), INTENT(IN) :: nu
     INTEGER, INTENT(IN) :: vertIds(:), edgeA(:), edgeB(:)
     REAL(dp), INTENT(IN), OPTIONAL :: vertNu(:), edgeNu(:)
-    LOGICAL, INTENT(IN), OPTIONAL :: phiCounts, phiActive, orth, phiOnly
-    LOGICAL :: pc, pa, or
+    LOGICAL, INTENT(IN), OPTIONAL :: phiCounts, phiActive, phiOnly
+    LOGICAL :: pc, pa
     INTEGER :: idx
 
-    pc = .FALSE.; pa = .FALSE.; or = .FALSE.
+    pc = .FALSE.
+    pa = .FALSE.
     IF (PRESENT(phiCounts)) pc = phiCounts
     IF (PRESENT(phiActive)) pa = phiActive
-    IF (PRESENT(orth)) or = orth
     idx = SB_FindSolverConfig(solverId)
-    IF (idx == 0) THEN
-      idx = SB_NewConfigSlot(solverId)
-    ELSE
-      SB_Configs(idx) % nPhiLinks = 0
-      IF (ALLOCATED(SB_Configs(idx) % phiLinks)) &
-          DEALLOCATE(SB_Configs(idx) % phiLinks)
-    END IF
+    IF (idx == 0) idx = SB_NewConfigSlot(solverId)
     CALL SB_FillConfig(SB_Configs(idx), orderS, nu, nVert, vertIds, &
-        nEdge, edgeA, edgeB, vertNu, edgeNu, pc, pa, or, phiOnly)
+        nEdge, edgeA, edgeB, vertNu, edgeNu, pc, pa, phiOnly)
     CALL SB_LoadConfig(idx, Mesh)
   END SUBROUTINE SB_RegisterSolver
 
@@ -1422,7 +1321,7 @@ CONTAINS
     INTEGER, INTENT(IN) :: solverId
     TYPE(Mesh_t), POINTER :: Mesh
     INTEGER :: idx
-    idx = SB_FindConfigForSolver(solverId)
+    idx = SB_FindSolverConfig(solverId)
     IF (idx <= 0) RETURN
     IF (SB_ActiveConfig /= idx) THEN
       CALL SB_LoadConfig(idx, Mesh)
@@ -1491,148 +1390,25 @@ CONTAINS
   END SUBROUTINE SB_InstallMeshCounts
 
 !------------------------------------------------------------------------------
-!> Remove one solver's configuration and any auxiliary links to it.
+!> Release the solver's feature tables and cached mesh counts.
 !------------------------------------------------------------------------------
   SUBROUTINE SB_UnregisterSolver(solverId)
     INTEGER, INTENT(IN) :: solverId
-    INTEGER :: q, r, idx
-    LOGICAL :: wasActive
+    INTEGER :: idx
     idx = SB_FindSolverConfig(solverId)
     IF (idx <= 0) RETURN
-    wasActive = (SB_ActiveConfig == idx)
-    DO q = 1, SB_NConfigs
-      DO r = SB_Configs(q) % nPhiLinks, 1, -1
-        IF (SB_Configs(q) % phiLinks(r) == solverId) THEN
-          SB_Configs(q) % phiLinks(r:SB_Configs(q) % nPhiLinks - 1) = &
-              SB_Configs(q) % phiLinks(r + 1:SB_Configs(q) % nPhiLinks)
-          SB_Configs(q) % nPhiLinks = SB_Configs(q) % nPhiLinks - 1
-        END IF
-      END DO
-    END DO
-    IF (ALLOCATED(SB_Configs(idx) % vertIds)) DEALLOCATE(SB_Configs(idx) % vertIds)
-    IF (ALLOCATED(SB_Configs(idx) % vertNu)) DEALLOCATE(SB_Configs(idx) % vertNu)
-    IF (ALLOCATED(SB_Configs(idx) % edgeIds)) DEALLOCATE(SB_Configs(idx) % edgeIds)
-    IF (ALLOCATED(SB_Configs(idx) % edgeNu)) DEALLOCATE(SB_Configs(idx) % edgeNu)
-    IF (ALLOCATED(SB_Configs(idx) % phiLinks)) DEALLOCATE(SB_Configs(idx) % phiLinks)
-    IF (ALLOCATED(SB_Configs(idx) % edgeSB)) DEALLOCATE(SB_Configs(idx) % edgeSB)
-    IF (ALLOCATED(SB_Configs(idx) % faceSB)) DEALLOCATE(SB_Configs(idx) % faceSB)
-    IF (ALLOCATED(SB_Configs(idx) % elemSB)) DEALLOCATE(SB_Configs(idx) % elemSB)
-    IF (ALLOCATED(SB_Configs(idx) % edgePhi)) DEALLOCATE(SB_Configs(idx) % edgePhi)
-    IF (ALLOCATED(SB_Configs(idx) % facePhi)) DEALLOCATE(SB_Configs(idx) % facePhi)
-    IF (ALLOCATED(SB_Configs(idx) % elemPhi)) DEALLOCATE(SB_Configs(idx) % elemPhi)
-    SB_Configs(idx) % solverId = -1
-    SB_Configs(idx) % active = .FALSE.
-    SB_Configs(idx) % nPhiLinks = 0
-    SB_Configs(idx) % mesh => NULL()
-    IF (wasActive) THEN
-      ! Keep the slot in the table; it is now unused and inactive.
-      SB_Configs(idx) % solverId = -1
-      CALL SB_LoadConfig(0, NULL())
-    END IF
+    SB_Configs(idx) = SB_Config_t()
+    IF (SB_ActiveConfig == idx) CALL SB_LoadConfig(0, NULL())
   END SUBROUTINE SB_UnregisterSolver
 
-!------------------------------------------------------------------------------
-!> Attach an auxiliary phi-enriched scalar solver to a primary solver's
-!> singular configuration (used by the AMS scalar auxiliary space).
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_LinkPhiOnly(primarySolverId, auxSolverId)
-    INTEGER, INTENT(IN) :: primarySolverId, auxSolverId
-    INTEGER :: idx, q, r
-    LOGICAL :: present
-    idx = SB_FindSolverConfig(primarySolverId)
-    IF (idx <= 0) RETURN
-    present = .FALSE.
-    DO q = 1, SB_NConfigs
-      DO r = 1, SB_Configs(q) % nPhiLinks
-        IF (SB_Configs(q) % phiLinks(r) == auxSolverId) THEN
-          present = .TRUE.
-          EXIT
-        END IF
-      END DO
-    END DO
-    IF (present) RETURN
-    IF (.NOT. ALLOCATED(SB_Configs(idx) % phiLinks)) THEN
-      ALLOCATE(SB_Configs(idx) % phiLinks(4))
-    ELSE IF (SB_Configs(idx) % nPhiLinks >= SIZE(SB_Configs(idx) % phiLinks)) THEN
-      BLOCK
-        INTEGER, ALLOCATABLE :: tmp(:)
-        ALLOCATE(tmp(2 * SIZE(SB_Configs(idx) % phiLinks)))
-        tmp(1:SB_Configs(idx) % nPhiLinks) = &
-            SB_Configs(idx) % phiLinks(1:SB_Configs(idx) % nPhiLinks)
-        CALL MOVE_ALLOC(tmp, SB_Configs(idx) % phiLinks)
-      END BLOCK
-    END IF
-    SB_Configs(idx) % nPhiLinks = SB_Configs(idx) % nPhiLinks + 1
-    SB_Configs(idx) % phiLinks(SB_Configs(idx) % nPhiLinks) = auxSolverId
-    IF (.NOT. SB_Configs(idx) % phiCounts) THEN
-      SB_Configs(idx) % phiCounts = .TRUE.
-      IF (ASSOCIATED(SB_Configs(idx) % mesh)) THEN
-        IF (SB_ActiveConfig == idx) THEN
-          CALL SB_LoadConfig(idx, SB_Configs(idx) % mesh)
-        ELSE
-          BLOCK
-            INTEGER :: saveIdx
-            TYPE(Mesh_t), POINTER :: SaveMesh
-            saveIdx = SB_ActiveConfig
-            SaveMesh => NULL()
-            IF (saveIdx > 0) SaveMesh => SB_Configs(saveIdx) % mesh
-            CALL SB_LoadConfig(idx, SB_Configs(idx) % mesh)
-            IF (saveIdx > 0) CALL SB_LoadConfig(saveIdx, SaveMesh)
-          END BLOCK
-        END IF
-      END IF
-    END IF
-  END SUBROUTINE SB_LinkPhiOnly
-
-  LOGICAL FUNCTION SB_HasSolverConfig(solverId)
-    INTEGER, INTENT(IN) :: solverId
-    SB_HasSolverConfig = SB_FindSolverConfig(solverId) > 0
-  END FUNCTION SB_HasSolverConfig
-
-  PURE LOGICAL FUNCTION SB_IsPhiOnlyFor(solverId)
-    INTEGER, INTENT(IN) :: solverId
-    INTEGER :: r
-    SB_IsPhiOnlyFor = .FALSE.
-    IF (SB_ActiveConfig <= 0) RETURN
-    IF (.NOT. SB_Configs(SB_ActiveConfig) % phiCounts) RETURN
-    IF (SB_Configs(SB_ActiveConfig) % solverId == solverId) RETURN
-    DO r = 1, SB_Configs(SB_ActiveConfig) % nPhiLinks
-      IF (SB_Configs(SB_ActiveConfig) % phiLinks(r) == solverId) THEN
-        SB_IsPhiOnlyFor = .TRUE.
-        RETURN
-      END IF
-    END DO
-  END FUNCTION SB_IsPhiOnlyFor
   SUBROUTINE SB_ClearFeatures()
-    INTEGER :: q
     SB_Active = .FALSE.
-    SB_SolverId = -1
     SB_PhiActive = .FALSE.
     SB_PhiBoundaryActive = .FALSE.
     SB_PhiCountsEnabled = .FALSE.
-    SB_PhiSolverId = -1
     SB_Order = 0
     SB_Nu = 0.0_dp
-    SB_OrthActive = .FALSE.
-    SB_OrthLocked = .FALSE.
-    IF (ALLOCATED(SB_OrthCache)) DEALLOCATE(SB_OrthCache)
-    SB_OrthCount = 0
-    IF (ALLOCATED(SB_Configs)) THEN
-      DO q = 1, SB_NConfigs
-        IF (ALLOCATED(SB_Configs(q) % vertIds)) DEALLOCATE(SB_Configs(q) % vertIds)
-        IF (ALLOCATED(SB_Configs(q) % vertNu)) DEALLOCATE(SB_Configs(q) % vertNu)
-        IF (ALLOCATED(SB_Configs(q) % edgeIds)) DEALLOCATE(SB_Configs(q) % edgeIds)
-        IF (ALLOCATED(SB_Configs(q) % edgeNu)) DEALLOCATE(SB_Configs(q) % edgeNu)
-        IF (ALLOCATED(SB_Configs(q) % phiLinks)) DEALLOCATE(SB_Configs(q) % phiLinks)
-        IF (ALLOCATED(SB_Configs(q) % edgeSB)) DEALLOCATE(SB_Configs(q) % edgeSB)
-        IF (ALLOCATED(SB_Configs(q) % faceSB)) DEALLOCATE(SB_Configs(q) % faceSB)
-        IF (ALLOCATED(SB_Configs(q) % elemSB)) DEALLOCATE(SB_Configs(q) % elemSB)
-        IF (ALLOCATED(SB_Configs(q) % edgePhi)) DEALLOCATE(SB_Configs(q) % edgePhi)
-        IF (ALLOCATED(SB_Configs(q) % facePhi)) DEALLOCATE(SB_Configs(q) % facePhi)
-        IF (ALLOCATED(SB_Configs(q) % elemPhi)) DEALLOCATE(SB_Configs(q) % elemPhi)
-      END DO
-      DEALLOCATE(SB_Configs)
-    END IF
+    IF (ALLOCATED(SB_Configs)) DEALLOCATE(SB_Configs)
     SB_NConfigs = 0
     SB_ActiveConfig = 0
     IF (ASSOCIATED(SB_QuadCleanup)) CALL SB_QuadCleanup()
@@ -2479,20 +2255,10 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
 
   LOGICAL FUNCTION SB_PhiIsActiveFor(solverId)
     INTEGER, INTENT(IN) :: solverId
-    INTEGER :: r
     SB_PhiIsActiveFor = .FALSE.
     IF (SB_ActiveConfig <= 0) RETURN
-    IF (SB_Configs(SB_ActiveConfig) % phiActive .AND. &
-        solverId == SB_Configs(SB_ActiveConfig) % solverId) THEN
-      SB_PhiIsActiveFor = .TRUE.
-      RETURN
-    END IF
-    DO r = 1, SB_Configs(SB_ActiveConfig) % nPhiLinks
-      IF (SB_Configs(SB_ActiveConfig) % phiLinks(r) == solverId) THEN
-        SB_PhiIsActiveFor = .TRUE.
-        RETURN
-      END IF
-    END DO
+    SB_PhiIsActiveFor = SB_Configs(SB_ActiveConfig) % phiActive .AND. &
+        solverId == SB_Configs(SB_ActiveConfig) % solverId
   END FUNCTION SB_PhiIsActiveFor
 
   SUBROUTINE SB_SetPhiSolverId(solverId)
@@ -2503,7 +2269,7 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       IF (idx == 0) THEN
         idx = SB_NewConfigSlot(solverId)
         CALL SB_FillConfig(SB_Configs(idx), 0, 2.0_dp / 3.0_dp, 0, [0], &
-            0, [0], [0], phiCounts=.TRUE., phiActive=.TRUE., orth=.FALSE.)
+            0, [0], [0], phiCounts=.TRUE., phiActive=.TRUE.)
       END IF
       CALL SB_LoadConfig(idx, NULL())
     ELSE
@@ -2555,7 +2321,6 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       IF (SB_Configs(SB_ActiveConfig) % solverId <= 0) &
           SB_Configs(SB_ActiveConfig) % solverId = solverId
     END IF
-    SB_SolverId = solverId
   END SUBROUTINE SB_SetSolverId
 
 !------------------------------------------------------------------------------
@@ -2650,483 +2415,6 @@ PURE INTEGER FUNCTION SB_FaceExtraCount(g1, g2, g3)
       CALL SB_Error('Unknown record in Singular Features File: '//TRIM(rawLine))
     END IF
   END SUBROUTINE SB_ParseFeatureLine
-
-!------------------------------------------------------------------------------
-!> Strict-anchor block type of a singular descriptor.
-!------------------------------------------------------------------------------
-  PURE INTEGER FUNCTION SB_OrthBlockType(desc) RESULT(btype)
-    TYPE(SingularDescriptor_t), INTENT(IN) :: desc
-    SELECT CASE (desc%family)
-    CASE (SB_NODE_GRAD)
-      IF (desc%d > 0) THEN
-        btype = SB_ORTH_VOLUME_NODE
-      ELSE IF (desc%c > 0) THEN
-        btype = SB_ORTH_FACE_NODE
-      ELSE
-        btype = SB_ORTH_EDGE_NODE
-      END IF
-    CASE (SB_NODE_ROT)
-      IF (desc%d > 0) THEN
-        btype = SB_ORTH_VOLUME_NODE
-      ELSE
-        btype = SB_ORTH_FACE_NODE
-      END IF
-    CASE (SB_EDGE_GRAD)
-      IF (desc%d > 0) THEN
-        btype = SB_ORTH_VOLUME_EDGE
-      ELSE
-        btype = SB_ORTH_FACE_EDGE
-      END IF
-    CASE (SB_EDGE_ROT)
-      btype = SB_ORTH_VOLUME_EDGE
-    CASE DEFAULT
-      btype = 0
-    END SELECT
-  END FUNCTION SB_OrthBlockType
-
-!------------------------------------------------------------------------------
-!> Number of modes in a strict-anchor block template of order s.
-!------------------------------------------------------------------------------
-  PURE INTEGER FUNCTION SB_OrthBlockSize(btype, orderS) RESULT(m)
-    INTEGER, INTENT(IN) :: btype, orderS
-    SELECT CASE (btype)
-    CASE (SB_ORTH_EDGE_NODE)
-      m = orderS
-    CASE (SB_ORTH_FACE_NODE)
-      m = SB_Comb(orderS, 2) + SB_Comb(orderS + 1, 2)
-    CASE (SB_ORTH_FACE_EDGE)
-      m = SB_Comb(orderS + 1, 2)
-    CASE (SB_ORTH_VOLUME_NODE)
-      m = SB_Comb(orderS, 3) + 2 * SB_Comb(orderS + 1, 3)
-    CASE (SB_ORTH_VOLUME_EDGE)
-      m = SB_Comb(orderS + 1, 3) + SB_Comb(orderS + 2, 3)
-    CASE DEFAULT
-      m = 0
-    END SELECT
-  END FUNCTION SB_OrthBlockSize
-
-!------------------------------------------------------------------------------
-!> Template descriptors of one strict-anchor block in canonical role order.
-!> Role slots (0,1,2,3) assign the anchor roles; the Elmer reference
-!> tetrahedron is regular, so the reference Gram is invariant under any
-!> permutation of the vertex labels.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_BuildOrthTemplate(btype, orderS, desc, nDesc)
-    INTEGER, INTENT(IN) :: btype, orderS
-    TYPE(SingularDescriptor_t), ALLOCATABLE, INTENT(OUT) :: desc(:)
-    INTEGER, INTENT(OUT) :: nDesc
-    INTEGER :: m, q, a, b
-    LOGICAL :: seenRotation
-
-    m = SB_OrthBlockSize(btype, orderS)
-    nDesc = 0
-    ALLOCATE(desc(MAX(1, m)))
-    SELECT CASE (btype)
-    CASE (SB_ORTH_EDGE_NODE)
-      DO a = 1, orderS
-        b = orderS + 1 - a
-        nDesc = nDesc + 1
-        desc(nDesc) = SingularDescriptor_t(SB_NODE_GRAD, 0, 1, 2, 3, &
-            a, b, 0, 0, orderS + 1)
-      END DO
-    CASE (SB_ORTH_FACE_NODE)
-      CALL SB_Add3(desc, nDesc, SB_NODE_GRAD, 0, 1, 2, 3, &
-          orderS + 1, orderS + 1)
-      CALL SB_Add3(desc, nDesc, SB_NODE_ROT, 0, 1, 2, 3, &
-          orderS + 2, orderS + 2)
-    CASE (SB_ORTH_FACE_EDGE)
-      CALL SB_Add3(desc, nDesc, SB_EDGE_GRAD, 0, 1, 2, 3, &
-          orderS + 2, orderS + 2)
-    CASE (SB_ORTH_VOLUME_NODE)
-      IF (orderS >= 3) CALL SB_Add4(desc, nDesc, SB_NODE_GRAD, &
-          0, 1, 2, 3, orderS + 1, orderS + 1)
-      CALL SB_Add4(desc, nDesc, SB_NODE_ROT, 0, 1, 2, 3, &
-          orderS + 2, orderS + 2)
-      CALL SB_Add4(desc, nDesc, SB_NODE_ROT, 0, 1, 3, 2, &
-          orderS + 2, orderS + 2)
-    CASE (SB_ORTH_VOLUME_EDGE)
-      CALL SB_Add4(desc, nDesc, SB_EDGE_GRAD, 0, 1, 2, 3, &
-          orderS + 2, orderS + 2)
-      CALL SB_Add4(desc, nDesc, SB_EDGE_ROT, 0, 1, 2, 3, &
-          orderS + 3, orderS + 3)
-    CASE DEFAULT
-      CALL SB_Error('invalid orthogonalization block type')
-    END SELECT
-    IF (nDesc /= m) CALL SB_Error('template descriptor count mismatch')
-
-    seenRotation = .FALSE.
-    DO q = 1, nDesc
-      IF (desc(q) % family == SB_NODE_GRAD .OR. desc(q) % family == SB_EDGE_GRAD) THEN
-        IF (seenRotation) CALL SB_Error('gradient descriptors must precede rotational ones')
-      ELSE
-        seenRotation = .TRUE.
-      END IF
-    END DO
-  END SUBROUTINE SB_BuildOrthTemplate
-
-!------------------------------------------------------------------------------
-!> Anchor-collapsed vertex rule with power map eta = t^beta around vertex 0.
-!> The weights include the Jacobian of the regular Piola reference tetrahedron
-!> mapping, so the rule integrates over the Elmer reference tetrahedron.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_VertexCollapseRule(n, beta, xi, weights, nPts)
-    INTEGER, INTENT(IN) :: n
-    REAL(dp), INTENT(IN) :: beta
-    REAL(dp), ALLOCATABLE, INTENT(OUT) :: xi(:,:), weights(:)
-    INTEGER, INTENT(OUT) :: nPts
-    REAL(dp), ALLOCATABLE :: t(:), w(:), eta(:), weta(:), sm(:), dsm(:)
-    REAL(dp) :: jac, etaV, uV, vV
-    INTEGER :: ie, iu, iv, idx, q
-
-    ALLOCATE(t(n), w(n))
-    CALL GaussLegendre01(n, t, w)
-    ALLOCATE(eta(n), weta(n), sm(n), dsm(n))
-    DO q = 1, n
-      eta(q) = t(q) ** beta
-      weta(q) = w(q) * beta * t(q) ** (beta - 1.0_dp)
-      sm(q) = 3.0_dp * t(q) ** 2 - 2.0_dp * t(q) ** 3
-      dsm(q) = 6.0_dp * t(q) * (1.0_dp - t(q))
-    END DO
-    nPts = n * n * n
-    ALLOCATE(xi(0:3, nPts), weights(nPts))
-    jac = 2.0_dp * SQRT(8.0_dp)
-    idx = 0
-    DO ie = 1, n
-      etaV = eta(ie)
-      DO iu = 1, n
-        uV = sm(iu)
-        DO iv = 1, n
-          vV = sm(iv)
-          idx = idx + 1
-          xi(:, idx) = 0.0_dp
-          xi(0, idx) = 1.0_dp - etaV
-          xi(1, idx) = etaV * uV
-          xi(2, idx) = etaV * (1.0_dp - uV) * vV
-          xi(3, idx) = etaV * (1.0_dp - uV) * (1.0_dp - vV)
-          weights(idx) = weta(ie) * w(iu) * dsm(iu) * &
-              w(iv) * dsm(iv) * etaV ** 2 * (1.0_dp - uV) * jac
-        END DO
-      END DO
-    END DO
-    DEALLOCATE(t, w, eta, weta, sm, dsm)
-  END SUBROUTINE SB_VertexCollapseRule
-
-!------------------------------------------------------------------------------
-!> Anchor-collapsed edge rule with power map eta = t^beta around edge (0,1).
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_EdgeCollapseRule(n, beta, xi, weights, nPts)
-    INTEGER, INTENT(IN) :: n
-    REAL(dp), INTENT(IN) :: beta
-    REAL(dp), ALLOCATABLE, INTENT(OUT) :: xi(:,:), weights(:)
-    INTEGER, INTENT(OUT) :: nPts
-    REAL(dp), ALLOCATABLE :: t(:), w(:), eta(:), weta(:), sm(:), dsm(:)
-    REAL(dp) :: jac, etaV, uV, vV
-    INTEGER :: ie, iu, iv, idx, q
-
-    ALLOCATE(t(n), w(n))
-    CALL GaussLegendre01(n, t, w)
-    ALLOCATE(eta(n), weta(n), sm(n), dsm(n))
-    DO q = 1, n
-      eta(q) = t(q) ** beta
-      weta(q) = w(q) * beta * t(q) ** (beta - 1.0_dp)
-      sm(q) = 3.0_dp * t(q) ** 2 - 2.0_dp * t(q) ** 3
-      dsm(q) = 6.0_dp * t(q) * (1.0_dp - t(q))
-    END DO
-    nPts = n * n * n
-    ALLOCATE(xi(0:3, nPts), weights(nPts))
-    jac = 2.0_dp * SQRT(8.0_dp)
-    idx = 0
-    DO ie = 1, n
-      etaV = eta(ie)
-      DO iu = 1, n
-        uV = sm(iu)
-        DO iv = 1, n
-          vV = sm(iv)
-          idx = idx + 1
-          xi(:, idx) = 0.0_dp
-          xi(0, idx) = (1.0_dp - etaV) * vV
-          xi(1, idx) = (1.0_dp - etaV) * (1.0_dp - vV)
-          xi(2, idx) = etaV * uV
-          xi(3, idx) = etaV * (1.0_dp - uV)
-          weights(idx) = weta(ie) * w(iu) * dsm(iu) * &
-              w(iv) * dsm(iv) * etaV * (1.0_dp - etaV) * jac
-        END DO
-      END DO
-    END DO
-    DEALLOCATE(t, w, eta, weta, sm, dsm)
-  END SUBROUTINE SB_EdgeCollapseRule
-
-!------------------------------------------------------------------------------
-!> Build the gradient-first block-triangular transfer matrix of one template.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_BuildOrthBlockQ(orderS, nu, btype, Q)
-    INTEGER, INTENT(IN) :: orderS, btype
-    REAL(dp), INTENT(IN) :: nu
-    REAL(dp), ALLOCATABLE, INTENT(OUT) :: Q(:,:)
-    TYPE(SingularDescriptor_t), ALLOCATABLE :: desc(:)
-    REAL(dp), ALLOCATABLE :: xi(:,:), weights(:), B(:,:)
-    REAL(dp), ALLOCATABLE :: tau(:), work(:)
-    REAL(dp) :: gxi(0:3, 3), vals(3), curls(3), sw, beta
-    INTEGER :: nPts, m, D, ip, j, nV, nE, info
-
-    CALL SB_BuildOrthTemplate(btype, orderS, desc, m)
-    IF (m <= 0) CALL SB_Error('empty orthogonalization block template')
-    desc % nu = nu
-
-    CALL dTetraNodalPBasisAll(0.0_dp, 0.0_dp, 0.0_dp, gxi)
-
-    beta = REAL(SB_OrthMapBeta(nu), dp)
-    nV = SB_ORTH_VERTEX_POINTS + 4 * MAX(0, orderS - 1)
-    nE = SB_ORTH_EDGE_POINTS + 4 * MAX(0, orderS - 1)
-    IF (btype == SB_ORTH_FACE_EDGE .OR. btype == SB_ORTH_VOLUME_EDGE) THEN
-      CALL SB_EdgeCollapseRule(nE, beta, xi, weights, nPts)
-    ELSE
-      CALL SB_VertexCollapseRule(nV, beta, xi, weights, nPts)
-    END IF
-    D = 3 * nPts
-    ALLOCATE(B(D, m))
-    DO ip = 1, nPts
-      sw = SQRT(MAX(weights(ip), 0.0_dp))
-      DO j = 1, m
-        CALL EvalDesc(desc(j), xi(:, ip), gxi, vals, curls)
-        B(3*ip-2:3*ip, j) = sw * vals
-      END DO
-    END DO
-
-    ! Unpivoted QR preserves the span of the leading gradient columns.
-    ALLOCATE(Q(m, m), tau(m), work(m))
-    CALL DGEQRF(D, m, B, D, tau, work, m, info)
-    IF (info /= 0) CALL SB_Error('singular basis QR failed')
-    Q = 0.0_dp
-    DO j = 1, m
-      IF (.NOT. (ABS(B(j,j)) > TINY(1.0_dp)) .OR. ABS(B(j,j)) > HUGE(1.0_dp)) &
-          CALL SB_Error('rank-deficient singular orthogonalization block')
-      Q(j,j:m) = SIGN(1.0_dp, B(j,j)) * B(j,j:m)
-    END DO
-    CALL DTRTRI('U', 'N', m, Q, m, info)
-    IF (info /= 0) CALL SB_Error('singular basis triangular inversion failed')
-  END SUBROUTINE SB_BuildOrthBlockQ
-
-!------------------------------------------------------------------------------
-!> Find cached transfer matrices for (orderS, nuKey), or zero if missing.
-!------------------------------------------------------------------------------
-  FUNCTION SB_FindOrthEntry(orderS, nuKey) RESULT(idx)
-    INTEGER, INTENT(IN) :: orderS
-    INTEGER(int64), INTENT(IN) :: nuKey
-    INTEGER :: idx, q
-    idx = 0
-    DO q = 1, SB_OrthCount
-      IF (SB_OrthCache(q) % order == orderS .AND. &
-          SB_OrthCache(q) % nuKey == nuKey) THEN
-        idx = q
-        RETURN
-      END IF
-    END DO
-  END FUNCTION SB_FindOrthEntry
-
-!------------------------------------------------------------------------------
-!> Build and cache all strict-anchor transfer matrices for (orderS, nu).
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_BuildOrthEntry(orderS, nu, nuKey)
-    INTEGER, INTENT(IN) :: orderS
-    REAL(dp), INTENT(IN) :: nu
-    INTEGER(int64), INTENT(IN) :: nuKey
-    INTEGER :: bt, m, maxM, idx, q
-    REAL(dp), ALLOCATABLE :: Qmat(:,:)
-    TYPE(SB_OrthEntry_t), ALLOCATABLE :: tmp(:)
-
-    IF (orderS < 1) CALL SB_Error('invalid singular order for orthogonalization')
-    maxM = 0
-    DO bt = 1, 5
-      m = SB_OrthBlockSize(bt, orderS)
-      maxM = MAX(maxM, m)
-    END DO
-    IF (.NOT. ALLOCATED(SB_OrthCache)) THEN
-      ALLOCATE(SB_OrthCache(4))
-      SB_OrthCount = 0
-    ELSE IF (SB_OrthCount >= SIZE(SB_OrthCache)) THEN
-      ALLOCATE(tmp(2 * SIZE(SB_OrthCache)))
-      DO q = 1, SB_OrthCount
-        tmp(q) = SB_OrthCache(q)
-      END DO
-      CALL MOVE_ALLOC(tmp, SB_OrthCache)
-    END IF
-    SB_OrthCount = SB_OrthCount + 1
-    idx = SB_OrthCount
-    SB_OrthCache(idx) % order = orderS
-    SB_OrthCache(idx) % nuKey = nuKey
-    SB_OrthCache(idx) % QSize = 0
-    ALLOCATE(SB_OrthCache(idx) % QMat(MAX(1, maxM), MAX(1, maxM), 5))
-    SB_OrthCache(idx) % QMat = 0.0_dp
-    DO bt = 1, 5
-      m = SB_OrthBlockSize(bt, orderS)
-      SB_OrthCache(idx) % QSize(bt) = m
-      IF (m <= 0) CYCLE
-      CALL SB_BuildOrthBlockQ(orderS, nu, bt, Qmat)
-      IF (SIZE(Qmat, 1) /= m) CALL SB_Error('transfer matrix size mismatch')
-      SB_OrthCache(idx) % QMat(1:m, 1:m, bt) = Qmat
-      DEALLOCATE(Qmat)
-    END DO
-  END SUBROUTINE SB_BuildOrthEntry
-
-!------------------------------------------------------------------------------
-!> Ensure the reference transfer matrices for (orderS, nu) are cached.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_EnsureOrthCache(orderS, nu)
-    INTEGER, INTENT(IN) :: orderS
-    REAL(dp), INTENT(IN) :: nu
-    INTEGER(int64) :: nuKey
-
-    IF (orderS < 1) CALL SB_Error('invalid singular order for orthogonalization')
-    nuKey = NINT(nu * 1.0e12_dp, int64)
-    !$OMP CRITICAL(sb_orth_cache)
-    IF (SB_FindOrthEntry(orderS, nuKey) == 0) &
-        CALL SB_BuildOrthEntry(orderS, nu, nuKey)
-    !$OMP END CRITICAL(sb_orth_cache)
-  END SUBROUTINE SB_EnsureOrthCache
-
-!------------------------------------------------------------------------------
-!> Enable or disable strict-anchor block orthogonalization.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_SetOrthogonalize(enabled)
-    LOGICAL, INTENT(IN) :: enabled
-    INTEGER :: q, nExpected
-    TYPE(SB_OrthEntry_t), ALLOCATABLE :: tmp(:)
-    IF (enabled) THEN
-      IF (.NOT. SB_Active .OR. SB_Order < 1) &
-          CALL SB_Error('orthogonalization requires active singular features')
-      ! Pre-size for every exponent so the pool never moves once assembly starts.
-      nExpected = MAX(4, 1 + SB_NVert + SB_NEdge)
-      IF (ALLOCATED(SB_OrthCache)) THEN
-        IF (SIZE(SB_OrthCache) < nExpected) THEN
-          ALLOCATE(tmp(nExpected))
-          DO q = 1, SB_OrthCount
-            tmp(q) = SB_OrthCache(q)
-          END DO
-          CALL MOVE_ALLOC(tmp, SB_OrthCache)
-        END IF
-      ELSE
-        ALLOCATE(SB_OrthCache(nExpected))
-      END IF
-      CALL SB_EnsureOrthCache(SB_Order, SB_Nu)
-      DO q = 1, SB_NVert
-        CALL SB_EnsureOrthCache(SB_Order, SB_VertNu(q))
-      END DO
-      DO q = 1, SB_NEdge
-        CALL SB_EnsureOrthCache(SB_Order, SB_EdgeNu(q))
-      END DO
-      SB_OrthLocked = .TRUE.
-      SB_OrthActive = .TRUE.
-      IF (SB_ActiveConfig > 0) SB_Configs(SB_ActiveConfig) % orth = .TRUE.
-    ELSE
-      SB_OrthActive = .FALSE.
-      IF (SB_ActiveConfig > 0) SB_Configs(SB_ActiveConfig) % orth = .FALSE.
-    END IF
-  END SUBROUTINE SB_SetOrthogonalize
-
-!------------------------------------------------------------------------------
-!> True when strict-anchor block orthogonalization is enabled.
-!------------------------------------------------------------------------------
-  PURE LOGICAL FUNCTION SB_IsOrthogonalized()
-    SB_IsOrthogonalized = SB_OrthActive
-  END FUNCTION SB_IsOrthogonalized
-
-!------------------------------------------------------------------------------
-!> Return a copy of one cached strict-anchor transfer matrix.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_GetOrthogonalTransfer(btype, orderS, nu, Q, m)
-    INTEGER, INTENT(IN) :: btype, orderS
-    REAL(dp), INTENT(IN) :: nu
-    REAL(dp), ALLOCATABLE, INTENT(OUT) :: Q(:,:)
-    INTEGER, INTENT(OUT) :: m
-    INTEGER :: idx
-    INTEGER(int64) :: nuKey
-
-    IF (btype < 1 .OR. btype > 5) CALL SB_Error('invalid block type')
-    CALL SB_EnsureOrthCache(orderS, nu)
-    nuKey = NINT(nu * 1.0e12_dp, int64)
-    idx = SB_FindOrthEntry(orderS, nuKey)
-    IF (idx == 0) CALL SB_Error('orthogonalization cache entry missing')
-    m = SB_OrthCache(idx) % QSize(btype)
-    IF (m <= 0) THEN
-      ALLOCATE(Q(0, 0))
-      RETURN
-    END IF
-    ALLOCATE(Q(m, m))
-    Q = SB_OrthCache(idx) % QMat(1:m, 1:m, btype)
-  END SUBROUTINE SB_GetOrthogonalTransfer
-
-!------------------------------------------------------------------------------
-!> Apply the strict-anchor block transforms to raw singular basis values and
-!> curls in Elmer local descriptor order.  Each entity block is transformed
-!> independently, preserving the gradient subspace and tangential traces.
-!------------------------------------------------------------------------------
-  SUBROUTINE SB_ApplyOrthogonalization(desc, nDesc, orderS, nu, vals, curls)
-    TYPE(SingularDescriptor_t), INTENT(IN) :: desc(:)
-    INTEGER, INTENT(IN) :: nDesc, orderS
-    REAL(dp), INTENT(IN) :: nu
-    REAL(dp), INTENT(INOUT) :: vals(:,:), curls(:,:)
-    INTEGER :: pos, bt, m, i, j, maxM, idx, btCount
-    INTEGER(int64) :: nuKey, blockKey
-    REAL(dp) :: qji, blockNu, descNu
-
-    IF (nDesc <= 0) RETURN
-    IF (SIZE(vals, 1) < 3 .OR. SIZE(vals, 2) < nDesc .OR. &
-        SIZE(curls, 1) < 3 .OR. SIZE(curls, 2) < nDesc) &
-        CALL SB_Error('basis arrays too small for orthogonalization')
-    IF (SB_OrthCount <= 0) &
-        CALL SB_Error('orthogonalization cache is not initialized')
-    maxM = 0
-    DO btCount = 1, 5
-      maxM = MAX(maxM, SB_OrthBlockSize(btCount, orderS))
-    END DO
-    maxM = MAX(1, maxM)
-    BLOCK
-      REAL(dp) :: tmpV(3, maxM), tmpC(3, maxM)
-      pos = 1
-      DO WHILE (pos <= nDesc)
-        bt = SB_OrthBlockType(desc(pos))
-        IF (bt < 1 .OR. bt > 5) &
-            CALL SB_Error('unknown descriptor in orthogonalization')
-        blockNu = desc(pos) % nu
-        IF (blockNu <= 0.0_dp) blockNu = nu
-        blockKey = NINT(blockNu * 1.0e12_dp, int64)
-        idx = SB_FindOrthEntry(orderS, blockKey)
-        IF (idx == 0) &
-            CALL SB_Error('orthogonalization cache is not initialized')
-        m = SB_OrthCache(idx) % QSize(bt)
-        IF (m <= 0) CALL SB_Error('block has no cached transfer matrix')
-        IF (pos + m - 1 > nDesc) &
-            CALL SB_Error('descriptor block exceeds list size')
-        DO j = 1, m
-          IF (SB_OrthBlockType(desc(pos + j - 1)) /= bt) &
-              CALL SB_Error('descriptor block does not match template type')
-          descNu = desc(pos + j - 1) % nu
-          IF (descNu <= 0.0_dp) THEN
-            nuKey = NINT(nu * 1.0e12_dp, int64)
-          ELSE
-            nuKey = NINT(descNu * 1.0e12_dp, int64)
-          END IF
-          IF (nuKey /= blockKey) &
-              CALL SB_Error('descriptor block has mixed exponents')
-        END DO
-        DO i = 1, m
-          tmpV(:, i) = 0.0_dp
-          tmpC(:, i) = 0.0_dp
-          DO j = 1, m
-            qji = SB_OrthCache(idx) % QMat(j, i, bt)
-            IF (qji /= 0.0_dp) THEN
-              tmpV(:, i) = tmpV(:, i) + qji * vals(:, pos + j - 1)
-              tmpC(:, i) = tmpC(:, i) + qji * curls(:, pos + j - 1)
-            END IF
-          END DO
-        END DO
-        vals(:, pos:pos + m - 1) = tmpV(:, 1:m)
-        curls(:, pos:pos + m - 1) = tmpC(:, 1:m)
-        pos = pos + m
-      END DO
-    END BLOCK
-  END SUBROUTINE SB_ApplyOrthogonalization
 
 !------------------------------------------------------------------------------
 !> Collect the singular vertices and edges of a triangular face, with their
