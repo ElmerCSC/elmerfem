@@ -1,0 +1,118 @@
+! Mortar BCs with matching meshes, edge elements and a direct solver (#1072).
+!
+! The constraints of the edges on the rim, where AV {e} = 0 for both slave and master, are
+! redundant when the meshes match. Without regularization the matrix is singular up to
+! round-off: the energy was 0.385 with UMFPACK, and MUMPS stopped to an error.
+! The mesh is the same as in the test mgdyn_conforming_anti_axis.
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "quarter"
+End
+Simulation
+  Max Output Level = 6
+  Coordinate System = Cartesian 3D
+  Simulation Type = Steady state
+  Steady State Max Iterations = 1
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Material 1
+  Relative Permeability = Real 1.0
+End
+
+Body 1
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Magnetization 1 = Real 1000000.0
+  Magnetization 2 = Real 300000.0
+  Magnetization 3 = Real 200000.0
+End
+
+Body 2
+  Target Bodies(1) = 2
+  Equation = 1
+  Material = 1
+End
+
+Body 3
+  Target Bodies(1) = 3
+  Equation = 1
+  Material = 1
+  Body Force = 3
+End
+
+Body Force 3
+  Magnetization 1 = Real 300000.0
+  Magnetization 2 = Real -1000000.0
+  Magnetization 3 = Real -200000.0
+End
+
+Solver 1
+  Equation = "mgdyn"
+  Procedure = "MagnetoDynamics" "WhitneyAVSolver"
+  Variable = "AV"
+  Apply Mortar BCs = Logical True
+  Export Lagrange Multiplier = Logical True
+  Lagrange Multiplier Name = String "LagMult"
+  Use Piola Transform = Logical True
+  Use Tree Gauge = Logical False
+  Mass Regularize Epsilon = Real 1.0e4
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPACK
+End
+
+Solver 2
+  Equation = "calcfields"
+  Procedure = "MagnetoDynamics" "MagnetoDynamicsCalcFields"
+  Potential Variable = String "AV"
+  Calculate Magnetic Flux Density = Logical True
+  Calculate Nodal Fields = Logical False
+  Calculate Elemental Fields = Logical True
+End
+
+Solver 3
+  Exec Solver = After All
+  Equation = "scalars"
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "scalars.dat"
+  Parallel Reduce = Logical True
+  Variable 1 = String "LagMult"
+  Operator 1 = String "max abs"
+
+  ! 1: max multiplier, 2: eddy current power, 3: electromagnetic field energy
+  Show Norm Index = Integer 3
+
+  ! This is 1/4 of the energy of the whole model consisting of four turned copies of this mesh.
+  ! The small difference comes from the mass regularization.
+  Reference Norm = Real 0.32336490
+  Reference Norm Tolerance = Real 1.0e-5
+End
+
+Boundary Condition 1
+  Target Boundaries(2) = 1 2
+  AV {e} = Real 0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 4
+  Mortar BC = Integer 3
+  Anti Radial Projector = Logical True
+  Level Projector = Logical True
+  Level Projector Strong = Logical False
+  Galerkin Projector = Logical True
+  Projector Skip Nodes = Logical True
+End
+
+Boundary Condition 3
+  Target Boundaries(1) = 3
+End
