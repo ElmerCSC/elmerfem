@@ -708,6 +708,33 @@ CONTAINS
     END SELECT
   END FUNCTION PickComplex
 
+  !> A complex mode packs each real and imaginary pair into one entry.
+  PURE INTEGER FUNCTION EigenDofs(Var, dofs) RESULT(width)
+    TYPE(Variable_t), INTENT(IN) :: Var
+    INTEGER, INTENT(IN) :: dofs
+
+    width = dofs
+    IF (MOD(Var % DOFs,2) /= 0 .OR. .NOT. ASSOCIATED(Var % EigenVectors)) RETURN
+    IF (.NOT. ASSOCIATED(Var % Values)) RETURN
+    IF (2 * SIZE(Var % EigenVectors,2) == SIZE(Var % Values)) width = dofs / 2
+  END FUNCTION EigenDofs
+
+  !> VTK pads two-component vectors to three components.
+  PURE INTEGER FUNCTION VtuComponents(dofs) RESULT(width)
+    INTEGER, INTENT(IN) :: dofs
+
+    width = MERGE(3, dofs, dofs == 2)
+  END FUNCTION VtuComponents
+
+  !> Harmonic solutions share the eigenvector storage.
+  FUNCTION ModeLabel(Var) RESULT(label)
+    TYPE(Variable_t), INTENT(IN) :: Var
+    CHARACTER(LEN=12) :: label
+
+    label = 'EigenMode'
+    IF (.NOT. ASSOCIATED(Var % Solver)) RETURN
+    IF (ListCheckPresent(Var % Solver % Values, 'Harmonic System Values')) label = 'HarmonicMode'
+  END FUNCTION ModeLabel
 
 
   ! Writes a single VTU file that can be read by Paraview, ViSiT etc.
@@ -719,14 +746,15 @@ CONTAINS
     INTEGER, PARAMETER :: VtuUnit = 58
     INTEGER :: i,ii,j,jj,k,dofs,Rank,n,m,dim,vari,sdofs,dispdofs, dispBdofs, Offset, &
         NoFields, NoFields2, IndField, iField, iField0, NoModes, NoModes2, NoFieldsWritten, &
-        cumn, iostat, NoTooBig, nofs, nn
+        cumn, iostat, NoTooBig, nofs, nn, fieldDofs, modeDofs
     CHARACTER(LEN=1024) :: Txt, ScalarFieldName, VectorFieldName, TensorFieldName, &
         FieldName, FieldNameB, OutStr
     CHARACTER :: lf
+    CHARACTER(LEN=12) :: modeName
     CHARACTER(*), PARAMETER :: Caller = 'WriteVtuFile'
     LOGICAL :: ScalarsExist, VectorsExist, Found, &
         ComponentVector, ComponentVectorB, ComplementExists, &
-        Use2, IsHarmonic, FlipActive, RotateActive
+        Use2, FlipActive, RotateActive
     INTEGER :: DoIm
     LOGICAL :: WriteData, WriteXML, L, Buffered
     TYPE(Variable_t), POINTER :: Solution, Solution2, Solution3, TmpSolDg, TmpSolDg2, TmpSolDg3
@@ -1019,12 +1047,6 @@ CONTAINS
           NoModes = 0
           NoModes2 = 0
 
-          IsHarmonic = .FALSE.
-          IF( ASSOCIATED( Solution % Solver ) ) THEN
-            IsHarmonic = ListCheckPresent( Solution % Solver % Values, &
-                'Harmonic System Values' )
-          END IF
-
           IF( EigenAnalysis ) THEN
             IF( MaxModes > 0 .AND. FileIndex <= MaxModes .AND. &
                 ASSOCIATED(EigenVectors) ) THEN
@@ -1077,6 +1099,9 @@ CONTAINS
             IF( NoModes + NoModes2 == 0 ) NoFields = 1
           END IF
 
+          fieldDofs = dofs
+          modeDofs = EigenDofs(Solution, dofs)
+          IF (NoModes > 0) modeName = ModeLabel(Solution)
           Perm => Solution % Perm
           FlipActive = Solution % PeriodicFlipActive
 
@@ -1133,12 +1158,6 @@ CONTAINS
             END IF
           END IF
 
-          IF( dofs > 1 ) THEN
-            sdofs = MAX(dofs,dim)
-          ELSE
-            sdofs = 1
-          END IF
-
           !---------------------------------------------------------------------
           ! Finally save the nodal field values
           !---------------------------------------------------------------------
@@ -1151,6 +1170,9 @@ CONTAINS
           END IF
 
 300       DO iField = iField0, NoFields + NoFields2
+            IF (DoIm == 1 .AND. (iField == 0 .OR. iField > NoModes)) CYCLE
+            dofs = MERGE(modeDofs, fieldDofs, iField > 0 .AND. iField <= NoModes)
+            sdofs = VtuComponents(dofs)
 
             IF( ( DG .OR. DN ) .AND. VarType == Variable_on_nodes_on_elements ) THEN
               CALL Info(Caller,'Setting field type to discontinuous',Level=12)
@@ -1188,13 +1210,8 @@ CONTAINS
               IF( iField==0 .OR. NoModes + NoModes2 == 0 .OR. EigenAnalysis ) THEN
                 WRITE( OutStr,'(A,I0,A)') '        <DataArray type="Float',PrecBits,'" Name="'//TRIM(FieldName)
               ELSE IF( iField <= NoFields ) THEN
-                IF( IsHarmonic ) THEN
-                  WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
-                      TRIM(FieldName)//' HarmonicMode',IndField
-                ELSE
-                  WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
-                      TRIM(FieldName)//' EigenMode',IndField
-                END IF
+                WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
+                    TRIM(FieldName)//' '//TRIM(modeName),IndField
               ELSE
                 WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
                     TRIM(FieldName)//' ConstraintMode',IndField
@@ -1547,17 +1564,18 @@ CONTAINS
             IF( NoModes + NoModes2 == 0 ) NoFields = 1
           END IF
 
-          IF( dofs > 1 ) THEN
-            sdofs = MAX(dofs,dim)
-          ELSE
-            sdofs = 1
-          END IF
+          fieldDofs = dofs
+          modeDofs = EigenDofs(Solution, dofs)
+          IF (NoModes > 0) modeName = ModeLabel(Solution)
 
           !---------------------------------------------------------------------
           ! Finally save the elemental field values
           !---------------------------------------------------------------------
           DoIm = 0
 400       DO iField = 1, NoFields + NoFields2
+            IF (DoIm == 1 .AND. (iField == 0 .OR. iField > NoModes)) CYCLE
+            dofs = MERGE(modeDofs, fieldDofs, iField > 0 .AND. iField <= NoModes)
+            sdofs = VtuComponents(dofs)
 
             IF(.NOT. EigenAnalysis ) THEN
               IF( iField <= NoFields ) THEN
@@ -1586,13 +1604,8 @@ CONTAINS
               IF( iField == 0 .OR. NoModes + NoModes2 == 0 .OR. EigenAnalysis ) THEN
                 WRITE( OutStr,'(A,I0,A)') '        <DataArray type="Float',PrecBits,'" Name="'//TRIM(FieldName)
               ELSE IF( iField <= NoFields ) THEN
-                IF( IsHarmonic ) THEN
-                  WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
-                      TRIM(FieldName)//' HarmonicMode',IndField
-                ELSE
-                  WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
-                      TRIM(FieldName)//' EigenMode',IndField
-                END IF
+                WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
+                    TRIM(FieldName)//' '//TRIM(modeName),IndField
               ELSE
                 WRITE( OutStr,'(A,I0,A,I0)') '        <DataArray type="Float',PrecBits,'" Name="'//&
                     TRIM(FieldName)//' ConstraintMode',IndField
@@ -2275,20 +2288,87 @@ CONTAINS
   END SUBROUTINE WritePvdFile
 
 
+  !> The parallel index must describe the same arrays as each VTU piece.
+  SUBROUTINE WritePDataArrays(unit, name, var, dofs, nodal)
+    INTEGER, INTENT(IN) :: unit, dofs
+    CHARACTER(*), INTENT(IN) :: name
+    TYPE(Variable_t), INTENT(IN) :: var
+    LOGICAL, INTENT(IN) :: nodal
+    CHARACTER(LEN=1024) :: fullName
+    INTEGER :: modes, constraints, first, last, field, idx, width, partIndex
+    LOGICAL :: eigen
+
+    ! Maybe we have some eigenmodes or constraint modes?
+    modes = 0
+    constraints = 0
+    IF (ASSOCIATED(var % EigenVectors)) modes = MIN(MaxModes, SIZE(var % EigenVectors,1))
+    IF (ASSOCIATED(var % ConstraintModes)) constraints = MIN(MaxModes2, var % NumberOfConstraintModes)
+    first = MERGE(0, 1, nodal .AND. var % FrozenMode)
+    last = MAX(1, modes + constraints)
+    IF (EigenAnalysis) THEN
+      last = 0
+      IF (FileIndex <= MaxModes) THEN
+        IF (modes > 0) THEN
+          idx = FileIndex
+          IF (GotActiveModes) idx = ActiveModes(FileIndex)
+          IF (idx > SIZE(var % EigenVectors,1)) RETURN
+          last = 1
+        END IF
+      ELSE
+        modes = 0
+        IF (constraints > 0) THEN
+          idx = FileIndex - MaxModes
+          IF (GotActiveModes2) idx = ActiveModes2(idx)
+          IF (idx > var % NumberOfConstraintModes) RETURN
+          last = 1
+        END IF
+      END IF
+    END IF
+
+    DO field = first, last
+      eigen = field > 0 .AND. field <= modes
+      width = dofs
+      IF (eigen) width = EigenDofs(var, dofs)
+      width = VtuComponents(width)
+      DO partIndex = 0, MERGE(1, 0, eigen .AND. EigenVectorMode == 3)
+        fullName = name
+        IF (partIndex == 1) fullName = TRIM(name)//' Im'
+        IF (.NOT. EigenAnalysis .AND. field > 0) THEN
+          IF (eigen) THEN
+            idx = field
+            IF (GotActiveModes) idx = ActiveModes(field)
+            fullName = TRIM(fullName)//' '//TRIM(ModeLabel(var))//I2S(idx)
+          ELSE IF (constraints > 0) THEN
+            idx = field - modes
+            IF (GotActiveModes2) idx = ActiveModes2(idx)
+            fullName = TRIM(fullName)//' ConstraintMode'//I2S(idx)
+          END IF
+        END IF
+        IF (AsciiOutput) THEN
+          WRITE(unit,'(A,I0,A)') '      <PDataArray type="Float64" Name="'//TRIM(fullName)// &
+              '" NumberOfComponents="',width,'" format="ascii"/>'
+        ELSE
+          WRITE(unit,'(A,I0,A,I0,A)') '      <PDataArray type="Float',PrecBits,'" Name="'//TRIM(fullName)// &
+              '" NumberOfComponents="',width,'" format="appended"/>'
+        END IF
+      END DO
+    END DO
+  END SUBROUTINE WritePDataArrays
+
+
   ! Write parallel holder for serial vtu files.
   !-----------------------------------------------------------------------------
   SUBROUTINE WritePvtuFile( PvtuFile, Model )
     CHARACTER(LEN=*), INTENT(IN) :: PVtuFile
     TYPE(Model_t) :: Model
     INTEGER, PARAMETER :: VtuUnit = 58
-    INTEGER :: i,j,k,dofs,Rank,n,dim,vari,sdofs,iostat
+    INTEGER :: i,j,k,dofs,Rank,n,dim,vari,iostat
     CHARACTER(LEN=1024) :: Txt, ScalarFieldName, VectorFieldName, TensorFieldName, &
-        FieldName, FullName
+        FieldName
     LOGICAL :: ScalarsExist, VectorsExist, Found, ComponentVector, AllActive, ThisActive
     LOGICAL, POINTER :: ActivePartition(:)
     TYPE(Variable_t), POINTER :: Solution, Solution2, Solution3
-    INTEGER :: Active, NoActive, ierr, NoFields, NoFields2, NoModes, NoModes2, &
-        IndField, iField, iField0, VarType
+    INTEGER :: Active, NoActive, ierr, VarType
     INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
 
 
@@ -2402,22 +2482,6 @@ CONTAINS
             END IF
           END IF
 
-          ! Maybe we have some eigenmodes or constraint modes?
-          NoModes = 0
-          NoModes2 = 0
-          IF( .NOT. EigenAnalysis ) THEN
-            IF( MaxModes > 0 .AND. ASSOCIATED(Solution % EigenVectors) ) THEN
-              NoModes = SIZE( Solution % EigenVectors, 1 )
-              IF( MaxModes > 0 ) NoModes = MIN( MaxModes, NoModes )
-            END IF
-
-            IF( MaxModes2 > 0 .AND. ASSOCIATED(Solution % ConstraintModes) ) THEN
-              NoModes2 = Solution % NumberOfConstraintModes
-              IF( MaxModes2 > 0 ) NoModes2 = MIN( MaxModes2, NoModes2 )
-            END IF
-          END IF
-          NoFields = MAX(1, MAX(NoModes, NoModes2 ) )
-
           dofs = Solution % DOFs
           IF( ComponentVector ) THEN
             Solution2 => VariableGet( Model % Mesh % Variables, TRIM(FieldName)//' 2',ThisOnly=NoInterp)
@@ -2426,46 +2490,7 @@ CONTAINS
             IF( ASSOCIATED(Solution3)) dofs = 3
           END IF
 
-          IF( dofs > 1 ) THEN
-            sdofs = MAX(dofs,3)
-          ELSE
-            sdofs = 1
-          END IF
-
-          IF(Solution % FrozenMode ) THEN
-            iField0 = 0
-          ELSE
-            iField0 = 1
-          END IF
-
-          DO iField = iField0, NoFields
-            IF( iField == 0 .OR. NoModes + NoModes2 == 0 .OR. EigenAnalysis ) THEN
-              FullName = TRIM( FieldName )
-            ELSE
-              IF( GotActiveModes ) THEN
-                IndField = ActiveModes( iField )
-              ELSE
-                IndField = iField
-              END IF
-
-              IF( NoModes > 0 ) THEN
-                WRITE( FullName,'(A,I0)') TRIM( FieldName )//' EigenMode',IndField
-              ELSE IF( NoModes2 > 0 ) THEN
-                WRITE( FullName,'(A,I0)') TRIM( FieldName )//' ConstraintMode',IndField
-              ELSE
-                CALL Fatal('WritePvtuFile','Unknown case!')
-              END IF
-            END IF
-
-            IF( AsciiOutput ) THEN
-              WRITE( VtuUnit,'(A,A,I1,A)') '      <PDataArray type="Float64" Name="'//TRIM(FullName), &
-                  '" NumberOfComponents="',sdofs,'" format="ascii"/>'
-            ELSE
-              WRITE( VtuUnit,'(A,I0,A,A,I0,A)') '      <PDataArray type="Float',&
-                  PrecBits,'" Name="'//TRIM(FullName), &
-                  '" NumberOfComponents="',sdofs,'" format="appended"/>'
-            END IF
-          END DO
+          CALL WritePDataArrays(VtuUnit, FieldName, Solution, dofs, .TRUE.)
 
         END DO
       END DO
@@ -2525,55 +2550,7 @@ CONTAINS
             END IF
             IF (.NOT. Found ) CYCLE
 
-            ! Maybe we have some eigenmodes or constraint modes?
-            NoModes = 0
-            NoModes2 = 0
-            IF( .NOT. EigenAnalysis ) THEN
-              IF( MaxModes > 0 .AND. ASSOCIATED(Solution % EigenVectors) ) THEN
-                NoModes = SIZE( Solution % EigenVectors, 1 )
-                IF( MaxModes > 0 ) NoModes = MIN( MaxModes, NoModes )
-              END IF
-
-              IF( MaxModes2 > 0 .AND. ASSOCIATED(Solution % ConstraintModes) ) THEN
-                NoModes2 = Solution % NumberOfConstraintModes
-                IF( MaxModes2 > 0 ) NoModes2 = MIN( MaxModes2, NoModes2 )
-              END IF
-            END IF
-            NoFields = MAX(1, MAX(NoModes, NoModes2 ) )
-
-            IF( dofs > 1 ) THEN
-              sdofs = MAX(dofs,3)
-            ELSE
-              sdofs = 1
-            END IF
-
-            IF(Solution % FrozenMode ) THEN
-              iField0 = 0
-            ELSE
-              iField0 = 1
-            END IF
-
-            DO iField = iField0, NoFields
-              IF( iField == 0 .OR. NoModes + NoModes2 == 0 .OR. EigenAnalysis ) THEN
-                FullName = TRIM( FieldName )
-              ELSE
-                IF( NoModes > 0 ) THEN
-                  WRITE( FullName,'(A,I0)') TRIM( FieldName )//' EigenMode',IndField
-                ELSE IF( NoModes2 > 0 ) THEN
-                  WRITE( FullName,'(A,I0)') TRIM( FieldName )//' ConstraintMode',IndField
-                ELSE
-                  CALL Fatal('WritePvtuFile','Unknown case!')
-                END IF
-              END IF
-
-              IF( AsciiOutput ) THEN
-                WRITE( VtuUnit,'(A,A,I1,A)') '      <PDataArray type="Float64" Name="'//TRIM(FullName), &
-                    '" NumberOfComponents="',sdofs,'" format="ascii"/>'
-              ELSE
-                WRITE( VtuUnit,'(A,I0,A,A,I0,A)') '      <PDataArray type="Float',PrecBits,'" Name="'//TRIM(FullName), &
-                    '" NumberOfComponents="',sdofs,'" format="appended"/>'
-              END IF
-            END DO
+            CALL WritePDataArrays(VtuUnit, FieldName, Solution, dofs, .FALSE.)
 
           END DO
         END DO

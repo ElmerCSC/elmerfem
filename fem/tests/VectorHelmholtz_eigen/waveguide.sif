@@ -97,7 +97,8 @@ Solver 2
 
   Procedure = "VectorHelmholtz" "VectorHelmholtzCalcFields"
 
-  Calculate Elemental Fields = False
+  Calculate Elemental Fields = True
+  Calculate Nodal Fields = True
   Calculate Magnetic Field Strength = True
   Calculate Electric field = True
 
@@ -115,6 +116,13 @@ Solver 3
   Equation = "result output"
   Procedure = "ResultOutputSolve" "ResultOutputSolver"
   Output File Name = case
+  Vector Field 1 = "Electric field"
+  Vector Field 2 = "Electric field E"
+  Vector Field 3 = "Electric field re"
+  Vector Field 4 = "Electric field im"
+  Vector Field 5 = "Electric field re E"
+  Vector Field 6 = "Electric field im E"
+  Eigen Vector Component = String "complex"
   Vtu Format = Logical True
   Save Geometry IDs = True
   Ascii Output = True
