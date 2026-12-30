@@ -49,7 +49,7 @@ c          the front end.  This is needed to keep the full Schur form
 c          of H and also in the calculation of the eigenvectors of H.
 c
 c  IERR    Integer.  (OUTPUT)
-c          Error exit flag from slaqrb or strevc.
+c          Error exit flag from slahqr or strevc.
 c
 c\EndDoc
 c
@@ -61,7 +61,7 @@ c\Local variables:
 c     xxxxxx  real
 c
 c\Routines called:
-c     slaqrb  ARPACK routine to compute the real Schur form of an
+c     slahqr  LAPACK routine to compute the real Schur form of an
 c             upper Hessenberg matrix and last row of the Schur vectors.
 c     second  ARPACK utility routine for timing.
 c     smout   ARPACK utility routine that prints matrices
@@ -144,7 +144,7 @@ c     %----------------------%
 c     | External Subroutines |
 c     %----------------------%
 c
-      external   scopy, slacpy, slaqrb, strevc, svout, second
+      external   scopy, slacpy, slahqr, slaset, strevc, svout, second
 c
 c     %--------------------%
 c     | External Functions |
@@ -182,14 +182,18 @@ c     %-----------------------------------------------------------%
 c     | 1. Compute the eigenvalues, the last components of the    |
 c     |    corresponding Schur vectors and the full Schur form T  |
 c     |    of the current upper Hessenberg matrix H.              |
-c     | slaqrb returns the full Schur form of H in WORKL(1:N**2)  |
-c     | and the last components of the Schur vectors in BOUNDS.   |
+c     | slahqr returns the full Schur form of H in WORKL(1:N**2)  |
+c     | and the Schur vectors in Q, from which the last row is    |
+c     | copied to BOUNDS. The same routine must be used here and  |
+c     | in sneupd, which selects the Ritz values by position.     |
 c     %-----------------------------------------------------------%
 c
       call slacpy ('All', n, n, h, ldh, workl, n)
-      call slaqrb (.true., n, 1, n, workl, n, ritzr, ritzi, bounds,
-     &             ierr)
+      call slaset ('All', n, n, zero, one, q, ldq)
+      call slahqr (.true., .true., n, 1, n, workl, n, ritzr, ritzi,
+     &             1, n, q, ldq, ierr)
       if (ierr .ne. 0) go to 9000
+      call scopy (n, q(n,1), ldq, bounds, 1)
 c
       if (msglvl .gt. 1) then
          call svout (logfil, n, bounds, ndigit,

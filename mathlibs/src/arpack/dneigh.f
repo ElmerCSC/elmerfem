@@ -49,7 +49,7 @@ c          the front end.  This is needed to keep the full Schur form
 c          of H and also in the calculation of the eigenvectors of H.
 c
 c  IERR    Integer.  (OUTPUT)
-c          Error exit flag from dlaqrb or dtrevc.
+c          Error exit flag from dlahqr or dtrevc.
 c
 c\EndDoc
 c
@@ -61,7 +61,7 @@ c\Local variables:
 c     xxxxxx  real
 c
 c\Routines called:
-c     dlaqrb  ARPACK routine to compute the real Schur form of an
+c     dlahqr  LAPACK routine to compute the real Schur form of an
 c             upper Hessenberg matrix and last row of the Schur vectors.
 c     second  ARPACK utility routine for timing.
 c     dmout   ARPACK utility routine that prints matrices
@@ -144,7 +144,7 @@ c     %----------------------%
 c     | External Subroutines |
 c     %----------------------%
 c
-      external   dcopy, dlacpy, dlaqrb, dtrevc, dvout, second
+      external   dcopy, dlacpy, dlahqr, dlaset, dtrevc, dvout, second
 c
 c     %--------------------%
 c     | External Functions |
@@ -182,14 +182,18 @@ c     %-----------------------------------------------------------%
 c     | 1. Compute the eigenvalues, the last components of the    |
 c     |    corresponding Schur vectors and the full Schur form T  |
 c     |    of the current upper Hessenberg matrix H.              |
-c     | dlaqrb returns the full Schur form of H in WORKL(1:N**2)  |
-c     | and the last components of the Schur vectors in BOUNDS.   |
+c     | dlahqr returns the full Schur form of H in WORKL(1:N**2)  |
+c     | and the Schur vectors in Q, from which the last row is    |
+c     | copied to BOUNDS. The same routine must be used here and  |
+c     | in dneupd, which selects the Ritz values by position.     |
 c     %-----------------------------------------------------------%
 c
       call dlacpy ('All', n, n, h, ldh, workl, n)
-      call dlaqrb (.true., n, 1, n, workl, n, ritzr, ritzi, bounds,
-     &             ierr)
+      call dlaset ('All', n, n, zero, one, q, ldq)
+      call dlahqr (.true., .true., n, 1, n, workl, n, ritzr, ritzi,
+     &             1, n, q, ldq, ierr)
       if (ierr .ne. 0) go to 9000
+      call dcopy (n, q(n,1), ldq, bounds, 1)
 c
       if (msglvl .gt. 1) then
          call dvout (logfil, n, bounds, ndigit,

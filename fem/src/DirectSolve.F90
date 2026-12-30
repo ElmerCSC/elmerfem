@@ -542,7 +542,7 @@ CONTAINS
     END IF
 
     IF (iInfo(1)<0) THEN
-      WRITE(Message,'(A,I0)') 'Error occurred in umf4sym: ', iInfo(1)
+      WRITE(Message,'(A,I0)') 'Error occurred in umf4sym: ', NINT(iInfo(1))
       CALL Fatal('DirectSolve',Message)
     END IF
 
@@ -553,7 +553,7 @@ CONTAINS
     END IF
 
     IF (iinfo(1)<0) THEN
-      WRITE(Message,'(A,I0)') 'Error occurred in umf4num: ', iinfo(1)
+      WRITE(Message,'(A,I0)') 'Error occurred in umf4num: ', NINT(iinfo(1))
       CALL Fatal('DirectSolve',Message)
     ENDIF
 
@@ -576,7 +576,7 @@ CONTAINS
   END IF
 
   IF (iinfo(1)<0) THEN
-    WRITE(Message,'(A,I0)') 'Error occurred in umf4sol: ', iinfo(1)
+    WRITE(Message,'(A,I0)') 'Error occurred in umf4sol: ', NINT(iinfo(1))
     CALL Fatal('DirectSolve',Message)
   END IF
 

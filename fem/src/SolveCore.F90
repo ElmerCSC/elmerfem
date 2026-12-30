@@ -3480,6 +3480,8 @@ SUBROUTINE SolveEigenSystem( StiffMatrix, NOFEigen, &
 
     Truncate = .FALSE.
     IF( Damped .AND. Direct ) THEN
+      CALL Warn('SolveEigenSystem','The sign of the eigenvalues of damped systems has changed '// &
+          'for direct solvers: damped modes now have a negative real part, as with iterative solvers')
       A => GenerateStateEquationSystem(Solver,A,n)
       ALLOCATE(EVecs(NOFEigen,n)); EVecs=0
       CALL ListAddLogical( Solver % Values,'Eigen System Damped', .FALSE. )
@@ -3534,11 +3536,15 @@ SUBROUTINE SolveEigenSystem( StiffMatrix, NOFEigen, &
        TYPE(Solver_t), TARGET:: Solver
 
        INTEGER :: i,j,k,l,n, max_gdofs
+       INTEGER, ALLOCATABLE :: Ind(:)
 
 ! Make the system matrices for the damped eigensystem
 
-!      (M 0)           lambda *  ( C K)
-!      (0 M) [y x]^T =           (-M 0) [y x]^T
+!             (M 0)           (-C -K)
+!    lambda * (0 M) [y x]^T = ( M  0) [y x]^T,   y = lambda * x
+!
+! i.e. (lambda^2 M + lambda C + K) x = 0, which is the convention also of the iterative
+! solver, ArpackDampedEigenSolve. A damped mode has a negative real part.
 
        B => AllocateMatrix()
        B % Format = MATRIX_CRS
@@ -3555,13 +3561,13 @@ SUBROUTINE SolveEigenSystem( StiffMatrix, NOFEigen, &
          DO k=A % Rows(i), A % Rows(i+1)-1
            l = l + 1
            B % Cols(l) = A % Cols(k)
-           B % Values(l) = A % DampValues(k)
+           B % Values(l) = -A % DampValues(k)
            B % MassValues(l) = A % MassValues(k)
          END DO
          DO k=A % Rows(i), A % Rows(i+1)-1
            l = l + 1
            B % Cols(l) = A % Cols(k)+n
-           B % Values(l) = A % Values(k)
+           B % Values(l) = -A % Values(k)
          END DO
          B % Rows(i+1) = l+1
        END DO
@@ -3570,7 +3576,7 @@ SUBROUTINE SolveEigenSystem( StiffMatrix, NOFEigen, &
          DO k=A % Rows(i), A % Rows(i+1)-1
            l = l + 1
            B % Cols(l) = A % Cols(k)
-           B % Values(l) = -A % MassValues(k)
+           B % Values(l) = A % MassValues(k)
          END DO
 
          DO k=A % Rows(i), A % Rows(i+1)-1
@@ -3604,6 +3610,14 @@ SUBROUTINE SolveEigenSystem( StiffMatrix, NOFEigen, &
            B % Perm(i) = A % Perm(i)
            B % Perm(i+n) = A % Perm(i)+n
          END DO
+
+         ! The shared dofs are searched by their global numbers using this order. The
+         ! global numbers are not ascending if the bandwidth has been optimized.
+         ALLOCATE(B % ParallelInfo % Gorder(2*n), Ind(2*n))
+         Ind = B % ParallelInfo % GlobalDOFs
+         B % ParallelInfo % Gorder = [(i, i=1,2*n)]
+         CALL SortI( 2*n, Ind, B % ParallelInfo % Gorder )
+
          B % Solver => Solver
          B % Parmatrix => ParInitMatrix(B, B % ParallelInfo)
        END IF
