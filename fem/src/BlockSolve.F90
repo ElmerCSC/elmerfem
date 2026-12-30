@@ -42,7 +42,7 @@ MODULE BlockSolve
  USE MatrixAssembly, ONLY : AddToMatrixElement
  USE IterativeMethods, ONLY : PseudoZDotProd
  USE IterSolve, ONLY : IterSolver
- USE ElementDescription, ONLY : ElementInfo, EdgeElementInfo
+ USE ElementDescription, ONLY : ElementInfo, EdgeElementInfo, GetEdgeBasis
  USE CoordinateSystems, ONLY : CoordinateSystemDimension
  USE MatrixScaling, ONLY : ScaleLinearSystem, BackScaleLinearSystem
  USE SolverBasics, ONLY : LagrangeMultiplierName,  DiagonalMatrixSumming, &

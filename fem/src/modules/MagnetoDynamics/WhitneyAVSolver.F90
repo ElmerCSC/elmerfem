@@ -2210,7 +2210,8 @@ END SUBROUTINE LocalConstraintMatrix
     INTEGER :: n, nd
     LOGICAL :: PiolaVersion, SecondOrder
     LOGICAL, INTENT(OUT) :: MassIsZero
-    REAL(KIND=dp) :: AmsSTIFF(:,:), AmsSTIFF2(:,:)
+    ! Optional since they are allocated only when AMS is used
+    REAL(KIND=dp), OPTIONAL :: AmsSTIFF(:,:), AmsSTIFF2(:,:)
 
 !------------------------------------------------------------------------------
     REAL(KIND=dp) :: Aloc(nd), JAC(nd,nd), mu, muder, B_ip(3), Babs

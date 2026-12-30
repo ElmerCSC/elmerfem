@@ -3250,7 +3250,7 @@ CONTAINS
     TYPE(Solver_t), POINTER :: ASolver
     TYPE(Circuit_t), POINTER :: Circuits(:)
     INTEGER :: i, nm, Circuit_tot_n, p, j, &
-               RowId, nn, l, k, n_Circuits
+               RowId, nn, l, k, n_Circuits, ReIdx, ImIdx
 
     CM => CurrentModel % CircuitModel % CircuitMatrix
     ASolver => CurrentModel % CircuitModel % ASolver
@@ -3301,8 +3301,10 @@ CONTAINS
         IF (Circuits(p) % Harmonic) THEN
           DO j=1,Cvar % Dofs
             IF(.NOT.ASSOCIATED(CM % ParallelInfo % NeighbourList(RowId+AddIndex(j-1))%Neighbours)) THEN
-              ALLOCATE(CM % ParallelInfo % NeighbourList(RowId+AddIndex(j-1)) % Neighbours(nn))
-              ALLOCATE(CM % ParallelInfo % NeighbourList(RowId+AddImIndex(j-1)) % Neighbours(nn))
+              ! Indexes in variables: LFortran skips ALLOCATE when a subscript calls a function
+              ReIdx = RowId+AddIndex(j-1); ImIdx = RowId+AddImIndex(j-1)
+              ALLOCATE(CM % ParallelInfo % NeighbourList(ReIdx) % Neighbours(nn))
+              ALLOCATE(CM % ParallelInfo % NeighbourList(ImIdx) % Neighbours(nn))
             END IF
             CM % ParallelInfo % NeighbourList(RowId+AddIndex(j-1)) % Neighbours(1)   = CVar % Owner
             CM % ParallelInfo % NeighbourList(RowId+AddImIndex(j-1)) % Neighbours(1) = Cvar % Owner

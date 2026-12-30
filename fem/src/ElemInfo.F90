@@ -10326,7 +10326,7 @@ BLOCK
      TYPE(Nodes_t)    :: Nodes                               !< element nodal coordinates
      INTEGER, INTENT(IN) :: nc                               !< Number of points to map
      INTEGER :: ndof                                         !< Number of active nodes in element
-     REAL(KIND=dp) :: DetJ(VECTOR_BLOCK_LENGTH)              !< SQRT of determinant of element coordinate metric at each point
+     REAL(KIND=dp) :: DetJ(nc)                               !< SQRT of determinant of element coordinate metric at each point
      INTEGER, INTENT(IN) :: nbmax                            !< Maximum total number of basis functions in local basis
      REAL(KIND=dp) :: dLBasisdx(VECTOR_BLOCK_LENGTH,nbmax,3) !< Derivatives of element basis function with
                                                              !<  respect to local coordinates at each point

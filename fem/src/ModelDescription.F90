@@ -4504,6 +4504,8 @@ CONTAINS
     IF( iostat /= 0 ) THEN
       CALL Fatal(Caller,'Error reading header line!')
     END IF
+    ! List-directed output may lack the leading blank (e.g. LFortran), the checks below expect it
+    IF( Row(1:1) /= ' ' ) Row = ' '//Row
 
     ! We have different evolutionaly format.
     ! Basically the newest one should dominate but there may be old data...

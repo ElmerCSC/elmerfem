@@ -81,7 +81,7 @@ MODULE MainUtils
       CreateSplitFEMPerm, CreateSplitFEMVariable, SplitFEMRevert, &
       SplitFEMLevelsetUpdate, SplitFEMOutput, SplitFEMParallelBegin, SplitFEMParallelEnd
   
-  USE DefUtils, ONLY : GetString, GetCReal, GetElementNOFNodes, GetLogical, &
+  USE DefUtils, ONLY : GetString, GetCReal, GetElementNOFNodes, GetLogical, DefaultUpdateEquations, &
       DefaultDirichletBCs, GetMesh, GetInteger, GetMatrix, GetElementNOFNodes, &
       GetBodyForce, GetBC, Default2ndOrderTime, DefaultFinishBulkAssembly, &
       DefaultUpdateMass, DefaultFinishBoundaryAssembly, DefaultInitialize, &
