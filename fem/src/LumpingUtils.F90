@@ -73,9 +73,11 @@ MODULE LumpingUtils
        Force, Moment, Torque, SetPerm )
 !------------------------------------------------------------------------------
      USE Interpolation, ONLY : CopyElementNodesFromMesh
+     USE MeshBasics, ONLY : CommunicateParallelSystemTag
+     USE ParallelUtils, ONLY : ParallelSumNodalVector
 
      TYPE(Model_t) :: Model
-     TYPE(Mesh_t) :: Mesh
+     TYPE(Mesh_t), TARGET :: Mesh
      TYPE(ValueList_t), POINTER :: CompParams
      TYPE(Variable_t) :: NF
      REAL(KIND=dp), OPTIONAL :: Moment(3), Force(3), Torque
@@ -85,7 +87,9 @@ MODULE LumpingUtils
 !------------------------------------------------------------------------------
      TYPE(Element_t), POINTER :: Element
      TYPE(Nodes_t) :: Nodes
-     LOGICAL, ALLOCATABLE :: VisitedNode(:)
+     LOGICAL, ALLOCATABLE :: VisitedNode(:), LocalTag(:), NodeTag(:), GapTag(:)
+     TYPE(ParallelInfo_t), POINTER :: ParallelInfo
+     REAL(KIND=dp), ALLOCATABLE :: Hits(:)
      REAL(KIND=dp) :: Origin(3), Axis(3), P(3), F(3), v1(3), v2(3), &
          RotorRadius, rad, minrad, maxrad, eps
      REAL(KIND=dp), POINTER :: Pwrk(:,:)
@@ -187,6 +191,22 @@ MODULE LumpingUtils
        LastElem = Mesh % NumberOfBulkElements
      END IF
 
+     ! The nodal forces of a partition include only the contributions of its own elements,
+     ! and the sum over the partitions is the force. Other nodal fields, e.g. the nodal loads,
+     ! have the same complete value in all the partitions sharing the node.
+     IF( isParallel .AND. .NOT. ElementalVar ) THEN
+       IF( INDEX( NF % Name,'nodal force' ) == 0 ) THEN
+         ALLOCATE( Hits( MAX(1,MAXVAL(NF % Perm)) ) )
+         Hits = 1.0_dp
+         CALL ParallelSumNodalVector( Mesh, Hits, NF % Perm )
+       END IF
+     END IF
+
+     IF( isParallel .AND. VisitNodeOnlyOnce ) THEN
+       ALLOCATE( LocalTag( Mesh % NumberOfNodes ) )
+       LocalTag = .FALSE.
+     END IF
+
      ! This is a special reduction that only applies to rotors that are surrounded by airgap.
      ! Very special operator for electrical machines that removes the bookkeeping of the bodies
      ! that constitute the rotor.
@@ -228,6 +248,12 @@ MODULE LumpingUtils
 
      DO t=FirstElem,LastElem
        Element => Mesh % Elements(t)
+       n = Element % TYPE % NumberOfNodes
+
+       ! Only compute the parallel reduction once
+       IF( isParallel ) THEN
+         IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
+       END IF
 
        IF( BcMode ) THEN
          IF( ALL( MasterEntities /= Element % BoundaryInfo % Constraint ) ) CYCLE
@@ -240,13 +266,14 @@ MODULE LumpingUtils
          IF(rad > RotorRadius ) CYCLE
        END IF
 
-       n = Element % TYPE % NumberOfNodes
        NodeIndexes => Element % NodeIndexes
        IF( ElementalVar ) THEN
          DofIndexes => Element % DGIndexes
        ELSE
          DofIndexes => NodeIndexes
        END IF
+
+       IF( ALLOCATED(LocalTag) ) LocalTag(NodeIndexes(1:n)) = .TRUE.
 
        DO i=1,n
          j = DofIndexes(i)
@@ -259,51 +286,11 @@ MODULE LumpingUtils
            VisitedNode(j) = .TRUE.
          END IF
 
-         globalnode = NodeIndexes(i)
-
-         ! Only compute the parallel reduction once
-         IF( isParallel ) THEN
-           IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
-
-! This is (probably) not correct, the "nodal forces"-array is partial and should be summed --> comment out.
-!          IF( VisitNodeOnlyOnce ) THEN
-!            IF( Mesh % ParallelInfo % NeighbourList(globalnode) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
-!          END IF
-         END IF
-
-         F(1) = NF % Values( dofs*(k-1) + 1)
-         F(2) = NF % Values( dofs*(k-1) + 2)
-         IF( dofs == 3 ) THEN
-           F(3) = NF % Values( dofs*(k-1) + 3)
-         END IF
-
-         IF( PRESENT( Force ) ) THEN
-           ! calculate simple sum
-           Force = Force + F
-         END IF
-
-         IF( NeedLocation ) THEN
-           P(1) = Mesh % Nodes % x(globalnode)
-           P(2) = Mesh % Nodes % y(globalnode)
-           P(3) = Mesh % Nodes % z(globalnode)
-
-           v1 = P - Origin
-
-           ! Calculate moment
-           IF( PRESENT( Moment ) ) THEN
-             Moment = Moment + CrossProduct(v1,F)
-           END IF
-
-           ! Calculate torque around an axis
-           IF( PRESENT( Torque ) ) THEN
-             v1 = v1 - SUM(Axis*v1)*Axis
-             v2 = CrossProduct(v1,F)
-             Torque = Torque + SUM(Axis*v2)
-           END IF
-         END IF
-
+         CALL AddNode( NodeIndexes(i), k )
        END DO
      END DO
+
+     IF( ALLOCATED(LocalTag) ) CALL AddNodesOfOthers()
 
      IF( isParallel ) THEN
        IF( PRESENT( Force ) ) THEN
@@ -323,6 +310,95 @@ MODULE LumpingUtils
        END IF
      END IF
 
+   CONTAINS
+
+     ! Add the force of one node, k is the index of the node in the field.
+     !---------------------------------------------------------------------------
+     SUBROUTINE AddNode( globalnode, k )
+       INTEGER :: globalnode, k
+
+       F(1) = NF % Values( dofs*(k-1) + 1)
+       F(2) = NF % Values( dofs*(k-1) + 2)
+       IF( dofs == 3 ) THEN
+         F(3) = NF % Values( dofs*(k-1) + 3)
+       END IF
+
+       IF( ALLOCATED(Hits) ) F = F / Hits(k)
+
+       IF( PRESENT( Force ) ) THEN
+         ! calculate simple sum
+         Force = Force + F
+       END IF
+
+       IF( NeedLocation ) THEN
+         P(1) = Mesh % Nodes % x(globalnode)
+         P(2) = Mesh % Nodes % y(globalnode)
+         P(3) = Mesh % Nodes % z(globalnode)
+
+         v1 = P - Origin
+
+         ! Calculate moment
+         IF( PRESENT( Moment ) ) THEN
+           Moment = Moment + CrossProduct(v1,F)
+         END IF
+
+         ! Calculate torque around an axis
+         IF( PRESENT( Torque ) ) THEN
+           v1 = v1 - SUM(Axis*v1)*Axis
+           v2 = CrossProduct(v1,F)
+           Torque = Torque + SUM(Axis*v2)
+         END IF
+       END IF
+     END SUBROUTINE AddNode
+
+
+     ! A node of the component may be in this partition even if none of the elements of the
+     ! component having it are. Then add what the other elements here contribute to it.
+     !---------------------------------------------------------------------------
+     SUBROUTINE AddNodesOfOthers()
+       INTEGER :: t,i,j,k
+
+       ParallelInfo => Mesh % ParallelInfo
+       ALLOCATE( NodeTag( Mesh % NumberOfNodes ) )
+       NodeTag = LocalTag
+       CALL CommunicateParallelSystemTag( ParallelInfo, Ltag = NodeTag )
+
+       IF( .NOT. ElementalVar ) THEN
+         DO j=1,Mesh % NumberOfNodes
+           IF( LocalTag(j) .OR. .NOT. NodeTag(j) ) CYCLE
+           k = NF % Perm(j)
+           IF( k > 0 ) CALL AddNode( j, k )
+         END DO
+         RETURN
+       END IF
+
+       ! At an air gap the elements here are on the other side of the gap, their forces
+       ! do not act on this component.
+       ALLOCATE( GapTag( Mesh % NumberOfNodes ) )
+       GapTag = .FALSE.
+       DO t=Mesh % NumberOfBulkElements+1, Mesh % NumberOfBulkElements+Mesh % NumberOfBoundaryElements
+         Element => Mesh % Elements(t)
+         i = Element % BoundaryInfo % Constraint
+         IF( i < 1 .OR. i > Model % NumberOfBCs ) CYCLE
+         IF( ListCheckPresent( Model % BCs(i) % Values,'Air Gap Length') ) &
+             GapTag( Element % NodeIndexes ) = .TRUE.
+       END DO
+       CALL CommunicateParallelSystemTag( ParallelInfo, Ltag = GapTag )
+
+       DO t=1,Mesh % NumberOfBulkElements
+         Element => Mesh % Elements(t)
+         IF( Element % PartIndex /= ParEnv % MyPE ) CYCLE
+         DO i=1,Element % TYPE % NumberOfNodes
+           j = Element % NodeIndexes(i)
+           IF( LocalTag(j) .OR. GapTag(j) .OR. .NOT. NodeTag(j) ) CYCLE
+           k = NF % Perm( Element % DGIndexes(i) )
+           IF( k == 0 ) CYCLE
+           ! All the elements having the node have the same sum
+           LocalTag(j) = .TRUE.
+           CALL AddNode( j, k )
+         END DO
+       END DO
+     END SUBROUTINE AddNodesOfOthers
 !------------------------------------------------------------------------------
    END SUBROUTINE ComponentNodalForceReduction
 !------------------------------------------------------------------------------
@@ -334,6 +410,8 @@ MODULE LumpingUtils
 !------------------------------------------------------------------------------
    FUNCTION ComponentNodalReduction(Model, Mesh, CompParams, Var, OperName ) RESULT ( OperX )
 !------------------------------------------------------------------------------
+     USE ParallelUtils, ONLY : ParallelSumNodalVector
+
      TYPE(Model_t) :: Model
      TYPE(Mesh_t) :: Mesh
      TYPE(ValueList_t), POINTER :: CompParams
@@ -345,13 +423,15 @@ MODULE LumpingUtils
 !------------------------------------------------------------------------------
      TYPE(Element_t), POINTER :: Element
      LOGICAL, ALLOCATABLE :: VisitedNode(:)
-     INTEGER :: t, i, j, k, l, n, NoDofs, globalnode, sumi
+     INTEGER :: t, i, j, k, l, n, NoDofs, sumi
+     INTEGER, POINTER :: Perm(:)
+     REAL(KIND=dp), ALLOCATABLE :: Owner(:)
      REAL(KIND=dp) :: X, Minimum, Maximum, AbsMinimum, AbsMaximum, SumX, SumXX, SumAbsX
      LOGICAL :: ElementalVar, Found
      INTEGER, POINTER :: MasterEntities(:),NodeIndexes(:),DofIndexes(:)
      LOGICAL :: VisitNodeOnlyOnce, Initialized
      INTEGER :: FirstElem, LastElem
-     LOGICAL :: BcMode
+     LOGICAL :: BcMode, isParallel
 
 
      CALL Info('ComponentNodalReduction','Performing reduction for component: '&
@@ -393,23 +473,45 @@ MODULE LumpingUtils
        VisitedNode = .FALSE.
      END IF
 
+     ! In parallel each node must be included only once. The owner of the node may not have any
+     ! elements of the component there, hence choose from the partitions that do have.
+     isParallel = ( ParEnv % PEs > 1 )
+     IF( isParallel .AND. .NOT. ElementalVar ) THEN
+       IF( ASSOCIATED( Var % Perm ) ) THEN
+         Perm => Var % Perm
+       ELSE
+         ALLOCATE( Perm( Mesh % NumberOfNodes ) )
+         Perm = [(i,i=1,Mesh % NumberOfNodes)]
+       END IF
+
+       ALLOCATE( Owner( MAX(1,MAXVAL(Perm)) ) )
+       Owner = 1.0_dp * ParEnv % PEs
+       DO t=FirstElem,LastElem
+         Element => Mesh % Elements(t)
+         IF( .NOT. InComponent( Element ) ) CYCLE
+         DO i=1,Element % TYPE % NumberOfNodes
+           k = Perm( Element % NodeIndexes(i) )
+           IF( k > 0 ) Owner(k) = 1.0_dp * ParEnv % MyPE
+         END DO
+       END DO
+       CALL ParallelSumNodalVector( Mesh, Owner, Perm, Op = 1 )
+       IF( .NOT. ASSOCIATED( Var % Perm ) ) DEALLOCATE( Perm )
+     END IF
+
      sumi = 0
      sumx = 0.0_dp
      sumxx = 0.0_dp
      sumabsx = 0.0_dp
-     Maximum = 0.0_dp
-     Minimum = 0.0_dp
+     ! There may be no nodes in this partition, that must not affect the others
+     Maximum = -HUGE( Maximum )
+     Minimum = HUGE( Minimum )
      AbsMaximum = 0.0_dp
-     AbsMinimum = 0.0_dp
+     AbsMinimum = HUGE( AbsMinimum )
 
      DO t=FirstElem,LastElem
        Element => Mesh % Elements(t)
 
-       IF( BcMode ) THEN
-         IF( ALL( MasterEntities /= Element % BoundaryInfo % Constraint ) ) CYCLE
-       ELSE
-         IF( ALL( MasterEntities /= Element % BodyId ) ) CYCLE
-       END IF
+       IF( .NOT. InComponent( Element ) ) CYCLE
 
        n = Element % TYPE % NumberOfNodes
        NodeIndexes => Element % NodeIndexes
@@ -433,11 +535,9 @@ MODULE LumpingUtils
            VisitedNode(j) = .TRUE.
          END IF
 
-         globalnode = NodeIndexes(i)
-
          ! Only compute the parallel reduction once
-         IF( ParEnv % PEs > 1 ) THEN
-           IF( Mesh % ParallelInfo % NeighbourList(globalnode) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+         IF( ALLOCATED( Owner ) ) THEN
+           IF( NINT( Owner(k) ) /= ParEnv % MyPE ) CYCLE
          END IF
 
          IF(NoDofs <= 1) THEN
@@ -484,8 +584,7 @@ MODULE LumpingUtils
       operx = sumx
 
     CASE ('sum abs')
-      sumx = ParallelReduction(sumabsx)
-      operx = sumabsx
+      operx = ParallelReduction(sumabsx)
 
     CASE ('min')
       minimum = ParallelReduction(minimum,1)
@@ -496,12 +595,15 @@ MODULE LumpingUtils
       operx = Maximum
 
     CASE ('min abs')
-      Absminimum = ParallelReduction(AbsMinimum,1)
-      operx = AbsMinimum
+      ! The value with its sign is from the partition having the smallest absolute value
+      x = ParallelReduction(ABS(AbsMinimum),1)
+      IF( ABS(AbsMinimum) > x ) AbsMinimum = -HUGE( AbsMinimum )
+      operx = ParallelReduction(AbsMinimum,2)
 
     CASE ('max abs')
-      Absmaximum = ParallelReduction(AbsMaximum,2)
-      operx = AbsMaximum
+      x = ParallelReduction(ABS(AbsMaximum),2)
+      IF( ABS(AbsMaximum) < x ) AbsMaximum = -HUGE( AbsMaximum )
+      operx = ParallelReduction(AbsMaximum,2)
 
     CASE ('range')
       minimum = ParallelReduction(minimum,1)
@@ -513,8 +615,7 @@ MODULE LumpingUtils
       operx = sumx / sumi
 
     CASE ('mean abs')
-      sumx = ParallelReduction(sumabsx)
-      operx = sumabsx / sumi
+      operx = ParallelReduction(sumabsx) / sumi
 
     CASE ('variance')
       sumx = ParallelReduction(sumx)
@@ -528,6 +629,23 @@ MODULE LumpingUtils
 
     CALL Info('ComponentNodalReduction','Reduction operator finished',Level=12)
 
+   CONTAINS
+
+     ! Is the element part of the component, and in parallel owned by this partition?
+     !---------------------------------------------------------------------------
+     FUNCTION InComponent( Element ) RESULT ( Inside )
+       TYPE(Element_t), POINTER :: Element
+       LOGICAL :: Inside
+
+       IF( BcMode ) THEN
+         Inside = ANY( MasterEntities == Element % BoundaryInfo % Constraint )
+       ELSE
+         Inside = ANY( MasterEntities == Element % BodyId )
+       END IF
+       IF( isParallel ) THEN
+         IF( Element % PartIndex /= ParEnv % MyPE ) Inside = .FALSE.
+       END IF
+     END FUNCTION InComponent
 !------------------------------------------------------------------------------
   END FUNCTION ComponentNodalReduction
 !------------------------------------------------------------------------------
