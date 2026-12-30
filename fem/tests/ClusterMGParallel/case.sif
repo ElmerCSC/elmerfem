@@ -1,0 +1,139 @@
+! Clustering multigrid in serial and in parallel. The heat equation is solved by the
+! multigrid itself, and the elasticity (two dofs in a node) with it as a preconditioner.
+! The third solver is for the "psgs" smoother.
+! The limits of the iterations are tight, so the convergence must be about the same for
+! any number of partitions. The coarsest level of the latter is solved with the default
+! settings, which must not inherit the multigrid preconditioner.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "angle"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian 2D"
+  Simulation Type = "Steady State"
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Heat Source = 1.0
+End
+
+Equation 1
+  Active Solvers(3) = 1 2 3
+End
+
+Material 1
+  Density = 1.0
+  Heat Conductivity = 1.0
+  Youngs Modulus = 1.0
+  Poisson Ratio = 0.0
+End
+
+Solver 1
+  Equation = "Heat Equation"
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = "Temperature"
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System Solver = String multigrid
+  Linear System Convergence Tolerance = 1.0e-9
+
+  MG Method = String cluster
+  MG Max Iterations = Integer 60
+  MG Smoother = String sgs
+  MG Levels = Integer 3
+  MG Pre Smoothing Iterations = 1
+  MG Post Smoothing Iterations = 1
+  MG Cluster Size = Integer 0
+  MG Cluster Alpha = Real 1.8
+  MG Strong Connection Limit = Real 0.01
+  MG Strong Connection Minimum = Integer 4
+
+  mglowest: Linear System Solver = String direct
+  mglowest: Linear System Direct Method = String mumps
+End
+
+Solver 2
+  Equation = "Stress Analysis"
+  Procedure = "StressSolve" "StressSolver"
+  Variable = -dofs 2 "Displacement"
+  Displace Mesh = Logical False
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Convergence Tolerance = 1.0e-9
+  Linear System Max Iterations = 15
+  Linear System Preconditioning = multigrid
+
+  MG Method = String cluster
+  MG Smoother = String bsgs
+  MG Levels = Integer 3
+  MG Pre Smoothing Iterations = 1
+  MG Post Smoothing Iterations = 1
+  MG Determining Component = Integer 1
+  MG Cluster Size = Integer 4
+  MG Cluster Alpha = Real 1.6
+  MG Strong Connection Limit = Real 0.01
+  MG Strong Connection Minimum = Integer 4
+End
+
+Solver 3
+  Equation = "Heat Equation 2"
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = "Temperature2"
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Max Iterations = 20
+  Linear System Preconditioning = multigrid
+  Linear System Convergence Tolerance = 1.0e-9
+
+  MG Method = String cluster
+  MG Smoother = String psgs
+  MG Levels = Integer 3
+  MG Pre Smoothing Iterations = 1
+  MG Post Smoothing Iterations = 1
+  MG Cluster Size = Integer 0
+  MG Cluster Alpha = Real 1.8
+  MG Strong Connection Limit = Real 0.01
+  MG Strong Connection Minimum = Integer 4
+
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  Temperature = 0.0
+  Temperature2 = Real 0.0
+  Displacement 1 = 0.0
+  Displacement 2 = 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries = 2
+  Displacement 1 = 1.0
+  Displacement 2 = 1.0
+End
+
+Solver 1 :: Reference Norm = Real 6.06985537E-01
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6
+Solver 2 :: Reference Norm = Real 6.79095650E-01
+Solver 2 :: Reference Norm Tolerance = Real 1.0e-6
+Solver 3 :: Reference Norm = Real 6.06985537E-01
+Solver 3 :: Reference Norm Tolerance = Real 1.0e-6

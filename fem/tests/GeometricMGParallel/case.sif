@@ -1,0 +1,64 @@
+! Geometric multigrid as the solver, in serial and in parallel. The convergence must
+! be about the same for any number of partitions, so the cycles are limited.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "angle"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian 2D"
+  Simulation Type = "Steady State"
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body Force 1
+  Heat Source = 1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Density = 1.0
+  Heat Conductivity = 1.0
+End
+
+Solver 1
+  Equation = "Heat Equation"
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = "Temperature"
+
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = Logical True
+
+  Linear System Solver = String multigrid
+  Linear System Convergence Tolerance = 1.0e-9
+
+  MG Method = String geometric
+  MG Equal Split = Logical True
+  MG Max Iterations = Integer 20
+  MG Smoother = String sgs
+  MG Levels = Integer 3
+  MG Pre Smoothing Iterations = 2
+  MG Post Smoothing Iterations = 2
+
+  MG Lowest Linear Solver = String direct
+  mglowest: Linear System Direct Method = String mumps
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  Temperature = 0.0
+End
+
+Solver 1 :: Reference Norm = Real 6.07987556E-01
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6

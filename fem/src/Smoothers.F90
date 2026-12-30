@@ -79,6 +79,7 @@ CONTAINS
       TYPE(Matrix_t), POINTER :: M
       INTEGER :: i, j, k, n, Rounds, InvLevel, me
       INTEGER, POINTER :: Iters(:)
+      INTEGER, ALLOCATABLE :: RowCF(:)
       REAL(KIND=dp), POINTER CONTIG :: Mx(:),Mb(:),Mr(:)
       REAL(KIND=dp) :: Omega, Bnorm, TOL
       REAL(KIND=dp), POINTER :: TmpArray(:,:)
@@ -278,14 +279,35 @@ CONTAINS
       CASE( 'jacobi' )
         CALL Jacobi( n, A, M, Mx, Mb, Mr, Rounds )
 
-      CASE( 'gs' )
-        CALL GS( n, A, M, Mx, Mb, Mr, Rounds )
+      CASE( 'gs','bgs','sgs','bsgs','wgs','wsgs','csgs','psgs' )
+        IF( IterMethod == 'psgs' ) THEN
+          ! The cluster of each row of M, while CF is given for the nodes of A.
+          ALLOCATE( RowCF(n) )
+          j = 0
+          DO i=1,A % NumberOfRows
+            IF( Parallel ) THEN
+              IF( A % ParallelInfo % NeighbourList(i) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+            END IF
+            j = j + 1
+            RowCF(j) = CF((i-1)/DOFs+1)
+          END DO
+        END IF
 
-      CASE( 'bgs' )
-        CALL BGS( n, A, M, Mx, Mb, Mr, DOFs, Rounds )
-
-      CASE( 'sgs' )
-        CALL SGS( n, A, M, Mx, Mb, Mr, Rounds)
+        IF( Parallel ) THEN
+          ! The sweeps use only the rows and columns owned by the partition. Let them
+          ! compute a correction for the true residual, so that the coupling with the
+          ! other partitions is not lost.
+          ALLOCATE( dx(n), Ri(n) )
+          DO i=1,Rounds
+            CALL MGmv( A, Mx, Mr )
+            Ri(1:n) = Mb(1:n) - Mr(1:n)
+            dx = 0.0_dp
+            CALL GaussSeidel( dx, Ri, Mr, 1 )
+            Mx(1:n) = Mx(1:n) + dx(1:n)
+          END DO
+        ELSE
+          CALL GaussSeidel( Mx, Mb, Mr, Rounds )
+        END IF
 
       CASE( 'isgs' )
         CALL InternalSGS( n, A, M, x, b, r, Rounds, SkipMask )
@@ -364,29 +386,14 @@ CONTAINS
         ! they never see what the interior gained and are never exchanged again.
         CALL ComplexJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
-      CASE( 'bsgs' )
-        CALL BSGS( n, A, M, Mx, Mb, Mr, DOFs, Rounds)
-
       CASE( 'wjacobi' )
         CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
       CASE( 'masked jacobi' )
         CALL SmoothedJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
 
-      CASE( 'wgs' )
-        CALL SmoothedGS( n, A, M, Mx, Mb, Mr, Omega, Rounds )
-
-      CASE( 'wsgs' )
-        CALL SmoothedSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds)
-
-      CASE( 'csgs' )
-        CALL ComplexSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds)
-
       CASE( 'cjacobi' )
         CALL ComplexJacobi( n, A, M, Mx, Mb, Mr, Omega, Rounds )
-
-      CASE( 'psgs' )
-        CALL PostSGS( n, A, M, Mx, Mb, Mr, CF, Rounds)
 
       CASE( 'masked sgs' )
         CALL SmoothedSGS( n, A, M, Mx, Mb, Mr, Omega, Rounds )
@@ -438,6 +445,28 @@ CONTAINS
 !------------------------------------------------------------------------------
 
     CONTAINS
+
+!------------------------------------------------------------------------------
+!> The variants of the Gauss-Seidel iteration for the local matrix M.
+!------------------------------------------------------------------------------
+      SUBROUTINE GaussSeidel( x, b, r, Rounds )
+!------------------------------------------------------------------------------
+        REAL(KIND=dp) CONTIG :: x(:), b(:), r(:)
+        INTEGER :: Rounds
+!------------------------------------------------------------------------------
+        SELECT CASE( IterMethod )
+        CASE( 'gs' );   CALL GS( n, A, M, x, b, r, Rounds )
+        CASE( 'bgs' );  CALL BGS( n, A, M, x, b, r, DOFs, Rounds )
+        CASE( 'sgs' );  CALL SGS( n, A, M, x, b, r, Rounds )
+        CASE( 'bsgs' ); CALL BSGS( n, A, M, x, b, r, DOFs, Rounds )
+        CASE( 'wgs' );  CALL SmoothedGS( n, A, M, x, b, r, Omega, Rounds )
+        CASE( 'wsgs' ); CALL SmoothedSGS( n, A, M, x, b, r, Omega, Rounds )
+        CASE( 'csgs' ); CALL ComplexSGS( n, A, M, x, b, r, Omega, Rounds )
+        CASE( 'psgs' ); CALL PostSGS( n, A, M, x, b, r, RowCF, Rounds )
+        END SELECT
+!------------------------------------------------------------------------------
+      END SUBROUTINE GaussSeidel
+!------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------
       FUNCTION MGnorm( n, x ) RESULT(s)
