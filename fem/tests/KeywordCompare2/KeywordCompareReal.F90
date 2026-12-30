@@ -37,7 +37,8 @@ SUBROUTINE KeywordCompare( Model,Solver,dt,TransientSimulation )
   LOGICAL :: Stat
   CHARACTER(LEN=20) :: KeywordName
   
-  SAVE Nodes
+  ! TNodes is SAVE since nvfortran -O2 fails to deallocate its private copies
+  SAVE Nodes, TNodes
 
 
   

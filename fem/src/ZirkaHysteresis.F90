@@ -109,6 +109,16 @@ public :: InitSplineLoop, printeval
 
 CONTAINS
 
+! Call simple_eval with an explicit object: nvfortran fails to pass it implicitly
+FUNCTION EvalRevCurve(rc, B) RESULT(H) ! {{{
+  CLASS(RevCurve_t), INTENT(IN), TARGET :: rc
+  REAL(KIND=dp), INTENT(IN) :: B
+  REAL(KIND=dp) :: H
+  PROCEDURE(SimpleEvalRevCurve), POINTER :: f
+  f => rc % simple_eval
+  H = f(rc, B)
+END FUNCTION ! }}}
+
 !-------------------------------------------------------------------------------
 !> Returns true if rc is ascending
 PURE FUNCTION ascending(rc) result(Asc) ! {{{
@@ -486,8 +496,8 @@ RECURSIVE FUNCTION SimpleEvalRevCurve(rc, B) result(H) ! {{{
     IF (rc % depth == -1) H = HMAsc
   endif depthtest
 #else
-  Hp = rc % parent % simple_eval(B)
-  Hap = rc % parent % parent % simple_eval(B)
+  Hp = EvalRevCurve(rc % parent, B)
+  Hap = EvalRevCurve(rc % parent % parent, B)
 #endif
   if (rc % depth > 0) then
     x = (rc % Bq - B )/rc % dBrev
@@ -548,7 +558,7 @@ FUNCTION RecurEvalCurve(rc, B) result (H) ! {{{
   rc_p => rc
   d = rc_p % depth
   rc_p => RecurseDepth(rc_p, B)
-  H = rc_p % simple_eval(B)
+  H = EvalRevCurve(rc_p, B)
 
 END FUNCTION ! }}}
 
@@ -672,8 +682,8 @@ SUBROUTINE AddStack(parent, master, B) ! {{{
   x % dBrev = x%Bq - x%Bp
   dBout = x % Bq - parent % parent % Bp
   call master % ABCparams % GetABC(abs(dBout), abs(x % dBrev), x%a, x%b, x%c)
-  Hpp = x % parent % parent % simple_eval(B)
-  Hp = x % parent % simple_eval(B)
+  Hpp = EvalRevCurve(x % parent % parent, B)
+  Hp = EvalRevCurve(x % parent, B)
   x % dHrev = Hpp - Hp;
   ! parent => x
   master % head  => x
@@ -751,15 +761,15 @@ SUBROUTINE rc_printeval(rc, B, rc0) ! {{{
   if (present(rc0)) rc0_p => rc0
   k = rc_p % depth
   do while (.not. associated(rc_p, rc_p % parent % parent))
-    if(present(rc0)) X0 = rc0_p % simple_eval(B)
-    X = rc_p % simple_eval(B)
+    if(present(rc0)) X0 = EvalRevCurve(rc0_p, B)
+    X = EvalRevCurve(rc_p, B)
     if (present(rc0)) print *, X, X0, X-X0
     if (.not. present(rc0)) print *, X, rc_p % depth ! , c_loc(rc_p), c_loc(rc_p % parent)
     rc_p => rc_p % parent
     if(present(rc0)) rc0_p => rc0_p % parent
   end do
-  X = rc_p % simple_eval(B)
-  if(present(rc0)) X0 = rc0_p % simple_eval(B)
+  X = EvalRevCurve(rc_p, B)
+  if(present(rc0)) X0 = EvalRevCurve(rc0_p, B)
   if (present(rc0)) print *, X, X0, X-X0
   if (.not. present(rc0)) print *, X, rc_p % depth ! , c_loc(rc_p), c_loc(rc_p % parent)
 END SUBROUTINE rc_printeval ! }}}

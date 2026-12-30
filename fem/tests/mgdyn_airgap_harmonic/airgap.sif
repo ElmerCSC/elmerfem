@@ -39,7 +39,7 @@ Solver 1
   Linear System Residual Output = 10
   Linear System Max Iterations = 5000
   Linear System Iterative Method = BiCGStabl
-  Linear System Convergence Tolerance = 1.0e-6
+  Linear System Convergence Tolerance = 1.0e-8
 
   Steady State Convergence Tolerance = 1e-09
 End
@@ -59,7 +59,7 @@ Solver 2
   Linear System Residual Output = 0
   Linear System Max Iterations = 5000
   Linear System Iterative Method = CG
-  Linear System Convergence Tolerance = 1.0e-6
+  Linear System Convergence Tolerance = 1.0e-8
 End
 
 
@@ -146,7 +146,7 @@ Boundary Condition 4
   Air Gap Relative Permeability = Real 0.1
 End
 
-Solver 1 :: Reference Norm = Real 2.424230E-03
+Solver 1 :: Reference Norm = Real 2.42424129E-03
 RUN
 
 

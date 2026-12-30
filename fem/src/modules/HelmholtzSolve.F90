@@ -109,7 +109,6 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
   LOGICAL :: FlowInterface, StructureInterface, stat
   LOGICAL :: AnyFlowInterface, AnyStructureInterface, GotFrequency
   REAL(KIND=dp), POINTER :: Flow(:), Disp(:), DispIm(:)
-  COMPLEX(KIND=dp), POINTER :: DispEigen(:)
   INTEGER, POINTER ::  FlowPerm(:), DispPerm(:), PresPerm(:)
   INTEGER :: dim, FlowDofs, DispDofs, NoEigen, DispMode
   TYPE(Element_t),POINTER :: Parent
@@ -209,7 +208,6 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
       IF( NoEigen > SIZE(DispSol % EigenValues)) THEN
         CALL Fatal('HelmholtzSolver','Requested eigenmode does not exist')
       END IF
-      DispEigen => DispSol % EigenVectors(NoEigen,:)
       IF( GetLogical( SolverParams,'Displacement Variable Frequency',Found) ) THEN
         AngularFrequency = SQRT( DispSol % EigenValues(NoEigen))
         GotFrequency = .TRUE.
@@ -428,7 +426,8 @@ SUBROUTINE HelmholtzSolver( Model,Solver,dt,TransientSimulation )
              k = DispPerm( Element % NodeIndexes(j) )
              DO l=1,dim
                IF( DispMode == 1 ) THEN
-                 cu = DispEigen( (k-1)*DispDofs + l )
+                 ! Not via a pointer to the row since nvfortran -O2 miscompiles that
+                 cu = DispSol % EigenVectors( NoEigen, (k-1)*DispDofs + l )
                ELSE IF( DispMode == 2 ) THEN
                  cu = CMPLX( Disp( (k-1)*DispDofs + 2*l-1 ), Disp( (k-1)*DispDofs + 2*l ),KIND=dp )
                ELSE IF( DispMode == 3 ) THEN
