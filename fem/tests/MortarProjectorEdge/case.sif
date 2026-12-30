@@ -1,0 +1,50 @@
+! Strong projector for edge elements when 60 master edges cross a slave edge.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "mesh"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Body 1
+  Target Bodies(2) = 1 2
+  Equation = 1
+End
+
+Solver 1
+  Equation = "Check"
+  Procedure = "MortarProjectorCheck" "MortarProjectorCheck"
+  Variable = Check
+  Element = "n:1 e:1"
+  Hcurl Basis = Logical True
+End
+
+! One slave element
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Check Target = Integer 2
+  Check Sum = Real 4.0
+  Slave Function = Real 0
+  Master Function = Real 0
+  Level Projector = Logical True
+  Plane Projector = Logical True
+  Projector Skip Nodes = Logical True
+  Edge Vector(3) = Real 1.0 2.0 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+End
+
+Solver 1 :: Reference Norm = 1.0
+Solver 1 :: Reference Norm Tolerance = 1.0e-9

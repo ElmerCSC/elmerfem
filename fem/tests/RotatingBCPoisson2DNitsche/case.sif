@@ -181,9 +181,9 @@ Boundary Condition 3
 
   Nitsche Projector = Logical True
   Nitsche Penalty = Real 1.0e-2
-  Nitsche Condutivity = Real 1.0
+  Nitsche Conductivity = Real 1.0
 End
 
 
-Solver 2 :: Reference Norm = 7.3647595929244272
+Solver 2 :: Reference Norm = 7.3500730900000000
 

@@ -407,9 +407,6 @@ CONTAINS
             PMesh % Elements(jj) % NodeIndexes(1:m) = &
                 Element % NodeIndexes(SplitMap(1:m))
             PMesh % Elements(jj) % TYPE => GetElementType(101*m)
-            IF( ThisActive ) THEN
-              PMesh % Elements(jj) % BoundaryInfo => Element % BoundaryInfo
-            END IF
           END DO
           PMesh % MaxElementNodes = MAX( PMesh % MaxElementNodes, 4 )
 
@@ -434,9 +431,6 @@ CONTAINS
             PMesh % Elements(jj) % NodeIndexes(1:m) = &
                 Element % NodeIndexes(SplitMap(1:m))
             PMesh % Elements(jj) % TYPE => GetElementType(101*m)
-            IF( ThisActive ) THEN
-              PMesh % Elements(jj) % BoundaryInfo => Element % BoundaryInfo
-            END IF
           END DO
           PMesh % MaxElementNodes = MAX( PMesh % MaxElementNodes, 4 )
 
@@ -461,20 +455,27 @@ CONTAINS
             PMesh % Elements(jj) % NodeIndexes(1:m) = &
                 Element % NodeIndexes(SplitMap(1:m))
             PMesh % Elements(jj) % TYPE => GetElementType(101*m)
-            IF( ThisActive ) THEN
-              PMesh % Elements(jj) % BoundaryInfo => Element % BoundaryInfo
-            END IF
           END DO
           PMesh % MaxElementNodes = MAX( PMesh % MaxElementNodes, 3 )
         END IF
         n = Element % TYPE % NumberOfNodes
         PPerm( Element % NodeIndexes(1:n) ) = 1
 
+        ! The pieces inherit the properties of the initial element
+        DO jj=ind-nSplit+1,ind
+          PMesh % Elements(jj) % BodyId = Element % BodyId
+          PMesh % Elements(jj) % PartIndex = Element % PartIndex
+          PMesh % Elements(jj) % ElementIndex = Element % ElementIndex
+          CALL CopyBoundaryInfo( PMesh % Elements(jj), Element )
+          IF( TagNormalFlip ) PMesh % PeriodicFlip(jj) = Turn
+        END DO
+
       ELSE
         n = Element % TYPE % NumberOfNodes
         PMesh % MaxElementNodes = MAX( PMesh % MaxElementNodes, n )
         PMesh % Elements(ind) = Element
         PMesh % Elements(ind) % DGIndexes => Null()
+        CALL CopyBoundaryInfo( PMesh % Elements(ind), Element )
 
         IF( TagNormalFlip ) THEN
           PMesh % PeriodicFlip(ind) = Turn
@@ -720,13 +721,98 @@ CONTAINS
 
     Success = .TRUE.
 
+  CONTAINS
+
+    ! The parents are redefined for the elements of the interface mesh. Hence they need
+    ! their own copy, not to alter the boundary elements of the initial mesh.
+    !---------------------------------------------------------------------------
+    SUBROUTINE CopyBoundaryInfo( ToElement, FromElement )
+      TYPE(Element_t) :: ToElement, FromElement
+
+      ALLOCATE( ToElement % BoundaryInfo )
+      ToElement % BoundaryInfo % Constraint = FromElement % BoundaryInfo % Constraint
+      ToElement % BoundaryInfo % OutBody = FromElement % BoundaryInfo % OutBody
+      ToElement % BoundaryInfo % Left => FromElement % BoundaryInfo % Left
+      ToElement % BoundaryInfo % Right => FromElement % BoundaryInfo % Right
+    END SUBROUTINE CopyBoundaryInfo
+
   END SUBROUTINE CreateInterfaceMeshes
 !---------------------------------------------------------------------------
 
+
+!---------------------------------------------------------------------------
+!> Release a mesh created by CreateInterfaceMeshes.
+!---------------------------------------------------------------------------
+  SUBROUTINE ReleaseInterfaceMesh( BMesh )
+!---------------------------------------------------------------------------
+    TYPE(Mesh_t), POINTER :: BMesh
+    INTEGER :: i
+
+    BMesh % Parent => NULL()
+    BMesh % Projector => NULL()
+    IF( ASSOCIATED( BMesh % Elements ) ) THEN
+      DO i=1,SIZE( BMesh % Elements )
+        IF( ASSOCIATED( BMesh % Elements(i) % BoundaryInfo ) ) &
+            DEALLOCATE( BMesh % Elements(i) % BoundaryInfo )
+      END DO
+    END IF
+    CALL ReleaseMesh(BMesh)
+    DEALLOCATE(BMesh)
+
+  END SUBROUTINE ReleaseInterfaceMesh
+!---------------------------------------------------------------------------
+
+
+!---------------------------------------------------------------------------
+!> Mark the dofs of the interface mesh that belong to this partition.
+!> The numbering is that of the initial mesh. For p-elements also the edge and
+!> face dofs are marked, otherwise just the nodes.
+!---------------------------------------------------------------------------
+  SUBROUTINE MarkInterfaceDofs( Mesh, BMesh, pElemProj, Perm )
+!---------------------------------------------------------------------------
+    TYPE(Mesh_t) :: Mesh, BMesh
+    LOGICAL :: pElemProj
+    INTEGER, ALLOCATABLE :: Perm(:)
+
+    TYPE(Element_t), POINTER :: Element, TrueElement
+    INTEGER :: i,n,Indexes(256)
+
+    IF (pElemProj) THEN
+      ALLOCATE( Perm(SIZE(Mesh % Nodes % x)) )
+    ELSE
+      ALLOCATE( Perm(Mesh % NumberOfNodes + Mesh % MaxEdgeDOFs * Mesh % NumberOfEdges + &
+          Mesh % MaxFaceDOFs * Mesh % NumberOfFaces) )
+    END IF
+    Perm = 0
+
+    DO i=1,BMesh % NumberOfBulkElements
+      Element => BMesh % Elements(i)
+      ! in parallel only consider nodes that truly are part of this partition
+      IF( ParEnv % PEs > 1 ) THEN
+        IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
+      END IF
+
+      IF (pElemProj) THEN
+        IF (ASSOCIATED(Mesh % Faces)) THEN
+          TrueElement => Mesh % Faces(Element % ElementIndex)
+        ELSE
+          TrueElement => Mesh % Edges(Element % ElementIndex)
+        END IF
+        n = mGetElementDOFs(Indexes, TrueElement, notDG = .TRUE.)
+        Perm(Indexes(1:n)) = 1
+      ELSE
+        Perm(BMesh % InvPerm(Element % NodeIndexes)) = 1
+      END IF
+    END DO
+
+  END SUBROUTINE MarkInterfaceDofs
+!---------------------------------------------------------------------------
+
 !------------------------------------------------------------------------------
-!> Given two interface meshes check the angle between them using the normal
-!> vectors of the first element. Also check that all other elements are
-!> aligned with the first one. Only then is it possible to determine the angle.
+!> Given two interface meshes find a rotation around one of the coordinate axes
+!> that makes the second one parallel to the first one. Both meshes must be planar.
+!> The direction of the normals is not known. Hence there are two candidates, 180
+!> degrees apart. The one that takes the second mesh closer to the first is chosen.
 !------------------------------------------------------------------------------
   SUBROUTINE CheckInterfaceMeshAngle(BMesh1, BMesh2, Angles, GotAngles)
 !------------------------------------------------------------------------------
@@ -738,19 +824,19 @@ CONTAINS
     TYPE(Element_t), POINTER :: Element
     TYPE(Nodes_t) :: ElementNodes
     INTEGER, POINTER :: NodeIndexes(:)
-    INTEGER :: i,k,n
-    REAL(KIND=dp) :: Normal(3), Normal1(3), Normal2(3), Dot1Min, Dot2Min, Alpha
+    INTEGER :: i,i1,i2,k,n,sgn
+    REAL(KIND=dp) :: Normal(3), Normals(3,2), Center(3,2), Alpha, Dist, MinDist, r(2)
+    REAL(KIND=dp), PARAMETER :: Eps = 1.0d-6
     LOGICAL :: ConstantNormals
     CHARACTER(*), PARAMETER :: Caller = 'CheckInterfaceMeshAngle'
 
-    ! Currently check of the normal direction is not enforced since at this stage
-    ! CurrentModel % Nodes may not exist!
-    ! This means that there may be a 180 error in the directions.
-    ! Therefore an angle smaller than 180 is always chosen.
-    !-----------------------------------------------------------------------------
+    GotAngles = .FALSE.
+    Angles = 0.0_dp
+
     N = MAX( BMesh1 % MaxElementNodes, BMesh2 % MaxElementNodes )
     ALLOCATE(ElementNodes % x(n), ElementNodes % y(n), ElementNodes % z(n) )
 
+    ConstantNormals = .TRUE.
     DO k=1,2
       IF( k == 1 ) THEN
         PMesh => BMesh1
@@ -758,9 +844,12 @@ CONTAINS
         PMesh => BMesh2
       END IF
 
-      ! we use the Dot2Min and Normal2 temporarily also for first mesh, with k=1
-      !-------------------------------------------------------------------------
-      DO i=1, PMesh % NumberOfBoundaryElements
+      n = PMesh % NumberOfNodes
+      Center(1,k) = 0.5_dp * ( MINVAL( PMesh % Nodes % x(1:n) ) + MAXVAL( PMesh % Nodes % x(1:n) ) )
+      Center(2,k) = 0.5_dp * ( MINVAL( PMesh % Nodes % y(1:n) ) + MAXVAL( PMesh % Nodes % y(1:n) ) )
+      Center(3,k) = 0.5_dp * ( MINVAL( PMesh % Nodes % z(1:n) ) + MAXVAL( PMesh % Nodes % z(1:n) ) )
+
+      DO i=1, PMesh % NumberOfBulkElements
         Element => PMesh % Elements(i)
 
         n = Element % TYPE % NumberOfNodes
@@ -772,62 +861,57 @@ CONTAINS
 
         Normal = NormalVector( Element, ElementNodes, Check = .FALSE. )
 
-        ! we use the Dot2Min and Normal2 temporarily also for first mesh, with k=1
-        !-------------------------------------------------------------------------
-        IF( i == 1 ) THEN
-          Normal2 = Normal
-          Dot2Min = 1.0_dp
-        ELSE
-          Dot2min = MIN( Dot2Min, SUM( Normal * Normal2 ) )
+        IF( i == 1 ) Normals(:,k) = Normal
+        IF( 1.0_dp - ABS( SUM( Normal * Normals(:,k) ) ) > Eps ) ConstantNormals = .FALSE.
+      END DO
+    END DO
+    DEALLOCATE(ElementNodes % x, ElementNodes % y, ElementNodes % z )
+
+    IF( .NOT. ConstantNormals ) THEN
+      CALL Warn(Caller,'Normals are not constant, cannot suggest rotation angle!')
+      RETURN
+    END IF
+
+    WRITE(Message,'(A,3ES12.3)') 'Normal of this boundary: ',Normals(:,1)
+    CALL Info(Caller,Message,Level=8)
+    WRITE(Message,'(A,3ES12.3)') 'Normal of target boundary: ',Normals(:,2)
+    CALL Info(Caller,Message,Level=8)
+
+    IF( 1.0_dp - ABS( SUM( Normals(:,1) * Normals(:,2) ) ) < Eps ) THEN
+      CALL Info(Caller,'The boundaries are already parallel',Level=8)
+      RETURN
+    END IF
+
+    ! The rotations are defined as in the calling routine: axis 1 rotates the (y,z), axis 2
+    ! the (x,z), and axis 3 the (x,y) coordinates, each one in the same manner.
+    MinDist = HUGE( MinDist )
+    DO i=1,3
+      i1 = MERGE(2,1,i==1)
+      i2 = MERGE(2,3,i==3)
+      DO sgn=-1,1,2
+        IF( ABS( Normals(i,1) - sgn * Normals(i,2) ) > Eps ) CYCLE
+
+        Alpha = ATAN2( Normals(i2,1), Normals(i1,1) ) - &
+            ATAN2( sgn * Normals(i2,2), sgn * Normals(i1,2) )
+        r(1) = COS(Alpha) * Center(i1,2) - SIN(Alpha) * Center(i2,2)
+        r(2) = SIN(Alpha) * Center(i1,2) + COS(Alpha) * Center(i2,2)
+        Dist = SQRT( (r(1)-Center(i1,1))**2 + (r(2)-Center(i2,1))**2 )
+
+        IF( Dist < MinDist ) THEN
+          MinDist = Dist
+          GotAngles = .TRUE.
+          Angles = 0.0_dp
+          Angles(i) = MODULO( Alpha * 180.0_dp / PI + 180.0_dp, 360.0_dp ) - 180.0_dp
         END IF
       END DO
-
-      IF( k == 1 ) THEN
-        Normal1 = Normal2
-        Dot1Min = Dot2Min
-      END IF
     END DO
 
-    ConstantNormals = ( 1 - Dot1Min < 1.0d-6 ) .AND. ( 1 - Dot2Min < 1.0d-6 )
-    IF( ConstantNormals ) THEN
-      WRITE(Message,'(A,3ES12.3)') 'Master normal: ',Normal1
-      CALL Info(Caller,Message,Level=8)
-
-      WRITE(Message,'(A,3ES12.3)') 'Initial Target normal: ',Normal2
-      CALL Info(Caller,Message,Level=8)
-
-      ! The full angle between the two normals
-      Alpha = ACOS( SUM( Normal1 * Normal2 ) ) * 180.0_dp / PI
-      WRITE(Message,'(A,ES12.3)') &
-          'Suggested angle between two normals in degs (+/- 180): ',Alpha
+    IF( GotAngles ) THEN
+      WRITE(Message,'(A,3ES12.3)') 'Suggested rotation angles in degs: ',Angles
       CALL Info(Caller,Message,Level=8)
     ELSE
-      CALL Warn(Caller,'Could not suggest rotation angle')
+      CALL Warn(Caller,'Could not define rotation axis, improve algorithm!')
     END IF
-
-
-    GotAngles = .FALSE.
-    Angles = 0.0_dp
-    IF( .NOT. ConstantNormals ) THEN
-      CALL Warn(Caller,'Normals are not constant, cannot test for rotation!')
-    ELSE IF( Alpha > EPSILON( Alpha ) ) THEN
-      ! Rotation should be performed
-      DO i=1,3
-        IF( ABS ( Normal1(i) - Normal2(i) ) < EPSILON( Alpha ) ) THEN
-          GotAngles = .TRUE.
-          WRITE(Message,'(A,I0,A,ES12.3)') &
-              'Rotation around axis ',i,' in degs ',Alpha
-          CALL Info(Caller,Message,Level=8)
-          Angles(i) = Alpha
-          EXIT
-        END IF
-      END DO
-      IF(.NOT. GotAngles ) THEN
-        CALL Warn(Caller,'could not define rotation axis, improve algorithm!')
-      END IF
-    END IF
-
-    DEALLOCATE(ElementNodes % x, ElementNodes % y, ElementNodes % z )
 
   END SUBROUTINE CheckInterfaceMeshAngle
 !------------------------------------------------------------------------------
@@ -1178,7 +1262,8 @@ CONTAINS
     INTEGER :: NodePerm(:), InvPerm(:), InvPermM(:)
     !----------------------------------------------------------------------------------------
 
-    TYPE(Element_t), POINTER :: ElementP, ElementLin
+    TYPE(Element_t), TARGET :: ElementLin
+    TYPE(Element_t), POINTER :: ElementP
     TYPE(GaussIntegrationPoints_t) :: IPT
     REAL(KIND=dp) :: area, xt, yt, zt = 0.0_dp, u, v, w, um, vm, wm, &
         detJ, val, val_dual, weight, Lvals(30), LVals2(30)
@@ -1186,17 +1271,18 @@ CONTAINS
     INTEGER :: i,j,k,jj,n,ne,nM,neM,nd,ndM,ElemCode,LinCode,ElemCodeM,LinCodeM,nip,nrow,AllocStat
     INTEGER, POINTER :: Indexes(:),IndexesM(:)
     INTEGER, TARGET :: pIndexes(128),pIndexesM(128),Linds(30)
-    LOGICAL :: Stat, InitPhase, AllocationsDone = .FALSE.
+    LOGICAL :: Stat, InitPhase
 
     SAVE :: BasisT, Basis, BasisM, CoeffBasis, MASS
 
-    IF(.NOT. AllocationsDone ) THEN
-      n = CurrentModel % Mesh % MaxElementNodes
+    n = MAX( CurrentModel % Mesh % MaxElementNodes, CurrentModel % Mesh % MaxElementDOFs )
+    IF( ALLOCATED( Basis ) ) THEN
+      IF( SIZE( Basis ) < n ) DEALLOCATE( BasisT, Basis, BasisM, CoeffBasis, MASS )
+    END IF
+    IF(.NOT. ALLOCATED( Basis ) ) THEN
       ALLOCATE( BasisT(3),Basis(n), BasisM(n), CoeffBasis(n), MASS(n,n), STAT=AllocStat )
       IF( AllocStat /= 0 ) CALL Fatal('TemporalTriangleMortarAssembly','Allocation error!')
-      AllocationsDone = .TRUE.
     END IF
-
 
     n = Element % TYPE % NumberOfNodes
     ne = Element % TYPE % ElementCode / 100
@@ -1216,7 +1302,7 @@ CONTAINS
     LinCodeM = 101 * neM
     IF( pElemBasis ) THEN
       ndM = mGetElementDOFs(pIndexesM,ElementM,notDG=.TRUE.)
-      Indexes => pIndexesM
+      IndexesM => pIndexesM
     ELSE
       ndM = nM
       IndexesM => ElementM % NodeIndexes
@@ -1244,9 +1330,6 @@ CONTAINS
           IPT % v(nip),IPT % w(nip),detJ,BasisT)
       IF(.NOT. Stat ) EXIT
 
-      ! If the triangle is too small there is nothing much to integrate...
-      IF( DetJ < 1.0d-12 ) RETURN
-
       ! We will actually only use the global coordinates and the integration weight
       ! from the temporal mesh.
 
@@ -1266,11 +1349,6 @@ CONTAINS
         CALL GlobalToLocal( u, v, w, xt, yt, zt, ElementP, Nodes )
       ELSE
         CALL GlobalToLocal( u, v, w, xt, yt, zt, Element, Nodes )
-      END IF
-
-      ! Take into account that the reference elements are different:
-      IF( ne == 3 .AND. pElemBasis ) THEN
-        CALL ConvertToPReference(303, u, v, w)
       END IF
 
       stat = ElementInfo( Element, Nodes, u, v, w, detJ, Basis )
@@ -1304,10 +1382,6 @@ CONTAINS
         CALL GlobalToLocal( um, vm, wm, xt, yt, zt, ElementP, NodesM )
       ELSE
         CALL GlobalToLocal( um, vm, wm, xt, yt, zt, ElementM, NodesM )
-      END IF
-
-      IF ( neM == 3 .AND. pElemBasis ) THEN
-        CALL ConvertToPReference(303, um, vm, wm)
       END IF
 
       stat = ElementInfo( ElementM, NodesM, um, vm, wm, detJ, BasisM )
@@ -1405,16 +1479,17 @@ CONTAINS
     INTEGER, POINTER :: Indexes(:), IndexesM(:)
     REAL(KIND=dp) :: val, val_dual, u, v, w, um, vm, wm, xt, yt, zt, wtemp,DetJ, LVals(20)
     REAL(KIND=dp), ALLOCATABLE :: BasisT(:),Basis(:), BasisM(:), MASS(:,:), CoeffBasis(:)
-    LOGICAL :: AllocationsDone = .FALSE.
     TYPE(Matrix_t), POINTER :: DualProjector
     LOGICAL :: InitPhase,Stat
 
     SAVE :: BasisT, Basis, BasisM, MASS, CoeffBasis
 
-    IF(.NOT. AllocationsDone ) THEN
-      n = 2 * CurrentModel % Mesh % MaxElementNodes
+    n = MAX( 2 * CurrentModel % Mesh % MaxElementNodes, CurrentModel % Mesh % MaxElementDOFs )
+    IF( ALLOCATED( Basis ) ) THEN
+      IF( SIZE( Basis ) < n ) DEALLOCATE( BasisT, Basis, BasisM, MASS, CoeffBasis )
+    END IF
+    IF(.NOT. ALLOCATED( Basis ) ) THEN
       ALLOCATE(BasisT(n),Basis(n),BasisM(n),MASS(n,n),CoeffBasis(n))
-      AllocationsDone = .TRUE.
     END IF
 
     n = Element % TYPE % NumberOfNodes
@@ -1602,75 +1677,36 @@ CONTAINS
     TYPE(ValueList_t), POINTER :: BC
     !----------------------------------------------------------------------------------------
     TYPE(GaussIntegrationPoints_t) :: IPT
-    INTEGER :: i,j,ii,jj,n,nd,nM,ndM,nip
-    INTEGER, POINTER :: Indexes(:), IndexesM(:)
+    INTEGER :: i,j,k,n,nM,nip
     REAL(KIND=dp) :: u, v, w, um, vm, wm, xt, yt, zt, weight,DetJ
     REAL(KIND=dp), ALLOCATABLE :: BasisT(:),Basis(:), BasisM(:),pBasis(:),pBasisM(:),dBasisdx(:,:), dBasisdxM(:,:)
-    LOGICAL :: AllocationsDone = .FALSE., Found
-    LOGICAL :: Stat
+    LOGICAL :: Found, Stat
 
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Element_t), POINTER :: TrueElement, TrueElementM, Parent, ParentM
     TYPE(Nodes_t), SAVE :: TrueNodes, TrueNodesM, ParentNodes, ParentNodesM
-    INTEGER :: np, npM, Lcols(20)
-    REAL(KIND=dp) :: Nrm(3), NrmM(3), Esize, EsizeM, Gamma, Cond, LVals(20)
-    INTEGER, ALLOCATABLE, TARGET :: Ind(:), IndM(:), pIndexes(:), pIndexesM(:)
-    INTEGER, SAVE :: sgns(4), previ=-1
+    INTEGER :: np, npM, nd, ndM
+    REAL(KIND=dp) :: Nrm(3), NrmM(3), Penalty, Gamma, Cond, Scale
+    INTEGER, ALLOCATABLE :: Ind(:), IndM(:), LCols(:)
+    REAL(KIND=dp), ALLOCATABLE :: Jump(:), Flux(:), LVals(:)
 
-
-    SAVE :: BasisT, Basis, BasisM, pBasis, pBasisM, dBasisdx, dBasisdxM, Ind, IndM, pIndexes, pIndexesM
+    SAVE :: BasisT, Basis, BasisM, pBasis, pBasisM, dBasisdx, dBasisdxM, Ind, IndM, &
+        LCols, LVals, Jump, Flux
 
     Mesh => CurrentModel % Mesh
 
-    ! Testing to test different sign conventions.
-    i = NINT( ListGetCReal( CurrentModel % Simulation,'signs', Found ) )
-    sgns = 1
-    IF( Found .AND. i /= previ ) THEN
-      previ = i
-      IF(i>=8) THEN
-        sgns(1) = -1
-        i=i-8
-      END IF
-      IF(i>=4) THEN
-        sgns(2) = -1
-        i=i-4
-      END IF
-      IF(i>=2) THEN
-        sgns(3) = -1
-        i=i-2
-      END IF
-      IF(i>=1) THEN
-        sgns(4) = -1
-        i=i-1
-      END IF
-      PRINT *,'signs:',previ,sgns
+    n = MAX( Mesh % MaxElementDofs, Mesh % MaxElementNodes )
+    IF( ALLOCATED( Basis ) ) THEN
+      IF( SIZE( Basis ) < n ) DEALLOCATE( BasisT, Basis, BasisM, pBasis, pBasisM, dBasisdx, &
+          dBasisdxM, Ind, IndM, LCols, LVals, Jump, Flux )
     END IF
-
-
-    IF(.NOT. AllocationsDone ) THEN
-      n = CurrentModel % Mesh % MaxElementDofs
+    IF(.NOT. ALLOCATED( Basis ) ) THEN
       ALLOCATE(BasisT(n),Basis(n),BasisM(n),pBasis(n),pBasisM(n),dBasisdx(n,3), dBasisdxM(n,3), &
-          Indexes(n), IndexesM(n), Ind(n), IndM(n))
-      AllocationsDone = .TRUE.
+          Ind(n), IndM(n), LCols(2*n), LVals(2*n), Jump(2*n), Flux(2*n) )
     END IF
 
     n = Element % TYPE % NumberOfNodes
-    IF( pElemBasis ) THEN
-      nd = mGetElementDOFs(pIndexes,Element,NotDG=.TRUE.)
-      Indexes => pIndexes
-    ELSE
-      nd = n
-      Indexes => Element % NodeIndexes
-    END IF
-
     nM = ElementM % TYPE % NumberOfNodes
-    IF( pElemBasis ) THEN
-      ndM = mGetElementDOFs(pIndexesM,ElementM,NotDG=.TRUE.)
-      IndexesM => pIndexesM
-    ELSE
-      ndM = nM
-      IndexesM => ElementM % NodeIndexes
-    END IF
 
     IF( NoGaussPoints == 0 ) THEN
       IPT = GaussPoints( ElementT, ElementT % TYPE % GaussPoints2 )
@@ -1683,18 +1719,17 @@ CONTAINS
     Basis = 0.0_dp
     BasisM = 0.0_dp
 
-    TrueElement => Mesh % Elements(Element % ElementIndex)
-    TrueElementM => Mesh % Elements(ElementM % ElementIndex)
+    ! If the mesh has edges the elements of the interface mesh refer to them
+    IF( ASSOCIATED( Mesh % Edges ) ) THEN
+      TrueElement => Mesh % Edges(Element % ElementIndex)
+      TrueElementM => Mesh % Edges(ElementM % ElementIndex)
+    ELSE
+      TrueElement => Mesh % Elements(Element % ElementIndex)
+      TrueElementM => Mesh % Elements(ElementM % ElementIndex)
+    END IF
 
     CALL CopyElementNodesFromMesh(TrueNodes, Mesh, n, TrueElement % NodeIndexes)
     CALL CopyElementNodesFromMesh(TrueNodesM, Mesh, nM, TrueElementM % NodeIndexes)
-
-    ! We assume that the normal vector on the element segment is constant.
-    Nrm = NormalVector( TrueElement, TrueNodes, Check = .TRUE. )
-    NrmM = NormalVector( TrueElementM, TrueNodesM, Check = .TRUE. )
-
-    Esize = ElementDiameter(TrueElement, TrueNodes)
-    EsizeM = ElementDiameter(TrueElementM, TrueNodesM)
 
     Parent => Element % BoundaryInfo % Left
     IF(.NOT. ASSOCIATED(Parent)) THEN
@@ -1710,12 +1745,33 @@ CONTAINS
     CALL CopyElementNodesFromMesh(ParentNodes, Mesh, np, Parent % NodeIndexes)
     CALL CopyElementNodesFromMesh(ParentNodesM, Mesh, npM, ParentM % NodeIndexes)
 
+    ! We assume that the normal vector on the element segment is constant.
+    Nrm = NormalVector( TrueElement, TrueNodes, Check = .TRUE., Parent = Parent )
+    NrmM = NormalVector( TrueElementM, TrueNodesM, Check = .TRUE., Parent = ParentM )
+
+    Penalty = 0.5_dp / ElementDiameter(TrueElement, TrueNodes) + &
+        0.5_dp / ElementDiameter(TrueElementM, TrueNodesM)
+
+    ! The normal derivative depends on all dofs of the parent element
+    CALL GetParentDofs( Parent, nd, Ind )
+    CALL GetParentDofs( ParentM, ndM, IndM )
+    LCols(1:nd) = Ind(1:nd)
+    LCols(nd+1:nd+ndM) = IndM(1:ndM)
+
     Gamma = ListGetCReal(BC,'Nitsche Penalty',Found)
     IF(.NOT. Found) Gamma = 1.0d-3
     Cond = ListGetCReal(BC,'Nitsche Conductivity',Found)
     IF(.NOT. Found) Cond = 1.0_dp
 
+    Penalty = Penalty / Gamma
 
+    ! The master side may have different scaling or sign (antiperiodic)
+    Scale = sgn0 * NodeScale
+
+
+    ! Symmetric Nitsche method. The jump of the solution is [u]=u_s-u_m, and the average flux
+    ! {q}=(du_s/dn_s-du_m/dn_m)/2, where each side has its own outward normal:
+    !   -<{q(u)},[v]> - <{q(v)},[u]> + <[u],[v]>/(h*Gamma)
     DO nip=1, IPT % n
       stat = ElementInfo( ElementT,NodesT,IPT % u(nip),&
           IPT % v(nip),IPT % w(nip),detJ,BasisT)
@@ -1743,15 +1799,6 @@ CONTAINS
       CALL FindParentUVW( TrueElement, n, Parent, np, U, V, W, Basis )
       stat = ElementInfo( Parent, ParentNodes, U, V, W, detJ, pBasis, dBasisdx )
 
-      ! Mapping from boundary local index to parent local index
-      DO i=1,n
-        DO ii=1,np
-          IF ( TrueElement % NodeIndexes(i) == Parent % NodeIndexes(ii) ) THEN
-            Ind(i) = ii; EXIT
-          END IF
-        END DO
-      END DO
-
       ! Master element, same steps
       CALL GlobalToLocal( um, vm, wm, xt, yt, zt, ElementM, NodesM )
       !stat = ElementInfo( ElementM, NodesM, um, vm, wm, detJ, BasisM )
@@ -1761,73 +1808,37 @@ CONTAINS
       stat = ElementInfo( ParentM, ParentNodesM, &
           Um, Vm, Wm, detJ, pBasisM, dBasisdxM )
 
-      DO i=1,nM
-        DO ii=1,npM
-          IF ( TrueElementM % NodeIndexes(i) == ParentM % NodeIndexes(ii) ) THEN
-            IndM(i) = ii; EXIT
-          END IF
-        END DO
-      END DO
+      Jump(1:nd) = pBasis(1:nd)
+      Jump(nd+1:nd+ndM) = -Scale * pBasisM(1:ndM)
+      Flux(1:nd) = 0.5_dp * MATMUL( dBasisdx(1:nd,:), Nrm )
+      Flux(nd+1:nd+ndM) = -0.5_dp * Scale * MATMUL( dBasisdxM(1:ndM,:), NrmM )
 
       ! Add the entries to the projector
-      DO j=1,nd
-        ! Testing with Basis(j)
-        jj = Indexes(j)
-        IF (j<=n) jj = InvPerm(jj)
-
-        DO i=1,nd
-          ii = Indexes(i)
-          IF(i<=n) ii = InvPerm(ii)
-
-          LCols(i) = ii
-          LVals(i) = sgns(1) * SUM(dBasisdx(Ind(j),:)*Nrm) * Basis(i) &   ! consistency term to weakly enforce continuity of solution
-              + sgns(2) * SUM(dBasisdx(Ind(i),:)*Nrm) * Basis(j) &        ! consistency term to weakly enforce continuity of flux
-              + Basis(i) * Basis(j) / Esize / Gamma                       ! penalty term
+      DO j=1,nd+ndM
+        DO i=1,nd+ndM
+          LVals(i) = weight * ( Penalty * Jump(i) * Jump(j) - Flux(i) * Jump(j) - Jump(i) * Flux(j) )
         END DO
-
-        DO i=1,ndM
-          ii = IndexesM(i)
-          IF(i<=nM) ii = InvPermM(ii)
-
-          LCols(nd+i) = ii
-          LVals(nd+i) = -NodeScale * ( sgns(3) * SUM(dBasisdx(Ind(j),:)*Nrm) * BasisM(i) &
-              + sgns(4) * SUM(dBasisdxM(IndM(i),:)*NrmM) * Basis(j) &
-              + BasisM(i) * Basis(j) / Esize / Gamma )
-        END DO
-        LVals(1:nd+ndM) = weight * LVals(1:nd+ndM)
-        CALL List_AddMatrixRow(Projector % ListMatrix,jj,nd+ndM,Lcols,Lvals)
-      END DO
-
-      ! Dual projector
-      DO j=1,ndM
-        jj = IndexesM(j)
-        IF (j<=nM) jj = InvPermM(jj)
-
-        DO i=1,ndM
-          ii = IndexesM(i)
-          IF(i<=nM) ii = InvPermM(ii)
-
-          LCols(i) = ii
-          LVals(i) = sgns(1) * SUM(dBasisdxM(IndM(j),:)*NrmM) * BasisM(i) &
-              + sgns(2) * SUM(dBasisdxM(IndM(i),:)*NrmM) * BasisM(j) &
-              + BasisM(i) * BasisM(j) / EsizeM / Gamma
-        END DO
-
-        DO i=1,nd
-          ii = Indexes(i)
-          IF(i<=n) ii = InvPerm(ii)
-
-          LCols(ndM+i) = ii
-          LVals(ndM+i) = -NodeScale * ( sgns(3) * SUM(dBasisdxM(IndM(j),:)*NrmM) * Basis(i) &
-              + sgns(4) * SUM(dBasisdx(Ind(i),:)*Nrm) * BasisM(j) &
-              + Basis(i) * BasisM(j) / EsizeM / Gamma )
-        END DO
-
-        LVals(1:nd+ndM) = weight * LVals(1:nd+ndM)
-        CALL List_AddMatrixRow(Projector % ListMatrix,jj,ndM+nd,Lcols,Lvals)
+        ! Without "KeepOrder" the columns would be sorted in place
+        k = LCols(j)
+        CALL List_AddMatrixRow(Projector % ListMatrix,k,nd+ndM,LCols,LVals,KeepOrder=.TRUE.)
       END DO
     END DO
 
+  CONTAINS
+
+    ! Dofs of the parent element in the numbering of the initial mesh.
+    !--------------------------------------------------------------------------------
+    SUBROUTINE GetParentDofs( Parent, nd, Ind )
+      TYPE(Element_t), POINTER :: Parent
+      INTEGER :: nd, Ind(:)
+
+      IF( isActivePElement( Parent, CurrentModel % Solver ) ) THEN
+        nd = mGetElementDOFs(Ind,Parent,NotDG=.TRUE.)
+      ELSE
+        nd = Parent % TYPE % NumberOfNodes
+        Ind(1:nd) = Parent % NodeIndexes(1:nd)
+      END IF
+    END SUBROUTINE GetParentDofs
 
   END SUBROUTINE TemporalSegmentNitscheAssembly
 
@@ -1849,17 +1860,16 @@ CONTAINS
     INTEGER, POINTER :: InvPerm1(:), InvPerm2(:)
     TYPE(Mesh_t), POINTER :: Mesh
     TYPE(Matrix_t), POINTER :: DualProjector
-    LOGICAL :: Found, Parallel, BiOrthogonalBasis, &
+    LOGICAL :: Found, BiOrthogonalBasis, pElemProj, &
         CreateDual, DualSlave, DualMaster, DualLCoeff
     REAL(KIND=dp) :: NodeScale, MaxNormalDot, MaxDistance
-    INTEGER, ALLOCATABLE :: NodePerm(:)
+    INTEGER, ALLOCATABLE :: NodePerm(:), DualNodePerm(:)
     TYPE(Element_t), POINTER :: Element
-    INTEGER :: i,n,m,MeshDim
+    INTEGER :: i,n,m,MeshDim,pInds(256)
     CHARACTER(*), PARAMETER :: Caller = 'NormalProjector'
 
     CALL Info(Caller,'Creating projector using local normal-tangential coordinates',Level=7)
 
-    Parallel = ( ParEnv % PEs > 1 )
     Mesh => CurrentModel % Mesh
     BMesh1 % Parent => NULL()
     BMesh2 % Parent => NULL()
@@ -1899,9 +1909,7 @@ CONTAINS
       BiOrthogonalBasis = ListGetLogical( CurrentModel % Solver % Values, &
           'Eliminate Linear Constraints',Found )
       IF( BiOrthogonalBasis ) THEN
-        CALL Info(Caller,&
-            'Enforcing > Use Biorthogonal Basis < to True to enable elimination',Level=8)
-        CALL ListAddLogical( BC, 'Use Biorthogonal Basis',.TRUE. )
+        CALL Info(Caller,'Using biorthogonal basis to enable elimination',Level=8)
       END IF
     END IF
 
@@ -1928,24 +1936,42 @@ CONTAINS
       CALL Info(Caller,'Using biorthogonal basis, as requested',Level=8)
     END IF
 
-    ALLOCATE( NodePerm( Mesh % NumberOfNodes ) )
-    NodePerm = 0
-
-    ! in parallel only consider nodes that truly are part of this partition
-    DO i=1,BMesh1 % NumberOfBulkElements
-      Element => BMesh1 % Elements(i)
-      IF( Parallel ) THEN
-        IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
+    ! We assume that the 1st element may be used to determine whether the mesh is a p-element
+    ! mesh or not.
+    pElemProj = isActivePElement(BMesh1 % Elements(1), CurrentModel % Solver)
+    IF( pElemProj ) THEN
+      IF( ListGetLogical( BC,'Projector Linear Basis',Found ) ) pElemProj = .FALSE.
+    END IF
+    IF( pElemProj .AND. MeshDim == 3 ) THEN
+      ! In 3D only the nodal dofs are dealt with
+      pElemProj = .FALSE.
+      IF( mGetElementDOFs( pInds, BMesh1 % Elements(1), CurrentModel % Solver, NotDG=.TRUE. ) > &
+          BMesh1 % Elements(1) % TYPE % NumberOfNodes ) THEN
+        CALL Warn(Caller,'Only nodal dofs are constrained in 3D for p-elements, consider "Level Projector"!')
       END IF
-      NodePerm( InvPerm1( Element % NodeIndexes ) ) = 1
-    END DO
+    END IF
+
+    CALL MarkInterfaceDofs( Mesh, BMesh1, pElemProj, NodePerm )
     n = 0
-    DO i = 1, Mesh % NumberOfNodes
+    DO i = 1, SIZE(NodePerm)
       IF( NodePerm(i) > 0 ) THEN
         n = n + 1
         NodePerm(i) = n
       END IF
     END DO
+
+    IF( CreateDual ) THEN
+      CALL MarkInterfaceDofs( Mesh, BMesh2, .FALSE., DualNodePerm )
+      m = 0
+      DO i = 1, SIZE(DualNodePerm)
+        IF( DualNodePerm(i) > 0 ) THEN
+          m = m + 1
+          DualNodePerm(i) = m
+        END IF
+      END DO
+      ALLOCATE( DualProjector % InvPerm(m) )
+      DualProjector % InvPerm = 0
+    END IF
     CALL Info(Caller,'Initial number of slave dofs: '//I2S(n), Level = 10 )
 
     ALLOCATE( Projector % InvPerm(n) )
@@ -2037,7 +2063,7 @@ CONTAINS
           zmin, zmax, zave, zminm, zmaxm, TolS, &
           ElemdCoord(3), ElemH, MaxElemH(2), MinElemH(2)
       REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, &
-          x1, x2, y1, y2, x1M, x2M, y1M, y2M, dist
+          x1, x2, y1, y2, x1M, x2M, y1M, y2M, dist, DistTol
       REAL(KIND=dp) :: TotRefArea, TotSumArea
       REAL(KIND=dp), ALLOCATABLE :: Basis(:)
       LOGICAL :: Stat, CornerFound(4), CornerFoundM(4)
@@ -2095,6 +2121,11 @@ CONTAINS
 
       ! Use optionally user defined integration rules
       NoGaussPoints = ListGetInteger( BC,'Mortar BC Gauss Points',Found )
+      IF( BiorthogonalBasis .AND. NoGaussPoints == 0 ) THEN
+        ! The mass matrix of the slave element is singular when integrated over a triangle
+        ! unless there are at least as many integration points as there are basis functions.
+        NoGaussPoints = ElementT % TYPE % GaussPoints2
+      END IF
       IF( NoGaussPoints > 0 ) THEN
         IPT = GaussPoints( ElementT, NoGaussPoints, PreferenceElement = .FALSE. )
       ELSE
@@ -2163,6 +2194,8 @@ CONTAINS
 
       ! Use tolerances related to minimum elementsize
       TolS = 1.0d-8 * MINVAL( MinElemH )
+      ! Squared distance of corners that are considered to be the same
+      DistTol = ( 1.0d-5 * MINVAL( MinElemH ) )**2
 
       ! Maximum theoretical distance of centerpoints
       ElemH = 0.5 * SUM( MaxElemH )
@@ -2259,7 +2292,9 @@ CONTAINS
 
         stat = ElementInfo( Element, Nodes, u, v, w, detJ, Basis )
 
-        IP = GaussPoints( Element, PreferenceElement = .FALSE. )
+        ! The weights must be for the same reference element as detJ
+        IP = GaussPoints( Element, Element % TYPE % GaussPoints, &
+            PreferenceElement = isActivePElement( Element, CurrentModel % Solver ) )
         RefArea = detJ * SUM( IP % s(1:IP % n) )
         SumArea = 0.0_dp
 
@@ -2514,7 +2549,7 @@ CONTAINS
           j = 1
           DO k=2,kmax
             dist = (x(j)-x(k))**2 + (y(j)-y(k))**2
-            IF( dist > Tols ) THEN
+            IF( dist > DistTol ) THEN
               j = j + 1
               IF( j /= k ) THEN
                 x(j) = x(k)
@@ -2575,7 +2610,7 @@ CONTAINS
             ! that were detected twice.
             dArea = 0.5_dp*ABS( (x(k+1)-x(1))*(y(k+2)-y(1)) -(x(k+2)-x(1))*(y(k+1)-y(1)))
 
-            IF( dArea < TolS**2 * RefArea ) CYCLE
+            IF( dArea < 1.0d-10 * RefArea ) CYCLE
 
             ! Triangle is created by keeping one corner node fixed and rotating through
             ! the other nodes.
@@ -2712,13 +2747,12 @@ CONTAINS
           ElemdCoord(2),MaxDepth,MinDepth
       REAL(KIND=dp) :: TotRefArea, TotSumArea, ArcCoeff = 1.0_dp, NodeCoeff = 1.0_dp
       REAL(KIND=dp), ALLOCATABLE :: Basis(:)
-      LOGICAL :: pElemBasis, pElemProj, Stat
+      LOGICAL :: pElemBasis, Stat
       TYPE(Mesh_t), POINTER :: Mesh
       TYPE(Variable_t), POINTER :: TimestepVar
       TYPE(Nodes_t) :: Center2
       TYPE(Mesh_t), POINTER :: pMesh
       INTEGER, POINTER :: pIndexes(:)
-      INTEGER, ALLOCATABLE :: DualNodePerm(:)
       REAL(KIND=dp) :: Center(3), ElemH, MinElemH(2), MaxElemH(2), &
           MaxDistance, Normal(3), Tangent(3), NormalM(3), r(3)
 
@@ -2746,10 +2780,6 @@ CONTAINS
       ! mesh or not.
       Element => BMesh1 % Elements(1)
       pElemBasis = isActivePElement(Element, CurrentModel % Solver)
-      pElemProj = pElemBasis
-      IF( pElemProj ) THEN
-        IF( ListGetLogical( BC,'Projector Linear Basis',Found ) ) pElemProj = .FALSE.
-      END IF
       IF( pElemProj ) THEN
         CALL Info(Caller,'Using p-elements when creating mortar projector',Level=8)
       END IF
@@ -3462,17 +3492,14 @@ CONTAINS
     ! If we want to eliminate the constraints we have to have a biortgonal basis
     ! ----------------------------------------------------------
     BiOrthogonalBasis = ListGetLogical( BC, 'Use Biorthogonal Basis', Found)
-    CreateDual = ListGetLogical( BC,'Create Dual Projector',Found )
-
     IF(.NOT. Found ) THEN
       BiOrthogonalBasis = ListGetLogical( CurrentModel % Solver % Values, &
           'Eliminate Linear Constraints',Found )
-      IF( BiOrthogonalBasis .AND. .NOT. DoEdges ) THEN
-        CALL Info(Caller,&
-            'Enforcing > Use Biorthogonal Basis < to True to enable elimination',Level=8)
-        CALL ListAddLogical( BC, 'Use Biorthogonal Basis',.TRUE. )
+      IF( BiOrthogonalBasis ) THEN
+        CALL Info(Caller,'Using biorthogonal basis to enable elimination',Level=8)
       END IF
     END IF
+    CreateDual = ListGetLogical( BC,'Create Dual Projector',Found )
 
     IF (BiOrthogonalBasis) THEN
       DualSlave  = ListGetLogical(BC, 'Biorthogonal Dual Slave', Found)
@@ -3514,34 +3541,7 @@ CONTAINS
     ! In this way we can eliminate unneeded rows.
     ! For the weak projector there is no need to eliminate rows.
     IF( DoNodes ) THEN
-      IF (pElemProj) THEN
-        ALLOCATE( NodePerm(SIZE(Mesh % Nodes % x)) )
-      ELSE
-        ALLOCATE( NodePerm(Mesh % NumberOfNodes + Mesh % MaxEdgeDOFs * Mesh % NumberOfEdges + &
-            Mesh % MaxFaceDOFs * Mesh % NumberOfFaces) )
-      END IF
-      NodePerm = 0
-
-      DO i=1,BMesh1 % NumberOfBulkElements
-        Element => BMesh1 % Elements(i)
-        ! in parallel only consider nodes that truly are part of this partition
-        IF( Parallel ) THEN
-          IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
-        END IF
-
-        IF (pElemProj) THEN
-          IF (ASSOCIATED(Mesh % Faces)) THEN
-            TrueElement => Mesh % Faces(BMesh1 % Elements(i) % ElementIndex)
-            n = mGetElementDOFs(Indexes, TrueElement, notDG = .TRUE.)
-          ELSE IF (ASSOCIATED(Mesh % Edges)) THEN
-            TrueElement => Mesh % Edges(BMesh1 % Elements(i) % ElementIndex)
-            n = mGetElementDOFs(Indexes, TrueElement, notDG = .TRUE.)
-          END IF
-          NodePerm(Indexes(1:n)) = 1
-        ELSE
-          NodePerm(InvPerm1(Element % NodeIndexes)) = 1
-        END IF
-      END DO
+      CALL MarkInterfaceDofs( Mesh, BMesh1, pElemProj, NodePerm )
 
       n = SUM( NodePerm )
       CALL Info(Caller,'Initial number of slave dofs: '//I2S(n), Level = 10 )
@@ -3641,16 +3641,7 @@ CONTAINS
         DualProjector % ProjectorType = Projector % ProjectorType
         Projector % EMatrix => DualProjector
 
-        ALLOCATE( DualNodePerm( Mesh % NumberOfNodes ) )
-        DualNodePerm = 0
-
-        DO i=1,BMesh2 % NumberOfBulkElements
-          Element => BMesh2 % Elements(i)
-          IF( Parallel ) THEN
-            IF( Element % PartIndex /= ParEnv % MyPe ) CYCLE
-          END IF
-          DualNodePerm(InvPerm2(Element % NodeIndexes)) = 1
-        END DO
+        CALL MarkInterfaceDofs( Mesh, BMesh2, .FALSE., DualNodePerm )
 
         IF( EliminateUnneeded ) THEN
           m = 0
@@ -3663,7 +3654,6 @@ CONTAINS
             j = InvPerm1(i)
             IF( DualNodePerm(j) /= 0 ) THEN
               DualNodePerm(j) = 0
-              PRINT *,'Removing dual node:',j,Mesh % Nodes % x(j), Mesh % Nodes % y(j)
               m = m + 1
             END IF
           END DO
@@ -3964,11 +3954,12 @@ CONTAINS
     SUBROUTINE AddNodalProjectorStrongGeneric()
 
       TYPE(Element_t), POINTER :: ElementM
+      TYPE(Element_t) :: ElementLin
       INTEGER, POINTER :: IndexesM(:), coeffi(:)
       REAL(KIND=dp), POINTER :: Basis(:),coeff(:)
-      INTEGER :: n, nM, ncoeff, sgn0, ind, indm, Nundefined
+      INTEGER :: n, nM, neM, LinCodeM, ncoeff, sgn0, sgnM, ind, indm, Nundefined
       REAL(KIND=dp) :: x1, y1, z1, xminm, xmaxm, ymaxm, yminm, &
-          Dist, MaxMinBasis, detJ, ArcTol, ArcRange
+          Dist, MinBasis, MaxMinBasis, detJ, ArcTol, ArcRange
       REAL(KIND=dp) :: val, u, v, w
       TYPE(Nodes_t) :: NodesM
       LOGICAL :: LeftCircle, Found, Stat
@@ -3976,7 +3967,7 @@ CONTAINS
 
       CALL Info(Caller,'Creating strong (node-to-surface) generic projector for nodal dofs',Level=10)
 
-      n = Mesh % MaxElementNodes
+      n = MAX( Mesh % MaxElementNodes, Mesh % MaxElementDOFs )
       ALLOCATE( NodesM % x(n), NodesM % y(n), NodesM % z(n), Basis(n), coeff(n), coeffi(n) )
       NodesM % z = 0.0_dp
 
@@ -4087,13 +4078,32 @@ CONTAINS
 
           IF( Dist < Xtol ) THEN
             ! Integration point at the slave element
-            CALL GlobalToLocal( u, v, w, x1, y1, z1, ElementM, NodesM )
-            stat = ElementInfo( ElementM, NodesM, u, v, w, detJ, Basis )
+            ! The basis functions of quadratic elements may be negative inside the element.
+            ! Hence use the corner nodes only to find out whether the point is in the element.
+            neM = ElementM % TYPE % ElementCode / 100
+            LinCodeM = 101 * neM
+            IF( ElementM % TYPE % ElementCode /= LinCodeM ) THEN
+              ElementLin % TYPE => GetElementType( LinCodeM, .FALSE. )
+              ElementLin % NodeIndexes => ElementM % NodeIndexes
+              CALL GlobalToLocal( u, v, w, x1, y1, z1, ElementLin, NodesM )
+              stat = ElementInfo( ElementLin, NodesM, u, v, w, detJ, Basis )
+              MinBasis = MINVAL( Basis(1:neM) )
+              stat = ElementInfo( ElementM, NodesM, u, v, w, detJ, Basis )
+            ELSE
+              CALL GlobalToLocal( u, v, w, x1, y1, z1, ElementM, NodesM )
+              stat = ElementInfo( ElementM, NodesM, u, v, w, detJ, Basis )
+              MinBasis = MINVAL( Basis(1:nM) )
+            END IF
 
-            IF( MINVAL( Basis(1:nM) ) > MaxMinBasis ) THEN
-              MaxMinBasis = MINVAL( Basis(1:nM) )
+            IF( MinBasis > MaxMinBasis ) THEN
+              MaxMinBasis = MinBasis
               ncoeff = nM
-              coeff(1:nM) = Basis(1:nM)
+              ! Antiperiodicity changes the sign on every second interval
+              sgnM = 1
+              IF( AntiRepeating ) THEN
+                IF( MODULO(Nrange,2) /= 0 ) sgnM = -1
+              END IF
+              coeff(1:nM) = sgnM * Basis(1:nM)
               coeffi(1:nM) = IndexesM(1:nM)
               Found = ( MaxMinBasis >= -1.0d-12 )
             END IF
@@ -4116,7 +4126,6 @@ CONTAINS
 
         IF(.NOT. Found ) THEN
           IF( MaxMinBasis > -1.0d-6 ) THEN
-            CALL Info(Caller,Message,Level=8)
             Found = .TRUE.
           ELSE
             Nundefined = Nundefined + 1
@@ -4483,8 +4492,6 @@ CONTAINS
 
       ArcTol = ArcCoeff * Xtol
       ArcRange = ArcCoeff * Xrange
-
-      DistTol = ArcTol**2 + YTol**2
 
       ! The temporal triangle used in the numerical integration
       ElementT % TYPE => GetElementType( 303, .FALSE. )
@@ -4950,17 +4957,17 @@ CONTAINS
           END IF
 
           IF( Repeating ) THEN
-            ! Enforce xmaxm to be on the same interval than xmin
+            ! The master element shifted backwards by Nrange periods may overlap with the slave
+            ! element when Nrange is in the interval [-Nrange2,Nrange1]. Start from Nrange1.
             IF( Naxial > 1 ) THEN
               Nrange1 = FLOOR( Naxial * (amaxm-amin+RelTolX) / 360.0_dp )
               Nrange2 = FLOOR( Naxial * (amax-aminm+RelTolX) / 360.0_dp )
 
-              IF( MODULO( Nrange1 - Nrange2, Naxial ) == 0 )  THEN
-                Nrange2 = Nrange1
-              END IF
+              ! There are just Naxial different positions
+              Nrange2 = MIN( Nrange2, Naxial - 1 - Nrange1 )
 
               IF( MODULO( Nrange1, Naxial) /= 0 ) THEN
-                dAlpha = Nrange1 * 2.0_dp * PI / Naxial
+                dAlpha = -Nrange1 * 2.0_dp * PI / Naxial
                 DO i=1,nM
                   x0 = NodesM % x(i)
                   y0 = NodesM % y(i)
@@ -5172,7 +5179,10 @@ CONTAINS
           x(1:kmax) = x(inds(1:kmax))
           y(1:kmax) = y(inds(1:kmax))
 
-          ! Eliminate redundant corners from the polygon
+          ! Eliminate redundant corners from the polygon. The tolerance must relate to the size
+          ! of the elements, not to that of the interface, for the area not to diminish.
+          DistTol = 1.0d-10 * MIN( (xmax-xmin)**2 + (ymax-ymin)**2, &
+              (xmaxm-xminm)**2 + (ymaxm-yminm)**2 )
           j = 1
           DO k=2,kmax
             dist = (x(j)-x(k))**2 + (y(j)-y(k))**2
@@ -5340,9 +5350,6 @@ CONTAINS
                   CALL GlobalToLocal( u, v, w, xt, yt, zt, Element, Nodes )
                 END IF
 
-                ! Take into account that the reference elements are different (as below)
-                IF( ne == 3 .AND. pElemBasis ) CALL ConvertToPReference(303, u, v, w)
-
                 stat = ElementInfo( Element, Nodes, u, v, w, detJ, Basis )
                 IF(.NOT. Stat) CYCLE
 
@@ -5389,8 +5396,9 @@ CONTAINS
                 CALL GlobalToLocal( u, v, w, xt, yt, zt, Element, Nodes )
               END IF
 
-              ! Take into account that the reference elements are different:
-              IF( ne == 3 .AND. ( pElemBasis .OR. (EdgeBasis .AND. PiolaVersion ))) THEN
+              ! The Piola edge basis is defined on the p-reference triangle. For p-elements
+              ! GlobalToLocal already gives the coordinates in it.
+              IF( ne == 3 .AND. EdgeBasis .AND. PiolaVersion ) THEN
                 CALL ConvertToPReference(303, u, v, w)
               END IF
 
@@ -5416,8 +5424,8 @@ CONTAINS
                 CALL GlobalToLocal( um, vm, wm, xt, yt, zt, ElementM, NodesM )
               END IF
 
-              ! Take into account that the reference elements are different:
-              IF( neM == 3 .AND. ( pElemBasis .OR. (EdgeBasis .AND. PiolaVersion ))) THEN
+              ! See above for the slave
+              IF( neM == 3 .AND. EdgeBasis .AND. PiolaVersion ) THEN
                 CALL ConvertToPReference(303, um, vm, wm)
               END IF
 
@@ -5558,16 +5566,12 @@ CONTAINS
 
 100       IF( Repeating ) THEN
 
-            IF( NRange /= NRange2 ) THEN
+            IF( Nrange > -Nrange2 ) THEN
               ! Rotate the sector to a new position for axial case
               ! Or just some up the angle in the radial/2D case
+              Nrange = Nrange - 1
               IF( Naxial > 1 ) THEN
-
-                IF( Nrange /= Nrange2 ) THEN
-                  dAlpha = 2.0_dp * PI * (Nrange2 - Nrange ) / Naxial
-                  Nrange = Nrange2
-                END IF
-
+                dAlpha = 2.0_dp * PI / Naxial
                 DO i=1,nM
                   x0 = NodesM % x(i)
                   y0 = NodesM % y(i)
@@ -5575,8 +5579,7 @@ CONTAINS
                   NodesM % y(i) = SIN(dAlpha) * x0 + COS(dAlpha) * y0
                 END DO
               ELSE
-                Nrange = Nrange2
-                NodesM % x(1:nM) = NodesM % x(1:nM) + ArcRange  * (Nrange2 - Nrange1)
+                NodesM % x(1:nM) = NodesM % x(1:nM) + ArcRange
               END IF
               xminm = MINVAL( NodesM % x(1:neM))
               xmaxm = MAXVAL( NodesM % x(1:neM))
@@ -5738,7 +5741,7 @@ CONTAINS
           xminm,yminm,DetJ,ArcTol,u,v,w,um,vm,wm,val,SlaveSum,MasterSum,&
           ArcRange, s0
       REAL(KIND=dp) :: A(2,2), B(2), C(2), absA, detA, &
-          x1, x2, y1, y2, dist, DistTol
+          x1, x2, y1, y2, dist
       REAL(KIND=dp), ALLOCATABLE :: Basis(:), BasisM(:)
       REAL(KIND=dp), POINTER :: Alpha(:), AlphaM(:)
       REAL(KIND=dp), ALLOCATABLE :: WBasis(:,:),WBasisM(:,:),RotWbasis(:,:),dBasisdx(:,:)
@@ -5750,8 +5753,10 @@ CONTAINS
         REAL(KIND=dp), ALLOCATABLE :: Cuts(:)
       END TYPE EdgeHelper_t
 
-      REAL(KIND=dp) :: Cuts(50),ds,xc,yc,zc,ips,tdir(3)
-      INTEGER :: CutsInd(50),ic,i1,FaceEdge
+      REAL(KIND=dp), ALLOCATABLE :: Cuts(:)
+      REAL(KIND=dp) :: ds,xc,yc,zc,ips,tdir(3)
+      INTEGER, ALLOCATABLE :: CutsInd(:)
+      INTEGER :: ic,i1,FaceEdge
       TYPE(Element_t), POINTER :: Edge
       TYPE(EdgeHelper_t), ALLOCATABLE :: EdgeHelper(:)
       INTEGER, ALLOCATABLE :: Eperm1(:), Eperm2(:)
@@ -5808,8 +5813,6 @@ CONTAINS
 
       ArcTol = ArcCoeff * Xtol
       ArcRange = ArcCoeff * Xrange
-
-      DistTol = ArcTol**2 + YTol**2
 
       TotCands = 0
       TotHits = 0
@@ -5945,6 +5948,7 @@ CONTAINS
         DO indM=1,BMesh2 % NumberOfEdges
 
           ElementM => BMesh2 % Edges(indM)
+          SymmCount = 0
           NodesM % y(1:n) = BMesh2 % Nodes % y(ElementM % NodeIndexes(1:nM))
 
           ! Make the quick and dirty search first
@@ -6029,13 +6033,12 @@ CONTAINS
           ! We have a hit, two line segments can have only one hit
           k = EdgeHelper(ind) % NoCuts + 1
 
-          IF(k>1) THEN
+          IF(k==1) THEN
+            ALLOCATE(EdgeHelper(ind) % Cuts(8))
+          ELSE IF( k > SIZE(EdgeHelper(ind) % Cuts) ) THEN
+            ALLOCATE( Cuts(2*k) )
             Cuts(1:k-1) = EdgeHelper(ind) % Cuts(1:k-1)
-            DEALLOCATE(EdgeHelper(ind) % Cuts)
-            ALLOCATE(EdgeHelper(ind) % Cuts(k))
-            EdgeHelper(ind) % Cuts(1:k-1) = Cuts(1:k-1)
-          ELSE
-            ALLOCATE(EdgeHelper(ind) % Cuts(1))
+            CALL MOVE_ALLOC( Cuts, EdgeHelper(ind) % Cuts )
           END IF
 
           EdgeHits = EdgeHits + 1
@@ -6043,9 +6046,9 @@ CONTAINS
           EdgeHelper(ind) % NoCuts = k
 
 10        IF( Repeating ) THEN
-            IF( NRange /= NRange2 ) THEN
-              Nrange = Nrange2
-              NodesM % x(1:nM) = NodesM % x(1:nM) + ArcRange  * (Nrange1 - Nrange2)
+            IF( Nrange > -Nrange2 ) THEN
+              Nrange = Nrange - 1
+              NodesM % x(1:nM) = NodesM % x(1:nM) + ArcRange
               xminm = MINVAL( NodesM % x(1:neM))
               xmaxm = MAXVAL( NodesM % x(1:neM))
               GOTO 20
@@ -6070,6 +6073,12 @@ CONTAINS
       END DO
       ! End of 1).
 
+      ! Room for the cuts and both ends of an edge
+      k = 0
+      DO ind=1,TotalEdges
+        k = MAX( k, EdgeHelper(ind) % NoCuts )
+      END DO
+      ALLOCATE( Cuts(k+2), CutsInd(k+2) )
 
       IF(InfoActive(20)) THEN
         PRINT *,'Found intersections:',EdgeHits
@@ -6248,6 +6257,7 @@ CONTAINS
               DO indM = 1, BMesh2 % NumberOfBulkElements
 
                 ElementM => BMesh2 % Elements(indM)
+                SymmCount = 0
                 nM = ElementM % TYPE % NumberOfNodes
                 neM = ElementM % TYPE % NumberOfEdges  ! #(MASTER EDGES)
                 IF(nM == 4 .AND. PiolaVersion ) THEN
@@ -6411,11 +6421,9 @@ CONTAINS
 100             CONTINUE
 
                 IF( Repeating ) THEN
-                  IF( NRange2 /= Nrange ) THEN
-                    xminm = xminm + ArcCoeff * ( Nrange1 - Nrange2 ) * ArcRange
-                    xmaxm = xmaxm + ArcCoeff * ( Nrange1 - Nrange2 ) * ArcRange
-                    NodesM % x(1:nM) = NodesM % x(1:nM) + ( Nrange1 - Nrange2) * NRange2 * ArcRange
-                    NRange = NRange2
+                  IF( Nrange > -Nrange2 ) THEN
+                    Nrange = Nrange - 1
+                    NodesM % x(1:nM) = NodesM % x(1:nM) + ArcRange
                     GOTO 200
                   END IF
                 END IF
@@ -6462,7 +6470,7 @@ CONTAINS
       CALL Info(Caller,'Number of slave entries: '//I2S(Nslave),Level=10)
       CALL Info(Caller,'Number of master entries: '//I2S(Nmaster),Level=10)
 
-      IF(Nslave == 0 .OR. Nmaster == 0 ) THEN
+      IF( IpCount > 0 .AND. (Nslave == 0 .OR. Nmaster == 0) ) THEN
         CALL Fatal(Caller,'We need hits for both slave and master!')
       END IF
 
@@ -6488,7 +6496,8 @@ CONTAINS
       s2 = (x1-x2)**2 + (y1-y2)**2
       IF( s2 <= eps ) RETURN
 
-      q = ( x1*(x1-x2) + y1*(y1-y2) ) / ( SQRT(r2 * s2) )
+      ! Relative position of the closest point on the line going through the points
+      q = ( x1*(x1-x2) + y1*(y1-y2) ) / s2
       IF( q <= 0.0_dp ) THEN
         ! r2 is already good!
         CONTINUE
@@ -7462,7 +7471,7 @@ CONTAINS
 
     ! We choose degrees as they are more intuitive
     rad2deg = 180.0_dp / PI
-    MaxElemNodes = BMesh2 % MaxElementNodes
+    MaxElemNodes = MAX( BMesh1 % MaxElementNodes, BMesh2 % MaxElementNodes )
     ALLOCATE( Angles(MaxElemNodes) )
 
     Nnodes = BMesh2 % NumberOfNodes
@@ -7807,13 +7816,12 @@ CONTAINS
     REAL(KIND=dp) :: x(3), rad2deg,dFii, dFii1,dFii2,&
         err1,Nsymmetry,rad,alpha,x0(3),xtmp(3), maxrad, &
         Normal(3), Tangent1(3), Tangent2(3)
-    INTEGER :: i,k,n,MaxElemNodes,sweep
+    INTEGER :: i,k,n,sweep
     LOGICAL :: Found, Hit0, Hit90, Hit180, Hit270
     LOGICAL :: GotNormal, GotCenter, FullCircle
 
     ! We choose degrees as they are more intuitive
     rad2deg = 180.0_dp / PI
-    MaxElemNodes = BMesh2 % MaxElementNodes
 
     x0(1) = ListGetCReal( BParams,'Axial Projector Center X',GotCenter )
     x0(2) = ListGetCReal( BParams,'Axial Projector Center Y',Found )
@@ -7828,10 +7836,53 @@ CONTAINS
     GotNormal = GotNormal .OR. Found
 
     IF( GotNormal ) THEN
+      Normal = Normal / SQRT( SUM( Normal**2 ) )
       CALL TangentDirections( Normal,Tangent1,Tangent2 )
     ELSE
       CALL Info('AxialInterfaceMeshes',&
           'Assuming axial interface to have z-axis the normal!',Level=8)
+    END IF
+
+    ! Move the axis to the origin, and rotate it to be the z-axis. This must be done for the
+    ! coordinates themselves since the angles are later computed from them.
+    IF( GotCenter .OR. GotNormal ) THEN
+      DO k=1,2
+        IF( k == 1 ) THEN
+          PMesh => BMesh1
+        ELSE
+          PMesh => BMesh2
+        END IF
+
+        DO i=1,PMesh % NumberOfNodes
+          x(1) = PMesh % Nodes % x(i)
+          x(2) = PMesh % Nodes % y(i)
+          x(3) = PMesh % Nodes % z(i)
+
+          IF( GotCenter ) x = x - x0
+          IF( GotNormal ) THEN
+            xtmp = x
+            x(1) = SUM( Tangent1 * xtmp )
+            x(2) = SUM( Tangent2 * xtmp )
+            x(3) = SUM( Normal * xtmp )
+          END IF
+
+          PMesh % Nodes % x(i) = x(1)
+          PMesh % Nodes % y(i) = x(2)
+          PMesh % Nodes % z(i) = x(3)
+        END DO
+      END DO
+    END IF
+
+    IF( GotNormal ) THEN
+      ! The axis is already the 3rd coordinate
+      IF( ListGetLogical( BParams,'Flat Projector Reduce Dimension',Found ) ) THEN
+        BMesh1 % Nodes % z = 0.0_dp
+        BMesh2 % Nodes % z = 0.0_dp
+      END IF
+      BMesh1 % MeshDim = 2
+      BMesh2 % MeshDim = 2
+    ELSE
+      CALL FlatInterfaceMeshes( BMesh1, BMesh2, BParams )
     END IF
 
     ! Go through master (k=1) and target mesh (k=2)
@@ -7862,16 +7913,6 @@ CONTAINS
           x(1) = PMesh % Nodes % x(i)
           x(2) = PMesh % Nodes % y(i)
           x(3) = PMesh % Nodes % z(i)
-
-          ! Subtract the center of axis
-          IF( GotCenter ) x = x - x0
-
-          IF( GotNormal ) THEN
-            xtmp = x
-            x(1) = SUM( Tangent1 * xtmp )
-            x(2) = SUM( Tangent2 * xtmp )
-            x(3) = SUM( Normal * xtmp )
-          END IF
 
           ! Compute the angle
           !------------------------------------------------------------------------
@@ -8077,7 +8118,6 @@ CONTAINS
 
     MeshDim = CurrentModel % Dimension
     FlatDim = ListGetInteger( BParams,'Flat Projector Coordinate',Found,minv=1,maxv=3)
-    ReduceDim = ListGetLogical( BParams,'Flat Projector Reduce Dimension',Found )
 
     IF(.NOT. Found ) THEN
       DO j=1, 2
@@ -8120,6 +8160,7 @@ CONTAINS
       CALL ListAddInteger( BParams,'Flat Projector Coordinate',FlatDim )
     END IF
 
+    ReduceDim = ListGetLogical( BParams,'Flat Projector Reduce Dimension',Found )
 
     DO j=1,2
       ! Some pieces of the code cannot work with 1D meshes, this choice is ok for all steps
@@ -8506,8 +8547,8 @@ CONTAINS
 
     IF(.NOT. Success) THEN
       CALL Info(Caller,'Releasing interface meshes!',Level=20)
-      CALL ReleaseMesh(BMesh1); DEALLOCATE(BMesh1)
-      CALL ReleaseMesh(BMesh2); DEALLOCATE(BMesh2)
+      CALL ReleaseInterfaceMesh(BMesh1)
+      CALL ReleaseInterfaceMesh(BMesh2)
       RETURN
     END IF
 
@@ -8582,11 +8623,6 @@ CONTAINS
         CALL Info(Caller,'Enforcing > Level Projector = True < with dimensional reduction',&
             Level = 7 )
         LevelProj = .TRUE.
-      ELSE IF(.NOT. LevelProj ) THEN
-        ! If we have dimensionally reduced projector but don't use LevelProjector
-        ! to integrate over it, then ensure that the 3rd coordinate is set to zero.
-        BMesh1 % Nodes % z = 0.0_dp
-        BMesh2 % Nodes % z = 0.0_dp
       END IF
     END IF
 
@@ -8650,7 +8686,6 @@ CONTAINS
     ELSE IF( Flat ) THEN
       CALL FlatInterfaceMeshes( BMesh1, BMesh2, BC )
     ELSE IF( Axial ) THEN
-      CALL FlatInterfaceMeshes( BMesh1, BMesh2, BC )
       CALL AxialInterfaceMeshes( BMesh1, BMesh2, BC )
     ELSE IF( Plane ) THEN
       CALL PlaneInterfaceMeshes( BMesh1, BMesh2, BC )
@@ -8660,6 +8695,16 @@ CONTAINS
 
     IF( EnforceOverlay ) THEN
       CALL OverlayInterfaceMeshes( BMesh1, BMesh2, BC )
+    END IF
+
+    ! If we have dimensionally reduced projector but don't use LevelProjector
+    ! to integrate over it, then ensure that the 3rd coordinate is set to zero.
+    ! Before the dimensional reduction it could be any of the true coordinates.
+    IF( .NOT. LevelProj ) THEN
+      IF( Rotational .OR. Cylindrical .OR. Radial .OR. Flat .OR. Plane .OR. Axial ) THEN
+        BMesh1 % Nodes % z = 0.0_dp
+        BMesh2 % Nodes % z = 0.0_dp
+      END IF
     END IF
 
     Repeating = ( Rotational .OR. Sliding .OR. Axial ) .AND. .NOT. FullCircle
@@ -8728,13 +8773,8 @@ CONTAINS
     ! Deallocate mesh structures:
     !---------------------------------------------------------------
     CALL Info(Caller,'Releasing interface meshes!',Level=20)
-    BMesh1 % Parent => NULL()
-    BMesh1 % Projector => Null()
-    CALL ReleaseMesh(BMesh1); DEALLOCATE(BMesh1)
-
-    BMesh2 % Parent=> NULL()
-    BMesh2 % Projector=> Null()
-    CALL ReleaseMesh(BMesh2); DEALLOCATE(BMesh2)
+    CALL ReleaseInterfaceMesh(BMesh1)
+    CALL ReleaseInterfaceMesh(BMesh2)
 
 100 Projector % ProjectorBC = This
 
@@ -8887,8 +8927,8 @@ CONTAINS
 
     IF(.NOT. Success) THEN
       CALL Info(Caller,'Releasing interface meshes!',Level=20)
-      CALL ReleaseMesh(BMesh1); DEALLOCATE(BMesh1)
-      CALL ReleaseMesh(BMesh2); DEALLOCATE(BMesh2)
+      CALL ReleaseInterfaceMesh(BMesh1)
+      CALL ReleaseInterfaceMesh(BMesh2)
       RETURN
     END IF
 
@@ -8920,7 +8960,7 @@ CONTAINS
 
     AntiPeriodic = ListGetLogical( BC,'Antisymmetric BC',GotIt )
     IF( .NOT. GotIt ) THEN
-      AntiPeriodic = ( AntiRotational .OR. AntiRadial .OR. AntiAxial .OR. AntiPlane )
+      AntiPeriodic = ( AntiRotational .OR. AntiRadial .OR. AntiAxial .OR. AntiPlane .OR. AntiSliding )
     END IF
 
     IF( AntiPeriodic ) CALL Info(Caller,'Assuming antiperiodic conforming projector',Level=8)
@@ -8970,7 +9010,6 @@ CONTAINS
     ELSE IF( Flat ) THEN
       CALL FlatInterfaceMeshes( BMesh1, BMesh2, BC )
     ELSE IF( Axial ) THEN
-      CALL FlatInterfaceMeshes( BMesh1, BMesh2, BC )
       CALL AxialInterfaceMeshes( BMesh1, BMesh2, BC )
     ELSE IF( Plane ) THEN
       CALL PlaneInterfaceMeshes( BMesh1, BMesh2, BC )
@@ -9021,15 +9060,8 @@ CONTAINS
     ! Deallocate mesh structures:
     !---------------------------------------------------------------
     CALL Info(Caller,'Releasing interface meshes!',Level=20)
-    BMesh1 % Parent => NULL()
-    BMesh1 % Projector => Null()
-    IF(ASSOCIATED(BMesh1 % InvPerm)) DEALLOCATE( BMesh1 % InvPerm )
-    CALL ReleaseMesh(BMesh1); DEALLOCATE(BMesh1)
-
-    BMesh2 % Parent => NULL()
-    BMesh2 % Projector => Null()
-    IF(ASSOCIATED(BMesh2 % InvPerm)) DEALLOCATE( BMesh2 % InvPerm )
-    CALL ReleaseMesh(BMesh2); DEALLOCATE(BMesh2)
+    CALL ReleaseInterfaceMesh(BMesh1)
+    CALL ReleaseInterfaceMesh(BMesh2)
 
     CALL CheckTimer(Caller,Delete=.TRUE.)
 
@@ -9168,12 +9200,15 @@ CONTAINS
         IF( j > 0 ) THEN
           noconf = noconf + 1
           IF( PerPerm(j) > 0 ) THEN
-            PerPerm(i) = PerPerm(j)
-            IF( PerFlip(i) ) THEN
-              PerFlip(i) = .NOT. PerFlip(j)
-            ELSE
-              PerFlip(i) = PerFlip(j)
-            END IF
+            ! Follow the chain of maps until a dof that is not eliminated itself. For example,
+            ! there are three successive maps at the corner of a cube periodic in all directions.
+            DO k=1,Model % NumberOfBCs
+              IF( PerPerm(j) == 0 .OR. j == i ) EXIT
+              PerFlip(i) = ( PerFlip(i) .NEQV. PerFlip(j) )
+              IF( PerPerm(j) == j ) EXIT
+              j = PerPerm(j)
+            END DO
+            PerPerm(i) = j
             nocyclic = nocyclic + 1
           END IF
         END IF

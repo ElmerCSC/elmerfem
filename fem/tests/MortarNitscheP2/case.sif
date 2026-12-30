@@ -1,0 +1,79 @@
+! Nitsche type of interface condition between nonconforming meshes with p-elements.
+! The exact solution T=y^2 is in the finite element space and should be recovered.
+! Bandwidth optimization is on so that the permutation is not trivial.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "mesh"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Target Bodies(2) = 1 2
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Material 1
+  Heat Conductivity = 1.0
+  Density = 1.0
+End
+
+Body Force 1
+  Heat Source = Real -2.0
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Element = "p:2"
+  Optimize Bandwidth = Logical True
+
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Nonlinear System Max Iterations = 1
+  Nonlinear System Consistent Norm = True
+  Apply Mortar BCs = Logical True
+End
+
+! Error at the nodes, the norm is one plus the maximum error
+Solver 2
+  Equation = "Error"
+  Procedure = "NodalError" "NodalError"
+  Variable = Error
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Mortar BC = Integer 2
+  Plane Projector = Logical True
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Nitsche Projector = Logical True
+  Nitsche Penalty = Real 1.0e-2
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+End
+
+Boundary Condition 3
+  Target Boundaries(1) = 3
+  Temperature = Variable Coordinate 2
+    Real MATC "tx^2"
+End
+
+Solver 2 :: Reference Norm = 1.0
+Solver 2 :: Reference Norm Tolerance = 1.0e-9

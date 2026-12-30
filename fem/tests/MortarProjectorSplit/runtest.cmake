@@ -1,0 +1,5 @@
+include(test_macros)
+if(MPIEXEC_NTASKS GREATER 1)
+  execute_process(COMMAND ${ELMERGRID_BIN} 2 2 mesh -partition ${MPIEXEC_NTASKS} 1 1 0)
+endif()
+RUN_ELMER_TEST()

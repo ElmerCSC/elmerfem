@@ -1,0 +1,251 @@
+! Projectors between nonmatching faces of linear elements.
+! Each pair of BCs is an independent interface and tests one feature.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "mesh"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Body 1
+  Target Bodies(24) = 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24
+  Equation = 1
+End
+
+Solver 1
+  Equation = "Check"
+  Procedure = "MortarProjectorCheck" "MortarProjectorCheck"
+  Variable = Check
+End
+
+! Biorthogonal basis requested in the BC only, level projector
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Check Target = Integer 2
+  Check Sum = Real 1.0
+  Slave Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Master Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Plane Projector = Logical True
+  Use Biorthogonal Basis = Logical True
+  Check Child = Logical True
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+End
+
+! Biorthogonal basis for quads, normal projector
+Boundary Condition 3
+  Target Boundaries(1) = 3
+  Check Target = Integer 4
+  Check Sum = Real 1.0
+  Slave Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Master Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Normal Projector = Logical True
+  Galerkin Projector = Logical True
+  Use Biorthogonal Basis = Logical True
+  Check Child = Logical True
+End
+
+Boundary Condition 4
+  Target Boundaries(1) = 4
+End
+
+! Coordinate to be flattened given, it is not the thinnest one
+Boundary Condition 5
+  Target Boundaries(1) = 5
+  Check Target = Integer 6
+  Check Sum = Real 0.3
+  Slave Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Master Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Flat Projector = Logical True
+  Flat Projector Coordinate = Integer 1
+End
+
+Boundary Condition 6
+  Target Boundaries(1) = 6
+End
+
+! Axis of the axial projector not in the origin, master rotated by 30 degrees
+Boundary Condition 7
+  Target Boundaries(1) = 7
+  Check Target = Integer 8
+  Check Sum = Real 0.7453988498952597
+  Slave Function = Real 1
+  Master Function = Real 1
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Axial Projector = Logical True
+  Axial Projector Periods = Integer 4
+  Axial Projector Center X = Real 3.0
+  Axial Projector Center Y = Real 2.0
+End
+
+Boundary Condition 8
+  Target Boundaries(1) = 8
+End
+
+! Coarse axial interfaces with small overlap
+Boundary Condition 9
+  Target Boundaries(1) = 9
+  Check Target = Integer 10
+  Check Sum = Real 0.0013450644812052354
+  Slave Function = Real 1
+  Master Function = Real 1
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Axial Projector = Logical True
+  Axial Projector Periods = Integer 4
+End
+
+Boundary Condition 10
+  Target Boundaries(1) = 10
+End
+
+! Strong antiperiodic projector, master in the next sector
+Boundary Condition 11
+  Target Boundaries(1) = 11
+  Check Target = Integer 12
+  Check Sum = Real 28.0
+  Slave Function = Variable Coordinate
+    Real MATC "(tx(0)^2-tx(1)^2)/(tx(0)^2+tx(1)^2)*(1+tx(2))"
+  Master Function = Variable Coordinate
+    Real MATC "(tx(0)^2-tx(1)^2)/(tx(0)^2+tx(1)^2)*(1+tx(2))"
+  Rotational Projector Periods = Integer 4
+  Level Projector = Logical True
+  Anti Rotational Projector = Logical True
+End
+
+Boundary Condition 12
+  Target Boundaries(1) = 12
+End
+
+! As the previous one, but with the nodal projector
+Boundary Condition 13
+  Target Boundaries(1) = 13
+  Check Target = Integer 14
+  Check Sum = Real 28.0
+  Slave Function = Variable Coordinate
+    Real MATC "(tx(0)^2-tx(1)^2)/(tx(0)^2+tx(1)^2)*(1+tx(2))"
+  Master Function = Variable Coordinate
+    Real MATC "(tx(0)^2-tx(1)^2)/(tx(0)^2+tx(1)^2)*(1+tx(2))"
+  Rotational Projector Periods = Integer 4
+  Level Projector = Logical False
+  Anti Rotational Projector = Logical True
+End
+
+Boundary Condition 14
+  Target Boundaries(1) = 14
+End
+
+! Just one slave and two master elements in a sector, master rotated by 30 degrees
+Boundary Condition 15
+  Target Boundaries(1) = 15
+  Check Target = Integer 16
+  Check Sum = Real 3.141592653589793
+  Slave Function = Variable Coordinate
+    Real MATC "tx(2)+1"
+  Master Function = Variable Coordinate
+    Real MATC "tx(2)+1"
+  Rotational Projector Periods = Integer 4
+  Level Projector = Logical True
+  Rotational Projector = Logical True
+  Galerkin Projector = Logical True
+End
+
+Boundary Condition 16
+  Target Boundaries(1) = 16
+End
+
+! Slave of quads, master of triangles
+Boundary Condition 17
+  Target Boundaries(1) = 17
+  Check Target = Integer 18
+  Check Sum = Real 3.141592653589793
+  Slave Function = Variable Coordinate
+    Real MATC "tx(2)+1"
+  Master Function = Variable Coordinate
+    Real MATC "tx(2)+1"
+  Rotational Projector Periods = Integer 4
+  Level Projector = Logical True
+  Rotational Projector = Logical True
+  Galerkin Projector = Logical True
+End
+
+Boundary Condition 18
+  Target Boundaries(1) = 18
+End
+
+! Micrometer scale, normal projector
+Boundary Condition 19
+  Target Boundaries(1) = 19
+  Check Target = Integer 20
+  Check Sum = Real 1e-12
+  Slave Function = Variable Coordinate
+    Real MATC "1.0e6*(tx(0)+2*tx(1))+1"
+  Master Function = Variable Coordinate
+    Real MATC "1.0e6*(tx(0)+2*tx(1))+1"
+  Normal Projector = Logical True
+  Galerkin Projector = Logical True
+End
+
+Boundary Condition 20
+  Target Boundaries(1) = 20
+End
+
+! Elements much smaller than the interface
+Boundary Condition 21
+  Target Boundaries(1) = 21
+  Check Target = Integer 22
+  Check Sum = Real 20.0
+  Slave Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Master Function = Variable Coordinate
+    Real MATC "tx(0)+2*tx(1)+1"
+  Level Projector = Logical True
+  Galerkin Projector = Logical True
+  Plane Projector = Logical True
+End
+
+Boundary Condition 22
+  Target Boundaries(1) = 22
+End
+
+! Automatic rotation for the faces of a sector
+Boundary Condition 23
+  Target Boundaries(1) = 23
+  Check Target = Integer 24
+  Check Sum = Real 20.0
+  Slave Function = Variable Coordinate
+    Real MATC "sqrt(tx(0)^2+tx(1)^2)+tx(2)"
+  Master Function = Variable Coordinate
+    Real MATC "sqrt(tx(0)^2+tx(1)^2)+tx(2)"
+  Periodic BC Rotate Automatic = Logical True
+End
+
+Boundary Condition 24
+  Target Boundaries(1) = 24
+End
+
+Solver 1 :: Reference Norm = 1.0
+Solver 1 :: Reference Norm Tolerance = 1.0e-9
