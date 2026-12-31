@@ -152,7 +152,18 @@
        INTEGER :: nVars = 0
        TYPE(TimeVarState_t), ALLOCATABLE :: Vars(:)
      END TYPE TimeMeshState_t
+     ! The history the circuit solvers keep on their own, see CircuitModel_t.
+     TYPE TimeCircuitState_t
+       LOGICAL :: Built = .FALSE.
+       REAL(KIND=dp), ALLOCATABLE :: Crt(:), CrtPrev(:), CrtAcc(:), CrtAcc2(:), EEC_Az0(:)
+       INTEGER :: CrtHist = 0, EEC_cnt = 0, OutGen = -1
+       LOGICAL :: CrtAccValid = .FALSE.
+       REAL(KIND=dp) :: CrtDt = 0.0_dp, EEC_time_0 = 0.0_dp
+     END TYPE TimeCircuitState_t
      TYPE TimeState_t
+       TYPE(TimeCircuitState_t), ALLOCATABLE :: Circuits(:)
+       LOGICAL :: HaveTorque = .FALSE.
+       REAL(KIND=dp) :: Torque = 0.0_dp
        TYPE(TimeSolverState_t), ALLOCATABLE :: Solvers(:)
        INTEGER :: nMeshes = 0
        TYPE(TimeMeshState_t), ALLOCATABLE :: Meshes(:)
@@ -4140,6 +4151,7 @@
      END DO
 
      CALL SaveMeshStates( State )
+     CALL SaveCircuitStates( State )
 
      State % Time = sTime(1)
      State % Size = sSize(1)
@@ -4194,6 +4206,7 @@
      END DO
 
      CALL RestoreMeshStates( State )
+     CALL RestoreCircuitStates( State )
 
      sTime(1) = State % Time
      sSize(1) = State % Size
@@ -4360,6 +4373,118 @@
        Mesh => Mesh % Next
      END DO
    END SUBROUTINE RestoreMeshStates
+
+
+   ! The circuit solvers keep the history of the circuit variables themselves.
+   ! The variables are in the Lagrange multiplier of the A solver, which is
+   ! saved with the other variables.
+   SUBROUTINE SaveCircuitStates( State )
+     TYPE(TimeState_t), TARGET :: State
+     TYPE(CircuitModel_t), POINTER :: Ckt
+     INTEGER :: i
+
+     IF( .NOT. ASSOCIATED( CurrentModel % CircuitModels ) ) RETURN
+     IF( .NOT. ALLOCATED( State % Circuits ) ) &
+         ALLOCATE( State % Circuits( SIZE( CurrentModel % CircuitModels ) ) )
+
+     DO i=1,SIZE( State % Circuits )
+       Ckt => CurrentModel % CircuitModels(i)
+       ASSOCIATE( CState => State % Circuits(i) )
+         CState % Built = ALLOCATED( Ckt % Crt )
+         IF( .NOT. CState % Built ) CYCLE
+         CState % Crt = Ckt % Crt
+         CState % CrtPrev = Ckt % CrtPrev
+         CState % CrtAcc = Ckt % CrtAcc
+         CState % CrtAcc2 = Ckt % CrtAcc2
+         CState % CrtHist = Ckt % CrtHist
+         CState % CrtAccValid = Ckt % CrtAccValid
+         CState % CrtDt = Ckt % CrtDt
+         CState % OutGen = Ckt % OutGen
+         CState % EEC_cnt = Ckt % EEC_cnt
+         CState % EEC_time_0 = Ckt % EEC_time_0
+         IF( ALLOCATED( CState % EEC_Az0 ) ) DEALLOCATE( CState % EEC_Az0 )
+         IF( ALLOCATED( Ckt % EEC_Az0 ) ) CState % EEC_Az0 = Ckt % EEC_Az0
+       END ASSOCIATE
+     END DO
+
+     ! The torque of the previous step drives the rotor.
+     State % Torque = ListGetConstReal( CurrentModel % Simulation, &
+         'res: Air Gap Torque', State % HaveTorque )
+   END SUBROUTINE SaveCircuitStates
+
+
+   ! Tstep and DoneTime of the circuit model are not restored: they tell the
+   ! circuit solver that a new step has started.
+   SUBROUTINE RestoreCircuitStates( State )
+     TYPE(TimeState_t), TARGET :: State
+     TYPE(CircuitModel_t), POINTER :: Ckt
+     TYPE(Variable_t), POINTER :: MVar
+     INTEGER :: i, k, m
+     LOGICAL :: Known
+
+     IF( .NOT. ALLOCATED( State % Circuits ) ) RETURN
+
+     DO i=1,SIZE( State % Circuits )
+       Ckt => CurrentModel % CircuitModels(i)
+       IF( .NOT. ALLOCATED( Ckt % Crt ) ) CYCLE
+
+       ASSOCIATE( CState => State % Circuits(i) )
+         IF( CState % Built ) THEN
+           IF( SIZE( CState % Crt ) /= SIZE( Ckt % Crt ) ) &
+               CALL Fatal('RestoreTimeState','Number of circuit variables changed!')
+           Ckt % Crt = CState % Crt
+           Ckt % CrtPrev = CState % CrtPrev
+           Ckt % CrtAcc = CState % CrtAcc
+           Ckt % CrtAcc2 = CState % CrtAcc2
+           Ckt % CrtHist = CState % CrtHist
+           Ckt % CrtAccValid = CState % CrtAccValid
+           Ckt % CrtDt = CState % CrtDt
+           Ckt % OutGen = CState % OutGen
+           Ckt % EEC_cnt = CState % EEC_cnt
+           Ckt % EEC_time_0 = CState % EEC_time_0
+           IF( ALLOCATED( CState % EEC_Az0 ) ) Ckt % EEC_Az0 = CState % EEC_Az0
+         ELSE
+           ! The circuits were built during the step, i.e. it was the first one.
+           Ckt % Crt = 0.0_dp
+           Ckt % CrtPrev = 0.0_dp
+           Ckt % CrtAcc = 0.0_dp
+           Ckt % CrtAcc2 = 0.0_dp
+           Ckt % CrtHist = 0
+           Ckt % CrtAccValid = .FALSE.
+           Ckt % CrtDt = 0.0_dp
+           Ckt % OutGen = -1
+           Ckt % EEC_cnt = 0
+           Ckt % EEC_time_0 = 0.0_dp
+         END IF
+       END ASSOCIATE
+
+       ! A multiplier created during the step starts again from zero
+       IF( .NOT. ALLOCATED( Ckt % MultName ) ) CYCLE
+       MVar => VariableGet( Ckt % ASolver % Mesh % Variables, Ckt % MultName, ThisOnly=.TRUE. )
+       IF( .NOT. ASSOCIATED( MVar ) ) CYCLE
+       Known = .FALSE.
+       DO m=1,SIZE( State % Solvers )
+         DO k=1,State % Solvers(m) % nVars
+           Known = Known .OR. ASSOCIATED( State % Solvers(m) % Vars(k) % Var, MVar )
+         END DO
+       END DO
+       DO m=1,State % nMeshes
+         DO k=1,State % Meshes(m) % nVars
+           Known = Known .OR. ASSOCIATED( State % Meshes(m) % Vars(k) % Var, MVar )
+         END DO
+       END DO
+       IF( .NOT. Known ) THEN
+         MVar % Values = 0.0_dp
+         IF( ASSOCIATED( MVar % PrevValues ) ) MVar % PrevValues = 0.0_dp
+       END IF
+     END DO
+
+     IF( State % HaveTorque ) THEN
+       CALL ListAddConstReal( CurrentModel % Simulation,'res: Air Gap Torque', State % Torque )
+     ELSE
+       CALL ListRemove( CurrentModel % Simulation,'res: Air Gap Torque')
+     END IF
+   END SUBROUTINE RestoreCircuitStates
 
 
 !------------------------------------------------------------------------------

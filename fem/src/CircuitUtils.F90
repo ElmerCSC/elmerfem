@@ -494,6 +494,7 @@ CONTAINS
     ! The half period count survives a rebuild, as it did when it was SAVEd.
     IF( ALLOCATED(Ckt % EEC_Az0) ) DEALLOCATE(Ckt % EEC_Az0)
     Ckt % Tstep = -1
+    Ckt % DoneTime = -1
     Ckt % Parallel = .FALSE.
 
     ! Invalidate every cached value keyed on this instance, and forget what was
@@ -2473,9 +2474,10 @@ END FUNCTION isComponentName
     DO i=1,n
       Circuit % Perm(i) = NINT(GetMatcReal(TRIM(CktSym(CId,'perm('//i2s(i-1)//')'))))
     END DO
+    ! The variables have been numbered by now, so the vector has never had any
+    ! effect. It only affects the ordering of the unknowns, not the solution.
     IF(ANY(Circuit % Perm /= 0)) THEN
-      Circuit % UsePerm = .TRUE.
-      CALL Info( 'ReadPermutationVector','Found Permutation vector for circuit '//i2s(CId), Level=4 )
+      CALL Warn( 'ReadPermutationVector','Permutation vector "perm" of circuit '//i2s(CId)//' is ignored' )
     END IF
 !------------------------------------------------------------------------------
   END SUBROUTINE ReadPermutationVector
@@ -2680,6 +2682,60 @@ END FUNCTION isComponentName
     ImIndex = 2 * Ind
 !------------------------------------------------------------------------------
   END FUNCTION ImIndex
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
+!> The vector field giving the wire direction for the coils of the given type.
+!>
+!> The name is taken from the first component of that type giving "W Vector
+!> Variable Name", then from the circuit solver, where "Use Nodal CoilCurrent"
+!> and "Use Elemental CoilCurrent" are shorthands for the fields of CoilSolver.
+!> UseWvec is the default for components that do not give "Coil Use W Vector":
+!> if the solver section does not give it either, naming the field there turns
+!> it on.
+!------------------------------------------------------------------------------
+   SUBROUTINE GetCoilWVectorName(CoilType, VarName, UseWvec, Caller)
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    CHARACTER(LEN=*) :: CoilType, VarName, Caller
+    LOGICAL :: UseWvec
+
+    TYPE(ValueList_t), POINTER :: Params
+    CHARACTER(LEN=MAX_NAME_LEN) :: CompType
+    LOGICAL :: Found, FoundUse, Named
+    INTEGER :: i
+
+    Params => CurrentModel % Solver % Values
+    UseWvec = ListGetLogical(Params, 'Coil Use W Vector', FoundUse)
+
+    Named = .FALSE.
+    DO i=1,CurrentModel % NumberOfComponents
+      CompType = ListGetString(CurrentModel % Components(i) % Values, 'Coil Type', Found)
+      IF(.NOT. Found) CYCLE
+      IF(CompType /= CoilType) CYCLE
+      VarName = ListGetString(CurrentModel % Components(i) % Values, 'W Vector Variable Name', Named)
+      IF(Named) EXIT
+    END DO
+
+    IF(.NOT. Named) THEN
+      VarName = ListGetString(Params, 'W Vector Variable Name', Named)
+      IF(.NOT. Named) THEN
+        IF( ListGetLogical(Params, 'Use Nodal CoilCurrent', Found) ) THEN
+          VarName = 'CoilCurrent'
+          Named = .TRUE.
+        ELSE IF( ListGetLogical(Params, 'Use Elemental CoilCurrent', Found) ) THEN
+          VarName = 'CoilCurrent e'
+          Named = .TRUE.
+        END IF
+      END IF
+      IF(Named) CALL Info(Caller,'Setting coil current to: '//TRIM(VarName),Level=6)
+      ! Not named in any component, so assume that it is used globally.
+      IF(.NOT. FoundUse) UseWvec = Named
+    END IF
+
+    IF(.NOT. Named) VarName = 'W Vector E'
+!------------------------------------------------------------------------------
+   END SUBROUTINE GetCoilWVectorName
 !------------------------------------------------------------------------------
 
 !------------------------------------------------------------------------------

@@ -1387,7 +1387,10 @@ MODULE Types
     REAL(KIND=dp), ALLOCATABLE :: CrtAcc(:), CrtAcc2(:)
     LOGICAL :: CrtAccValid = .FALSE.
     REAL(KIND=dp) :: CrtDt = 0.0_dp
-    INTEGER :: Tstep = -1
+    ! Tstep alone does not tell a new step: the substeps of adaptive timestepping
+    ! share it. DoneTime is that of the A solver at the last refresh, and it is
+    ! advanced by every substep, also by one that is taken again.
+    INTEGER :: Tstep = -1, DoneTime = -1
     LOGICAL :: Parallel = .FALSE.
     CHARACTER(:), ALLOCATABLE :: MultName
 

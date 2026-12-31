@@ -1,0 +1,83 @@
+! A massive coil given by its surface in 2D ("Master BCs"), with the impedance boundary
+! condition of a thin skin depth.
+!
+! The vector potential is set to zero on the surface, so the current is known exactly:
+!   I = V/depth * perimeter / Zs,   1/Zs = sigma*delta/(1+i),   delta = sqrt(2/(sigma*omega*mu0)),
+! which is 9.6078-9.6078i for V=1, depth=2 m and the perimeter 4 mm. The checked quantity
+! p_dc = |I|^2 r_component = Re(V I*) = 9.6078 depends on both the current and the
+! resistance Re(V/I). The circuit equations lacked 1/Zs, and the resistance was zero.
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "wire"
+End
+
+Include "circuit.definition"
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian 2D"
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Circuit Model Depth = Real 2.0
+  Angular Frequency = Real 1.0e6
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Body 2
+  Equation = 1
+  Material = 1
+End
+
+Material 1
+  Relative Permeability = Real 1
+  Electric Conductivity = Real 0.0
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Solver 1
+  Equation = Circuits
+  Exec Solver = Always
+  Variable = X
+  No Matrix = Logical True
+  Procedure = "CircuitsAndDynamics" "CircuitsAndDynamicsHarmonic"
+End
+
+Solver 2
+  Equation = Mag
+  Variable = A[A re:1 A im:1]
+  Procedure = "MagnetoDynamics2D" "MagnetoDynamics2DHarmonic"
+  Export Lagrange Multiplier = Logical True
+  Linear System Solver = Direct
+End
+
+Solver 3
+  Exec Solver = Always
+  Equation = Out
+  Procedure = "CircuitsAndDynamics" "CircuitsOutput"
+End
+
+Solver 4
+  Exec Solver = Always
+  Equation = Scalars
+  Procedure = "SaveData" "SaveScalars"
+  Show Norm Name = String "res: p_dc_component(1)"
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Layer Electric Conductivity = Real 58e6
+  ! Relative Permeability of the layer defaults to one
+  A re = Real 0
+  A im = Real 0
+End
+
+Solver 4 :: Reference Norm = 9.6078024019E+00
+Solver 4 :: Reference Norm Tolerance = 1.0e-8

@@ -1,0 +1,18 @@
+Version = 210903
+Coordinate System = Cartesian 2D
+Subcell Divisions in 2D = 3 3
+Subcell Limits 1 = 0 1 2 3
+Subcell Limits 2 = 0 1 2 3
+Material Structure in 2D
+  2 2 2
+  2 1 2
+  2 2 2
+End
+Materials Interval = 1 2
+Boundary Definitions
+  1 1 2 1
+  2 2 0 1
+End
+Numbering = Horizontal
+Element Divisions 1 = 4 4 4
+Element Divisions 2 = 4 4 4

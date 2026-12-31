@@ -2574,6 +2574,7 @@ CONTAINS
 
     SkinCond(1:n) = GetReal( BC,'Layer Electric Conductivity', Found)
     Mu(1:n) = GetReal( BC,'Layer Relative Permeability', Found)
+    IF(.NOT. Found) Mu(1:n) = 1.0_dp
 
     !Numerical integration:
     !----------------------

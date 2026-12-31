@@ -257,14 +257,19 @@ SUBROUTINE CircuitsAndDynamics( Model,Solver,dt,TransientSimulation )
   ! Not from the local: it is only assigned inside the build block above.
   Asolver => Ckt % ASolver
 
+  ! The substeps of adaptive timestepping have the same timestep number, so ask
+  ! also if the A solver has been initialized for another step.
+  NewStep = (Ckt % Tstep /= GetTimestep())
+  IF (TransientSimulation) NewStep = NewStep .OR. (Ckt % DoneTime /= ASolver % DoneTime)
+
   ! If we have angle given explicitly, do not compute it
   IF( .NOT. ListCheckPresent( Model % Simulation,'Rotor Angle') ) THEN
     IF( TransientSimulation ) CALL SetDynamicAngle()
   END IF
 
-  NewStep = (Ckt % Tstep /= GetTimestep())
   IF (NewStep) THEN
     Ckt % Tstep = GetTimestep()
+    Ckt % DoneTime = ASolver % DoneTime
     ! Circuit variable values from previous timestep, and the one before that
     ! for BDF2. Kept here rather than as a second PrevValues column of the
     ! Lagrange multiplier, which the library resizes with only one column.
@@ -632,8 +637,8 @@ CONTAINS
     TYPE(GaussIntegrationPoints_t) :: IP
     INTEGER :: MyGen = -1
     LOGICAL :: CSymmetry, InitHandle=.TRUE., &
-               CoilUseWvec=.FALSE., CoilUseWvec0=.FALSE.,Found,Found2
-    CHARACTER(LEN=MAX_NAME_LEN) :: CoilWVecVarname, CoilType
+               CoilUseWvec=.FALSE., CoilUseWvec0=.FALSE.,Found
+    CHARACTER(LEN=MAX_NAME_LEN) :: CoilWVecVarname
 
     REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3)
     INTEGER :: dim, ncdofs, q, EdgeBasisDegree
@@ -660,30 +665,7 @@ CONTAINS
       ! by the CoilSolver. If this is not desired then also no such keywords should be used in the Solver
       ! section of this module.
       !------------------------------------------------------------------------------------------------
-      CoilUseWvec0 = GetLogical(CurrentModel % Solver % Values, 'Coil Use W Vector', Found2 )
-      DO i=1,Model % NumberOfComponents
-        CoilType = ListGetString(CurrentModel % Components(i) % Values, 'Coil Type',Found)
-        IF(.NOT. Found) CYCLE
-        IF(CoilType == 'stranded') THEN  ! massive, foil winding
-          CoilWVecVarName = GetString(CurrentModel % Components(i) % Values,'W Vector Variable Name', Found)
-          IF(Found) EXIT
-        END IF
-      END DO
-      IF(.NOT. Found) THEN
-        CoilWVecVarName = GetString(CurrentModel % Solver % Values,'W Vector Variable Name', Found)
-        IF(.NOT. Found) THEN
-          IF( GetLogical(CurrentModel % Solver % Values,'Use Nodal CoilCurrent',Found ) ) &
-              CoilWVecVarname = 'CoilCurrent'
-        END IF
-         IF(.NOT. Found) THEN
-          IF( GetLogical(CurrentModel % Solver % Values,'Use Elemental CoilCurrent',Found ) ) &
-              CoilWVecVarname = 'CoilCurrent e'
-        END IF
-        IF(Found) CALL Info('Add_stranded','Setting coil current to: '//TRIM(CoilWVecVarname),Level=6)
-        ! If we did not find w vector named in any component it is fair to assume that it is globally used!
-        IF(.NOT. Found2) CoilUseWvec0 = Found
-      END IF
-      IF(.NOT. Found) CoilWVecVarname = 'W Vector E'
+      CALL GetCoilWVectorName('stranded', CoilWVecVarname, CoilUseWvec0, 'Add_stranded')
       CALL ListInitElementVariable(Wvec_h, CoilWVecVarname)
 
       CALL GetCircuitsEdgeElementStyle(ASolver, PiolaVersion, EdgeBasisDegree)
@@ -763,7 +745,10 @@ CONTAINS
             detJ, Basis, dBasisdx, EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = ASolver )
 
         IF (CoilUseWvec) THEN
-          w = ListGetElementVectorSolution( Wvec_h, Basis, Element, dofs = dim )
+          w = ListGetElementVectorSolution( Wvec_h, Basis, Element, Found = Found, dofs = dim )
+          IF(.NOT. Found ) THEN
+            CALL Fatal('Add_stranded','Could not find coil current density!')
+          END IF
         ELSE
           w = -MATMUL(WBase(1:nn), dBasisdx(1:nn,:))
         END IF
@@ -848,8 +833,9 @@ CONTAINS
     LOGICAL :: LondonEquations, LondonFound
     TYPE(ValueList_t), POINTER :: Material
 
-    REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3)
-    INTEGER :: ncdofs, q, EdgeBasisDegree
+    REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3), &
+                     C(3,3), Cgradv(3), gradvC(3), sval
+    INTEGER :: i, ncdofs, q, EdgeBasisDegree
     TYPE(Variable_t), POINTER, SAVE :: Wpot
 
     SAVE CSymmetry, dim, MyGen
@@ -974,6 +960,14 @@ CONTAINS
         stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), &
             detJ, Basis, dBasisdx, EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = ASolver )
         gradv = MATMUL( WBase(1:nn), dBasisdx(1:nn,:))
+        ! The conductivity may be a tensor, as in the A solver.
+        DO i=1,3
+          DO j=1,3
+            C(i,j) = SUM( Tcoef(i,j,1:nn) * Basis(1:nn) )
+          END DO
+        END DO
+        Cgradv = MATMUL(C,gradv)
+        gradvC = MATMUL(gradv,C)
       END SELECT
 
       localC = SUM(Tcoef(1,1,1:nn) * Basis(1:nn))
@@ -982,7 +976,7 @@ CONTAINS
       ! computing the source term Vi(sigma grad v0, grad si):
       ! ------------------------------------------------
       IF(dim==2) val = IP % s(t)*detJ*localC*grads_coeff**2*circ_eq_coeff
-      IF(dim==3) val = IP % s(t)*detJ*localC*SUM(gradv*gradv)
+      IF(dim==3) val = IP % s(t)*detJ*SUM(Cgradv*gradv)
       val = val * Comp % VoltageFactor
 
       localConductance = ABS(val)
@@ -994,6 +988,7 @@ CONTAINS
         ! (eps d/dt grad V, grad si), dV/dt = rV*V + hV, see RateCoeffs().
         IF(dim==2) val = IP % s(t)*detJ*localP*grads_coeff**2*circ_eq_coeff
         IF(dim==3) val = IP % s(t)*detJ*localP*SUM(gradv*gradv)
+        val = val * Comp % VoltageFactor
 
         CALL AddToMatrixElement(CM, vvarId, vvarId, rV*val)
         CM % RHS(vvarId) = CM % RHS(vvarId) - hV*val
@@ -1034,10 +1029,12 @@ CONTAINS
         IF ( TransientSimulation ) THEN
           IF(dim==2) val = IP % s(t)*detJ*basis(j)*grads_coeff*circ_eq_coeff
           IF(dim==3) val = IP % s(t)*detJ*SUM(Wbasis(j,:)*gradv)
+          sval = val * localC
+          IF(dim==3) sval = IP % s(t)*detJ*SUM(gradvC*Wbasis(j,:))
 
           IF(Asolver % Timeorder==1) THEN
-            CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), tscl * val * localC/dt)
-            CM % RHS(vvarid) = CM % RHS(vvarid) + pPOT(q) * val * localC/dt
+            CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), tscl * sval/dt)
+            CM % RHS(vvarid) = CM % RHS(vvarid) + pPOT(q) * sval/dt
           ELSE
             ! 1st time derivative. The acceleration history is pAcc2, as in the
             ! damping term of Time2ndOrder(): column 7 for generalized-alpha, and
@@ -1045,8 +1042,8 @@ CONTAINS
             ! generalized-alpha the circuit current disagreed with the field's
             ! own dA/dt from the third timestep on.
             CALL AddToMatrixElement(CM, vvarId, PS(Indexes(q)), &
-                  val * localC * gamma/(beta*dt) )
-            CM % RHS(vvarid) = CM % RHS(vvarid) + val * localC*( gamma/(beta*dt)*pPot(q) + &
+                  sval * gamma/(beta*dt) )
+            CM % RHS(vvarid) = CM % RHS(vvarid) + sval*( gamma/(beta*dt)*pPot(q) + &
                (gamma/beta-1)*pVel(q) - ((1-gamma)+gamma*(1-1/(2*beta)))*dt*pAcc2(q) )
 
             ! 2nd time derivative
@@ -1069,7 +1066,7 @@ CONTAINS
         END IF
 
         IF(dim==2) val = IP % s(t)*detJ*localC*basis(j)*grads_coeff
-        IF(dim==3) val = IP % s(t)*detJ*localC*SUM(gradv*Wbasis(j,:))
+        IF(dim==3) val = IP % s(t)*detJ*SUM(Cgradv*Wbasis(j,:))
         val = val * Comp % VoltageFactor
         CALL AddToMatrixElement(CM, PS(indexes(q)), vvarId, val)
       END DO
@@ -1458,10 +1455,10 @@ CONTAINS
     ! argument of the host routine and was never assigned, so the rotor was
     ! integrated with an undefined timestep. dt now comes by host association.
     REAL(KIND=dp) :: ang, velo, ang0, velo0, imom, torq
-    INTEGER :: tStep, tStepPrev = 0
+    INTEGER :: tStep, tStepPrev = 0, StepSolverId = 0
     LOGICAL :: Found
 
-    SAVE ang0, velo0, imom, tStepPrev
+    SAVE ang0, velo0, imom, tStepPrev, StepSolverId
 
     ! Variable should already exist as it was introduced in the _init section.
     AngVar => DefaultVariableGet( 'Rotor Angle' )
@@ -1497,8 +1494,10 @@ CONTAINS
       END IF
 
       ! We initiate these at the start of the timestep when they still present the previous
-      ! computed values.
-      IF( tStep /= tStepPrev ) THEN
+      ! computed values. The rotor is common to all circuit solvers, so only the
+      ! first of them tells when a substep of adaptive timestepping starts.
+      IF( StepSolverId == 0 ) StepSolverId = Ckt % SolverId
+      IF( tStep /= tStepPrev .OR. (NewStep .AND. StepSolverId == Ckt % SolverId) ) THEN
         ang0 = AngVar % Values(1)
         velo0 = VeloVar % Values(1)
         tStepPrev = tStep
@@ -2086,8 +2085,8 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
     REAL(KIND=dp) :: WBasis(nd,3), RotWBasis(nd,3)
     INTEGER :: dim, ncdofs, q, EdgeBasisDegree
 
-    LOGICAL :: CoilUseWvec=.FALSE., CoilUseWvec0=.FALSE.,Found,Found2
-    CHARACTER(LEN=MAX_NAME_LEN) :: CoilWVecVarname, CoilType
+    LOGICAL :: CoilUseWvec=.FALSE., CoilUseWvec0=.FALSE.,Found
+    CHARACTER(LEN=MAX_NAME_LEN) :: CoilWVecVarname
 
     LOGICAL :: PiolaVersion = .FALSE.
 
@@ -2102,30 +2101,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
       CurrentCoordinateSystem() == CylindricSymmetric )
       dim = CoordinateSystemDimension()
 
-      CoilUseWvec0 = GetLogical(CurrentModel % Solver % Values, 'Coil Use W Vector', Found2 )
-      DO i=1,Model % NumberOfComponents
-        CoilType = ListGetString(CurrentModel % Components(i) % Values, 'Coil Type',Found)
-        IF(.NOT. Found) CYCLE
-        IF(CoilType == 'stranded') THEN  ! massive, foil winding
-          CoilWVecVarName = GetString(CurrentModel % Components(i) % Values,'W Vector Variable Name', Found)
-          IF(Found) EXIT
-        END IF
-      END DO
-      IF(.NOT. Found) THEN
-        CoilWVecVarName = GetString(CurrentModel % Solver % Values,'W Vector Variable Name', Found)
-        IF(.NOT. Found) THEN
-          IF( GetLogical(CurrentModel % Solver % Values,'Use Nodal CoilCurrent',Found ) ) &
-              CoilWVecVarname = 'CoilCurrent'
-        END IF
-         IF(.NOT. Found) THEN
-          IF( GetLogical(CurrentModel % Solver % Values,'Use Elemental CoilCurrent',Found ) ) &
-              CoilWVecVarname = 'CoilCurrent e'
-        END IF
-        IF(Found) CALL Info('Add_stranded','Setting coil current to: '//TRIM(CoilWVecVarname),Level=6)
-        ! If we did not find w vector named in any component it is fair to assume that it is globally used!
-        IF(.NOT. Found2) CoilUseWvec0 = Found
-      END IF
-      IF(.NOT. Found) CoilWVecVarname = 'W Vector E'
+      CALL GetCoilWVectorName('stranded', CoilWVecVarname, CoilUseWvec0, 'Add_stranded')
       CALL ListInitElementVariable(Wvec_h, CoilWVecVarname)
 
       ! Only in 3D: every use of it below is inside a dim == 3 test, and a 2D
@@ -2290,7 +2266,9 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
     TYPE(ValueList_t), POINTER :: Material
 
     REAL(KIND=dp) :: wBase(nn), gradv(3), WBasis(nd,3), RotWBasis(nd,3)
-    INTEGER :: ncdofs,q,EdgeBasisDegree
+    ! cond_val is cmplx_val with the conductivity, a tensor in 3D.
+    COMPLEX(KIND=dp) :: C(3,3), Cgradv(3), gradvC(3), cond_val
+    INTEGER :: i, ncdofs,q,EdgeBasisDegree
     REAL(KIND=dp) :: ModelDepth
     COMPLEX(KIND=dp) :: Permittivity(nn), localP
     TYPE(Variable_t), POINTER, SAVE :: Wpot
@@ -2360,6 +2338,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
         muVacuum = 4 * PI * 1d-7
         imu = CMPLX(0.0_dp, 1.0_dp, KIND=dp)
         SkinMu = GetConstReal( BC, 'Layer Relative Permeability', Found)
+        IF (.NOT. Found) SkinMu = 1.0_dp ! as in the A solver
       END IF
     END IF
 
@@ -2398,6 +2377,14 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
         stat = ElementInfo( Element, Nodes, IP % U(t), IP % V(t), IP % W(t), &
             detJ, Basis, dBasisdx, EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = ASolver )
         gradv = MATMUL( WBase(1:nn), dBasisdx(1:nn,:))
+        ! The conductivity may be a tensor, as in the A solver.
+        DO i=1,3
+          DO j=1,3
+            C(i,j) = SUM( Tcoef(i,j,1:nn) * Basis(1:nn) )
+          END DO
+        END DO
+        Cgradv = MATMUL(C,gradv)
+        gradvC = MATMUL(gradv,C)
       END SELECT
 
       localC = SUM(Tcoef(1,1,1:nn) * Basis(1:nn))
@@ -2410,34 +2397,35 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
       ! computing the source term Vi(sigma grad v0, grad si):
       ! ------------------------------------------------
       IF(dim==2) cmplx_val = IP % s(t)*detJ*grads_coeff**2*circ_eq_coeff * Comp % VoltageFactor
+      IF(dim==3) cmplx_val = IP % s(t)*detJ*SUM(gradv*gradv) * Comp % VoltageFactor
 
-      IF(dim==3) THEN
-        IF (SkinBc) THEN
+      IF(SkinBC) THEN
         ! if SkinBC is activated:
         !   Boundary Condition: Layer Electric Conductivity
         !   Boundary Condition: Layer Relative Permeability
         !
         ! The term Vi/Z ( grad v0, grad_v0 )
         !
-          cond = SUM(Basis(1:nn) * SkinCond(1:nn))
-          mu  = muVacuum * SUM(Basis(1:nn) * SkinMu(1:nn))
-          delta = SQRT( 2.0_dp/(cond*omega*mu))
-          invZs = (cond*delta)/(1.0_dp+imu)
-          cmplx_val = IP % s(t)*detJ*invZs*SUM(gradv*gradv) * Comp % VoltageFactor
-        ELSE
-          cmplx_val = IP % s(t)*detJ*SUM(gradv*gradv) * Comp % VoltageFactor
-        END IF
-      END IF
-
-      IF(SkinBC) THEN
+        cond = SUM(Basis(1:nn) * SkinCond(1:nn))
+        mu  = muVacuum * SUM(Basis(1:nn) * SkinMu(1:nn))
+        delta = SQRT( 2.0_dp/(cond*omega*mu))
+        invZs = (cond*delta)/(1.0_dp+imu)
+        cmplx_val = cmplx_val * invZs
         CALL AddToCmplxMatrixElement(CM, vvarId, vvarId, &
              REAL(cmplx_val), AIMAG(cmplx_val))
+
+        ! The resistance is reported as 1/Conductance. For the admittance Y of the
+        ! layer it is Re(1/Y), and |Y|^2/Re(Y) can be summed over the elements
+        ! since 1/Z has the same phase everywhere.
+        localConductance = ABS(cmplx_val)**2 / REAL(cmplx_val)
       ELSE
+        cond_val = cmplx_val * localC
+        IF(dim==3) cond_val = IP % s(t)*detJ*SUM(Cgradv*gradv) * Comp % VoltageFactor
         CALL AddMatrixEntry(CM, vvarId, vvarId, &
-             cmplx_val*localC, im*Omega*cmplx_val*localP )
+             cond_val, im*Omega*cmplx_val*localP )
+        localConductance = ABS(cond_val)
       END IF
 
-      localConductance = ABS(cmplx_val*localC)
       Comp % Conductance = Comp % Conductance + localConductance
 
       IF ( LondonEquations ) THEN
@@ -2474,26 +2462,17 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
         ! computing the mass term (sigma * im * Omega * a, grad si):
         ! ---------------------------------------------------------
         IF(dim==2) cmplx_val = IP % s(t)*detJ*Basis(j)*grads_coeff*circ_eq_coeff
-
-        IF(dim==3) THEN
-          IF (SkinBc) THEN
-          ! if SkinBC is activated:
-          !   Boundary Condition: Layer Electric Conductivity
-          !   Boundary Condition: Layer Relative Permeability
-          ! Then activate
-          !  (1/Z*im*Omega* a , grad v')
-          !
-            cmplx_val = IP % s(t)*detJ*invZs*im*Omega*SUM(Wbasis(j,:)*gradv)
-          ELSE
-            cmplx_val = IP % s(t)*detJ*SUM(Wbasis(j,:)*gradv)
-          END IF
-        END IF
+        IF(dim==3) cmplx_val = IP % s(t)*detJ*SUM(Wbasis(j,:)*gradv)
 
         IF(SkinBc ) THEN
+          ! With the skin BC (1/Z*im*Omega* a , grad v')
+          cmplx_val = im*Omega*invZs*cmplx_val
           CALL AddToCmplxMatrixElement(CM, vvarId, ReIndex(PS(Indexes(q))), &
                     REAL(cmplx_val), AIMAG(cmplx_val))
         ELSE
-          cmplx_val = im*Omega*cmplx_val*localC - omega**2*cmplx_val*localP
+          cond_val = cmplx_val*localC
+          IF(dim==3) cond_val = IP % s(t)*detJ*SUM(gradvC*Wbasis(j,:))
+          cmplx_val = im*Omega*cond_val - omega**2*cmplx_val*localP
           CALL AddMatrixEntry(CM, vvarId, ReIndex(PS(Indexes(q))), &
                      (0._dp, 0._dp), cmplx_val )
         END IF
@@ -2503,27 +2482,18 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
 !        Comp % Inductance = Comp % Inductance + localL
 
         IF(dim==2) cmplx_val = IP % s(t)*detJ*basis(j)*grads_coeff * Comp % VoltageFactor
-
-        IF(dim==3) THEN
-          IF (SkinBc) THEN
-            ! if SkinBC is activated:
-            !   Layer Electric Conductivity = Real 58e6
-            !   Layer Relative Permeability = Real 1
-            !
-            !  + 1/Z (grad v , a')
-            !
-            cmplx_val = IP % s(t)*detJ*invZs*SUM(gradv*Wbasis(j,:)) * Comp % VoltageFactor
-          ELSE
-            cmplx_val = IP % s(t)*detJ*SUM(gradv*Wbasis(j,:)) * Comp % VoltageFactor
-          END IF
-        END IF
+        IF(dim==3) cmplx_val = IP % s(t)*detJ*SUM(gradv*Wbasis(j,:)) * Comp % VoltageFactor
 
         IF(SkinBc) THEN
+          ! With the skin BC 1/Z (grad v , a')
+          cmplx_val = invZs*cmplx_val
           CALL AddToCmplxMatrixElement(CM, ReIndex(PS(indexes(q))), vvarId, &
                   REAL(cmplx_val), AIMAG(cmplx_val))
         ELSE
+          cond_val = cmplx_val*localC
+          IF(dim==3) cond_val = IP % s(t)*detJ*SUM(Cgradv*Wbasis(j,:)) * Comp % VoltageFactor
           CALL AddMatrixEntry(CM, ReIndex(PS(indexes(q))), vvarId, &
-               cmplx_val*LocalC, im*Omega*cmplx_val*LocalP )
+               cond_val, im*Omega*cmplx_val*LocalP )
         END IF
       END DO
     END DO
@@ -2559,10 +2529,10 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
     COMPLEX(KIND=dp), PARAMETER :: im = (0._dp,1._dp)
     INTEGER :: MyGen = -1
     LOGICAL :: CSymmetry, InitHandle=.TRUE., &
-               CoilUseWvec=.FALSE., CoilUseWvec0=.FALSE.,Found,Found2
+               CoilUseWvec=.FALSE., CoilUseWvec0=.FALSE.,Found
     LOGICAL :: InitJHandle=.TRUE., FoilUseJvec=.FALSE.
     REAL(KIND=dp) :: localR
-    CHARACTER(LEN=MAX_NAME_LEN) :: CoilWVecVarname, CoilType
+    CHARACTER(LEN=MAX_NAME_LEN) :: CoilWVecVarname
     CHARACTER(LEN=MAX_NAME_LEN) :: FoilJVecVarname
     TYPE(VariableHandle_t), SAVE :: Wvec_h
     TYPE(VariableHandle_t), SAVE :: Jvec_h
@@ -2586,30 +2556,7 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
       CurrentCoordinateSystem() == CylindricSymmetric )
       dim = CoordinateSystemDimension()
 
-      CoilUseWvec0 = GetLogical(CurrentModel % Solver % Values, 'Coil Use W Vector', Found2 )
-      DO i=1,Model % NumberOfComponents
-        CoilType = ListGetString(CurrentModel % Components(i) % Values, 'Coil Type',Found)
-        IF(.NOT. Found) CYCLE
-        IF(CoilType == 'foil winding') THEN  ! stranded, massive
-          CoilWVecVarName = GetString(CurrentModel % Components(i) % Values,'W Vector Variable Name', Found)
-          IF(Found) EXIT
-        END IF
-      END DO
-      IF(.NOT. Found) THEN
-        CoilWVecVarName = GetString(CurrentModel % Solver % Values,'W Vector Variable Name', Found)
-        IF(.NOT. Found) THEN
-          IF( GetLogical(CurrentModel % Solver % Values,'Use Nodal CoilCurrent',Found ) ) &
-              CoilWVecVarname = 'CoilCurrent'
-        END IF
-        IF(.NOT. Found) THEN
-          IF( GetLogical(CurrentModel % Solver % Values,'Use Elemental CoilCurrent',Found ) ) &
-              CoilWVecVarname = 'CoilCurrent e'
-        END IF
-        IF(Found) CALL Info('Add_foil_winding','Setting coil current to: '//TRIM(CoilWVecVarname),Level=6)
-        ! If we did not find w vector named in any component it is fair to assume that it is globally used!
-        IF(.NOT. Found2) CoilUseWvec0 = Found
-      END IF
-      IF(.NOT. Found) CoilWVecVarname = 'W Vector E'
+      CALL GetCoilWVectorName('foil winding', CoilWVecVarname, CoilUseWvec0, 'Add_foil_winding')
       CALL ListInitElementVariable(Wvec_h, CoilWVecVarname)
 
       ! Only in 3D: every use of it below is inside a dim == 3 test, and a 2D
@@ -2709,7 +2656,10 @@ SUBROUTINE CircuitsAndDynamicsHarmonic( Model,Solver,dt,TransientSimulation )
             detJ, Basis, dBasisdx, EdgeBasis = Wbasis, RotBasis = RotWBasis, USolver = ASolver )
 
         IF (CoilUseWvec) THEN
-          gradv = ListGetElementVectorSolution( Wvec_h, Basis, Element, dofs = dim )
+          gradv = ListGetElementVectorSolution( Wvec_h, Basis, Element, Found = Found, dofs = dim )
+          IF(.NOT. Found ) THEN
+            CALL Fatal('Add_foil_winding','Could not find coil current density!')
+          END IF
         ELSE
           gradv = MATMUL( WBase(1:nn), dBasisdx(1:nn,:))
         END IF
@@ -2976,12 +2926,13 @@ SUBROUTINE CircuitsOutput(Model,Solver,dt,Transient)
   IF (Ckt % EEC .AND. (Ckt % EEC_cnt < Ckt % EEC_max)) THEN
 
     TTime = GetTime()
-    IF(TTime >= (Ckt % EEC_time_0 + 0.5/Ckt % EEC_freq)) THEN
+    ! With a margin, as the accumulated time may fall short by roundoff.
+    IF(TTime >= Ckt % EEC_time_0 + 0.5_dp/Ckt % EEC_freq - 1.0d-6*dt) THEN
       Ckt % EEC_cnt = Ckt % EEC_cnt + 1
       WRITE( Message,'(A,4G11.4)') 'Performing EEC #', Ckt % EEC_cnt
       CALL Info(Caller, Message, Level=4)
 
-      Ckt % EEC_time_0 = Ckt % EEC_time_0 + 0.5/Ckt % EEC_freq
+      Ckt % EEC_time_0 = Ckt % EEC_time_0 + 0.5_dp/Ckt % EEC_freq
 
       AzVar => Asolver % Variable
 
