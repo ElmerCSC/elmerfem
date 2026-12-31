@@ -53,7 +53,9 @@ MODULE LumpingUtils
   USE Integration, ONLY : GaussIntegrationPoints_t, GaussPoints
   USE ElementDescription, ONLY : mGetElementDOFs, EdgeElementStyle
   USE ParallelUtils, ONLY : ParallelReduction
-  USE VectorHelmholtzUtils, ONLY : ElectricPortModel
+  USE VectorHelmholtzUtils, ONLY : ElectricPortModel, ExtractStandardFaceBasis
+  USE SingularQuadrature, ONLY : GetSingularFaceQuadrature
+  USE SingularEdgeBasis, ONLY : SB_IsActiveFor
   IMPLICIT NONE
 
   !COMPLEX(KIND=dp), PARAMETER :: im = (0._dp,1._dp)
@@ -2073,14 +2075,18 @@ MODULE LumpingUtils
 !------------------------------------------------------------------------------
       COMPLEX(KIND=dp) :: B, L(3), muinv, MagLoad(3), TemGrad(3), &
           e_ip(3), e_ip_norm, e_ip_tan(3), f_ip_tan(3), imu, phi, eps0, mu0inv, epsr, mur, ElSurfCurr(3)
-      REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:),WBasis(:,:),RotWBasis(:,:), e_local(:,:)
+      REAL(KIND=dp), ALLOCATABLE :: Basis(:),dBasisdx(:,:),WBasis(:,:),RotWBasis(:,:), &
+          WStd(:,:), e_local(:,:)
+      REAL(KIND=dp), POINTER :: IPu(:) => NULL(), IPv(:) => NULL(), &
+          IPw(:) => NULL(), IPs(:) => NULL()
       REAL(KIND=dp) :: weight, DetJ, Normal(3), cond, u, v, w, x, y, z, rob0
       TYPE(Nodes_t), SAVE :: ElementNodes, ParentNodes
       INTEGER, POINTER :: NodeIndexes(:), pIndexes(:), ParentIndexes(:)
       INTEGER, POINTER, SAVE :: EdgeIndexes(:)
-      LOGICAL :: Stat, Found
+      LOGICAL :: Stat, Found, HasQuad
       TYPE(GaussIntegrationPoints_t) :: IP
-      INTEGER :: t, i, j, m, np, p, q, ndofs, n, nd
+      INTEGER :: t, i, j, m, np, p, q, ndofs, n, nd, faceGids(0:2), nPtsQ, isqFace
+      REAL(KIND=dp) :: faceCoords(3,3), faceCutoff
       LOGICAL :: AllocationsDone = .FALSE.
       TYPE(Element_t), POINTER :: Parent, Parent2
       TYPE(ValueHandle_t), SAVE :: MagLoad_h, ElRobin_h, MuCoeff_h, Absorb_h, TemRe_h, TemIm_h, ElSurfCurr_h
@@ -2093,14 +2099,14 @@ MODULE LumpingUtils
       REAL(KIND=dp) :: PortLength, PortScale, PortCenter(3)
       LOGICAL :: GotPort, ModeProjection
 
-      SAVE AllocationsDone, WBasis, RotWBasis, Basis, dBasisdx, e_local, mu0inv, eps0
+      SAVE AllocationsDone, WBasis, RotWBasis, WStd, Basis, dBasisdx, e_local, mu0inv, eps0
 
       ndofs = avar % dofs
       IF(.NOT. AllocationsDone ) THEN
         m = Mesh % MaxElementDOFs
         ALLOCATE( ElementNodes % x(m), ElementNodes % y(m), ElementNodes % z(m), EdgeIndexes(m), &
             ParentNodes % x(m), ParentNodes % y(m), ParentNodes % z(m), &
-            WBasis(m,3), RotWBasis(m,3), Basis(m), dBasisdx(m,3), e_local(ndofs,m) )
+            WBasis(m,3), RotWBasis(m,3), WStd(m,3), Basis(m), dBasisdx(m,3), e_local(ndofs,m) )
         AllocationsDone = .TRUE.
       END IF
 
@@ -2159,8 +2165,35 @@ MODULE LumpingUtils
         np = COUNT(EdgeIndexes(1:nd) <= Mesh % NumberOfNodes)
         pIndexes => EdgeIndexes
 
-        IP = GaussPoints(Element, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
-            EdgeBasisDegree=EdgeBasisDegree)
+        HasQuad = .FALSE.
+        IF (SB_IsActiveFor(pSolver % SolverId) .AND. &
+            Element % TYPE % ElementCode == 303 .AND. &
+            ASSOCIATED(Element % BoundaryInfo)) THEN
+          DO i = 1, 3
+            faceGids(i-1) = Element % NodeIndexes(i)
+            faceCoords(1,i) = ElementNodes % x(i)
+            faceCoords(2,i) = ElementNodes % y(i)
+            faceCoords(3,i) = ElementNodes % z(i)
+            IF (ASSOCIATED(Mesh % ParallelInfo % GlobalDOFs)) &
+                faceGids(i-1) = Mesh % ParallelInfo % GlobalDOFs(faceGids(i-1))
+          END DO
+          faceCutoff = ListGetConstReal(BC, 'Surface Participation Cutoff', Found)
+          IF (.NOT. Found .OR. faceCutoff <= 0.0_dp) faceCutoff = 1.0e-9_dp
+          isqFace = ListGetInteger(pSolver % Values, 'Singular Quadrature Points', Found)
+          IF (.NOT. Found) isqFace = 12
+          CALL GetSingularFaceQuadrature(faceGids, isqFace, IPu, IPv, IPw, IPs, &
+              nPtsQ, HasQuad, faceCoords=faceCoords, cutoff=faceCutoff)
+          IF (HasQuad) THEN
+            IP % n = nPtsQ
+            IP % u => IPu
+            IP % v => IPv
+            IP % w => IPw
+            IP % s => IPs
+          END IF
+        END IF
+        IF (.NOT. HasQuad) &
+            IP = GaussPoints(Element, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
+                EdgeBasisDegree=EdgeBasisDegree)
       ELSE
         nd = n
         IP = GaussPoints( Element )
@@ -2217,7 +2250,14 @@ MODULE LumpingUtils
 
         L = (0_dp, 0_dp)
         IF(GotPort) THEN
-          CALL ElectricPortModel(3,pSolver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,Etan,Etil,muinv)
+          IF (SB_IsActiveFor(pSolver % SolverId) .AND. EdgeBasis .AND. &
+              Element % TYPE % ElementCode == 303 .AND. &
+              ASSOCIATED(Element % BoundaryInfo)) THEN
+            CALL ExtractStandardFaceBasis(Element, Mesh, WBasis, WStd)
+            CALL ElectricPortModel(3,pSolver,Element,GotPort,B,L,Basis,dBasisdx,WStd,Etan,Etil,muinv=muinv)
+          ELSE
+            CALL ElectricPortModel(3,pSolver,Element,GotPort,B,L,Basis,dBasisdx,WBasis,Etan,Etil,muinv=muinv)
+          END IF
 
           !IF(t==1) PRINT *,'B1:',Element % ElementIndex,B,SUM(ABS(L)),Element % BoundaryInfo % Constraint
         ELSE IF( ListGetElementLogical( Absorb_h, Element, Found ) ) THEN

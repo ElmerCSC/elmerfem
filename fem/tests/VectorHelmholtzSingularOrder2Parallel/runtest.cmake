@@ -1,0 +1,6 @@
+include(test_macros)
+execute_process(COMMAND ${ELMERGRID_BIN} 14 2 tinycube.msh -nooverwrite)
+if(MPIEXEC_NTASKS GREATER 1)
+  execute_process(COMMAND ${ELMERGRID_BIN} 2 2 tinycube -partdual -metiskway ${MPIEXEC_NTASKS} -nooverwrite)
+endif()
+RUN_ELMER_TEST()

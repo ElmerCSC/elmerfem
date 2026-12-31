@@ -1,0 +1,2 @@
+# Singular edge 1-8 with complex permittivity mass block
+E 1 8
