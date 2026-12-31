@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in Elmer gives wrong results, crashes or fails to build
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happens
+      description: What goes wrong, and what you expected instead
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: |
+        Steps, ideally with a small case: the .sif file and the mesh or the ElmerGrid/gmsh input that generates it.
+        Attach files by dragging them here (zip several files). Name the regression test if one shows the bug.
+      placeholder: |
+        1. ElmerGrid 1 2 mesh.grd
+        2. ElmerSolver case.sif
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output
+      description: The relevant part of the solver output, error message or backtrace
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Elmer version
+      description: The version line printed by ElmerSolver, or the git commit and branch you built
+      placeholder: "e.g. 26.1 (Rev: 5fd224426) or devel 5fd224426"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system, compiler, MPI, and how Elmer was installed
+      placeholder: "e.g. Ubuntu 24.04, gfortran 14, OpenMPI 5.0, built from source"
+  - type: dropdown
+    id: parallel
+    attributes:
+      label: Run mode
+      multiple: true
+      options:
+        - Serial
+        - MPI parallel
+        - OpenMP threads
