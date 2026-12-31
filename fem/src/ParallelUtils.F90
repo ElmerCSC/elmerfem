@@ -1458,6 +1458,119 @@ CONTAINS
 
 
 !-------------------------------------------------------------------------------
+!> For a nodal field that is only in a part of the mesh, set in which partition each node
+!> is counted. That is the owner of the node, but it may not have the field when it has no
+!> such elements. Then it is the partition of the lowest number that has the field.
+!> Optionally return also the owned nodes at which no partition has the field.
+!> The communication is based only on the mesh as there may be no matrix for the field.
+!> Must be called in all partitions.
+!-------------------------------------------------------------------------------
+    SUBROUTINE ParallelNodalOwners( Mesh, HasField, Owned, OwnedEmpty )
+!-------------------------------------------------------------------------------
+      TYPE(Mesh_t) :: Mesh
+      LOGICAL, INTENT(IN) :: HasField(:)
+      LOGICAL, INTENT(OUT) :: Owned(:)
+      LOGICAL, OPTIONAL, INTENT(OUT) :: OwnedEmpty(:)
+!-------------------------------------------------------------------------------
+#ifdef PARALLEL_FOR_REAL
+      TYPE(NeighbourList_t), POINTER :: NeighbourList(:)
+      INTEGER, ALLOCATABLE :: Counts(:), Offsets(:), Nodes(:), Ids(:), Lowest(:), &
+          SendBuf(:), RecvBuf(:), Requests(:)
+      LOGICAL, ALLOCATABLE :: OwnerHas(:)
+      INTEGER :: i, j, k, n, m, p, me, nReq, ierr
+#endif
+!-------------------------------------------------------------------------------
+      Owned = HasField
+      IF( PRESENT( OwnedEmpty ) ) OwnedEmpty = .NOT. HasField
+#ifdef PARALLEL_FOR_REAL
+      IF( ParEnv % PEs <= 1 ) RETURN
+      IF( Mesh % ParallelInfo % NothingShared ) RETURN
+      NeighbourList => Mesh % ParallelInfo % NeighbourList
+      me = ParEnv % MyPE
+      n = SIZE( HasField )
+
+      ! The shared nodes in the order of the global number, alike in all partitions
+      m = 0
+      DO i=1,n
+        IF( SIZE( NeighbourList(i) % Neighbours ) > 1 ) m = m + 1
+      END DO
+      ALLOCATE( Nodes(m), Ids(m), Counts(0:ParEnv % PEs-1), Offsets(0:ParEnv % PEs) )
+      Counts = 0
+      m = 0
+      DO i=1,n
+        IF( SIZE( NeighbourList(i) % Neighbours ) <= 1 ) CYCLE
+        m = m + 1
+        Nodes(m) = i
+        Ids(m) = Mesh % ParallelInfo % GlobalDOFs(i)
+        DO j=1,SIZE( NeighbourList(i) % Neighbours )
+          p = NeighbourList(i) % Neighbours(j)
+          IF( p /= me ) Counts(p) = Counts(p) + 1
+        END DO
+      END DO
+      IF( m > 1 ) CALL SortI( m, Ids, Nodes )
+
+      Offsets(0) = 0
+      DO p=0,ParEnv % PEs-1
+        Offsets(p+1) = Offsets(p) + Counts(p)
+      END DO
+      k = Offsets(ParEnv % PEs)
+      ALLOCATE( SendBuf(k), RecvBuf(k), Requests(2*COUNT(Counts>0)) )
+
+      Counts = 0
+      DO k=1,m
+        i = Nodes(k)
+        DO j=1,SIZE( NeighbourList(i) % Neighbours )
+          p = NeighbourList(i) % Neighbours(j)
+          IF( p == me ) CYCLE
+          Counts(p) = Counts(p) + 1
+          SendBuf( Offsets(p) + Counts(p) ) = MERGE( 1, 0, HasField(i) )
+        END DO
+      END DO
+
+      nReq = 0
+      DO p=0,ParEnv % PEs-1
+        IF( Counts(p) == 0 ) CYCLE
+        nReq = nReq + 1
+        CALL MPI_IRECV( RecvBuf(Offsets(p)+1), Counts(p), MPI_INTEGER, p, 3010, &
+            ELMER_COMM_WORLD, Requests(nReq), ierr )
+      END DO
+      DO p=0,ParEnv % PEs-1
+        IF( Counts(p) == 0 ) CYCLE
+        nReq = nReq + 1
+        CALL MPI_ISEND( SendBuf(Offsets(p)+1), Counts(p), MPI_INTEGER, p, 3010, &
+            ELMER_COMM_WORLD, Requests(nReq), ierr )
+      END DO
+      CALL MPI_WAITALL( nReq, Requests, MPI_STATUSES_IGNORE, ierr )
+
+      ALLOCATE( Lowest(n), OwnerHas(n) )
+      Counts = 0
+      DO k=1,m
+        i = Nodes(k)
+        Lowest(i) = MERGE( me, HUGE(me), HasField(i) )
+        OwnerHas(i) = HasField(i) .AND. NeighbourList(i) % Neighbours(1) == me
+        DO j=1,SIZE( NeighbourList(i) % Neighbours )
+          p = NeighbourList(i) % Neighbours(j)
+          IF( p == me ) CYCLE
+          Counts(p) = Counts(p) + 1
+          IF( RecvBuf( Offsets(p) + Counts(p) ) == 0 ) CYCLE
+          Lowest(i) = MIN( Lowest(i), p )
+          IF( j == 1 ) OwnerHas(i) = .TRUE.
+        END DO
+        IF( OwnerHas(i) ) THEN
+          Owned(i) = HasField(i) .AND. NeighbourList(i) % Neighbours(1) == me
+        ELSE
+          Owned(i) = HasField(i) .AND. Lowest(i) == me
+        END IF
+        IF( PRESENT( OwnedEmpty ) ) OwnedEmpty(i) = ( Lowest(i) == HUGE(me) ) .AND. &
+            NeighbourList(i) % Neighbours(1) == me
+      END DO
+#endif
+!-------------------------------------------------------------------------------
+    END SUBROUTINE ParallelNodalOwners
+!-------------------------------------------------------------------------------
+
+
+!-------------------------------------------------------------------------------
     SUBROUTINE ParallelUpdateResult( Matrix, x, r )
 !-------------------------------------------------------------------------------
        REAL(KIND=dp) :: x(:), r(:)

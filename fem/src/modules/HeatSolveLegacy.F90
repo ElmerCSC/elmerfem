@@ -1301,9 +1301,12 @@ END SUBROUTINE HeatSolverLegacy_Init
 !     node has jumped over the phase change interval, and if so, reduce
 !     timestep and or relaxation and recompute.
 !------------------------------------------------------------------------------
-      IF (PhaseChange .AND. CheckLatentHeatRelease ) THEN
+      IF ( ListCheckPresentAnyEquation( Model,'Check Latent Heat Release') ) THEN
 !------------------------------------------------------------------------------
-        IF ( CheckLatentHeat() ) THEN
+        ! All partitions must take the same steps
+        Found = CheckLatentHeat()
+        IF( ParEnv % PEs > 1 ) Found = ParallelReduction( MERGE( 1, 0, Found ), 2 ) > 0
+        IF ( Found ) THEN
           Temperature(1:LocalNodes) = PrevSolution
           Norm = PrevNorm
 
@@ -1370,6 +1373,7 @@ END SUBROUTINE HeatSolverLegacy_Init
     IF ( .NOT. TransientSimulation ) EXIT
     CumulativeTime = CumulativeTime + dt
     dt = Timestep - CumulativeTime
+    Solver % dt = dt
 
    END DO ! time interval
    Solver % dt = Timestep
@@ -1881,11 +1885,11 @@ CONTAINS
 
       SELECT CASE(PhaseModel)
 !------------------------------------------------------------------------------
-        CASE( 'spatial 1' )
+        CASE( 'spatial 1', 'enthalpy derivative' )
           PhaseChangeModel = PHASE_SPATIAL_1
 !------------------------------------------------------------------------------
 
-        CASE( 'spatial 2' )
+        CASE( 'spatial 2', 'enthalpy gradient' )
 !------------------------------------------------------------------------------
 ! Check if local variation of temperature is large enough to actually use the
 ! Spatial 2 model. Should perhaps be scaled to element size (or actually

@@ -1,0 +1,126 @@
+! Transient freezing with the isotherm update: the two-phase Stefan problem that has the
+! similarity solution of Neumann, see StefanNeumann.F90. The latent heat of the moving
+! interface is added to the heat equation by the phase change solver. The exact movement of
+! the interface at the end is 0.07151, and it is approached when refining the mesh and timestep.
+! The partitions are divided along the interface.
+
+Header
+  Mesh DB "." "stefan"
+End
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestepping Method = "bdf"
+  BDF Order = 1
+  Timestep Sizes = 0.01
+  Timestep Intervals = 5
+  Output Intervals = 0
+  Steady State Max Iterations = 10
+  Neumann Latent Heat = Real 1
+End
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+Body 2
+  Equation = 1
+  Material = 2
+  Initial Condition = 1
+End
+Body 3
+  Equation = 2
+  Material = 1
+End
+Equation 1
+  Active Solvers(2) = 1 2
+  Convection = Constant
+End
+Equation 2
+  Active Solvers(1) = 3
+End
+Solver 1
+  Equation = Mesh Update
+  Procedure = "MeshSolve" "MeshSolver"
+  Variable = -dofs 2 Mesh Update
+  Compute Mesh Velocity = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = MUMPS
+  Nonlinear System Consistent Norm = Logical True
+  Steady State Convergence Tolerance = 1e-8
+End
+Solver 2
+  Equation = Heat
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Linear System Solver = Direct
+  Linear System Direct Method = MUMPS
+  Nonlinear System Consistent Norm = Logical True
+  Nonlinear System Max Iterations = 1
+  Stabilize = False
+  Steady State Convergence Tolerance = 1e-8
+End
+Solver 3
+  Equation = Phase
+  Procedure = "LagrangianPhaseChange" "LagrangianPhaseChange"
+  Variable = Surf
+  Interface Update = String Isotherm
+  Linear System Solver = Direct
+  Linear System Direct Method = MUMPS
+  Nonlinear System Consistent Norm = Logical True
+  Steady State Convergence Tolerance = 1e-8
+End
+Material 1
+  Solid = Logical True
+  Density = 1
+  Heat Capacity = 1
+  Heat Conductivity = 1
+  Melting Point = Real 0
+  Latent Heat = Real 1
+  Youngs Modulus = 1
+  Poisson Ratio = 0
+  Convection Velocity 2 = Real 0
+End
+Material 2
+  Liquid = Logical True
+  Density = 1
+  Heat Capacity = 1
+  Heat Conductivity = 0.5
+  Melting Point = Real 0
+  Youngs Modulus = 1
+  Poisson Ratio = 0
+  Convection Velocity 2 = Real 0
+End
+Initial Condition 1
+  Temperature = Variable Time
+    Real Procedure "StefanNeumann" "InitialTemperature"
+End
+Boundary Condition 1
+  Target Boundaries = 1
+  Body Id = 3
+  Normal Target Body = Integer 1
+
+  Mesh Update 1 = 0
+  Mesh Update 2 = Equals Surf
+End
+Boundary Condition 2
+  Target Boundaries = 2
+  Temperature = -1
+  Mesh Update 1 = 0
+  Mesh Update 2 = 0
+End
+Boundary Condition 3
+  Target Boundaries = 3
+  Temperature = Variable Time
+    Real Procedure "StefanNeumann" "TopTemperature"
+  Mesh Update 1 = 0
+  Mesh Update 2 = 0
+End
+Boundary Condition 4
+  Target Boundaries = 4
+  Mesh Update 1 = 0
+End
+
+Solver 2 :: Reference Norm = Real 4.58673037E-01
+Solver 3 :: Reference Norm = Real 7.01793612E-02

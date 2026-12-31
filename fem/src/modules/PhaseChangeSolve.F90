@@ -37,6 +37,56 @@
 
 
 !------------------------------------------------------------------------------
+!> \deprecated This has been replaced by LagrangianPhaseChange. Only the error message is
+!> left. The old code is at the end of the file for reference, and it is not compiled.
+!> \ingroup Solvers
+!------------------------------------------------------------------------------
+SUBROUTINE PhaseChangeSolve_Init( Model,Solver,dt,TransientSimulation )
+!------------------------------------------------------------------------------
+  USE DefUtils
+  IMPLICIT NONE
+  TYPE(Model_t)  :: Model
+  TYPE(Solver_t), TARGET :: Solver
+  LOGICAL ::  TransientSimulation
+  REAL(KIND=dp) :: dt
+
+  CALL Fatal('PhaseChangeSolve','This solver is deprecated, use "LagrangianPhaseChange" '// &
+      '"LagrangianPhaseChange" with "Interface Update = Isotherm" (steady state) or "Flux" '// &
+      '(transient). Keywords "Lumped Newton" are there "Lumped Acceleration".')
+END SUBROUTINE PhaseChangeSolve_Init
+
+
+SUBROUTINE PhaseChangeSolve( Model,Solver,dt,TransientSimulation )
+!------------------------------------------------------------------------------
+  USE DefUtils
+  IMPLICIT NONE
+  TYPE(Model_t)  :: Model
+  TYPE(Solver_t), TARGET :: Solver
+  LOGICAL ::  TransientSimulation
+  REAL(KIND=dp) :: dt
+
+  CALL Fatal('PhaseChangeSolve','This solver is deprecated, use "LagrangianPhaseChange" instead!')
+END SUBROUTINE PhaseChangeSolve
+
+
+!------------------------------------------------------------------------------
+!> This must exist so that old cases get the message of the solver.
+!------------------------------------------------------------------------------
+FUNCTION MeltingHeat( Model, Node, t ) RESULT( Flux )
+!------------------------------------------------------------------------------
+  USE DefUtils
+  IMPLICIT NONE
+  TYPE(Model_t) :: Model
+  INTEGER :: Node
+  REAL(KIND=dp) :: Flux, t
+
+  Flux = 0.0_dp
+  CALL Fatal('PhaseChangeSolve','Use "MeltingHeat" of "LagrangianPhaseChange" instead!')
+END FUNCTION MeltingHeat
+
+
+#if 0
+!------------------------------------------------------------------------------
 !> Initialization for the primary solver: PhaseChangeSolve
 !> \ingroup Solvers
 !------------------------------------------------------------------------------
@@ -1344,3 +1394,4 @@ CONTAINS
 !------------------------------------------------------------------------------
 END FUNCTION MeltingHeat
 !------------------------------------------------------------------------------
+#endif

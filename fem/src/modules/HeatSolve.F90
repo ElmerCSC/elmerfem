@@ -244,6 +244,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   USE DefUtils
   USE Radiation
   USE Adaptive
+  USE PhaseChangeUtils
   USE HeatSolveFront
   IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -273,17 +274,8 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
   CHARACTER(LEN=MAX_NAME_LEN) :: Msg
   CHARACTER(*), PARAMETER :: Caller = 'HeatSolver'
 
-  ! "Check Latent Heat Release" adaptive substepping: HeatSolve.F90's own
-  ! internal DO-WHILE(CumulativeTime<Timestep) loop, subdividing the
-  ! nominal step whenever CheckLatentHeatVec() finds a node that jumped a
-  ! "Phase Change Intervals" boundary between the substep's start
-  ! (PrevSolution) and the just-solved iterate. "dt" (the dummy arg) is this
-  ! call's NOMINAL step, saved once as Timestep; CurrentDt is the mutable
-  ! per-substep size legacy calls "dt" internally.
-  REAL(KIND=dp) :: Timestep, CurrentDt, CumulativeTime, PrevNorm, Relax
-  REAL(KIND=dp), ALLOCATABLE :: PrevSolution(:)
-  INTEGER :: LocalNodes
-  LOGICAL :: HaveCheckLatentHeat, FirstSubstep
+  ! The substeps of "Check Latent Heat Release", see PhaseChangeUtils
+  TYPE(PhaseStep_t) :: PhaseStep
 
   TYPE HeatVecWork_t
     REAL(KIND=dp), ALLOCATABLE :: Basis(:,:), dBasisdx(:,:,:), DetJVec(:), &
@@ -304,13 +296,10 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
       RadFlag_h, RadExtTemp_h, EmisBC_h, EmisMat_h, TorBC_h, &
       InfBCFlag_h, InfBCText_h, &
       CompressModel_h, SpecHeatRatio_h, RefTemp_h, HeatExpCoeff_h, &
-      RefPressure_h, PhaseModelEq_h, PhaseModelMat_h, Enthalpy_h, &
-      SpecEnthalpy_h, EnthRho_h, PhaseChangeFlag_h, PhaseVel1_h, &
-      PhaseVel2_h, PhaseVel3_h, PhaseLatentHeat_h, PhaseDensity_h
+      RefPressure_h
 
   TYPE(VariableHandle_t), SAVE :: ConvField_h, TempField_h, PrevFlowField_h, &
       PressureField_h, MeshVeloField_h
-  TYPE(ValueHandle_t), SAVE :: EnthalpyPrev_h, SpecEnthalpyPrev_h
 
   INTERFACE
     SUBROUTINE HeatSolver_Boundary_Residual( Model,Edge,Mesh,Quant,Perm,Gnorm,Indicator)
@@ -380,8 +369,6 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
 
   HaveFactors = ListCheckPresentAnyBC( Model,'Radiation')
 
-  HaveCheckLatentHeat = ListCheckPresentAnyEquation( Model,'Check Latent Heat Release')
-
   IF( HaveFactors ) THEN
     StefBoltz = ListGetConstReal( Model % Constants,&
         'Stefan Boltzmann',UnfoundFatal=HaveFactors)
@@ -432,26 +419,9 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
     CALL Info(Caller,'Performing non-vectorized bulk element assembly',Level=7)
   END IF
 
-  ! See the CheckLatentHeatVec declaration comment above: this outer loop is
-  ! legacy HeatSolve.F90's own substep wrapper, always present there (a
-  ! single pass when "Check Latent Heat Release" is inactive, exactly as
-  ! this loop is too -- CurrentDt is never halved, so CumulativeTime jumps
-  ! straight to Timestep after one pass).
-  Timestep = dt
-  CurrentDt = dt
-  CumulativeTime = 0._dp
-  FirstSubstep = .TRUE.
-  Relax = GetCReal( Params,'Nonlinear System Relaxation Factor',Found )
-  IF(.NOT. Found ) Relax = 1._dp
-  LocalNodes = COUNT( TempPerm > 0 )
-  IF( SIZE(Temperature) < LocalNodes ) LocalNodes = SIZE(Temperature)
-  ALLOCATE( PrevSolution(LocalNodes) )
-
-  DO WHILE( CumulativeTime < Timestep - 1.0d-12 .OR. .NOT. Transient )
-    IF( Transient .AND. .NOT. FirstSubstep ) CALL InitializeTimestep(Solver)
-    FirstSubstep = .FALSE.
-
-    PrevSolution = Temperature(1:LocalNodes)
+  ! This is a single pass unless "Check Latent Heat Release" divides the timestep.
+  CALL PhaseStepStart( PhaseStep, Solver, dt, Transient )
+  DO WHILE( PhaseStepNext( PhaseStep, Solver ) )
 
   CALL DefaultStart()
 
@@ -660,49 +630,19 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
 
     ! And finally, solve:
     !--------------------
-    PrevNorm = Norm
     IF( RankOneActive ) THEN
       Norm = RankOneSolve()
     ELSE
       Norm = DefaultSolve()
     END IF
 
-    ! If modelling phase change (and if requested by the user), check if any
-    ! node has jumped over the phase change interval, and if so, reduce
-    ! timestep and/or relaxation and recompute -- mirrors legacy HeatSolve's
-    ! own check at exactly this point (after DefaultSolve, before its own
-    ! convergence check), CYCLE-ing this SAME nonlinear iteration loop (not
-    ! restarting the substep) so DefaultStart/the mesh-level "nonlin iter"
-    ! counter continue exactly as they would for any other retried iteration.
-    IF( HaveCheckLatentHeat ) THEN
-      IF( CheckLatentHeatVec() ) THEN
-        Temperature(1:LocalNodes) = PrevSolution
-        Norm = PrevNorm
-
-        IF( Transient ) THEN
-          CurrentDt = CurrentDt / 2
-          Solver % dt = CurrentDt
-          WRITE( Msg,* ) 'Latent heat release check: reducing timestep to: ',CurrentDt
-          CALL Info(Caller,Msg,Level=4)
-        ELSE
-          Relax = Relax / 2
-          CALL ListAddConstReal( Params,'Nonlinear System Relaxation Factor', Relax )
-          WRITE( Msg,* ) 'Latent heat release check: reducing relaxation to: ',Relax
-          CALL Info(Caller,Msg,Level=4)
-        END IF
-
-        CYCLE
-      END IF
-    END IF
+    ! If some node jumped over a phase change, repeat with a smaller step
+    IF( PhaseStepRejected( PhaseStep, Solver ) ) CYCLE
 
     IF( DefaultConverged(Solver) ) EXIT
   END DO
 
-    IF( .NOT. Transient ) EXIT
-    CumulativeTime = CumulativeTime + CurrentDt
-    CurrentDt = Timestep - CumulativeTime
   END DO
-  Solver % dt = Timestep
 
   CALL DefaultFinish()
   CALL CalculateRadiosityFields(Pre=.FALSE.)
@@ -763,20 +703,7 @@ CONTAINS
       CALL ListInitElementKeyword( PlateSpeed_h,'Material','Draw Velocity')
     END IF
 
-    ! Phase Change Model "Spatial 2" (DiffuseConvectiveAnisotropic.F90's
-    ! PhaseChange branch): checked at Equation level first, then Material,
-    ! matching HeatSolve.F90's own two-tier lookup. Enthalpy_h/SpecEnthalpy_h
-    ! are evaluated at element NODES (not Gauss points, unlike every other
-    ! handle here) via a one-hot Basis trick, since the model needs a
-    ! piecewise-linear nodal Enthalpy field to form its gradient the same
-    ! way Temperature's own gradient is formed.
-    CALL ListInitElementKeyword( PhaseModelEq_h,'Equation','Phase Change Model')
-    CALL ListInitElementKeyword( PhaseModelMat_h,'Material','Phase Change Model')
-    CALL ListInitElementKeyword( Enthalpy_h,'Material','Enthalpy')
-    CALL ListInitElementKeyword( SpecEnthalpy_h,'Material','Specific Enthalpy')
-    CALL ListInitElementKeyword( EnthRho_h,'Material','Density')
-    CALL ListInitElementKeyword( EnthalpyPrev_h,'Material','Enthalpy')
-    CALL ListInitElementKeyword( SpecEnthalpyPrev_h,'Material','Specific Enthalpy')
+    CALL PhaseChangeInit( Solver )
 
     str = GetString( Params, 'Temperature Convection Field', Found )
     IF(.NOT. Found ) str = 'Flow Solution'
@@ -820,86 +747,9 @@ CONTAINS
     CALL ListInitElementKeyword( InfBCText_h,'Boundary Condition', &
         'Infinity BC '//TRIM(GetVarName(Solver % Variable))//' Offset')
 
-    ! "Phase Change" BC: the boundary between a pulled solid/liquid marks a
-    ! moving Stefan interface, and this adds the latent-heat flux carried
-    ! across it, -k dT/dn = rho*L*(v.n). "Phase Velocity 1/2/3" default to
-    ! zero when absent, so a sif that only sets "Phase Change" to mark the
-    ! interface for another solver adds no extra term here.
-    CALL ListInitElementKeyword( PhaseChangeFlag_h,'Boundary Condition','Phase Change')
-    CALL ListInitElementKeyword( PhaseVel1_h,'Boundary Condition','Phase Velocity 1')
-    CALL ListInitElementKeyword( PhaseVel2_h,'Boundary Condition','Phase Velocity 2')
-    CALL ListInitElementKeyword( PhaseVel3_h,'Boundary Condition','Phase Velocity 3')
-    ! Density and Latent Heat should come from the same (solid or liquid)
-    ! parent side; ListGetElementRealParent's left/right search order is
-    ! only a heuristic, same as Cond_h/EmisMat_h above.
-    CALL ListInitElementKeyword( PhaseLatentHeat_h,'Material','Latent Heat')
-    CALL ListInitElementKeyword( PhaseDensity_h,'Material','Density')
+    CALL PhaseChangeInitBC()
 
   END SUBROUTINE InitBCHandles
-
-
-!------------------------------------------------------------------------------
-!> "Check Latent Heat Release": has any node crossed a "Phase Change
-!> Intervals" boundary between this substep's start (PrevSolution) and the
-!> just-solved Temperature? 
-!------------------------------------------------------------------------------
-  FUNCTION CheckLatentHeatVec() RESULT(Failure)
-!------------------------------------------------------------------------------
-    LOGICAL :: Failure, PhaseChange, CheckLatentHeatRelease, Found
-    INTEGER :: elem, i, j, k, eq_id, body_id, nn
-    CHARACTER(LEN=MAX_NAME_LEN) :: PhaseModel
-    TYPE(Element_t), POINTER :: PCElement
-    INTEGER, POINTER :: PCNodeIndexes(:)
-    REAL(KIND=dp), POINTER :: PhaseChangeIntervals(:,:)
-!------------------------------------------------------------------------------
-    Failure = .FALSE.
-
-    DO elem=1,Solver % Mesh % NumberOfBulkElements
-      PCElement => Solver % Mesh % Elements(elem)
-      PCNodeIndexes => PCElement % NodeIndexes
-
-      IF ( ANY( TempPerm( PCNodeIndexes ) <= 0 ) ) CYCLE
-
-      body_id = PCElement % BodyId
-      eq_id = ListGetInteger( Model % Bodies(body_id) % Values, &
-          'Equation', minv=1, maxv=Model % NumberOfEquations )
-
-      PhaseModel = ListGetString( Model % Equations(eq_id) % Values, &
-          'Phase Change Model',Found )
-      PhaseChange = Found .AND. (PhaseModel(1:4) /= 'none')
-
-      IF ( PhaseChange ) THEN
-        CheckLatentHeatRelease = ListGetLogical( Model % Equations(eq_id) % &
-            Values, 'Check Latent Heat Release',Found )
-      END IF
-      IF ( .NOT. ( PhaseChange .AND. CheckLatentHeatRelease ) ) CYCLE
-
-      nn = PCElement % TYPE % NumberOfNodes
-
-      k = ListGetInteger( Model % Bodies(body_id) % Values,'Material', &
-          minv=1, maxv=Model % NumberOfMaterials )
-      PhaseChangeIntervals => ListGetConstRealArray( Model % Materials(k) % Values, &
-          'Phase Change Intervals' )
-
-      DO k=1,nn
-        i = TempPerm( PCNodeIndexes(k) )
-        DO j=1,SIZE(PhaseChangeIntervals,2)
-          IF ( ( Temperature(i)  < PhaseChangeIntervals(1,j) .AND. &
-                 PrevSolution(i) > PhaseChangeIntervals(2,j) ) .OR. &
-               ( Temperature(i)  > PhaseChangeIntervals(2,j) .AND. &
-                 PrevSolution(i) < PhaseChangeIntervals(1,j) )  ) THEN
-            Failure = .TRUE.
-            EXIT
-          END IF
-        END DO
-        IF ( Failure ) EXIT
-      END DO
-      IF ( Failure ) EXIT
-    END DO
-!------------------------------------------------------------------------------
-  END FUNCTION CheckLatentHeatVec
-!------------------------------------------------------------------------------
-
 
 
   SUBROUTINE LocalNitscheBC(Element,n,BC,str)
@@ -1047,15 +897,7 @@ CONTAINS
     REAL(KIND=dp) :: CondScalarDummy, A
     INTEGER :: CondRank
 
-    ! Phase Change Model ("Spatial 2" / "Spatial 1" / "Temporal"): resolving
-    ! which model is active and this element's nodal Enthalpy/Temperature/
-    ! FallbackCp is shared with LocalMatrix via PhaseChangeElementSetup;
-    ! turning those into a per-Gauss-point-vector TmpVec contribution (either
-    ! Spatial 2's own |grad Enthalpy|/|grad Temperature| ratio, or an
-    ! interpolated FallbackCp) is PhaseChangeAddVec's (LocalMatrix's scalar
-    ! equivalent is PhaseChangeCL). See those subroutines for the derivation.
-    REAL(KIND=dp) :: NodalEnthalpy(n), NodalTemp(n), FallbackCp(n)
-    LOGICAL :: DoPhaseChange, UseGradient
+    TYPE(PhaseChangeElement_t) :: PhaseChange
 
     LOGICAL :: Stat,Found,ConvComp,ConvConst,HaveCond
     INTEGER :: i,p,q,j,t,k,ngp,allocstat,tid
@@ -1264,33 +1106,10 @@ CONTAINS
       TmpVec(1:ngp) = CpAtIpVec(1:ngp) * RhoAtIpVec(1:ngp)
     END IF
 
-    ! Phase Change Model: "Spatial 2" (DiffuseConvectiveAnisotropic.F90's
-    ! PhaseChange branch -- a per-Gauss-point CL = sqrt(|grad Enthalpy|^2/
-    ! |grad Temperature|^2) latent-heat capacitance), "Spatial 1" (a nodal,
-    ! numerically-differentiated -- or "Effective Heat Capacity"-overridden,
-    ! optionally "Enthalpy Fraction"-weighted -- effective heat capacity;
-    ! also what Spatial 2 itself falls back to on a near-isothermal element,
-    ! where its own gradient ratio would be ill-conditioned), and "Temporal"
-    ! (the same shape as Spatial 1, but a secant slope from the actual
-    ! previous-timestep Enthalpy/Temperature instead of a small numerical
-    ! perturbation -- itself falling back to Spatial 1's formula wherever a
-    ! node's temperature hasn't moved since the last timestep). This adds
-    ! into TmpVec, which plays BOTH legacy's CT (mass/time-derivative
-    ! coefficient, always incremented when active) and C1 (convection
-    ! coefficient, only ever consumed below when convection is on) roles, so
-    ! incrementing it once here -- before either consumer runs -- reproduces
-    ! both without a separate CT/C1 split. PhaseChangeElementSetup (which
-    ! model, this element's nodal Enthalpy/Temperature/FallbackCp) and
-    ! PhaseChangeAddVec (turning those into the TmpVec contribution) are
-    ! shared with LocalMatrix's scalar equivalent -- see those subroutines
-    ! for the full derivation.
+    ! Add the latent heat to rho*c_p, for both the time derivative and the convection
     IF( ConvConst .OR. ConvComp .OR. Transient ) THEN
-      CALL PhaseChangeElementSetup( Element, n, nd, tid, DoPhaseChange, UseGradient, &
-          NodalTemp, NodalEnthalpy, FallbackCp )
-      IF( DoPhaseChange ) THEN
-        CALL PhaseChangeAddVec( ngp, n, dim, Basis, dBasisdx, UseGradient, &
-            NodalTemp, NodalEnthalpy, FallbackCp, TmpVec )
-      END IF
+      CALL PhaseChangeElement( Element, n, PhaseChange )
+      CALL PhaseChangeAddCapacityVec( PhaseChange, ngp, dim, Basis, dBasisdx, TmpVec )
     END IF
 
     ! convection, either constant or computed
@@ -1492,245 +1311,6 @@ CONTAINS
 !------------------------------------------------------------------------------
 
 
-  ! Phase Change Model: resolves which model (e.g."Spatial 2", "Spatial 1")
-  ! to use for effective heat capacity.
-  !------------------------------------------------------------------------------
-  SUBROUTINE PhaseChangeElementSetup( Element, n, nd, tid, DoPhaseChange, UseGradient, &
-      NodalTemp, NodalEnthalpy, FallbackCp )
-!------------------------------------------------------------------------------
-    IMPLICIT NONE
-    TYPE(Element_t), POINTER :: Element
-    INTEGER, INTENT(IN) :: n, nd, tid
-    LOGICAL, INTENT(OUT) :: DoPhaseChange, UseGradient
-    REAL(KIND=dp), INTENT(OUT) :: NodalTemp(n), NodalEnthalpy(n), FallbackCp(n)
-!------------------------------------------------------------------------------
-    TYPE(ValueList_t), POINTER :: PhaseMaterial
-    LOGICAL :: PhaseSpatial2, PhaseSpatial1, PhaseTemporal, GotPhaseEq, GotPhaseMat, &
-        FoundSpec, NeedSpatialOneFallback, FoundOverride, GotFraction, Found
-    CHARACTER(LEN=MAX_NAME_LEN) :: PhaseModelStr
-    REAL(KIND=dp) :: dT0, OneHot(nd)
-    REAL(KIND=dp) :: NodalPrevTemp(n), NodalEnthalpyPrev(n), NodalRho(n), EnthFracNodal(n)
-    INTEGER :: p, k
-!------------------------------------------------------------------------------
-
-    DoPhaseChange = .FALSE.
-    UseGradient = .FALSE.
-
-    PhaseSpatial2 = ListCompareElementString( PhaseModelEq_h,'spatial 2',Element,GotPhaseEq )
-    IF( GotPhaseEq ) THEN
-      PhaseModelStr = ListGetElementString( PhaseModelEq_h, Element )
-    ELSE
-      PhaseSpatial2 = ListCompareElementString( PhaseModelMat_h,'spatial 2',Element,GotPhaseMat )
-      IF( GotPhaseMat ) PhaseModelStr = ListGetElementString( PhaseModelMat_h, Element )
-    END IF
-
-    PhaseSpatial1 = .FALSE.
-    PhaseTemporal = .FALSE.
-    IF( (GotPhaseEq .OR. GotPhaseMat) .AND. .NOT. PhaseSpatial2 ) THEN
-      IF( PhaseModelStr == 'spatial 1' ) THEN
-        PhaseSpatial1 = .TRUE.
-      ELSE IF( PhaseModelStr == 'temporal' ) THEN
-        PhaseTemporal = .TRUE.
-      ELSE IF( PhaseModelStr /= 'none' ) THEN
-        CALL Fatal(Caller,'Phase Change Model "'//TRIM(PhaseModelStr)// &
-            '" is not recognized (valid values: "Spatial 2", "Spatial 1", '// &
-            '"Temporal", "None")')
-      END IF
-    END IF
-
-    IF( .NOT. ( PhaseSpatial2 .OR. PhaseSpatial1 .OR. PhaseTemporal ) ) RETURN
-    DoPhaseChange = .TRUE.
-
-    PhaseMaterial => GetMaterial( Element )
-
-    ! Nodal temperature straight from the solved field, not a keyword.
-    DO p=1,n
-      k = TempField_h % Variable % Perm( Element % NodeIndexes(p) )
-      IF( k > 0 ) THEN
-        NodalTemp(p) = TempField_h % Variable % Values( TempField_h % Variable % Dofs*(k-1) + 1 )
-      ELSE
-        NodalTemp(p) = 0._dp
-      END IF
-    END DO
-
-    IF( PhaseSpatial2 ) THEN
-      IF( ListCheckPresent( PhaseMaterial,'Enthalpy Fraction' ) ) THEN
-        CALL Warn(Caller,'"Enthalpy Fraction" is not treated by Phase Change Model "Spatial 2"')
-      END IF
-
-      ! Guard against an ill-conditioned (tiny-over-tiny) gradient ratio on a
-      ! near-isothermal element.
-      UseGradient = ( MAXVAL(NodalTemp(1:n)) - MINVAL(NodalTemp(1:n)) > AEPS )
-
-      IF( UseGradient ) THEN
-        DO p=1,n
-          OneHot = 0._dp
-          OneHot(p) = 1._dp
-          NodalEnthalpy(p) = ListGetElementReal( SpecEnthalpy_h, OneHot, Element, FoundSpec )
-          IF( FoundSpec ) THEN
-            NodalEnthalpy(p) = NodalEnthalpy(p) * ListGetElementReal( EnthRho_h, OneHot, Element, Found )
-          ELSE
-            NodalEnthalpy(p) = ListGetElementReal( Enthalpy_h, OneHot, Element, Found )
-          END IF
-        END DO
-      ELSE
-        dT0 = ListGetCReal( PhaseMaterial,'Enthalpy Temperature Differential',Found )
-        IF(.NOT. Found ) dT0 = 1.0d-3
-
-        IF( ListCheckPresent( PhaseMaterial,'Specific Enthalpy' ) ) THEN
-          FallbackCp(1:n) = ListGetReal( PhaseMaterial,'Density',n,Element % NodeIndexes ) * &
-              ListGetDerivValue( PhaseMaterial,'Specific Enthalpy',n,Element % NodeIndexes,dT0 )
-        ELSE
-          FallbackCp(1:n) = ListGetDerivValue( PhaseMaterial,'Enthalpy',n,Element % NodeIndexes,dT0 )
-        END IF
-      END IF
-
-    ELSE
-      ! PhaseSpatial1 .OR. PhaseTemporal
-      NeedSpatialOneFallback = PhaseSpatial1
-
-      IF( PhaseTemporal ) THEN
-        ! Previous-timestep temperature, straight from the solved field's
-        ! own history -- same field TempField_h already wraps.
-        DO p=1,n
-          k = TempField_h % Variable % Perm( Element % NodeIndexes(p) )
-          IF( k > 0 .AND. ASSOCIATED( TempField_h % Variable % PrevValues ) ) THEN
-            NodalPrevTemp(p) = TempField_h % Variable % PrevValues( &
-                TempField_h % Variable % Dofs*(k-1) + 1, 1 )
-          ELSE
-            NodalPrevTemp(p) = NodalTemp(p)
-          END IF
-        END DO
-
-        ! Fall back to the Spatial 1 formula wherever a node's
-        ! temperature hasn't moved since the last timestep.
-        NeedSpatialOneFallback = ANY( ABS(NodalTemp(1:n)-NodalPrevTemp(1:n)) < AEPS )
-      END IF
-
-      IF( NeedSpatialOneFallback ) THEN
-        dT0 = ListGetCReal( PhaseMaterial,'Enthalpy Temperature Differential',Found )
-        IF(.NOT. Found ) dT0 = 1.0d-3
-
-        FallbackCp(1:n) = ListGetReal( PhaseMaterial,'Effective Heat Capacity', &
-            n,Element % NodeIndexes,FoundOverride )
-        IF(.NOT. FoundOverride ) THEN
-          IF( ListCheckPresent( PhaseMaterial,'Specific Enthalpy' ) ) THEN
-            FallbackCp(1:n) = ListGetReal( PhaseMaterial,'Density',n,Element % NodeIndexes ) * &
-                ListGetDerivValue( PhaseMaterial,'Specific Enthalpy',n,Element % NodeIndexes,dT0 )
-          ELSE
-            FallbackCp(1:n) = ListGetDerivValue( PhaseMaterial,'Enthalpy',n,Element % NodeIndexes,dT0 )
-          END IF
-        END IF
-      ELSE
-        ! Temporal proper: a secant slope using the actual previous-timestep
-        ! Enthalpy/Temperature (tstep=-1 threads through ListGetElementReal.
-        DO p=1,n
-          OneHot = 0._dp
-          OneHot(p) = 1._dp
-          NodalEnthalpy(p) = ListGetElementReal( SpecEnthalpy_h, OneHot, Element, FoundSpec )
-          IF( FoundSpec ) THEN
-            NodalEnthalpyPrev(p) = ListGetElementReal( SpecEnthalpyPrev_h, OneHot, Element, Found, tstep=-1 )
-            NodalRho(p) = ListGetElementReal( EnthRho_h, OneHot, Element, Found )
-          ELSE
-            NodalEnthalpy(p) = ListGetElementReal( Enthalpy_h, OneHot, Element, Found )
-            NodalEnthalpyPrev(p) = ListGetElementReal( EnthalpyPrev_h, OneHot, Element, Found, tstep=-1 )
-          END IF
-        END DO
-
-        FallbackCp(1:n) = ( NodalEnthalpy(1:n) - NodalEnthalpyPrev(1:n) ) / &
-            ( NodalTemp(1:n) - NodalPrevTemp(1:n) )
-        IF( FoundSpec ) FallbackCp(1:n) = FallbackCp(1:n) * NodalRho(1:n)
-      END IF
-
-      EnthFracNodal(1:n) = ListGetReal( PhaseMaterial,'Enthalpy Fraction',n,Element % NodeIndexes,GotFraction )
-      IF( GotFraction ) FallbackCp(1:n) = FallbackCp(1:n) * EnthFracNodal(1:n)
-    END IF
-
-!------------------------------------------------------------------------------
-  END SUBROUTINE PhaseChangeElementSetup
-!------------------------------------------------------------------------------
-
-
-  ! Turns PhaseChangeElementSetup's per-element output into a per-Gauss-
-  ! point-vector contribution, added into TmpVec: either Spatial 2's own
-  ! CL = sqrt(|grad Enthalpy|^2/|grad Temperature|^2) latent-heat
-  ! capacitance (UseGradient), or an interpolated FallbackCp (every other
-  ! case).
-  !------------------------------------------------------------------------------
-  SUBROUTINE PhaseChangeAddVec( ngp, n, dim, Basis, dBasisdx, UseGradient, &
-      NodalTemp, NodalEnthalpy, FallbackCp, TmpVec )
-!------------------------------------------------------------------------------
-    IMPLICIT NONE
-    INTEGER, INTENT(IN) :: ngp, n, dim
-    REAL(KIND=dp), INTENT(IN) :: Basis(:,:), dBasisdx(:,:,:)
-    LOGICAL, INTENT(IN) :: UseGradient
-    REAL(KIND=dp), INTENT(IN) :: NodalTemp(n), NodalEnthalpy(n), FallbackCp(n)
-    REAL(KIND=dp), INTENT(INOUT) :: TmpVec(:)
-!------------------------------------------------------------------------------
-    REAL(KIND=dp) :: EnthGradSq(ngp), TempGradSq(ngp), GradAccum(ngp)
-    INTEGER :: i, p
-!------------------------------------------------------------------------------
-    IF( UseGradient ) THEN
-      EnthGradSq(1:ngp) = 0._dp
-      TempGradSq(1:ngp) = 0._dp
-      DO i=1,dim
-        GradAccum(1:ngp) = 0._dp
-        DO p=1,n
-          GradAccum(1:ngp) = GradAccum(1:ngp) + NodalEnthalpy(p) * dBasisdx(1:ngp,p,i)
-        END DO
-        EnthGradSq(1:ngp) = EnthGradSq(1:ngp) + GradAccum(1:ngp)**2
-
-        GradAccum(1:ngp) = 0._dp
-        DO p=1,n
-          GradAccum(1:ngp) = GradAccum(1:ngp) + NodalTemp(p) * dBasisdx(1:ngp,p,i)
-        END DO
-        TempGradSq(1:ngp) = TempGradSq(1:ngp) + GradAccum(1:ngp)**2
-      END DO
-
-      WHERE( TempGradSq(1:ngp) > TINY(1._dp) )
-        TmpVec(1:ngp) = TmpVec(1:ngp) + SQRT( EnthGradSq(1:ngp) / TempGradSq(1:ngp) )
-      END WHERE
-    ELSE
-      TmpVec(1:ngp) = TmpVec(1:ngp) + MATMUL( Basis(1:ngp,1:n), FallbackCp(1:n) )
-    END IF
-!------------------------------------------------------------------------------
-  END SUBROUTINE PhaseChangeAddVec
-!------------------------------------------------------------------------------
-
-
-  ! Turns PhaseChangeElementSetup's per-element output into a single Gauss point's
-  ! latent heat capacitance CL, to be added into that point's EffCp.
-  !------------------------------------------------------------------------------
-  FUNCTION PhaseChangeCL( n, dim, Basis, dBasisdx, UseGradient, NodalTemp, NodalEnthalpy, FallbackCp ) &
-      RESULT( PhaseCL )
-!------------------------------------------------------------------------------
-    IMPLICIT NONE
-    INTEGER, INTENT(IN) :: n, dim
-    REAL(KIND=dp), INTENT(IN) :: Basis(:), dBasisdx(:,:)
-    LOGICAL, INTENT(IN) :: UseGradient
-    REAL(KIND=dp), INTENT(IN) :: NodalTemp(n), NodalEnthalpy(n), FallbackCp(n)
-    REAL(KIND=dp) :: PhaseCL
-!------------------------------------------------------------------------------
-    REAL(KIND=dp) :: dEnth, dTemp
-    INTEGER :: i
-!------------------------------------------------------------------------------
-    PhaseCL = 0._dp
-    IF( UseGradient ) THEN
-      dEnth = 0._dp
-      dTemp = 0._dp
-      DO i=1,dim
-        dEnth = dEnth + SUM( NodalEnthalpy(1:n) * dBasisdx(1:n,i) )**2
-        dTemp = dTemp + SUM( NodalTemp(1:n) * dBasisdx(1:n,i) )**2
-      END DO
-      IF( dTemp > TINY(dTemp) ) PhaseCL = SQRT( dEnth/dTemp )
-    ELSE
-      PhaseCL = SUM( FallbackCp(1:n) * Basis(1:n) )
-    END IF
-!------------------------------------------------------------------------------
-  END FUNCTION PhaseChangeCL
-!------------------------------------------------------------------------------
-
-
   ! We have a special type of velocity implemented that follows thin regions
   ! assuming that convection is aligned with the elements, and the elements
   ! are structural ones. Either 404 or 808 type of elements are ok as for now.
@@ -1805,7 +1385,7 @@ CONTAINS
     REAL(KIND=dp), POINTER :: CondTensor(:,:)
     REAL(KIND=dp) :: CondG(nd,3)
     LOGICAL :: Stat,Found,ConvComp,ConvConst
-    INTEGER :: i,j,t,p,q,k,CondRank,tid
+    INTEGER :: i,j,t,p,q,k,CondRank
     ! Compressibility Model work: see the matching comment in LocalMatrixVec.
     ! NodalPressure/GradP support the reversible pressure-work source term;
     ! the flow solution's pressure is a solved field, not a keyword, so its
@@ -1822,19 +1402,11 @@ CONTAINS
     ! integration point. Tau is the Franca et al. stabilization parameter.
     REAL(KIND=dp) :: StreamVec(nd), Tau, hK, mK, VNorm, CondScalar, JouleH, HTMultAtIp
     LOGICAL :: HTMultFound, DoJoule
-    ! Phase Change Model: PhaseChangeElementSetup (shared with LocalMatrixVec)
-    ! resolves which model is active and this element's nodal Enthalpy/
-    ! Temperature/FallbackCp once, before the Gauss loop; PhaseChangeCL turns
-    ! those into a per-Gauss-point latent heat capacitance CL. EffCp replaces
-    ! the CpAtIp*RhoAtIp product everywhere it previously appeared, so that
-    ! CL (added to EffCp once, right after CpAtIp is fetched) reaches the
-    ! convection, SUPG and mass terms alike.
-    REAL(KIND=dp) :: EffCp, PhaseCL, NodalEnthalpy(n), NodalTemp(n), FallbackCp(n)
-    LOGICAL :: DoPhaseChange, UseGradient
+    ! EffCp is rho*c_p with the latent heat included. It is used for the convection,
+    ! SUPG and mass terms alike.
+    REAL(KIND=dp) :: EffCp
+    TYPE(PhaseChangeElement_t) :: PhaseChange
 !------------------------------------------------------------------------------
-
-    tid = 1
-    !$ tid = omp_get_thread_num() + 1
 
     ASSOCIATE( ConvVelo_h => LM_ConvVelo_h )
 
@@ -1861,13 +1433,8 @@ CONTAINS
 
     HTMultFound = .FALSE.
 
-    ! Phase Change Model: determined once per element, not per Gauss point --
-    ! see PhaseChangeElementSetup for the full derivation.
-    DoPhaseChange = .FALSE.
-    UseGradient = .FALSE.
     IF( ConvConst .OR. ConvComp .OR. Transient ) THEN
-      CALL PhaseChangeElementSetup( Element, n, nd, tid, DoPhaseChange, UseGradient, &
-          NodalTemp, NodalEnthalpy, FallbackCp )
+      CALL PhaseChangeElement( Element, n, PhaseChange )
     END IF
 
     DoJoule = ListGetElementLogical( JouleFlag_h, Element )
@@ -1955,14 +1522,7 @@ CONTAINS
       IF( ConvConst .OR. ConvComp .OR. Transient ) THEN
         CpAtIp = ListGetElementReal( Cp_h, Basis, Element, Found )
 
-        ! Phase Change: PhaseChangeCL turns the setup above the Gauss loop
-        ! into this point's latent heat capacitance CL.
-        PhaseCL = 0._dp
-        IF( DoPhaseChange ) THEN
-          PhaseCL = PhaseChangeCL( n, dim, Basis, dBasisdx, UseGradient, NodalTemp, NodalEnthalpy, FallbackCp )
-        END IF
-
-        EffCp = CpAtIp * RhoAtIp + PhaseCL
+        EffCp = CpAtIp * RhoAtIp + PhaseChangeCapacity( PhaseChange, dim, Basis, dBasisdx )
       END IF
 
       IF( ConvConst .OR. ConvComp ) THEN
@@ -2080,7 +1640,7 @@ CONTAINS
       ! Time derivative term
       ! -----------------------------------
       ! EffCp (Cp*Rho, with Rho already carrying any Compressibility Model
-      ! override, plus PhaseCL) is the same quantity the convection/
+      ! override, plus the latent heat) is the same quantity the convection/
       ! stabilization terms above use -- re-fetching plain Cp_h/Rho_h here
       ! would silently drop that override for the mass matrix.
       IF( Transient ) THEN
@@ -2205,7 +1765,6 @@ CONTAINS
         RadC, RadF, RadText, Text, Emis, AssFrac
     REAL(KIND=dp) :: Basis(nd),DetJ,Coord(3),Normal(3)
     REAL(KIND=dp) :: STIFF(nd,nd), FORCE(nd), ElemWeight(nd)
-    REAL(KIND=dp) :: PhaseVel(3), PhaseLatentHeatAtIp, PhaseDensityAtIp
     LOGICAL :: Stat,Found,RobinBC,RadIdeal,RadDiffuse,TorBC,InfBC,PhaseChangeBC
     INTEGER :: t,p,q,Indexes(n)
     CHARACTER(LEN=MAX_NAME_LEN) :: NameStr
@@ -2260,7 +1819,7 @@ CONTAINS
     END IF
 
     ! Is this a moving solid/liquid (Stefan) interface?
-    PhaseChangeBC = ListGetElementLogical( PhaseChangeFlag_h, Element, Found = Found )
+    PhaseChangeBC = IsPhaseChangeBC( Element )
 
     DO t=1,IP % n
       ! Basis function values & derivatives at the integration point:
@@ -2289,19 +1848,9 @@ CONTAINS
         END IF
       END IF
 
-      ! Phase Change flux at a moving solid/liquid interface:
-      ! -k dT/dn = rho*L*(v.n), matching HeatSolveLegacy's own "Phase Change"
-      ! branch. Zero when "Phase Velocity 1/2/3" are absent (e.g. a sif that
-      ! only sets "Phase Change" to mark the interface for another solver,
-      ! such as SteadyPhaseChange, to read).
+      ! Latent heat flux at a moving solid/liquid interface:
       IF( PhaseChangeBC ) THEN
-        PhaseVel(1) = ListGetElementReal( PhaseVel1_h, Basis, Element, Found )
-        PhaseVel(2) = ListGetElementReal( PhaseVel2_h, Basis, Element, Found )
-        PhaseVel(3) = ListGetElementReal( PhaseVel3_h, Basis, Element, Found )
-        PhaseLatentHeatAtIp = ListGetElementRealParent( PhaseLatentHeat_h, Basis, Element = Element, Found = Found )
-        PhaseDensityAtIp = ListGetElementRealParent( PhaseDensity_h, Basis, Element = Element, Found = Found )
-        Normal = NormalVector( Element, Nodes, IP % u(t), IP % v(t), .TRUE. )
-        F = F + PhaseLatentHeatAtIp * PhaseDensityAtIp * SUM( Normal * PhaseVel )
+        F = F + PhaseChangeFlux( Element, Nodes, IP % u(t), IP % v(t), Basis )
         Found = .TRUE.
       END IF
 
@@ -2399,12 +1948,12 @@ CONTAINS
     END IF
 #endif
 
-    IF( ABS(AssFrac-1.0_dp) > TINY( AssFrac ) ) THEN
-      FORCE(1:nd) = AssFrac * FORCE(1:nd)
-      STIFF(1:nd,1:nd) = AssFrac * STIFF(1:nd,1:nd)
-    END IF
-
     IF( DG ) THEN
+      ! DefaultUpdateEquations has this scaling itself
+      IF( ABS(AssFrac-1.0_dp) > TINY( AssFrac ) ) THEN
+        FORCE(1:nd) = AssFrac * FORCE(1:nd)
+        STIFF(1:nd,1:nd) = AssFrac * STIFF(1:nd,1:nd)
+      END IF
       CALL UpdateGlobalEquations( Solver % Matrix, STIFF, &
           Solver % Matrix % Rhs, FORCE, n, 1, TempPerm(Indexes(1:n)), UElement=Element)
     ELSE

@@ -7918,7 +7918,7 @@ CONTAINS
              k = NodeIndexes(i)
 
              CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
-                 k, T, j )
+                 k, T, j, tstep=tstep )
 
              IF ( C_ASSOCIATED(ptr % PROCEDURE) ) THEN
                F(i) = ptr % Coeff * &
@@ -7953,13 +7953,15 @@ CONTAINS
 
          CASE( LIST_TYPE_VARIABLE_SCALAR_STR )
 
-           IF ( .NOT. ptr % LuaFun .AND. .NOT. E % GlobalInList .AND. ni > 1 ) THEN
+           ! The batch evaluation knows only the current timestep
+           IF ( .NOT. ptr % LuaFun .AND. .NOT. E % GlobalInList .AND. ni > 1 .AND. &
+               .NOT. PRESENT( tstep ) ) THEN
              CALL MatcNodalBatch( E, ptr, ni, NodeIndexes, F )
            ELSE
            DO i=1,ni
              k = NodeIndexes(i)
              CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
-                 k, T, j )
+                 k, T, j, tstep=tstep )
              IF ( .NOT. ptr % LuaFun ) THEN
                IF ( .NOT. ANY( T(1:j)==HUGE(1.0_dp) ) ) THEN
                  F(i) = ptr % Coeff * GetMatcReal(ptr % Cvalue,j,T)
@@ -8031,7 +8033,7 @@ CONTAINS
              k = NodeIndexes(i)
 
              CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
-                 k, T, j )
+                 k, T, j, tstep=tstep )
 
              IF ( C_ASSOCIATED(ptr % PROCEDURE) ) THEN
                CALL ExecRealArrayFunction( ptr % PROCEDURE, CurrentModel, &
@@ -8075,7 +8077,7 @@ CONTAINS
              k = NodeIndexes(i)
 
              CALL VarsToValuesOnNodes( E % VarCount, E % VarTable, &
-                 k, T, j )
+                 k, T, j, tstep=tstep )
 
              IF ( .NOT. ptr % LuaFun ) THEN
 

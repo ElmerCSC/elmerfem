@@ -43,10 +43,8 @@ End
 Solver 1
   Exec Solver = "Always"
   Equation = "Heat Equation"
-! "Check Latent Heat Release" is now implemented in HeatSolveVec's HeatSolver
-! via CheckLatentHeatVec -- verified against legacy HeatSolve: identical
-! dt-halving schedule (all 7 events, character for character) and the same
-! final Reference Norm to within roundoff (~3e-11 relative).
+! The timestep is divided by "Check Latent Heat Release". The norm is the same as
+! with "Legacy Assembly = True".
   Procedure = "HeatSolve" "HeatSolver"
   Variable = "Temperature"
   Variable Dofs = 1
@@ -102,7 +100,7 @@ Boundary Condition 2
   Temperature = 1
 End
 
-Solver 1 :: Reference Norm = Real 0.380124683198
+Solver 1 :: Reference Norm = Real 0.392379860
 RUN
 
 !End Of File

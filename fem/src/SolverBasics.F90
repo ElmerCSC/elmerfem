@@ -58,7 +58,7 @@ MODULE SolverBasics
    USE LumpingUtils, ONLY : UpdateDependentComponents
    USE TimeIntegrate
    USE ModelDescription
-   USE ParallelUtils, ONLY : ParallelVector, ParallelInitSolve,  ParallelNorm, &
+   USE ParallelUtils, ONLY : ParallelNodalOwners, ParallelVector, ParallelInitSolve,  ParallelNorm, &
        ParallelMatrixVector, ParallelMatrix, ParallelOwnedPerm, &
        ParallelSumVector
    USE MeshBasics, ONLY : CommunicateParallelSystemTag, CylinderFit, &
@@ -3171,7 +3171,7 @@ END FUNCTION SearchNodeL
     REAL(KIND=dp), POINTER :: x(:)
     REAL(KIND=dp), ALLOCATABLE, TARGET :: y(:)
     LOGICAL :: Parallel
-    LOGICAL, ALLOCATABLE :: PassiveDof(:)
+    LOGICAL, ALLOCATABLE :: PassiveDof(:), OwnedRow(:)
     INTEGER, POINTER :: Perm(:)
     TYPE(NeighbourList_t),POINTER  :: NeighbourList(:) => NULL()
 
@@ -3267,32 +3267,34 @@ END FUNCTION SearchNodeL
 
 
     IF( ConsistentNorm ) THEN
-      ! The owners of the dofs: usually available in the parallel matrix. When there is no
-      ! matrix, and hence no associated communication, we have to use the communication
-      ! structure of the mesh. Note that this is currently limited to scalar fields!
-      NULLIFY( NeighbourList )
+      ! In which partition is each dof counted. Usually the owners are in the parallel matrix.
+      ! When there is no matrix the field must be nodal, and we use the owners of the nodes.
+      MaxRow = n
+      IF( ALLOCATED(iPerm) .AND. n > 0 ) MaxRow = MAXVAL(iPerm(1:n))
+      ALLOCATE( OwnedRow(MaxRow) )
+      OwnedRow = .FALSE.
+      OwnersOk = .FALSE.
+
       IF( ASSOCIATED(Solver % Matrix) ) THEN
+        NULLIFY( NeighbourList )
         IF( ASSOCIATED(Solver % Matrix % ParallelInfo) ) &
             NeighbourList => Solver % Matrix % ParallelInfo % NeighbourList
+        IF( ASSOCIATED( NeighbourList ) ) OwnersOk = ( SIZE(NeighbourList) >= MaxRow )
+        IF( OwnersOk ) THEN
+          DO j=1,MaxRow
+            OwnedRow(j) = ( NeighbourList(j) % Neighbours(1) == ParEnv % MyPE )
+          END DO
+        END IF
       ELSE IF( ASSOCIATED(Solver % Mesh % ParallelInfo % NeighbourList) ) THEN
-        NeighbourList => Solver % Mesh % ParallelInfo % NeighbourList
+        CALL NodalOwners()
       END IF
 
       ! Without owners for all the values (e.g. a matrix free solver with values that are not
       ! nodal, as the circuit variables) the keyword is ignored. Decided alike in all
       ! partitions, the two ways of computing the norm communicate differently.
-      MaxRow = n
-      IF( ALLOCATED(iPerm) .AND. n > 0 ) MaxRow = MAXVAL(iPerm(1:n))
-      OwnersOk = ASSOCIATED( NeighbourList )
-      IF( OwnersOk ) OwnersOk = ( SIZE(NeighbourList) >= MaxRow )
       IF( ParallelReduction( MERGE(0,1,OwnersOk), 2 ) > 0 ) THEN
-        IF( ASSOCIATED( NeighbourList ) ) THEN
-          CALL Info('ComputeNorm','No owners for all '//I2S(MaxRow)//' values ('//&
-              I2S(SIZE(NeighbourList))//' known), ignoring > Nonlinear System Consistent Norm <',Level=6)
-        ELSE
-          CALL Info('ComputeNorm','No owners for the values, ignoring > Nonlinear System Consistent Norm <',&
-              Level=6)
-        END IF
+        CALL Info('ComputeNorm','No owners for all '//I2S(MaxRow)//&
+            ' values, ignoring > Nonlinear System Consistent Norm <',Level=6)
         ConsistentNorm = .FALSE.
       END IF
     END IF
@@ -3303,7 +3305,7 @@ END FUNCTION SearchNodeL
       Norm = 0.0_dp
 
       ! When "Norm Permutation" compacted x above, j below indexes that
-      ! compacted array, but NeighbourList is still indexed by the original
+      ! compacted array, but OwnedRow is still indexed by the original
       ! matrix/mesh row -- translate back through iPerm, or ownership gets
       ! checked against an unrelated row (a real bug for any solver using
       ! "Norm Permutation", e.g. edge-basis solvers with a nodal offset to
@@ -3322,7 +3324,7 @@ END FUNCTION SearchNodeL
       CASE(0)
         DO j=1,n
           IF(PassiveDof(MODULO(j-1,Dofs))) CYCLE
-          IF( NeighbourList(RowOf(j)) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+          IF( .NOT. OwnedRow(RowOf(j)) ) CYCLE
           val = x(j)
           Norm = MAX( Norm, ABS( val ) )
           totn = totn + 1
@@ -3331,7 +3333,7 @@ END FUNCTION SearchNodeL
       CASE(1)
         DO j=1,n
           IF(PassiveDof(MODULO(j-1,Dofs))) CYCLE
-          IF( NeighbourList(RowOf(j)) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+          IF( .NOT. OwnedRow(RowOf(j)) ) CYCLE
           val = x(j)
           Norm = Norm + ABS(val)
           totn = totn + 1
@@ -3340,7 +3342,7 @@ END FUNCTION SearchNodeL
       CASE(2)
         DO j=1,n
           IF(PassiveDof(MODULO(j-1,Dofs))) CYCLE
-          IF( NeighbourList(RowOf(j)) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+          IF( .NOT. OwnedRow(RowOf(j)) ) CYCLE
           val = x(j)
           Norm = Norm + val**2
           totn = totn + 1
@@ -3349,7 +3351,7 @@ END FUNCTION SearchNodeL
       CASE DEFAULT
         DO j=1,n
           IF(PassiveDof(MODULO(j-1,Dofs))) CYCLE
-          IF( NeighbourList(RowOf(j)) % Neighbours(1) /= ParEnv % MyPE ) CYCLE
+          IF( .NOT. OwnedRow(RowOf(j)) ) CYCLE
           val = x(j)
           Norm = Norm + val**NormDim
           totn = totn + 1
@@ -3464,6 +3466,62 @@ END FUNCTION SearchNodeL
 10  IF( ComponentsAllocated ) THEN
       DEALLOCATE( NormComponents )
     END IF
+
+  CONTAINS
+
+    ! The owners of a nodal field that may be only in a part of the mesh. Without a matrix
+    ! such a field is still allocated for all nodes, see AddEquationBasics. In serial the
+    ! unused values at the end are included in the norm. To have the same norm in parallel,
+    ! we count them once for each node of the whole mesh that does not have the field.
+    SUBROUTINE NodalOwners()
+      LOGICAL, ALLOCATABLE :: HasField(:), Owned(:), OwnedEmpty(:), Mapped(:)
+      LOGICAL :: Padded
+      INTEGER :: node, row, d, nNodes, nEmpty
+
+      nNodes = Solver % Mesh % NumberOfNodes
+      ALLOCATE( HasField(nNodes), Owned(nNodes), OwnedEmpty(nNodes), Mapped(MaxRow) )
+      HasField = .FALSE.
+      Mapped = .FALSE.
+      Padded = .FALSE.
+
+      IF( ASSOCIATED( Perm ) ) THEN
+        DO node=1,MIN( nNodes, SIZE(Perm) )
+          HasField(node) = Perm(node) > 0
+        END DO
+        ! All dofs must be nodal
+        Padded = ( MaxRow == Dofs * nNodes ) .AND. .NOT. ANY( Perm(nNodes+1:) > 0 )
+      ELSE
+        ! Only a field that is at all nodes may be without a permutation
+        HasField = ( SIZE(x) == Dofs * nNodes .AND. .NOT. ALLOCATED(iPerm) )
+      END IF
+      CALL ParallelNodalOwners( Solver % Mesh, HasField, Owned, OwnedEmpty )
+
+      DO node=1,nNodes
+        IF( .NOT. HasField(node) ) CYCLE
+        row = node
+        IF( ASSOCIATED( Perm ) ) row = Perm(node)
+        DO d=Dofs*(row-1)+1,Dofs*row
+          IF( d > MaxRow ) CYCLE
+          Mapped(d) = .TRUE.
+          OwnedRow(d) = Owned(node)
+        END DO
+      END DO
+
+      IF( ALLOCATED(iPerm) ) THEN
+        OwnersOk = ALL( Mapped(iPerm(1:n)) )
+      ELSE IF( Padded ) THEN
+        nEmpty = Dofs * COUNT( OwnedEmpty )
+        DO d=1,MaxRow
+          IF( nEmpty == 0 ) EXIT
+          IF( Mapped(d) ) CYCLE
+          OwnedRow(d) = .TRUE.
+          nEmpty = nEmpty - 1
+        END DO
+        OwnersOk = .TRUE.
+      ELSE
+        OwnersOk = ALL( Mapped )
+      END IF
+    END SUBROUTINE NodalOwners
 !------------------------------------------------------------------------------
   END FUNCTION ComputeNorm
 !------------------------------------------------------------------------------

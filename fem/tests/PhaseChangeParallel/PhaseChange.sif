@@ -1,0 +1,77 @@
+! Melting from the left edge with a timestep that is divided if some node jumps over
+! the phase change ("Check Latent Heat Release"). With a mesh partitioned along x the
+! jumps are seen only by some of the partitions, but all of them must take the same steps.
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "square"
+End
+
+Simulation
+  Coordinate System = Cartesian 2D
+  Max Output Level = 5
+  Simulation Type = Transient
+  Timestepping Method = BDF
+  BDF Order = 1
+  Timestep Sizes = 50
+  Timestep Intervals = 5
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Equation 1
+  Active Solvers(1) = 1
+  Phase Change Model = Enthalpy Gradient
+  Check Latent Heat Release = Logical True
+End
+
+Solver 1
+  Equation = Heat Equation
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStab
+  Linear System Max Iterations = 500
+  Linear System Convergence Tolerance = 1.0e-10
+  Linear System Preconditioning = ILU0
+  Linear System Residual Output = 0
+  Nonlinear System Max Iterations = 200
+  Nonlinear System Convergence Tolerance = 1.0e-7
+  Nonlinear System Relaxation Factor = 0.5
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Material 1
+  Density = 1
+  Heat Conductivity = 1
+  Enthalpy = Variable Temperature
+    Real
+      0    100
+      0.45 200
+      0.55 1000
+      1    1100
+    End
+  Phase Change Intervals(2,1) = 0.45 0.55
+End
+
+Body Force 1
+  Heat Source = 1
+End
+
+Boundary Condition 1
+  Target Boundaries = 1
+  Temperature = 1
+End
+
+Boundary Condition 2
+  Target Boundaries = 2
+  Temperature = 0
+End
+
+Solver 1 :: Reference Norm = 0.55758965
+Solver 1 :: Reference Norm Tolerance = 1.0e-5

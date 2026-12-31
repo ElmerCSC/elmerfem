@@ -1,0 +1,51 @@
+! The consistent norm of fields that have no matrix and are only in a part of the mesh.
+! In parallel some shared nodes are owned by a partition that does not have the field.
+! The norm should not depend on the number of partitions.
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = "Cartesian"
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+End
+
+Body 2
+  Equation = 2
+End
+
+Body 3
+  Equation = 2
+End
+
+Equation 1
+  Active Solvers(2) = 1 2
+End
+
+Equation 2
+  Name = "Nothing"
+End
+
+Solver 1
+  Equation = "Scalar"
+  Variable = "ScalarField"
+  Procedure = "MatrixFreeField" "MatrixFreeField"
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Solver 2
+  Equation = "Vector"
+  Variable = -dofs 2 "VectorField"
+  Procedure = "MatrixFreeField" "MatrixFreeField"
+  Nonlinear System Consistent Norm = Logical True
+End
+
+Solver 1 :: Reference Norm = Real 2.69789473
+Solver 2 :: Reference Norm = Real 3.07022068

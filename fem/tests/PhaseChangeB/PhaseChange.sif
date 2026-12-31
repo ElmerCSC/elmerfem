@@ -37,18 +37,15 @@ End
 Equation 1
   Name = "Equation1"
   Heat Equation = True
-  Phase Change Model = Spatial 2
+! The same as "Spatial 2"
+  Phase Change Model = Enthalpy Gradient
   Check Latent Heat Release = True
 End
  
 Solver 1
   Exec Solver = "Always"
-! "Check Latent Heat Release" (the adaptive dt-halving substep scheme,
-! previously unsupported here) is now implemented in HeatSolveVec's
-! HeatSolver via CheckLatentHeatVec. Verified against legacy HeatSolve on
-! this exact test: identical dt-halving schedule (all 6 events, character
-! for character) and the same final Reference Norm to within legacy's own
-! run-to-run roundoff level (~5e-10 relative).
+! The timestep is divided by "Check Latent Heat Release". The norm is the same as
+! with "Legacy Assembly = True".
   Equation = "Heat Equation"
   Procedure = "HeatSolve" "HeatSolver"
   Variable = "Temperature"
@@ -128,7 +125,7 @@ Boundary Condition 2
   Temperature = 1
 End
 
-Solver 1 :: Reference Norm = Real 0.381968332
+Solver 1 :: Reference Norm = Real 0.387774236
 
 
 !End Of File
