@@ -1,0 +1,69 @@
+! Same six-tetrahedron cube and singular body-diagonal edge as
+! VectorHelmholtzSingular, with an incident singular vertex (nu = 1/2) and
+! singular edge (nu = 2/3) sharing the vertex. Checks the mixed-exponent
+! feature-class volume quadrature.
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "tinycube"
+End
+Simulation
+  Coordinate System = "Cartesian 3D"
+  Simulation Type = Steady
+  Steady State Max Iterations = 1
+  Max Output Level = 6
+End
+Constants
+  Permittivity of Vacuum = 1.0
+  Permeability of Vacuum = 1.0
+End
+Body 1
+  Equation = 1
+  Material = 1
+End
+Material 1
+  Relative Permittivity = 1.0
+  Relative Reluctivity = 1.0
+End
+Equation 1
+  Active Solvers(2) = 1 2
+End
+Solver 1
+  Equation = "VectorHelmholtz"
+  Procedure = "VectorHelmholtz" "VectorHelmholtzSolver"
+  Use Lagrange Multiplier = True
+  Use Piola Transform = Logical True
+  Quadratic Approximation = Logical True
+  Eigen Analysis = Logical True
+  Eigen System Values = 2
+  Eigen System Convergence Tolerance = Real 1.0e-10
+  Eigen System Select = smallest magnitude
+  Eigen System Sorting = smallest real part
+  Eigen System Shift = Real 5.0
+  Eigen System Compute Residuals = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Linear System Preconditioning = None
+  Linear System Abort Not Converged = False
+  Singular Edge Basis Order = 1
+  Singularity Exponent = Real 0.6666666666666666
+  Singular Features File = "singular_features.txt"
+End
+Solver 2
+  Equation = "SaveScalars"
+  Procedure = "SaveData" "SaveScalars"
+  Save EigenValues = True
+  Show Norm Index = 1
+End
+
+Solver 2 :: Reference Norm = 1.88106351E+01
+Solver 2 :: Reference Norm Tolerance = 1.0E-5
+
+Boundary Condition 1
+  Name = "Sides"
+  Target Boundaries(1) = 1
+  E re {e} = Real 0.0
+  E im {e} = Real 0.0
+  E re {n} = Real 0.0
+  E im {n} = Real 0.0
+End

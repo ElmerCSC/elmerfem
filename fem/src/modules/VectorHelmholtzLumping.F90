@@ -27,6 +27,7 @@
  SUBROUTINE VectorHelmholtzLumping(Model,Solver,dt,Transient)
 !------------------------------------------------------------------------------
    USE DefUtils
+   USE SingularEdgeBasis, ONLY : SB_ActivateSolver
 
    IMPLICIT NONE
 !------------------------------------------------------------------------------
@@ -73,6 +74,7 @@
 
    ! Pointer to primary solver
    pSolver => Model % Solvers(soln)
+   CALL SB_ActivateSolver(pSolver % SolverId, GetMesh())
 
    Mesh => GetMesh()
 
