@@ -425,41 +425,6 @@ CONTAINS
 
 
 !------------------------------------------------------------------------------
-!> Compute y = M x with the mass matrix M of the matrix structure A.
-!------------------------------------------------------------------------------
-  SUBROUTINE MassMatrixVector( A, x, y )
-!------------------------------------------------------------------------------
-    TYPE(Matrix_t), POINTER :: A
-    REAL(KIND=dp), INTENT(IN) :: x(*)
-    REAL(KIND=dp), INTENT(OUT) :: y(*)
-!------------------------------------------------------------------------------
-    CALL CRS_MatrixVectorMultiply( A, x, y, UseValues = A % MassValues )
-!------------------------------------------------------------------------------
-  END SUBROUTINE MassMatrixVector
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
-!> Compute y = M x with the complex-valued mass matrix M of the matrix structure A.
-!------------------------------------------------------------------------------
-  SUBROUTINE ComplexMassMatrixVector( A, x, y )
-!------------------------------------------------------------------------------
-    TYPE(Matrix_t), POINTER :: A
-    COMPLEX(KIND=dp), INTENT(IN) :: x(*)
-    COMPLEX(KIND=dp), INTENT(OUT) :: y(*)
-!------------------------------------------------------------------------------
-    REAL(KIND=dp), POINTER CONTIG :: SaveValues(:)
-!------------------------------------------------------------------------------
-    SaveValues => A % Values
-    A % Values => A % MassValues
-    CALL CRS_ComplexMatrixVectorMultiply( A, x, y )
-    A % Values => SaveValues
-!------------------------------------------------------------------------------
-  END SUBROUTINE ComplexMassMatrixVector
-!------------------------------------------------------------------------------
-
-
-!------------------------------------------------------------------------------
 !> Compute A % Values = A % Values + s * A % MassValues for a complex-valued
 !> matrix in the real-valued storage where the complex entry a = ar + i ai
 !> is represented by the block [ar -ai; ai ar].
@@ -816,7 +781,7 @@ CONTAINS
           END DO
         ELSE
           IF ( ido == -1 ) THEN
-            CALL MassMatrixVector( Matrix, x, y )
+            CALL CRS_MatrixVectorMultiply( Matrix, x, y, UseValues = Matrix % MassValues )
             x = y
             b => x
           ELSE
@@ -839,7 +804,7 @@ CONTAINS
             y(i) = x(i) * Matrix % MassValues( Matrix % Diag(i) )
           END DO
         ELSE
-          CALL MassMatrixVector( Matrix, x, y )
+          CALL CRS_MatrixVectorMultiply( Matrix, x, y, UseValues = Matrix % MassValues )
         END IF
       END SELECT
 
@@ -994,7 +959,7 @@ CONTAINS
         x => WORKD( IPNTR(1) : IPNTR(1)+N-1 )
         y => WORKD( IPNTR(2) : IPNTR(2)+N-1 )
 
-        CALL MassMatrixVector( Matrix, x, y )
+        CALL CRS_MatrixVectorMultiply( Matrix, x, y, UseValues = Matrix % MassValues )
         x = y         ! required by DSAUPD in mode 2
         CALL SolveEigenLinsys( Method, Matrix, y, x, Solver, NewSystem, .FALSE., Caller )
 
@@ -1145,7 +1110,7 @@ CONTAINS
         y => WORKD( IPNTR(2) : IPNTR(2)+N-1 )
 
         IF ( ido == -1 .OR. StandardForm ) THEN
-          CALL ComplexMassMatrixVector( Matrix, x, y )
+          CALL CRS_ComplexMatrixVectorMultiply( Matrix, x, y, UseValues = Matrix % MassValues )
           z => y
         ELSE
           z => WORKD( IPNTR(3) : IPNTR(3)+N-1 )
@@ -1169,7 +1134,8 @@ CONTAINS
 
       CASE( 2 )
         ! y = M*x
-        CALL ComplexMassMatrixVector( Matrix, WORKD(IPNTR(1)), WORKD(IPNTR(2)) )
+        CALL CRS_ComplexMatrixVectorMultiply( Matrix, WORKD(IPNTR(1)), WORKD(IPNTR(2)), &
+            UseValues = Matrix % MassValues )
       END SELECT
 
       IF ( NewSystem .AND. ido /= 2 ) THEN
@@ -1820,11 +1786,11 @@ CONTAINS
       li = AIMAG( Eigs(i) )
 
       CALL CRS_MatrixVectorMultiply( Matrix, xr, Axr )
-      CALL MassMatrixVector( Matrix, xr, Mxr )
+      CALL CRS_MatrixVectorMultiply( Matrix, xr, Mxr, UseValues = Matrix % MassValues )
 
       IF ( li /= 0.0_dp .OR. ANY( xi /= 0.0_dp ) ) THEN
         CALL CRS_MatrixVectorMultiply( Matrix, xi, Axi )
-        CALL MassMatrixVector( Matrix, xi, Mxi )
+        CALL CRS_MatrixVectorMultiply( Matrix, xi, Mxi, UseValues = Matrix % MassValues )
       ELSE
         Axi = 0.0_dp
         Mxi = 0.0_dp
@@ -1868,7 +1834,7 @@ CONTAINS
     DO i=1,n
       x = EigVectors(i,1:sz)
       CALL CRS_ComplexMatrixVectorMultiply( Matrix, x, Ax )
-      CALL ComplexMassMatrixVector( Matrix, x, Mx )
+      CALL CRS_ComplexMatrixVectorMultiply( Matrix, x, Mx, UseValues = Matrix % MassValues )
       r = Ax - Eigs(i) * Mx
 
       NormX = SQRT( REAL( SUM( CONJG(x)*x ) ) )

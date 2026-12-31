@@ -2673,11 +2673,13 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
 !>    Matrix vector product (v = Au) for a matrix given in CRS format
 !>    assuming complex valued matrix equation.
 !------------------------------------------------------------------------------
-  SUBROUTINE CRS_ComplexMatrixVectorMultiply( A,u,v )
+  SUBROUTINE CRS_ComplexMatrixVectorMultiply( A,u,v,UseValues )
 !------------------------------------------------------------------------------
     COMPLEX(KIND=dp), DIMENSION(*), INTENT(IN) :: u   !< Vector to be multiplied
     COMPLEX(KIND=dp), DIMENSION(*), INTENT(OUT) :: v  !< Result vector
     TYPE(Matrix_t), INTENT(IN) :: A                !< Structure holding matrix
+    !> Coefficients to use in place of A % Values; see CRS_MatrixVectorMultiply.
+    REAL(KIND=dp), DIMENSION(:), TARGET, OPTIONAL, INTENT(IN) :: UseValues
 !------------------------------------------------------------------------------
     INTEGER, POINTER  CONTIG :: Cols(:),Rows(:)
     REAL(KIND=dp), POINTER  CONTIG :: Values(:)
@@ -2688,6 +2690,7 @@ SUBROUTINE CRS_RowSumInfo( A, Values )
     Rows   => A % Rows
     Cols   => A % Cols
     Values => A % Values
+    IF( PRESENT( UseValues ) ) Values => UseValues
 
     ! The complex equation is stored in a real matrix where every complex entry
     ! takes two consecutive real ones, the real part and the negated imaginary
