@@ -56,7 +56,6 @@ Solver 1
   Linear System Residual Output = 20
 
   Coil Closed = Logical True
-  Narrow Interface = Logical True
   Save Coil Set = Logical True
   Save Coil Index = Logical True
   Calculate Elemental Fields = Logical True

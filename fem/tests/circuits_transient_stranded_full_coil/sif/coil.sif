@@ -104,7 +104,6 @@ Solver 1  !---- CoilSolver, CoilSolver
   Fix Input Current Density = True
   Nonlinear System Consistent Norm = True
   Coil Closed = Logical True
-  Narrow Interface = Logical True
   Save Coil Set = Logical True
   Save Coil Index = Logical True
   Calculate Elemental Fields = Logical True
