@@ -1,0 +1,61 @@
+! Uniform flow with Coriolis force and bottom friction, no walls. The speed is
+! 1/(1+k*t), where k = g*C^2/depth = 1/4 (C is the inverse Chezy coefficient),
+! and the direction turns clockwise by the angle f*t. At t=1 the velocity is
+! 0.8*(cos(1),-sin(1)) = (0.43224,-0.67318).
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestep Intervals = 100
+  Timestep Sizes = 0.01
+  Timestepping Method = BDF
+  BDF Order = 2
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  U 1 = Real 1.0
+  Ground = Real -4.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Gravitational Acceleration = Real 1.0
+  Inverse Chezy Coefficient = Real 1.0
+  Coriolis Coefficient = Real 1.0
+End
+
+Solver 1
+  Equation = "Shallow"
+  Variable = POT[U:2 F:1]
+  Procedure = "ShallowWaterNS" "ShallowWaterNSSolver"
+  Element = "p:2"
+  Exported Variable 1 = Ground
+  Mass Flux Discretization = Logical False
+
+  Nonlinear System Convergence Tolerance = 1.0e-9
+  Nonlinear System Max Iterations = 25
+  Nonlinear System Newton After Iterations = 1
+  Nonlinear System Newton After Tolerance = 1.0e-3
+
+  Linear System Solver = Direct
+End
+
+Solver 1 :: Reference Norm = Real 0.27512475175404605
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6

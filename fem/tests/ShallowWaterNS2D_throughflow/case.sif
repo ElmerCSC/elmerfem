@@ -1,0 +1,74 @@
+! Uniform flow through open boundaries with the mass flux discretization. The
+! exact solution is the initial state: unit velocity, zero surface height.
+
+Check Keywords "Warn"
+
+Header
+  Mesh DB "." "square"
+End
+
+Simulation
+  Coordinate System = Cartesian 2D
+  Simulation Type = Transient
+  Timestep Intervals = 20
+  Timestep Sizes = 0.05
+  Timestepping Method = BDF
+  BDF Order = 2
+  Steady State Max Iterations = 1
+  Max Output Level = 5
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Initial Condition 1
+  U 1 = Real 1.0
+  Ground = Real -1.0
+End
+
+Equation 1
+  Active Solvers(1) = 1
+End
+
+Material 1
+  Gravitational Acceleration = Real 4.0
+  Viscosity Coefficient = Real 0.01
+End
+
+Solver 1
+  Equation = "Shallow"
+  Variable = POT[U:2 F:1]
+  Procedure = "ShallowWaterNS" "ShallowWaterNSSolver"
+  Element = "p:2"
+  Exported Variable 1 = Ground
+  Mass Flux Discretization = Logical True
+
+  Nonlinear System Convergence Tolerance = 1.0e-9
+  Nonlinear System Max Iterations = 25
+  Nonlinear System Newton After Iterations = 1
+  Nonlinear System Newton After Tolerance = 1.0e-3
+
+  Linear System Solver = Direct
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 4
+  U 1 = Real 1.0
+  U 2 = Real 0.0
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  F = Real 0.0
+End
+
+Boundary Condition 3
+  Target Boundaries(2) = 1 3
+  U 2 = Real 0.0
+End
+
+Solver 1 :: Reference Norm = Real 0.34391796971439742
+Solver 1 :: Reference Norm Tolerance = Real 1.0e-6

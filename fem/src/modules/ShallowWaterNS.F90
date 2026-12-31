@@ -133,7 +133,7 @@ CONTAINS
     INTEGER :: i,j,k,p,q,t,l,dim
     TYPE(GaussIntegrationPoints_t) :: IP
 
-    REAL(KIND=dp) :: s, f, g, diff, Speed, ICz, d, h, U(3), diff_n(n), &
+    REAL(KIND=dp) :: s, f, g, diff, Speed, ICz, d, h, Hw, Hmin, U(3), diff_n(n), &
      gradU(2,2), gradF(2), gradH(2), gradd(2), Uwind(2), wcoeff, Uwind_n(2,n)
 
     TYPE(ValueList_t), POINTER :: Material, BF
@@ -155,7 +155,14 @@ CONTAINS
     CALL GetScalarLocalSolution(Depth,'Ground',UElement=Element)
     Depth = -Depth
 
-    g = GetCReal(Material,'Graviational Acceleration', Found)
+    g = GetCReal(Material,'Gravitational Acceleration', Found)
+    ! The keyword used to be misspelled
+    IF(.NOT. Found) g = GetCReal(Material,'Graviational Acceleration', Found)
+
+    ! The wind and bottom stresses are divided by the depth of the water, which
+    ! the limiter lets go to zero in dry areas.
+    Hmin = GetCReal(Material,'Minimum Water Depth',Found)
+    IF(.NOT. Found) Hmin = 1.0d-6
 
     ICz = GetCReal(Material,'Inverse Chezy Coefficient',Found)
 
@@ -195,6 +202,7 @@ CONTAINS
       Speed = ICz**2*SQRT(SUM(U(1:dim)**2))
 
       h = SUM(Depth(1:n)*Basis(1:n))
+      Hw = MAX(h+U(L), Hmin)
       DO i=1,dim
         gradh(i)=SUM(Depth(1:n)*dBasisdx(1:n,i))
       END DO
@@ -224,14 +232,14 @@ CONTAINS
                 A(j,k) = A(j,k) + s * Basis(q)*gradU(j,k)*Basis(p)
               END IF
             END DO
-            A(j,j) = A(j,j) + s * g * Speed * Basis(q) * Basis(p)
+            A(j,j) = A(j,j) + s * g * Speed/Hw * Basis(q) * Basis(p)
             IF (MassFluxDiscretization) THEN
               A(j,L) = A(j,L) + s * g * dBasisdx(q,j) * Basis(p)
             ELSE
               A(j,L) = A(j,L) - s * g * Basis(q) * dBasisdx(p,j)
             END IF
 
-            A(j,j) = A(j,j) + s * wcoeff*Basis(q)/(h+U(L))*Basis(p)
+            A(j,j) = A(j,j) + s * wcoeff*Basis(q)/Hw*Basis(p)
 
             IF (MassFluxDiscretization) THEN
               A(L,j) = A(L,j) - s * Basis(q)*(h+U(L))*dBasisdx(p,j)
@@ -244,7 +252,7 @@ CONTAINS
             END IF
           END DO
           IF (dim==2) THEN
-            A(1,2) = A(1,2) + s * f * Basis(q) * Basis(p)
+            A(1,2) = A(1,2) - s * f * Basis(q) * Basis(p)
             A(2,1) = A(2,1) + s * f * Basis(q) * Basis(p)
           END IF
         END DO
@@ -262,7 +270,7 @@ CONTAINS
           END IF
         END DO
         DO j=1,dim
-          FORCE(i+j) = FORCE(i+j) + s * wcoeff*Uwind(j)/(h+U(L))*Basis(p)
+          FORCE(i+j) = FORCE(i+j) + s * wcoeff*Uwind(j)/Hw*Basis(p)
         END DO
       END DO
     END DO
@@ -380,9 +388,10 @@ CONTAINS
 
       h = SUM(Basis(1:n)*Depth(1:n))
 
-      DO p=1,nd
+      ! Only the nodal dofs of the surface height are in use, see LocalMatrix()
+      DO p=1,n
         i=L*(p-1)
-        DO q=1,nd
+        DO q=1,n
           j=L*(q-1)
           A => STIFF(i+1:i+L,j+1:j+L)
           A(L,L) = A(L,L) + s*Udot*Basis(q)*Basis(p)
