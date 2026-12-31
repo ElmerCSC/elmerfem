@@ -60,7 +60,7 @@ SUBROUTINE ShallowWaterNSSolver( Model,Solver,dt,Transient)
   TYPE(ValueList_t), POINTER :: Params
 
   INTEGER :: NewtonIter,  NonlinIter
-  REAL(KIND=dp):: NewtonTol, NonlinTol, RelativeChange
+  REAL(KIND=dp):: NewtonTol, NonlinTol, RelativeChange, DefaultDepth
 !------------------------------------------------------------------------------
   Params => GetSolverParams(Solver)
 
@@ -73,6 +73,8 @@ SUBROUTINE ShallowWaterNSSolver( Model,Solver,dt,Transient)
   NonlinTol = GetConstReal(Params,'Nonlinear System Convergence Tolerance',Found)
 
   MassFluxDiscretization = GetLogical(Params,'Mass Flux Discretization', Found )
+
+  DefaultDepth = 1.0d-3 * MaximumDepth()
 
   DO iter=1,NonlinIter
     CALL DefaultInitialize()
@@ -100,6 +102,31 @@ SUBROUTINE ShallowWaterNSSolver( Model,Solver,dt,Transient)
   END DO
 
 CONTAINS
+
+!------------------------------------------------------------------------------
+!> The greatest depth of the water in the whole mesh.
+!------------------------------------------------------------------------------
+  FUNCTION MaximumDepth() RESULT(Hmax)
+!------------------------------------------------------------------------------
+    REAL(KIND=dp) :: Hmax
+    TYPE(Variable_t), POINTER :: Ground, Var
+    INTEGER :: i, j, k
+
+    Var => Solver % Variable
+    Ground => VariableGet( Solver % Mesh % Variables, 'Ground' )
+    Hmax = 0.0_dp
+    IF(ASSOCIATED(Ground)) THEN
+      DO i=1,Solver % Mesh % NumberOfNodes
+        j = Var % Perm(i)
+        k = Ground % Perm(i)
+        IF(j>0 .AND. k>0) Hmax = MAX(Hmax, Var % Values(Var % DOFs*j) - Ground % Values(k))
+      END DO
+    END IF
+    Hmax = ParallelReduction(Hmax,2)
+!------------------------------------------------------------------------------
+  END FUNCTION MaximumDepth
+!------------------------------------------------------------------------------
+
 
 !------------------------------------------------------------------------------
   SUBROUTINE BulkAssembly()
@@ -134,7 +161,10 @@ CONTAINS
     TYPE(GaussIntegrationPoints_t) :: IP
 
     REAL(KIND=dp) :: s, f, g, diff, Speed, ICz, d, h, Hw, Hmin, U(3), diff_n(n), &
-     gradU(2,2), gradF(2), gradH(2), gradd(2), Uwind(2), wcoeff, Uwind_n(2,n)
+     gradU(2,2), gradF(2), gradH(2), gradd(2), Uwind(2), wcoeff, Uwind_n(2,n), &
+     Hn(n), wgt(n), gs
+    LOGICAL :: Dry(n), AllDry
+    INTEGER :: ia, ib, top, ra, rb
 
     TYPE(ValueList_t), POINTER :: Material, BF
 
@@ -159,10 +189,10 @@ CONTAINS
     ! The keyword used to be misspelled
     IF(.NOT. Found) g = GetCReal(Material,'Graviational Acceleration', Found)
 
-    ! The wind and bottom stresses are divided by the depth of the water, which
-    ! the limiter lets go to zero in dry areas.
+    ! Nodes with less water than this are dry. It also keeps the wind and bottom
+    ! stresses, which are divided by the depth, finite.
     Hmin = GetCReal(Material,'Minimum Water Depth',Found)
-    IF(.NOT. Found) Hmin = 1.0d-6
+    IF(.NOT. Found) Hmin = DefaultDepth
 
     ICz = GetCReal(Material,'Inverse Chezy Coefficient',Found)
 
@@ -172,6 +202,17 @@ CONTAINS
     f = GetCReal(Material,'Coriolis Coefficient',Found)
 
     diff_n(1:n) = GetReal(Material,'Viscosity Coefficient',Found,Element)
+
+    ! Dry nodes: there is no water to be accelerated or to flow out.
+    Hn = Depth(1:n) + SOL(L,1:n)
+    Dry = Hn <= Hmin
+    AllDry = ALL(Dry)
+    top = 0
+    IF(ANY(Dry) .AND. .NOT. AllDry) top = MAXLOC(SOL(L,1:n),1,.NOT. Dry)
+    IF(AllDry) THEN
+      wcoeff = 0.0_dp
+      ICz = 0.0_dp
+    END IF
 
     MASS  = 0.0_dp
     STIFF = 0.0_dp
@@ -256,6 +297,19 @@ CONTAINS
             A(2,1) = A(2,1) + s * f * Basis(q) * Basis(p)
           END IF
         END DO
+        ! The surface of dry land does not push the water: use the level of the
+        ! highest wet node of the element instead, if that is lower.
+        DO ia=1,n
+          IF(.NOT. Dry(ia)) CYCLE
+          IF(top>0) THEN
+            IF(SOL(L,ia) <= SOL(L,top)) CYCLE
+          END IF
+          DO j=1,dim
+            gs = s * g * dBasisdx(ia,j) * Basis(p)
+            STIFF(i+j,L*(ia-1)+L) = STIFF(i+j,L*(ia-1)+L) - gs
+            IF(top>0) STIFF(i+j,L*(top-1)+L) = STIFF(i+j,L*(top-1)+L) + gs
+          END DO
+        END DO
         DO j=1,dim
           IF(NewtonLinearization) THEN
             IF (MassFluxDiscretization) THEN
@@ -274,6 +328,39 @@ CONTAINS
         END DO
       END DO
     END DO
+
+    IF(top>0) THEN
+      ! Lump the mass of the surface height, and let the wet nodes of the element
+      ! give the water that would flow out from the dry ones.
+      wgt = MERGE(0.0_dp, Hn, Dry)
+      wgt = wgt / SUM(wgt)
+      DO ia=1,n
+        ra = L*(ia-1)+L
+        gs = SUM(MASS(ra,L:L*n:L))
+        MASS(ra,:) = 0.0_dp
+        MASS(ra,ra) = gs
+      END DO
+      DO ia=1,n
+        IF(.NOT. Dry(ia)) CYCLE
+        ra = L*(ia-1)+L
+        gs = -FORCE(ra)
+        DO q=1,nd
+          DO k=1,L
+            IF(k==L .AND. q>n) CYCLE
+            gs = gs + STIFF(ra,L*(q-1)+k)*SOL(k,q)
+          END DO
+        END DO
+        IF(gs <= 0.0_dp) CYCLE
+        DO ib=1,n
+          IF(Dry(ib)) CYCLE
+          rb = L*(ib-1)+L
+          STIFF(rb,:) = STIFF(rb,:) + wgt(ib)*STIFF(ra,:)
+          FORCE(rb) = FORCE(rb) + wgt(ib)*FORCE(ra)
+        END DO
+        STIFF(ra,:) = 0.0_dp
+        FORCE(ra) = 0.0_dp
+      END DO
+    END IF
 
     j=n+1
     IF (dim==1) j=MAX(j,nd-2)
