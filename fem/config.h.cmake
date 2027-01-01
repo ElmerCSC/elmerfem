@@ -125,12 +125,6 @@
 #define ELMER_LINEAR_REF(var)
 #endif
 
-/* LFortran does not expand macros within an expanded !$OMP line, so ELMER_STRIP would remain */
-#if defined(__LFORTRAN__)
-#undef ELMER_OMP_SIMD_CLAUSE
-#define ELMER_OMP_SIMD_CLAUSE(clauses) !DIR$ IVDEP
-#endif
-
 #cmakedefine HAVE_AMGX
 #cmakedefine HAVE_ROCALUTION
 
