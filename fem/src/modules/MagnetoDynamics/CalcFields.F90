@@ -2741,6 +2741,8 @@ END SUBROUTINE MagnetoDynamicsCalcFields_Init
    END IF
 
 
+   CALL AddBoundaryModelEnergy()
+
    ! Perform parallel reductions
    IF(Parallel) THEN
      Power = ParallelReduction(Power) / NoSlices
@@ -3322,6 +3324,113 @@ CONTAINS
 !-------------------------------------------------------------------
   END SUBROUTINE SumElementalVariable
 !-------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> Add the magnetic energy of the boundary models that the solvers assemble as
+!> d/mu (curl_s A, curl_s v) on the boundary: the air gap, and in 3D harmonic
+!> cases the thin sheet. Here curl_s A is the normal flux density, so the energy
+!> is 1/2 int d/mu |B_n|^2 dS. The model is linear, so the coenergy is the same.
+!------------------------------------------------------------------------------
+  SUBROUTINE AddBoundaryModelEnergy( )
+!------------------------------------------------------------------------------
+    IMPLICIT NONE
+    TYPE(Element_t), POINTER :: BElement, Owner
+    TYPE(ValueList_t), POINTER :: BCList
+    TYPE(GaussIntegrationPoints_t) :: BIP
+    TYPE(Nodes_t), SAVE :: BNodes
+    REAL(KIND=dp) :: GapLen(27), GapMu(27), GapEnergy, w, detJb, Bn(3)
+    REAL(KIND=dp), ALLOCATABLE :: BSol(:,:)
+    ! The vacuum permeability used by the solvers for these terms
+    REAL(KIND=dp), PARAMETER :: muVac = 4 * PI * 1.0e-7_dp
+    INTEGER :: e, t, k, nb, ndb, npb
+    LOGICAL :: GotGap, GotMu, Axisym, Stat
+
+    IF( ListGetLogical( SolverParams,'Ignore Magnetic Boundary Energy',Found ) ) RETURN
+    IF( .NOT. ( ListCheckPresentAnyBC( Model,'Air Gap Length') .OR. ( dim == 3 .AND. &
+        .NOT. RealField .AND. ListCheckPresentAnyBC( Model,'Thin Sheet Thickness') ) ) ) RETURN
+
+    Axisym = ( CurrentCoordinateSystem() == AxisSymmetric .OR. &
+        CurrentCoordinateSystem() == CylindricSymmetric )
+    ALLOCATE( BSol(2,Mesh % MaxElementDOFs) )
+    BSol = 0.0_dp
+    GapEnergy = 0.0_dp
+
+    DO e = 1, GetNOFBoundaryElements()
+      BElement => GetBoundaryElement(e, uSolver=pSolver)
+      BCList => GetBC(BElement)
+      IF(.NOT. ASSOCIATED(BCList)) CYCLE
+      nb = GetElementNOFNodes(BElement)
+
+      ! Same precedence of the keywords as in the solvers
+      GapLen(1:nb) = GetReal(BCList,'Air Gap Length',GotGap)
+      IF( GotGap ) THEN
+        GapMu(1:nb) = GetReal(BCList,'Air Gap Relative Permeability',GotMu)
+        ! The 2D solvers apply the air gap only with this flag
+        IF( dim == 2 ) GotGap = GetLogical(BCList,'Air Gap',Found)
+      ELSE IF( dim == 3 .AND. .NOT. RealField ) THEN
+        IF( ANY( ABS( GetReal(BCList,'Layer Electric Conductivity',Found) ) > AEPS ) ) CYCLE
+        GapLen(1:nb) = GetReal(BCList,'Thin Sheet Thickness',GotGap)
+        GapMu(1:nb) = GetReal(BCList,'Thin Sheet Relative Permeability',GotMu)
+      END IF
+      IF(.NOT. GotGap) CYCLE
+      IF(.NOT. GotMu) GapMu(1:nb) = 1.0_dp
+
+      ! Count each boundary element only once in parallel
+      IF( Parallel ) THEN
+        Owner => BElement % BoundaryInfo % Left
+        IF(.NOT. ASSOCIATED(Owner)) Owner => BElement % BoundaryInfo % Right
+        IF(.NOT. ASSOCIATED(Owner)) CYCLE
+        IF( Owner % PartIndex /= ParEnv % MyPe ) CYCLE
+      END IF
+
+      IF( dim == 3 ) BElement => Mesh % Faces(GetBoundaryFaceIndex(BElement))
+      IF(.NOT. ActiveBoundaryElement(BElement, uSolver=pSolver)) CYCLE
+
+      CALL GetElementNodes(BNodes, BElement)
+      CALL GetVectorLocalSolution(BSol, Pname, uElement=BElement, uSolver=pSolver)
+      ndb = GetElementNOFDOFs(uElement=BElement, uSolver=pSolver)
+      npb = nb*MAXVAL(pSolver % Def_Dofs(GetElementFamily(BElement),:,1))
+
+      IF( dim == 3 ) THEN
+        BIP = GaussPoints(BElement, EdgeBasis=.TRUE., PReferenceElement=PiolaVersion, &
+            EdgeBasisDegree=EdgeBasisDegree)
+      ELSE
+        BIP = GaussPoints(BElement)
+      END IF
+
+      DO t = 1, BIP % n
+        IF( dim == 3 ) THEN
+          Stat = ElementInfo( BElement, BNodes, BIP % U(t), BIP % V(t), BIP % W(t), detJb, &
+              Basis, dBasisdx, EdgeBasis = WBasis, RotBasis = RotWBasis, USolver = pSolver )
+        ELSE
+          Stat = ElementInfo( BElement, BNodes, BIP % U(t), BIP % V(t), BIP % W(t), detJb, &
+              Basis, dBasisdx )
+        END IF
+
+        w = BIP % s(t) * detJb
+        IF( Axisym ) w = w * SUM( Basis(1:nb) * BNodes % x(1:nb) )
+        w = w * SUM( Basis(1:nb) * GapLen(1:nb) ) / ( muVac * SUM( Basis(1:nb) * GapMu(1:nb) ) )
+
+        DO k = 1, MIN(vDOFs,2)
+          IF( dim == 3 ) THEN
+            Bn = MATMUL( BSol(k,npb+1:ndb), RotWBasis(1:ndb-npb,:) )
+          ELSE
+            Bn = MATMUL( BSol(k,1:ndb), dBasisdx(1:ndb,:) )
+          END IF
+          GapEnergy = GapEnergy + 0.5_dp * w * SUM( Bn**2 )
+        END DO
+      END DO
+    END DO
+
+    WRITE(Message,'(A,ES15.6)') 'Magnetic energy of boundary models in partition: ', GapEnergy
+    CALL Info(Caller,Message,Level=10)
+
+    Energy(2) = Energy(2) + GapEnergy
+    Energy(3) = Energy(3) + GapEnergy
+!------------------------------------------------------------------------------
+  END SUBROUTINE AddBoundaryModelEnergy
+!------------------------------------------------------------------------------
 
 
 !-------------------------------------------------------------------

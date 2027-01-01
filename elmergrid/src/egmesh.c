@@ -7171,6 +7171,30 @@ void ElementsToBoundaryConditions(struct FemType *data,
 		tagcount[i][j] = tag;
 	      }
 	    }
+
+	  /* Move the names of the renumbered tags, which are still indexed by the old tags */
+	  {
+	    char **names = movenames ? data->bodyname : data->boundaryname;
+	    char **oldnames;
+	    int maxnames = movenames ? MAXBODIES : MAXBCS;
+
+	    oldnames = (char**) calloc(maxtag-mintag+1,sizeof(char*));
+	    for(j=MAX(mintag,0);j<=MIN(maxtag,maxnames-1);j++) {
+	      oldnames[j-mintag] = names[j];
+	      if(!tagcount[maxelemdim][j]) names[j] = NULL;
+	    }
+	    for(i=maxelemdim-1;i>=0;i--)
+	      for(j=MAX(mintag,0);j<=MIN(maxtag,maxnames-1);j++) {
+		tag = tagcount[i][j];
+		if(!tag || !oldnames[j-mintag] || tag >= maxnames || names[tag]) continue;
+		names[tag] = Cvector(0,MAXNAMESIZE);
+		strcpy(names[tag],oldnames[j-mintag]);
+	      }
+	    for(j=MAX(mintag,0);j<=MIN(maxtag,maxnames-1);j++)
+	      if(oldnames[j-mintag] && !tagcount[maxelemdim][j])
+		free_Cvector(oldnames[j-mintag],0,MAXNAMESIZE);
+	    free(oldnames);
+	  }
 	}	  
 	else  {	  
 	  if(info) printf("No overlap, no offsets needed!\n");

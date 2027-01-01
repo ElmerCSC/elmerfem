@@ -851,6 +851,7 @@ CONTAINS
     ! stay pointers.
     REAL(KIND=dp), POINTER  :: CondAtIpVec(:), CpAtIpVec(:), &
         SourceAtIpVec(:), RhoAtIpVec(:),VeloAtIpVec(:,:),ConvVelo_i(:), &
+        PerfAtIpVec(:), &
         TemperatureAtIpVec(:), RefTempAtIpVec(:), HeatExpAtIpVec(:), &
         PressAtIpVec(:), PrevPressAtIpVec(:), MeshVeloAtIpVec(:,:)
     ! Work arrays of this routine. They are allocatables taken from and
@@ -1218,6 +1219,19 @@ CONTAINS
           CALL LinearForms_UdotV( ngp, nd, dim, StreamVec, Basis, TmpVec2, MASS )
         END IF
       END IF
+    END IF
+
+    ! Galerkin perfusion: add the reaction matrix and reference-temperature load.
+    PerfAtIpVec => ListGetElementRealVec( PerfRate_h, ngp, Basis, Element, Found )
+    IF( Found ) THEN
+      TmpVec2(1:ngp) = PerfAtIpVec(1:ngp)
+      PerfAtIpVec => ListGetElementRealVec( PerfDens_h, ngp, Basis, Element )
+      TmpVec2(1:ngp) = TmpVec2(1:ngp) * PerfAtIpVec(1:ngp)
+      PerfAtIpVec => ListGetElementRealVec( PerfCp_h, ngp, Basis, Element )
+      TmpVec2(1:ngp) = TmpVec2(1:ngp) * PerfAtIpVec(1:ngp)
+      CALL LinearForms_UdotU( ngp, nd, dim, Basis, DetJVec, STIFF, TmpVec2 )
+      PerfAtIpVec => ListGetElementRealVec( PerfRefTemp_h, ngp, Basis, Element )
+      CALL LinearForms_UdotF( ngp, nd, Basis, DetJVec, PerfAtIpVec, FORCE, TmpVec2 )
     END IF
 
     ! time derivative term: MASS=MASS+(rho*cp*dT/dt,v)
@@ -1630,9 +1644,7 @@ CONTAINS
         PerfRefTempAtIp = ListGetElementReal( PerfRefTemp_h, Basis, Element, Found )
         PerfCoeff = PerfRateAtIp * PerfDensAtIp * PerfCpAtIp
         DO p=1,nd
-          DO q=1,nd
-            STIFF(p,q) = STIFF(p,q) + Weight * PerfCoeff
-          END DO
+          STIFF(p,1:nd) = STIFF(p,1:nd) + Weight * PerfCoeff * Basis(p) * Basis(1:nd)
         END DO
         FORCE(1:nd) = FORCE(1:nd) + Weight * PerfCoeff * PerfRefTempAtIp * Basis(1:nd)
       END IF

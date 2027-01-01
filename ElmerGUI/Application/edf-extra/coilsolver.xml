@@ -72,11 +72,6 @@
 			<DefaultValue> True </DefaultValue>
 			<Whatis> Calculate standard nodal fields. </Whatis>
 		</Parameter>
-		<Parameter Widget="CheckBox" >
-			<Name> Narrow Interface </Name>
-			<Type> Logical </Type>
-			<Whatis> For closed coil use narrow strategy to set the one/zero BCs. </Whatis>
-		</Parameter>
                 <Parameter Widget="CheckBox" >
 	           <Name> Fix Input Current Density </Name>
 	           <Type> Logical </Type>

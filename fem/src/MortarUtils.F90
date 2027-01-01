@@ -8968,8 +8968,9 @@ CONTAINS
     INTEGER, POINTER :: PerPerm(:)
     LOGICAL, POINTER :: PerFlip(:)
 !------------------------------------------------------------------------------
-    INTEGER :: i, edofs, fdofs, dim
-    LOGICAL :: DoFaces, GradientVersion
+    INTEGER :: i, edofs, fdofs, dim, n1, n2, TrgtTag
+    LOGICAL :: DoFaces, GradientVersion, Owned
+    TYPE(Element_t), POINTER :: Element
     LOGICAL :: GotIt, Success, Rotational, AntiRotational, Sliding, AntiSliding, &
         Radial, AntiRadial, DoNodes, DoEdges, Axial, AntiAxial, &
         Flat, Plane, AntiPlane, Cylindrical, EnforceOverlay, &
@@ -8999,6 +9000,31 @@ CONTAINS
     CALL CreateInterfaceMeshes( Model, Mesh, This, Trgt, Bmesh1, BMesh2, Success )
 
     IF(.NOT. Success) THEN
+      ! The permutation is created within each partition. Hence an owned element of
+      ! this boundary needs the target boundary in the same partition.
+      IF( ParEnv % PEs > 1 .AND. .NOT. Mesh % SingleMesh ) THEN
+        TrgtTag = Trgt
+        IF( Trgt <= Model % NumberOfBCs ) TrgtTag = Model % BCs(Trgt) % Tag
+        n1 = 0
+        n2 = 0
+        DO i = Mesh % NumberOfBulkElements + 1, Mesh % NumberOfBulkElements + Mesh % NumberOfBoundaryElements
+          Element => Mesh % Elements(i)
+          IF( Element % BoundaryInfo % Constraint == Model % BCs(This) % Tag ) THEN
+            Owned = .FALSE.
+            IF( ASSOCIATED( Element % BoundaryInfo % Left ) ) &
+                Owned = ( Element % BoundaryInfo % Left % PartIndex == ParEnv % MyPe )
+            IF( ASSOCIATED( Element % BoundaryInfo % Right ) ) &
+                Owned = Owned .OR. ( Element % BoundaryInfo % Right % PartIndex == ParEnv % MyPe )
+            IF( Owned ) n1 = n1 + 1
+          END IF
+          IF( Element % BoundaryInfo % Constraint == TrgtTag ) n2 = n2 + 1
+        END DO
+        IF( n1 > 0 .AND. n2 == 0 ) THEN
+          CALL Fatal(Caller,'Partition '//I2S(ParEnv % MyPe)//' has BC '//I2S(This)//' but not its target BC '&
+              //I2S(Trgt)//'. Keep both in one partition, e.g. ElmerGrid -connect <bc1> <bc2> -partdual')
+        END IF
+      END IF
+
       CALL Info(Caller,'Releasing interface meshes!',Level=20)
       CALL ReleaseInterfaceMesh(BMesh1)
       CALL ReleaseInterfaceMesh(BMesh2)

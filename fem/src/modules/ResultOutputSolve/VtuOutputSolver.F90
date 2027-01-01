@@ -1091,6 +1091,11 @@ CONTAINS
             END IF
           END IF
 
+          ! Complex eigenvectors hold the [re, im] parts of the field as dofs/2 complex components
+          IF( NoModes > 0 .AND. NoModes2 == 0 .AND. .NOT. ComponentVector .AND. .NOT. Solution % FrozenMode ) THEN
+            IF( 2*SIZE(EigenVectors,2) == SIZE(Values) ) dofs = dofs / 2
+          END IF
+
           !---------------------------------------------------------------------
           ! There may be special complementary variables such as
           ! displacement & mesh update.
@@ -1545,6 +1550,11 @@ CONTAINS
             END IF
 
             IF( NoModes + NoModes2 == 0 ) NoFields = 1
+          END IF
+
+          ! Complex eigenvectors hold the [re, im] parts of the field as dofs/2 complex components
+          IF( NoModes > 0 .AND. NoModes2 == 0 .AND. .NOT. ComponentVector ) THEN
+            IF( 2*SIZE(EigenVectors,2) == SIZE(Values) ) dofs = dofs / 2
           END IF
 
           IF( dofs > 1 ) THEN
@@ -2288,7 +2298,7 @@ CONTAINS
     LOGICAL, POINTER :: ActivePartition(:)
     TYPE(Variable_t), POINTER :: Solution, Solution2, Solution3
     INTEGER :: Active, NoActive, ierr, NoFields, NoFields2, NoModes, NoModes2, &
-        IndField, iField, iField0, VarType
+        IndField, iField, iField0, VarType, DoIm, nIm
     INTEGER, DIMENSION(MPI_STATUS_SIZE) :: status
 
 
@@ -2426,6 +2436,15 @@ CONTAINS
             IF( ASSOCIATED(Solution3)) dofs = 3
           END IF
 
+          ! As in the pieces, complex eigenmodes have dofs/2 components and may have Im arrays
+          nIm = 0
+          IF( NoModes > 0 .OR. (EigenAnalysis .AND. FileIndex <= MaxModes) ) THEN
+            IF( ASSOCIATED(Solution % EigenVectors) ) THEN
+              IF( EigenVectorMode == 3 ) nIm = 1
+              IF( .NOT. ComponentVector .AND. 2*SIZE(Solution % EigenVectors,2) == SIZE(Solution % Values) ) dofs = dofs / 2
+            END IF
+          END IF
+
           IF( dofs > 1 ) THEN
             sdofs = MAX(dofs,3)
           ELSE
@@ -2457,14 +2476,17 @@ CONTAINS
               END IF
             END IF
 
-            IF( AsciiOutput ) THEN
-              WRITE( VtuUnit,'(A,A,I1,A)') '      <PDataArray type="Float64" Name="'//TRIM(FullName), &
-                  '" NumberOfComponents="',sdofs,'" format="ascii"/>'
-            ELSE
-              WRITE( VtuUnit,'(A,I0,A,A,I0,A)') '      <PDataArray type="Float',&
-                  PrecBits,'" Name="'//TRIM(FullName), &
-                  '" NumberOfComponents="',sdofs,'" format="appended"/>'
-            END IF
+            DO DoIm = 0, nIm
+              IF( DoIm == 1 ) FullName = TRIM(FieldName)//' Im'//FullName(LEN_TRIM(FieldName)+1:)
+              IF( AsciiOutput ) THEN
+                WRITE( VtuUnit,'(A,A,I1,A)') '      <PDataArray type="Float64" Name="'//TRIM(FullName), &
+                    '" NumberOfComponents="',sdofs,'" format="ascii"/>'
+              ELSE
+                WRITE( VtuUnit,'(A,I0,A,A,I0,A)') '      <PDataArray type="Float',&
+                    PrecBits,'" Name="'//TRIM(FullName), &
+                    '" NumberOfComponents="',sdofs,'" format="appended"/>'
+              END IF
+            END DO
           END DO
 
         END DO
@@ -2541,6 +2563,15 @@ CONTAINS
             END IF
             NoFields = MAX(1, MAX(NoModes, NoModes2 ) )
 
+            ! As in the pieces, complex eigenmodes have dofs/2 components and may have Im arrays
+            nIm = 0
+            IF( NoModes > 0 .OR. (EigenAnalysis .AND. FileIndex <= MaxModes) ) THEN
+              IF( ASSOCIATED(Solution % EigenVectors) ) THEN
+                IF( EigenVectorMode == 3 ) nIm = 1
+                IF( .NOT. ComponentVector .AND. 2*SIZE(Solution % EigenVectors,2) == SIZE(Solution % Values) ) dofs = dofs / 2
+              END IF
+            END IF
+
             IF( dofs > 1 ) THEN
               sdofs = MAX(dofs,3)
             ELSE
@@ -2557,6 +2588,8 @@ CONTAINS
               IF( iField == 0 .OR. NoModes + NoModes2 == 0 .OR. EigenAnalysis ) THEN
                 FullName = TRIM( FieldName )
               ELSE
+                IndField = iField
+                IF( GotActiveModes ) IndField = ActiveModes( iField )
                 IF( NoModes > 0 ) THEN
                   WRITE( FullName,'(A,I0)') TRIM( FieldName )//' EigenMode',IndField
                 ELSE IF( NoModes2 > 0 ) THEN
@@ -2566,13 +2599,16 @@ CONTAINS
                 END IF
               END IF
 
-              IF( AsciiOutput ) THEN
-                WRITE( VtuUnit,'(A,A,I1,A)') '      <PDataArray type="Float64" Name="'//TRIM(FullName), &
-                    '" NumberOfComponents="',sdofs,'" format="ascii"/>'
-              ELSE
-                WRITE( VtuUnit,'(A,I0,A,A,I0,A)') '      <PDataArray type="Float',PrecBits,'" Name="'//TRIM(FullName), &
-                    '" NumberOfComponents="',sdofs,'" format="appended"/>'
-              END IF
+              DO DoIm = 0, nIm
+                IF( DoIm == 1 ) FullName = TRIM(FieldName)//' Im'//FullName(LEN_TRIM(FieldName)+1:)
+                IF( AsciiOutput ) THEN
+                  WRITE( VtuUnit,'(A,A,I1,A)') '      <PDataArray type="Float64" Name="'//TRIM(FullName), &
+                      '" NumberOfComponents="',sdofs,'" format="ascii"/>'
+                ELSE
+                  WRITE( VtuUnit,'(A,I0,A,A,I0,A)') '      <PDataArray type="Float',PrecBits,'" Name="'//&
+                      TRIM(FullName),'" NumberOfComponents="',sdofs,'" format="appended"/>'
+                END IF
+              END DO
             END DO
 
           END DO

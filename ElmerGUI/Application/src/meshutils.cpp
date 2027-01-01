@@ -42,6 +42,7 @@
 #include <iostream>
 #include <stdlib.h>
 #include <cmath>
+#include <vector>
 #include "meshutils.h"
 using namespace std;
 
@@ -1170,29 +1171,32 @@ int Meshutils::divideEdgeBySharpPoints(mesh_t *mesh)
 {
   class Bc {
   public:
+    // Flood fill with a work list: recursion would overflow the stack on large meshes
     void propagateIndex(mesh_t* mesh, int index, int i) {
-      edge_t *edge = mesh->getEdge(i);
+      vector<int> todo(1, i);
 
-      // index is ok
-      if(!edge->getSelected() || (edge->getIndex() != UNKNOWN)
-	 || (edge->getNature() != PDE_BOUNDARY)) return;
-      
-      // set index
-      edge->setIndex(index);
+      while(!todo.empty()) {
+	edge_t *edge = mesh->getEdge(todo.back());
+	todo.pop_back();
 
-      // propagate index
-      for(int j=0; j < edge->getPoints(); j++) {
-	int k = edge->getPointIndex(j);
-	point_t *point = mesh->getPoint(k);
+	// index is ok
+	if(!edge->getSelected() || (edge->getIndex() != UNKNOWN)
+	   || (edge->getNature() != PDE_BOUNDARY)) continue;
 
-	// skip sharp points
-	if(!point->isSharp()) {
-	  for(int m = 0; m < point->getEdges(); m++) {
-	    int n = point->getEdgeIndex(m);
-	    propagateIndex(mesh, index, n);
+	// set index
+	edge->setIndex(index);
+
+	// propagate index
+	for(int j=0; j < edge->getPoints(); j++) {
+	  int k = edge->getPointIndex(j);
+	  point_t *point = mesh->getPoint(k);
+
+	  // skip sharp points
+	  if(!point->isSharp()) {
+	    for(int m = 0; m < point->getEdges(); m++)
+	      todo.push_back(point->getEdgeIndex(m));
 	  }
 	}
-
       }
     }
   };
@@ -1388,26 +1392,30 @@ int Meshutils::divideSurfaceBySharpEdges(mesh_t *mesh)
 {
   class Bc {
   public:
+    // Flood fill with a work list: recursion would overflow the stack on large meshes
     void propagateIndex(mesh_t* mesh, int index, int i) {
-      surface_t *surf = mesh->getSurface(i);
+      vector<int> todo(1, i);
 
-      // index is ok
-      if(!surf->getSelected() || (surf->getIndex() != UNKNOWN) 
-	 || (surf->getNature() != PDE_BOUNDARY) ) return;
+      while(!todo.empty()) {
+	surface_t *surf = mesh->getSurface(todo.back());
+	todo.pop_back();
 
-      // set index
-      surf->setIndex(index);
+	// index is ok
+	if(!surf->getSelected() || (surf->getIndex() != UNKNOWN)
+	   || (surf->getNature() != PDE_BOUNDARY) ) continue;
 
-      // propagate index
-      for(int j=0; j < surf->getEdges(); j++) {
-	int k = surf->getEdgeIndex(j);
-	edge_t *edge = mesh->getEdge(k);
+	// set index
+	surf->setIndex(index);
 
-	// skip sharp edges
-	if(!edge->isSharp()) {
-	  for(int m=0; m < edge->getSurfaces(); m++) {
-	    int n = edge->getSurfaceIndex(m);
-	    propagateIndex(mesh, index, n);
+	// propagate index
+	for(int j=0; j < surf->getEdges(); j++) {
+	  int k = surf->getEdgeIndex(j);
+	  edge_t *edge = mesh->getEdge(k);
+
+	  // skip sharp edges
+	  if(!edge->isSharp()) {
+	    for(int m=0; m < edge->getSurfaces(); m++)
+	      todo.push_back(edge->getSurfaceIndex(m));
 	  }
 	}
       }
