@@ -52,6 +52,43 @@ MODULE Radiation
 CONTAINS
 
 !------------------------------------------------------------------------------
+!> Get a value for each of the radiators, e.g. "Radiator Power". They may be given by
+!> one array (or by one value, if it is the same for all), or by numbered keywords
+!> "Radiator Power 1", ... which may depend on e.g. time.
+!------------------------------------------------------------------------------
+   SUBROUTINE GetRadiatorValues( List, Name, n, Values, UnfoundFatal )
+!------------------------------------------------------------------------------
+     TYPE(ValueList_t), POINTER :: List
+     CHARACTER(LEN=*) :: Name
+     INTEGER :: n
+     REAL(KIND=dp) :: Values(:)
+     LOGICAL :: UnfoundFatal
+!------------------------------------------------------------------------------
+     REAL(KIND=dp), POINTER :: Array(:,:)
+     LOGICAL :: Found
+     INTEGER :: i
+!------------------------------------------------------------------------------
+     CALL GetConstRealArray( List, Array, Name, Found )
+     IF( Found ) THEN
+       IF( SIZE(Array,1) == 1 ) THEN
+         Values(1:n) = Array(1,1)
+       ELSE IF( SIZE(Array,1) == n ) THEN
+         Values(1:n) = Array(1:n,1)
+       ELSE
+         CALL Fatal('GetRadiatorValues', &
+             'Mismatch between size of "Radiator Coordinates" and "'//TRIM(Name)//'"')
+       END IF
+     ELSE
+       DO i=1,n
+         Values(i) = ListGetCReal( List, TRIM(Name)//' '//I2S(i), Found, UnfoundFatal=UnfoundFatal )
+         IF(.NOT. Found) CALL Warn('GetRadiatorValues','Using zero for missing keyword: '//TRIM(Name)//' '//I2S(i))
+       END DO
+     END IF
+!------------------------------------------------------------------------------
+   END SUBROUTINE GetRadiatorValues
+!------------------------------------------------------------------------------
+
+!------------------------------------------------------------------------------
    FUNCTION ComputeRadiationLoad( Model, Mesh, Element, Temperature, &
                  Reorder, Emissivity, AngleFraction, Areas, Emiss ) RESULT(T)
 !------------------------------------------------------------------------------

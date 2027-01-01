@@ -513,9 +513,7 @@ SUBROUTINE HeatSolver( Model,Solver,dt,Transient )
       IF(Found) THEN
         n = SIZE(RadiatorCoords,1)
         ALLOCATE( RadiatorPowers(n))
-        DO t=1,n
-          RadiatorPowers(t)=GetCReal(RadList, 'Radiator Power '//I2S(t), Found)
-        END DO
+        CALL GetRadiatorValues( RadList, 'Radiator Power', n, RadiatorPowers, .FALSE. )
       END IF
     END BLOCK
 

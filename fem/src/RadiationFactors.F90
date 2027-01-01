@@ -61,6 +61,7 @@
 
      USE DefUtils
      USE ViewFactorUtils, ONLY : ViewFactorRows
+     USE Radiation, ONLY : GetRadiatorValues
      IMPLICIT NONE
 
      LOGICAL :: TopoCall
@@ -162,6 +163,7 @@
 
      ! The files are checked once only. With just radiators FirstTime stays true.
      LOGICAL :: InfoChecked = .FALSE.
+     LOGICAL :: TransmissivityChecked = .FALSE.
      INTEGER :: RadRank, RadPEs, FirstRow, LastRow
      REAL(KIND=dp), ALLOCATABLE :: RadScale(:), RadDiag(:)
 
@@ -169,7 +171,8 @@
      REAL(KIND=dp), ALLOCATABLE :: FactorsCoord(:,:)
 
      SAVE TimesVisited, FirstTime, nMap, MapFine, MapCoarse, MapW, &
-         FineRef, CoarseRef, AnchorUV, AnchorElem, SplitComm, SplitTasks, FactorsCoord, InfoChecked
+         FineRef, CoarseRef, AnchorUV, AnchorElem, SplitComm, SplitTasks, FactorsCoord, InfoChecked, &
+         TransmissivityChecked
 
 !-------------------------------------------------------------------------------------------
 
@@ -200,6 +203,13 @@
      Radiosity = GetLogical( Params, 'Radiosity Model', Found )
      Spectral = GetLogical( Params, 'Spectral Model' ,Found )
      IF( Spectral ) Radiosity = .TRUE.
+
+     IF( Radiosity .AND. .NOT. TransmissivityChecked ) THEN
+       TransmissivityChecked = .TRUE.
+       IF( ListCheckPresentAnyBC( Model,'Transmissivity' ) .OR. &
+           ListCheckPresentAnyMaterial( Model,'Transmissivity' ) ) &
+           CALL Warn(Caller,'The radiosity model does not use "Transmissivity", use Gebhart factors instead!')
+     END IF
 
      RadComm = ELMER_COMM_WORLD
 
@@ -4730,9 +4740,8 @@
        REAL(KIND=dp), ALLOCATABLE, OPTIONAL :: RadiatorTemps(:)
 
        TYPE(ValueList_t), POINTER :: RadList
-       INTEGER :: i,t,n
-       LOGICAL :: Found
-       REAL(KIND=dp), POINTER :: RadiatorCoords(:,:), rWrk(:,:)
+       INTEGER :: n
+       REAL(KIND=dp), POINTER :: RadiatorCoords(:,:)
 
        ! If radiator is in body force section then use it:
        ! This will make it easier to make GUIs etc.
@@ -4743,37 +4752,11 @@
        IF(RBC) THEN
          n = SIZE(RadiatorCoords,1)
          ALLOCATE( RadiatorPowers(n))
-         CALL GetConstRealArray( RadList, rWrk, 'Radiator Power', Found )
-         IF( Found ) THEN
-           IF(SIZE(rWrk,1)==1) THEN
-             RadiatorPowers(1:n) = rWrk(1,1)
-           ELSE IF(SIZE(rWrk,1)==n) THEN
-             RadiatorPowers(1:n) = rWrk(1:n,1)
-           ELSE
-             CALL Fatal('ConstantRadiosity','Mismatch between size of "Radiator Coordinates" and "Radiator Power"')
-           END IF
-         ELSE
-           DO t=1,n
-             RadiatorPowers(t) = ListGetCReal(RadList, 'Radiator Power '//I2S(t),UnfoundFatal=.TRUE.)
-           END DO
-         END IF
+         CALL GetRadiatorValues( RadList, 'Radiator Power', n, RadiatorPowers, .TRUE. )
 
          IF(PRESENT(RadiatorTemps)) THEN
            ALLOCATE( RadiatorTemps(n))
-           CALL GetConstRealArray( RadList, rWrk, 'Radiator Temperature', Found )
-           IF( Found ) THEN
-             IF(SIZE(rWrk,1)==1) THEN
-               RadiatorTemps(1:n) = rWrk(1,1)
-             ELSE IF(SIZE(rWrk,1)==n) THEN
-                 RadiatorTemps(1:n) = rWrk(1:n,1)
-             ELSE
-               CALL Fatal('SpectralRadiosity','Mismatch between size of "Radiator Coordinates" and "Radiator Power"')
-             END IF
-           ELSE
-             DO t=1,n
-               RadiatorTemps(t) = ListGetCReal(RadList, 'Radiator Temperature '//I2S(t),UnfoundFatal=.TRUE.)
-             END DO
-           END IF
+           CALL GetRadiatorValues( RadList, 'Radiator Temperature', n, RadiatorTemps, .TRUE. )
          END IF
        END IF
      END FUNCTION CheckForRadiators

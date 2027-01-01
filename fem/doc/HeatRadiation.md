@@ -78,7 +78,7 @@ convection condition with a different `External Temperature`.
 | `Radiation` | BC | `Idealized` or `Diffuse Gray`. |
 | `Emissivity` | BC or Material | For diffuse gray radiation the value of the BC is used, if there is one, otherwise that of the material next to the boundary. For idealized radiation the order is the opposite. |
 | `Absorptivity` | BC or Material | By default the same as emissivity. |
-| `Transmissivity` | BC or Material | Default 0. Reflectivity is 1 - absorptivity - transmissivity. |
+| `Transmissivity` | BC or Material | Default 0. Reflectivity is 1 - absorptivity - transmissivity. Only with Gebhart factors, the radiosity model ignores it with a warning. |
 | `Radiation Target Body` | BC | The body on the side to which the surface radiates, -1 for the outside of the mesh. |
 | `Radiation Boundary` | BC | Number of the enclosure, 1 by default. |
 | `Radiation Boundary Open` | BC | The enclosure is not closed, see below. |
@@ -122,6 +122,7 @@ of the heat equation remains sparse.
 | Heat equation matrix | nearly full on radiating surfaces | sparse |
 | Emissivity depending on temperature, time or place | updated once for each call of the heat solver | always up to date |
 | Open enclosures | yes | no |
+| Transmissivity | yes | no |
 | Spectral radiation | no | yes |
 | Coarser mesh for radiation | no | yes |
 | View factors distributed over MPI tasks | no | yes, with the iterative solver |
@@ -282,7 +283,8 @@ a `Body Force` section:
     End
 
 With six coordinates for each row the radiator is a line between the two points. The
-powers may depend on e.g. time. The surfaces shadow each other as in the
+powers may depend on e.g. time. Constant powers may also be given by one array,
+`Radiator Power(2) = Real 1.0e4 2.0e4`. The surfaces shadow each other as in the
 view factors.
 
 - With `Radiator BC` alone, all the radiation that hits the surface is absorbed.
@@ -293,6 +295,8 @@ view factors.
 - If the surfaces do not surround the radiators, give
   `Radiation Boundary Open = Logical True`. Otherwise all the power is assumed to hit
   the surfaces.
+- For line radiators in an open enclosure the factors over all directions sum up to pi/4 and not
+  to one. Multiply the power by 4/pi to compensate. In closed enclosures the normalization does this.
 - Radiators are not available in axisymmetric cases.
 
 
