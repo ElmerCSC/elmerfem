@@ -2911,6 +2911,10 @@ CONTAINS
        END DO
        CALL AddInfo( Info, 'Radiators', I2S(SIZE(Radiators,1))//' x '//I2S(SIZE(Radiators,2)) )
        CALL AddInfo( Info, 'Radiator Coordinates', RadSum )
+       ! Older versions gave pi/4 of the power for these. In a closed enclosure the
+       ! normalization corrected it, so those files are still good.
+       IF ( SIZE(Radiators,2) == 6 .AND. RadiationOpen ) &
+           CALL AddInfo( Info, 'Line Radiators Scaled To Full Power', .TRUE. )
      END IF
 !------------------------------------------------------------------------------
    END SUBROUTINE AddGeometryInfo

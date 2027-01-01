@@ -830,7 +830,9 @@ TriangleComputeRadiatorFactors (Geometry_t * GA, int LineFlag, double dx, double
         if ( Hit == Nrays || Fa<FactorEPS/2 || PatchSmall(GA,LevelA,R2,0.5) )
         {
             F = Hit*Fa/(1.0*Nrays);
-            Fa = Fb = F / GA->Area / (4*PI);
+            /* All directions sum up to one: a point radiates evenly, a line
+               in proportion to the sine of the angle to it. */
+            Fa = Fb = F / GA->Area / (Cyl ? PI*PI : 4*PI);
 
             Link = (GeometryList_t *)calloc(sizeof(GeometryList_t),1);
             Link->Next = GA->Link;

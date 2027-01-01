@@ -295,8 +295,8 @@ view factors.
 - If the surfaces do not surround the radiators, give
   `Radiation Boundary Open = Logical True`. Otherwise all the power is assumed to hit
   the surfaces.
-- For line radiators in an open enclosure the factors over all directions sum up to pi/4 and not
-  to one. Multiply the power by 4/pi to compensate. In closed enclosures the normalization does this.
+- Older versions gave only pi/4 of the power for line radiators in an open enclosure. If the power was
+  multiplied by 4/pi to compensate, remove that.
 - Radiators are not available in axisymmetric cases.
 
 
