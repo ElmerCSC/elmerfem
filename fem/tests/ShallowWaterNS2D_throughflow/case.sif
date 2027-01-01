@@ -58,6 +58,7 @@ Boundary Condition 1
   Target Boundaries(1) = 4
   U 1 = Real 1.0
   U 2 = Real 0.0
+  F = Real 0.0
 End
 
 Boundary Condition 2
