@@ -75,5 +75,5 @@ Boundary Condition 2
   U 2 = Real 0.0
 End
 
-Solver 1 :: Reference Norm = Real 4.9660255652933930E-002
+Solver 1 :: Reference Norm = Real 4.9633049610986378E-002
 Solver 1 :: Reference Norm Tolerance = Real 1.0e-4

@@ -59,8 +59,9 @@ SUBROUTINE ShallowWaterNSSolver( Model,Solver,dt,Transient)
 
   TYPE(ValueList_t), POINTER :: Params
 
-  INTEGER :: NewtonIter,  NonlinIter
+  INTEGER :: NewtonIter,  NonlinIter, DryIter
   REAL(KIND=dp):: NewtonTol, NonlinTol, RelativeChange, DefaultDepth
+  REAL(KIND=dp), ALLOCATABLE :: NodalDepth(:)
 !------------------------------------------------------------------------------
   Params => GetSolverParams(Solver)
 
@@ -74,9 +75,18 @@ SUBROUTINE ShallowWaterNSSolver( Model,Solver,dt,Transient)
 
   MassFluxDiscretization = GetLogical(Params,'Mass Flux Discretization', Found )
 
+  ! Nodes at the shoreline may alternate between wet and dry from one iteration
+  ! to the next, so keep them as they are after this many iterations.
+  DryIter = GetInteger(Params,'Nonlinear System Freeze Dry After Iterations',Found)
+  IF(.NOT.Found) DryIter=5
+
   DefaultDepth = 1.0d-3 * MaximumDepth()
 
+  ALLOCATE( NodalDepth(Solver % Mesh % NumberOfNodes) )
+
   DO iter=1,NonlinIter
+    IF(iter==1 .OR. iter<=DryIter) CALL UpdateNodalDepth()
+
     CALL DefaultInitialize()
     CALL BulkAssembly()
     CALL DefaultFinishBulkAssembly()
@@ -125,6 +135,30 @@ CONTAINS
     Hmax = ParallelReduction(Hmax,2)
 !------------------------------------------------------------------------------
   END FUNCTION MaximumDepth
+!------------------------------------------------------------------------------
+
+
+!------------------------------------------------------------------------------
+!> The depth of the water at the nodes, used to tell the dry nodes from the wet.
+!------------------------------------------------------------------------------
+  SUBROUTINE UpdateNodalDepth()
+!------------------------------------------------------------------------------
+    TYPE(Variable_t), POINTER :: Ground, Var
+    INTEGER :: i, j, k
+
+    Var => Solver % Variable
+    Ground => VariableGet( Solver % Mesh % Variables, 'Ground' )
+    NodalDepth = 0.0_dp
+    DO i=1,Solver % Mesh % NumberOfNodes
+      j = Var % Perm(i)
+      IF(j>0) NodalDepth(i) = Var % Values(Var % DOFs*j)
+      IF(ASSOCIATED(Ground)) THEN
+        k = Ground % Perm(i)
+        IF(k>0) NodalDepth(i) = NodalDepth(i) - Ground % Values(k)
+      END IF
+    END DO
+!------------------------------------------------------------------------------
+  END SUBROUTINE UpdateNodalDepth
 !------------------------------------------------------------------------------
 
 
@@ -204,7 +238,7 @@ CONTAINS
     diff_n(1:n) = GetReal(Material,'Viscosity Coefficient',Found,Element)
 
     ! Dry nodes: there is no water to be accelerated or to flow out.
-    Hn = Depth(1:n) + SOL(L,1:n)
+    Hn = NodalDepth(Element % NodeIndexes(1:n))
     Dry = Hn <= Hmin
     AllDry = ALL(Dry)
     top = 0
