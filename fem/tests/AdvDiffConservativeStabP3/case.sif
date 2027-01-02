@@ -1,0 +1,107 @@
+! Consistent conservative SUPG/GLS stabilization with nonzero velocity divergence
+! (both p:2 HandleLocalMatrix and legacy nodal DiffuseConvectiveCompose) plus
+! 2D antisymmetric transverse source f(x) = 4*x - 2 developing a non-constant
+! higher-order trace across Outflow Boundary with Element = "p:3".
+
+Check Keywords Warn
+
+Header
+  Mesh DB "." "box"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian 2D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 1
+End
+
+Body 1
+  Equation = 1
+  Material = 1
+  Body Force = 1
+End
+
+Equation 1
+  Active Solvers(3) = 1 2 3
+  Convection = String Constant
+  Concentration Units = String Absolute Mass
+  Conservative Convection = Logical True
+  CdivP2 Convection Velocity 1 = Real 0.0
+  CdivP2 Convection Velocity 2 = Variable Coordinate 2
+    Real MATC "-1.0 - tx"
+  CdivNodal Convection Velocity 1 = Real 0.0
+  CdivNodal Convection Velocity 2 = Variable Coordinate 2
+    Real MATC "-1.0 - tx"
+  CtransP3 Convection Velocity 1 = Real 0.0
+  CtransP3 Convection Velocity 2 = Real -2.0
+End
+
+Solver 1
+  Equation = AdvDiffDivP2
+  Procedure = "AdvectionDiffusion" "AdvectionDiffusionSolver"
+  Variable = CdivP2
+  Element = "p:2"
+  Stabilize = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Nonlinear System Max Iterations = 1
+  Steady State Convergence Tolerance = 1.0e-8
+End
+
+Solver 2
+  Equation = AdvDiffDivNodal
+  Procedure = "AdvectionDiffusion" "AdvectionDiffusionSolver"
+  Variable = CdivNodal
+  Handle Assembly = Logical False
+  Stabilize = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Nonlinear System Max Iterations = 1
+  Steady State Convergence Tolerance = 1.0e-8
+End
+
+Solver 3
+  Equation = AdvDiffTransverseP3
+  Procedure = "AdvectionDiffusion" "AdvectionDiffusionSolver"
+  Variable = CtransP3
+  Element = "p:3"
+  Stabilize = Logical True
+  Linear System Solver = Direct
+  Linear System Direct Method = UMFPack
+  Nonlinear System Max Iterations = 1
+  Steady State Convergence Tolerance = 1.0e-8
+End
+
+Material 1
+  Density = Real 1.0
+  CdivP2 Diffusivity = Real 1.0
+  CdivNodal Diffusivity = Real 1.0
+  CtransP3 Diffusivity = Real 1.0
+End
+
+Body Force 1
+  CdivP2 Diffusion Source = Real -1.0
+  CdivNodal Diffusion Source = Real -1.0
+  CtransP3 Diffusion Source = Variable Coordinate 1
+    Real MATC "4.0*tx - 2.0"
+End
+
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Outflow Boundary = Logical True
+End
+
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  CdivP2 = Real 1.0
+  CdivNodal = Real 1.0
+  CtransP3 = Real 1.0
+End
+
+Solver 1 :: Reference Norm = 0.6134688957245555
+Solver 1 :: Reference Norm Tolerance = 1.0e-7
+Solver 2 :: Reference Norm = 1.0
+Solver 2 :: Reference Norm Tolerance = 1.0e-7
+Solver 3 :: Reference Norm = 0.4830586034063377
+Solver 3 :: Reference Norm Tolerance = 1.0e-7
